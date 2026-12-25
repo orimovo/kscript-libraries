@@ -1,0 +1,140 @@
+import "./index.kscript" as money
+
+fn pounds(text: string): money {
+    let amount: money = text
+    return amount
+}
+
+// The name of the error that a call throws, or null.
+fn refused(call: function): string? {
+    try {
+        call()
+    } catch money.UnknownCurrency as problem {
+        return "currency {problem.currency}"
+    } catch money.NoRate as problem {
+        return "no rate {problem.currency}"
+    } catch money.BadRate as problem {
+        return "bad rate {problem.currency}"
+    } catch money.BadRatios {
+        return "ratios"
+    }
+    return null
+}
+
+fn testRead() {
+    assert(money.read("£1,234.50") == GBP1234.50)
+    assert(money.read("-£5") == pounds("GBP-5"))
+    assert(money.read("£-5") == pounds("GBP-5"))
+    assert(money.read("+£5") == GBP5)
+    assert(money.read("  12.50 eur ") == EUR12.50)
+    assert(money.read("GBP 1,000,000") == GBP1000000)
+    assert(money.read("5 €") == EUR5)
+    assert(money.read("$5") == USD5)
+    assert(money.read("$5", code: "AUD") == pounds("AUD5"))
+    assert(money.read("7", code: "gbp") == GBP7)
+    assert(money.read("¥120") == pounds("JPY120"))
+    assert(money.read("-GBP5") == pounds("GBP-5"))
+}
+
+fn testReadRefuses() {
+    for text in ["", "£", "5", "-", "--£5", "-£-5", "£1,23", "1,2345 GBP", "£1.234", "£1.", "£.5", "¥1.5",
+                 "GBP5 EUR", "£5 EUR", "$5 GBP", "XYZ5", "£5p", "five", "£1 000", "£5€"] {
+        assert(money.read(text) == null)
+    }
+    assert(money.read("£5", code: "EUR") == null)
+    assert(money.read("$5", code: "GBP") == null)
+    assert(money.read("GBP5", code: "XYZ") == null)
+}
+
+fn testAllocate() {
+    assert(GBP100->allocate([70, 20, 10]) == [GBP70, GBP20, GBP10])
+    assert(GBP100->allocate([1, 1, 1]) == [GBP33.34, GBP33.33, GBP33.33])
+    assert(GBP0.05->allocate([1, 1, 1]) == [GBP0.02, GBP0.02, GBP0.01])
+    assert(GBP0.01->allocate([0, 1, 1]) == [GBP0, GBP0.01, GBP0])
+    assert(GBP10->allocate([3]) == [GBP10])
+    assert(pounds("JPY100")->allocate([1, 1, 1]) == [pounds("JPY34"), pounds("JPY33"), pounds("JPY33")])
+    let owed = pounds("GBP-1")->allocate([1, 1, 1])
+    assert(owed == [pounds("GBP-0.33"), pounds("GBP-0.33"), pounds("GBP-0.34")])
+    assert(owed->total() == pounds("GBP-1"))
+    let large = pounds("GBP90000000000000000.00")->allocate([1000000, 999999, 7])
+    assert(large->total() == pounds("GBP90000000000000000.00"))
+    for bad in [[], [0, 0], [-1, 2], [1000001]] {
+        assert(refused(fn() => GBP1->allocate(bad)) == "ratios")
+    }
+}
+
+fn testRates() {
+    let fx = money.rates("GBP", {EUR: 0.85, JPY: 0.005})
+    assert(EUR5->convert("GBP", fx) == GBP4.25)
+    assert(GBP8.50->convert("EUR", fx) == EUR10)
+    assert(EUR2->convert("JPY", fx) == pounds("JPY340"))
+    assert(GBP1->convert("GBP", fx) == GBP1)
+    assert(money.total([EUR5, GBP2.50, pounds("JPY1000")], fx) == GBP11.75)
+    assert(money.total([], fx) == GBP0)
+    assert(GBP10->exchange("USD", 1.25) == USD12.50)
+    assert(GBP10 + EUR10->exchange("GBP", rate: 0.9) == GBP19)
+    assert(refused(fn() => USD1->convert("GBP", fx)) == "no rate USD")
+    assert(refused(fn() => GBP1->convert("USD", fx)) == "no rate USD")
+    assert(refused(fn() => GBP1->convert("XYZ", fx)) == "currency XYZ")
+    assert(refused(fn() => money.rates("XYZ")) == "currency XYZ")
+    assert(refused(fn() => money.rates("GBP", {XYZ: 1})) == "currency XYZ")
+    assert(refused(fn() => money.rates("GBP", {EUR: 0})) == "bad rate EUR")
+    assert(refused(fn() => money.rates("GBP", {EUR: "1"})) == "bad rate EUR")
+    assert(refused(fn() => GBP1->exchange("EUR", -1.0)) == "bad rate EUR")
+}
+
+fn testCurrencies() {
+    let pound = money.currency("gbp")
+    assert(pound?.code == "GBP" and pound?.symbol == "£" and pound?.decimals == 2)
+    assert(money.currency("XYZ") == null)
+    assert(money.currency("") == null)
+    let all = money.currencies()
+    assert(all.length == 38)
+    // Each one is a currency that money holds, with these decimal places.
+    for each in all {
+        let one = pounds("{each.code}1")
+        let digits = "{one}"->slice(3)
+        let point = digits->indexOf(".")
+        assert((point < 0 ? 0 : digits.length - point - 1) == each.decimals)
+    }
+}
+
+struct Payout { iban: money.Iban }
+
+fn testAccounts() {
+    for number in ["GB82 WEST 1234 5698 7654 32", "DE89370400440532013000", "FR14 2004 1010 0505 0001 3M02 606",
+                   "NL91 ABNA 0417 1643 00", "CH93 0076 2011 6238 5295 7", "NO93 8601 1117 947",
+                   "SA03 8000 0000 6080 1016 7519", "gb82 west 1234 5698 7654 32"] {
+        assert(money.account(number) != null)
+    }
+    let found = money.account("GB82WEST12345698765432")
+    assert(found?.country == "GB" and found?.check == "82")
+    assert(found?.printed == "GB82 WEST 1234 5698 7654 32")
+    assert(money.account("NO9386011117947")?.printed == "NO93 8601 1117 947")
+    for wrong in ["", "GB82 WEST 1234 5698 7654 33", "GB82 WEST 1234 5698 7654 3", "ZZ82WEST12345698765432",
+                  "GB82-WEST-1234-5698-7654-32", "8290WEST12345698765432", "GB82WEST1234569876543é"] {
+        assert(money.account(wrong) == null)
+    }
+    let typed: Payout = {iban: " gb82 west 1234 5698 7654 32 "}
+    assert(money.account(typed.iban) != null)
+    let shaped: Payout? = {iban: "not an account"} catch Type => null
+    assert(shaped == null)
+}
+
+fn testCards() {
+    let brands = [["4111 1111 1111 1111", money.Brand.visa], ["5555-5555-5555-4444", money.Brand.mastercard],
+                  ["2223003122003222", money.Brand.mastercard], ["378282246310005", money.Brand.amex],
+                  ["6011111111111117", money.Brand.discover], ["30569309025904", money.Brand.diners],
+                  ["3530111333300000", money.Brand.jcb], ["6200000000000005", money.Brand.unionpay],
+                  ["6759649826438453", money.Brand.maestro]]
+    for row in brands { assert(money.card(row[0])?.brand == row[1]) }
+    let found = money.card("4111111111111111")
+    assert(found?.last4 == "1111")
+    assert(found?.masked == "**** **** **** 1111")
+    let data: any = found
+    assert(not data->toJson()->contains("4111111111111111"))
+    assert(money.card("1000000000009") != null and money.card("1000000000009")?.brand == null)
+    for wrong in ["", "4111111111111112", "41111111111", "41111111111111111111", "4111 1111 1111 111x"] {
+        assert(money.card(wrong) == null)
+    }
+}

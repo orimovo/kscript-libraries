@@ -1,0 +1,322 @@
+/// A currency that a `money` value can hold. `decimals` are the places after the point.
+export struct Currency { code: string, name: string, symbol: string, decimals: int }
+
+/// Exchange rates of one moment. Each value of `table` says what one unit of
+/// that currency is worth in `base`. `rates` makes one.
+export struct Rates { base: string, table: map }
+
+/// A currency code that no `money` value can hold.
+export error UnknownCurrency { currency: string }
+/// The rates say nothing about this currency.
+export error NoRate { currency: string }
+/// A rate that is not a number above zero.
+export error BadRate { currency: string }
+/// Ratios that are empty, below zero, above a million, all zero or more than 1,000.
+export error BadRatios { count: int }
+
+/// The shape of an International Bank Account Number, for a form field or a
+/// model. `account` checks its check digits.
+export type Iban with [string] { trim, upper, pattern: /[A-Z]{2}\d{2}[A-Z0-9 ]{11,40}/ }
+
+/// An account number that passed its check. `printed` is in groups of four.
+export struct Account { number: string, country: string, check: string, printed: string }
+
+export enum Brand { visa, mastercard, amex, discover, diners, jcb, unionpay, maestro }
+
+/// A payment card number that passed its check. `number` is hidden, so `echo`,
+/// logs and JSON leave it out. `brand` is null when the first digits are not known.
+export struct Card {
+    brand: Brand?
+    last4: string
+    masked: string
+    number: hidden string
+}
+
+// tools/generate.py writes this table: name, symbol and decimal places.
+fn table(): map => {
+    "AED": ["United Arab Emirates Dirham", "AED", 2],
+    "AUD": ["Australian Dollar", "A$", 2],
+    "BHD": ["Bahraini Dinar", "BHD", 3],
+    "BRL": ["Brazilian Real", "R$", 2],
+    "BTN": ["Bhutanese Ngultrum", "BTN", 2],
+    "CAD": ["Canadian Dollar", "CA$", 2],
+    "CHF": ["Swiss Franc", "CHF", 2],
+    "CLP": ["Chilean Peso", "CLP", 0],
+    "CNY": ["Chinese Yuan", "CN¥", 2],
+    "CZK": ["Czech Koruna", "CZK", 2],
+    "DKK": ["Danish Krone", "DKK", 2],
+    "EUR": ["Euro", "€", 2],
+    "GBP": ["British Pound", "£", 2],
+    "HKD": ["Hong Kong Dollar", "HK$", 2],
+    "INR": ["Indian Rupee", "₹", 2],
+    "JOD": ["Jordanian Dinar", "JOD", 3],
+    "JPY": ["Japanese Yen", "¥", 0],
+    "KRW": ["South Korean Won", "₩", 0],
+    "KWD": ["Kuwaiti Dinar", "KWD", 3],
+    "MXN": ["Mexican Peso", "MX$", 2],
+    "NOK": ["Norwegian Krone", "NOK", 2],
+    "NZD": ["New Zealand Dollar", "NZ$", 2],
+    "OMR": ["Omani Rial", "OMR", 3],
+    "PLN": ["Polish Zloty", "PLN", 2],
+    "SEK": ["Swedish Krona", "SEK", 2],
+    "SGD": ["Singapore Dollar", "SGD", 2],
+    "THB": ["Thai Baht", "THB", 2],
+    "TND": ["Tunisian Dinar", "TND", 3],
+    "USD": ["US Dollar", "$", 2],
+    "VND": ["Vietnamese Dong", "₫", 0],
+    "XAF": ["Central African CFA Franc", "FCFA", 0],
+    "XAG": ["Silver", "XAG", 0],
+    "XAU": ["Gold", "XAU", 0],
+    "XCD": ["East Caribbean Dollar", "EC$", 2],
+    "XDR": ["Special Drawing Rights", "XDR", 0],
+    "XOF": ["West African CFA Franc", "F CFA", 0],
+    "XPF": ["CFP Franc", "CFPF", 0],
+    "ZAR": ["South African Rand", "ZAR", 2]
+}
+
+/// The currency with this code, in any case of letters, or null.
+export fn currency(code: string): Currency? {
+    let key = code->upper()
+    if not table()->has(key) => return null
+    let row = table()[key]
+    return Currency(code: key, name: row[0], symbol: row[1], decimals: row[2])
+}
+
+/// Every currency that a `money` value can hold, by code.
+export fn currencies(): list<Currency> => table()->keys()->map(fn(code) => currency(code))
+
+fn known(code: string): Currency {
+    let found = currency(code)
+    if found == null => throw UnknownCurrency(message: "Not a currency that money can hold", currency: code)
+    return found
+}
+
+// An amount as a whole number of its smallest unit: pennies for GBP, yen for JPY.
+fn units(amount: money): int {
+    let written = "{amount}"
+    let negative = written->startsWith("-")
+    let digits = written->slice(negative ? 4 : 3)->replace(".", "")
+    return (negative ? "-{digits}" : digits)->toInt()
+}
+
+// The amount of so many of the smallest unit.
+fn amountOf(code: string, count: int): money {
+    let places = known(code).decimals
+    var digits = "{count}"->replace("-", "")
+    if places > 0 {
+        while digits.length <= places { digits = "0" + digits }
+        digits = digits->slice(0, digits.length - places) + "." + digits->slice(digits.length - places)
+    }
+    let sign = count < 0 ? "-" : ""
+    let amount: money = "{sign}{code}{digits}"
+    return amount
+}
+
+// The signs that `read` takes before or after a number. `$` is asked last.
+fn marks(): list<string> => ["£", "€", "¥", "₹", "₩", "₫", "฿", "$"]
+fn signs(): map => {"£": "GBP", "€": "EUR", "¥": "JPY", "₹": "INR", "₩": "KRW", "₫": "VND", "฿": "THB"}
+
+/// Reads an amount as a person types it: `£1,234.50`, `-£5`, `GBP 12`,
+/// `12.50 EUR`. A comma separates thousands and a point the decimals. `code` is
+/// the currency of a text without one, and says which dollar `$` is. Text that
+/// is no amount, or names another currency than `code`, gives null.
+export fn read(text: string, code: string? = null): money? {
+    var rest = text->trim()->upper()
+    var negative = false
+    if rest->startsWith("-") {
+        negative = true
+        rest = rest->slice(1)->trim()
+    } else if rest->startsWith("+") {
+        rest = rest->slice(1)->trim()
+    }
+    let wanted: string? = code == null ? null : code->upper()
+    var named: string? = null
+    let coded = rest->find(/^(?<first>[A-Z]{3})?(?<middle>[^A-Z]*)(?<last>[A-Z]{3})?$/)
+    if coded == null => return null
+    let first = coded.captures[1]
+    let last = coded.captures[3]
+    if first != null and last != null => return null
+    named = first ?? last
+    rest = coded.captures[2]->trim()
+    for sign in marks() {
+        let before = rest->startsWith(sign)
+        if not before and not rest->endsWith(sign) => continue
+        rest = before ? rest->slice(sign.length)->trim() : rest->slice(0, rest.length - sign.length)->trim()
+        let meant = sign == "$" ? dollar(named ?? wanted) : signs()[sign]
+        if meant == null or named != null and named != meant => return null
+        named = meant
+        break
+    }
+    if rest->startsWith("-") {
+        if negative => return null
+        negative = true
+        rest = rest->slice(1)->trim()
+    }
+    if named != null and wanted != null and named != wanted => return null
+    let found = currency(named ?? wanted ?? "")
+    if found == null => return null
+    if not rest->matches(/^(\d{1,3}(,\d{3})+|\d+)(\.\d+)?$/) => return null
+    let plain = rest->replace(",", "")
+    let point = plain->indexOf(".")
+    let decimals = point < 0 ? "" : plain->slice(point + 1)
+    if decimals.length > found.decimals => return null
+    let sign = negative ? "-" : ""
+    let amount: money? = "{sign}{found.code}{plain}" catch Type => null
+    return amount
+}
+
+// Which dollar a `$` is: the one asked for, else the US dollar.
+fn dollar(asked: string?): string? {
+    if asked == null => return "USD"
+    let found = currency(asked)
+    return found != null and found.symbol->endsWith("$") ? found.code : null
+}
+
+/// Shares an amount by ratios, such as `[70, 20, 10]`. The parts add up to the
+/// amount exactly: what is left over goes a penny at a time to the first parts.
+export fn allocate(self: money, ratios: list<int>): list<money> {
+    var sum = 0
+    var bad = ratios.length == 0 or ratios.length > 1000
+    if not bad {
+        for ratio in ratios {
+            if ratio < 0 or ratio > 1000000 { bad = true } else { sum += ratio }
+        }
+    }
+    if bad or sum == 0 => throw BadRatios(message: "Ratios are whole numbers from 0 to 1000000, not all zero", count: ratios.length)
+    let whole = units(self)
+    let each = whole->divFloor(sum)
+    let rest = whole->modFloor(sum)
+    var parts: list<int> = []
+    var left = whole
+    for ratio in ratios {
+        let part = each * ratio + (rest * ratio)->divFloor(sum)
+        parts->push(part)
+        left -= part
+    }
+    var shared: list<money> = []
+    for index in 0..ratios.length {
+        var part = parts[index]
+        if left > 0 and ratios[index] > 0 {
+            part += 1
+            left -= 1
+        }
+        shared->push(amountOf(self.currency, part))
+    }
+    return shared
+}
+
+/// The same amount in another currency, at this rate: one unit of this amount's
+/// currency is `rate` units of `to`. It rounds as `money * float` does.
+export fn exchange(self: money, to: string, rate: float): money {
+    let found = known(to)
+    if not (rate > 0.0) => throw BadRate(message: "A rate is above zero", currency: found.code)
+    let one: money = "{found.code}1"
+    return one * (self.amount * rate)
+}
+
+/// The rates of one moment: `rates("GBP", {EUR: 0.85})` says that 1 EUR is
+/// 0.85 GBP. A value may come from `settings`, as `"rates": {"EUR": 0.85}`.
+export fn rates(base: string, table: map = {}): Rates {
+    let found = known(base)
+    var kept: map = {}
+    for code in table->keys() {
+        let name = known(code).code
+        let rate = table[code]
+        if not (rate->type() in ["int", "float"]) or not (rate > 0) => throw BadRate(message: "A rate is a number above zero", currency: name)
+        kept[name] = rate * 1.0
+    }
+    return Rates(base: found.code, table: kept)
+}
+
+fn worth(rates: Rates, code: string): float {
+    if code == rates.base => return 1.0
+    if not rates.table->has(code) => throw NoRate(message: "The rates say nothing about this currency", currency: code)
+    return rates.table[code]
+}
+
+/// The amount in the currency `to`, through the base of the rates.
+export fn convert(self: money, to: string, rates: Rates): money {
+    let found = known(to)
+    if found.code == self.currency => return self
+    return exchange(self, found.code, worth(rates, self.currency) / worth(rates, found.code))
+}
+
+/// The sum of amounts in several currencies, in the base of the rates. Each is
+/// converted and rounded first, so the sum matches the lines that you show.
+export fn total(amounts: list<money>, rates: Rates): money {
+    var sum = amountOf(rates.base, 0)
+    for amount in amounts { sum += convert(amount, rates.base, rates) }
+    return sum
+}
+
+// How long the IBAN of each country is, from the IBAN registry.
+fn lengths(): map => {
+    AD: 24, AE: 23, AL: 28, AT: 20, AZ: 28, BA: 20, BE: 16, BG: 22, BH: 22, BI: 27, BR: 29, BY: 28,
+    CH: 21, CR: 22, CY: 28, CZ: 24, DE: 22, DJ: 27, DK: 18, DO: 28, EE: 20, EG: 29, ES: 24, FI: 18,
+    FK: 18, FO: 18, FR: 27, GB: 22, GE: 22, GI: 23, GL: 18, GR: 27, GT: 28, HN: 28, HR: 21, HU: 28,
+    IE: 22, IL: 23, IQ: 23, IS: 26, IT: 27, JO: 30, KW: 30, KZ: 20, LB: 28, LC: 32, LI: 21, LT: 20,
+    LU: 20, LV: 21, LY: 25, MC: 27, MD: 24, ME: 22, MK: 19, MN: 20, MR: 27, MT: 31, MU: 30, NI: 28,
+    NL: 18, NO: 15, OM: 23, PK: 24, PL: 28, PS: 29, PT: 25, QA: 29, RO: 24, RS: 22, RU: 33, SA: 24,
+    SC: 31, SD: 18, SE: 24, SI: 19, SK: 24, SM: 27, SO: 23, ST: 25, SV: 28, TL: 23, TN: 24, TR: 26,
+    UA: 29, VA: 22, VG: 24, XK: 20, YE: 30
+}
+
+/// The account of an International Bank Account Number, or null when the
+/// country, the length or the check digits do not fit. Spaces are ignored.
+export fn account(text: string): Account? {
+    if text.length > 64 => return null
+    let number = text->replace(" ", "")->upper()
+    if not number->matches(/^[A-Z]{2}\d{2}[A-Z0-9]+$/) => return null
+    let country = number->slice(0, 2)
+    if number.length != lengths()->get(country, 0) => return null
+    // Move the first four to the end, read letters as 10 to 35, and divide by 97.
+    var rest = 0
+    for character in (number->slice(4) + number->slice(0, 4))->chars() {
+        let value = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"->indexOf(character)
+        rest = (rest * (value > 9 ? 100 : 10) + value) % 97
+    }
+    if rest != 1 => return null
+    var groups: list<string> = []
+    var at = 0
+    while at < number.length {
+        groups->push(number->slice(at, at + 4 > number.length ? number.length : at + 4))
+        at += 4
+    }
+    return Account(number: number, country: country, check: number->slice(2, 4), printed: groups->join(" "))
+}
+
+// The first digits and the lengths of each brand, as the networks publish them.
+fn brandOf(number: string): Brand? {
+    let two = number->slice(0, 2)->toInt()
+    let three = number->slice(0, 3)->toInt()
+    let four = number->slice(0, 4)->toInt()
+    let length = number.length
+    if number->startsWith("4") and length in [13, 16, 19] => return Brand.visa
+    if (two >= 51 and two <= 55 or four >= 2221 and four <= 2720) and length == 16 => return Brand.mastercard
+    if two in [34, 37] and length == 15 => return Brand.amex
+    if (four == 6011 or two == 65 or three >= 644 and three <= 649) and length >= 16 => return Brand.discover
+    if (three >= 300 and three <= 305 or two in [36, 38, 39]) and length >= 14 => return Brand.diners
+    if four >= 3528 and four <= 3589 and length >= 16 => return Brand.jcb
+    if two == 62 and length >= 16 => return Brand.unionpay
+    if two == 50 or two >= 56 and two <= 69 => return Brand.maestro
+    return null
+}
+
+/// The card of a payment card number, or null when it is not 12 to 19 digits or
+/// its check digit does not fit (Luhn). Spaces and dashes are ignored. A number
+/// that passes can still be refused by the bank.
+export fn card(text: string): Card? {
+    if text.length > 64 => return null
+    let number = text->replace(" ", "")->replace("-", "")
+    if not number->matches(/^\d{12,19}$/) => return null
+    var sum = 0
+    var double = false
+    for character in number->chars()->reverse() {
+        let value = character->toInt()
+        sum += double ? (value > 4 ? value * 2 - 9 : value * 2) : value
+        double = not double
+    }
+    if sum % 10 != 0 => return null
+    let last4 = number->slice(number.length - 4)
+    return Card(brand: brandOf(number), last4: last4, masked: "**** **** **** {last4}", number: number->hide())
+}
