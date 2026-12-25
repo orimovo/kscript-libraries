@@ -556,6 +556,23 @@ export fn respond(request: Request, status: StatusCode, body: string = "", conte
     return hostSend("HTTP/1.1 {line}\r\n{fields}Content-Type: {mime}{suffix}\r\nContent-Length: {size}\r\n\r\n{payload}")
 }
 
+/// The Content-Security-Policy of a page with a live component. It adds the
+/// scripts and requests of this site to the strict policy, and no inline script,
+/// other site or frame.
+export const livePolicy: string = "default-src 'none'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
+
+/// Answers with a page that holds a live component, under `livePolicy`. A policy
+/// in `headers` still counts first. The compiler lets only `kscript/routes` call
+/// this, so no handler chooses the wider policy for another page.
+export fn respondLive(request: Request, status: StatusCode, body: string, headers?: map, cookies?: list<Cookie>, setCookie: string = ""): bool {
+    if status >= internalServerError => return respond(request, status)
+    if reason(status) == "" or redirects(status) or status in [noContent, methodNotAllowed] => throw HttpResponse "This status has no page"
+    let fields = opening(status, headers ?? {}, "DENY", livePolicy, cookies ?? [], setCookie)
+    let size = hostByteLength(body)
+    let payload = request.method == Method.HEAD ? "" : body
+    return hostSend("HTTP/1.1 {reason(status)}\r\n{fields}Content-Type: text/html; charset=utf-8\r\nContent-Length: {size}\r\n\r\n{payload}")
+}
+
 /// The type that goes with the end of a name, such as `application/pdf` for
 /// `may.pdf`. The list is closed. Anything else is `application/octet-stream`.
 export fn mediaType(name: string): string {

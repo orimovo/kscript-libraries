@@ -2,7 +2,7 @@
 
 Run with python3 -B tests/live.py /path/to/kscript. The same requests go to the
 locked VM and to a standalone program. Add --browser for tests/live_browser.js
-with scripts on, off and refused by the page's policy. It needs Node with
+with scripts on, off, refused by a strict policy and missing. It needs Node with
 Playwright on its module path; BROWSERS picks from chromium, firefox and webkit.
 """
 
@@ -26,13 +26,14 @@ from web import listening
 from webstack import FORM, ROOT, SUFFIX, run
 
 PACKAGE = ROOT / "libraries/kscript-component"
-POLICY = re.search(r'const policy: string = "([^"]+)"', (PACKAGE / "src/index.kscript").read_text(encoding="utf-8"))[1]
+POLICY = re.search(r'const livePolicy: string = "([^"]+)"', (ROOT / "libraries/kscript-http/src/index.kscript").read_text(encoding="utf-8"))[1]
+STRICT = "default-src 'none'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
 CACHE = "public, max-age=31536000, immutable"
 PNG = b"\x89PNG\r\n\x1a\n"
 SECRET = "a key for this test and nothing else"
 
 
-def project(root, name, policy=True):
+def project(root, name, cached=True):
     app = root / name
     shutil.copytree(ROOT / "tests/fixtures/live", app)
     deps = {}
@@ -41,8 +42,9 @@ def project(root, name, policy=True):
         deps["kscript/" + package] = {"path": "kscript-" + package}
     deps["kscript/routes"]["listen"] = True
     spec = dict(schemaVersion=1, main="main.kscript", dependencies=deps)
-    if policy:
-        spec["http"] = dict(contentSecurityPolicy=[POLICY], cacheControl=[CACHE])
+    # Nothing here names the policy of a live page.
+    if cached:
+        spec["http"] = dict(cacheControl=[CACHE])
     (app / "kscript.json").write_text(json.dumps(spec), encoding="utf-8")
     return app
 
@@ -345,15 +347,50 @@ def files(site, folder):
     assert sorted(path.name for path in folder.iterdir()) == ["p100.png", "p2500000.png"]
 
 
-def without_policy(site):
-    """No line in kscript.json: the default policy, and every press still works."""
-    _, headers, page = site.ask("/")
-    assert "script-src" not in headers["Content-Security-Policy"]
-    assert counts(site.press(page, "counter-1", "add")[2]) == ["1", "5"]
+def policies(site):
+    """Only a page on which a component was drawn lets the client run."""
+    for path, status, policy in (("/", 200, POLICY), ("/basket", 200, POLICY), ("/hidden", 200, STRICT), ("/hidden?show=true", 200, POLICY),
+                                 ("/strict", 200, "default-src 'none'"), ("/text", 200, "default-src 'none'"), ("/wide", 500, None)):
+        got, headers, page = site.ask(path)
+        assert got == status and headers["Content-Security-Policy"] == policy, (path, got, headers["Content-Security-Policy"])
+        assert page.count("<script") == (policy == POLICY or path == "/strict"), path
+    # A refused press is still a page with a component.
+    page = site.ask("/")[2]
+    assert site.press(page, "counter-1", "nope")[1]["Content-Security-Policy"] == POLICY
+    # The strict page works too.
+    assert counts(site.press(site.ask("/strict")[2], "counter-1", "add", path="/strict")[2]) == ["1"]
 
 
-def browser(address, folder, refused=False):
-    given = json.dumps(dict(origin="http://%s:%d" % address, folder=str(folder), refused=refused))
+def chosen(cli, root):
+    """No handler and no other package sends a page under the wider policy."""
+    app = project(root, "chosen")
+    main = app / "main.kscript"
+    source = main.read_text(encoding="utf-8")
+    call = "http.respondLive({status: http.ok, method: http.Method.GET, path: \"/\", query: \"\", headers: {}, body: \"\"}, http.ok, \"x\")"
+    package = app / "acme"
+    (package / "src").mkdir(parents=True)
+    (package / "kscript.json").write_text(json.dumps(dict(schemaVersion=1, name="acme/pages", kind="library", version="1.0.0", exports={".": "src/index.kscript"},
+                                                          dependencies={"kscript/http": {"shared": True}}, capabilities=[])), encoding="utf-8")
+    index = package / "src/index.kscript"
+    spec = json.loads((app / "kscript.json").read_text(encoding="utf-8"))
+    spec["dependencies"]["acme/pages"] = {"path": "acme"}
+    (app / "kscript.json").write_text(json.dumps(spec), encoding="utf-8")
+
+    def code(own, theirs):
+        main.write_text('import "acme/pages" as pages\n' + source + own, encoding="utf-8")
+        index.write_text('import "kscript/http" as http\n' + theirs, encoding="utf-8")
+        result = subprocess.run([cli, "lock", "main.kscript"], cwd=app, capture_output=True, text=True, encoding="utf-8")
+        found = json.loads(result.stdout).get("diagnostics")
+        return found[0]["code"] if found else None
+
+    assert code("", "export fn page(): bool => true\n") is None
+    for own, theirs in ((f"fn mine(): bool => {call}\n", "export fn page(): bool => true\n"), ("let mine = http.respondLive\n", "export fn page(): bool => true\n"),
+                        ("", f"export fn page(): bool => {call}\n"), ("", "export fn page() { let send = http.respondLive }\n")):
+        assert code(own, theirs) == "KS_GRANT", (own, theirs)
+
+
+def browser(address, folder):
+    given = json.dumps(dict(origin="http://%s:%d" % address, folder=str(folder)))
     script = Path(__file__).with_name("live_browser.js")
     subprocess.run(["node", script], input=given.encode(), check=True, timeout=600)
 
@@ -380,6 +417,7 @@ def main():
             with listening([*command, "--write", kept, *last], cwd) as (_, address):
                 site = Site(address)
                 seals(site)
+                policies(site)
                 records(site)
                 posted(site)
                 values(site)
@@ -390,12 +428,7 @@ def main():
                     browser(address, kept)
             print(kind, "passed")
         renewed(cli, root)
-        plain = project(root, "plain", policy=False)
-        run([cli, "lock", "main.kscript"], plain)
-        with listening([cli, "serve", "main.kscript", "--port", "0", "--locked"], plain) as (_, address):
-            without_policy(Site(address))
-            if options.browser:
-                browser(address, plain, refused=True)
+        chosen(cli, root)
     print("live components passed")
 
 

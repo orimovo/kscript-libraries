@@ -184,7 +184,7 @@ http.respond(request, http.ok, "ok", cookies: [{name: "theme", value: "dark", ma
 
 | `headers:` name | Accepted value |
 | --- | --- |
-| `Content-Security-Policy` | `default-src 'none'` or a manifest `contentSecurityPolicy` entry |
+| `Content-Security-Policy` | `default-src 'none'` or a manifest `contentSecurityPolicy` entry. `kscript/routes` sends a page with a [live component](../kscript-component/README.md) under `livePolicy`, which needs no entry and which nobody else can choose |
 | `Cache-Control` | `no-store` or a `cacheControl` entry |
 | `Referrer-Policy` | `no-referrer` or a `referrerPolicy` entry |
 | `Cross-Origin-Opener-Policy` | `same-origin` or an `openerPolicy` entry |

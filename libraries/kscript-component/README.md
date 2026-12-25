@@ -26,18 +26,17 @@ routes { get("/", home) }
 
 Put as many on a page as you like: `{Counter()}{Counter(count: 5)}`. Each keeps its own values.
 
-Add the packages with `kscript lib add`: `kscript/routes`, `kscript/component`, `kscript/view`, `kscript/html` and [the web dependencies](../kscript-web/README.md). Then add this once to `kscript.json`, so that the browser may load the script that `kscript/routes` serves:
+Add the packages with `kscript lib add`: `kscript/routes`, `kscript/component`, `kscript/view`, `kscript/html` and [the web dependencies](../kscript-web/README.md). There is nothing to set up.
+
+One line in `kscript.json` is worth adding. It lets a browser keep the script, which it otherwise asks for on each page:
 
 ```json
-{
-  "http": {
-    "contentSecurityPolicy": ["default-src 'none'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"],
-    "cacheControl": ["public, max-age=31536000, immutable"]
-  }
-}
+{ "http": { "cacheControl": ["public, max-age=31536000, immutable"] } }
 ```
 
-The first line is the text of `component.policy`. It allows no inline script and no other site. Without it every button still works, as a form that loads the page again. The second line lets a browser keep the script. Without it the browser asks for it on each page.
+`kscript/routes` sends a page with a live component under a policy that also allows the scripts and requests of the same site. Inline scripts and other sites stay refused. A page without one keeps the [strict policy](../kscript-http/README.md).
+
+⚠️ On such a page the browser runs any script file of your site. Does your site show files that visitors uploaded? Serve those from another address, or as downloads with `routes.file`, so that none of them can be a script.
 
 ## What you write
 

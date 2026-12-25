@@ -6,7 +6,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const playwright = require("playwright");
 
-const { origin, folder, refused } = JSON.parse(fs.readFileSync(0, "utf8"));
+const { origin, folder } = JSON.parse(fs.readFileSync(0, "utf8"));
 const component = (page, id) => page.locator(`#live-${id}`);
 const focused = locator => locator.evaluate(node => document.activeElement === node);
 const LIVE = /[?&]_live=/;
@@ -231,9 +231,20 @@ async function files(browser, name) {
     await done(page);
 }
 
-// The same pages with scripts off, and with a policy that refuses the script.
-async function plain(browser, options) {
-    const page = await open(browser, "/", options);
+// The same pages with scripts off, and without the script.
+async function plain(browser, scripts) {
+    const page = await open(browser, "/strict", { javaScriptEnabled: scripts });
+    if (scripts) {
+        // The policy of this page refuses the script, and each press still works.
+        const alone = component(page, "counter-1").getByRole("button", { name: /Count is/ });
+        assert.ok(page.faults.length);
+        assert.equal(await page.evaluate(() => history.state), null);
+        await alone.click();
+        assert.equal(await alone.textContent(), "Count is 1");
+        // The script of the other pages does not arrive.
+        await page.route("**/_live/*.js", route => route.abort());
+    }
+    await page.goto(origin + "/");
     const first = component(page, "counter-1").getByRole("button", { name: /Count is/ });
     await first.click();
     await first.press("Enter");
@@ -265,8 +276,7 @@ async function plain(browser, options) {
     for (const name of (process.env.BROWSERS ?? "chromium").split(",")) {
         const browser = await playwright[name].launch({ executablePath: process.env[name.toUpperCase() + "_EXECUTABLE_PATH"] });
         try {
-            const cases = refused ? {} : { presses, lists, typing, forms, files };
-            cases.plain = () => plain(browser, { javaScriptEnabled: refused === true });
+            const cases = { presses, lists, typing, forms, files, off: () => plain(browser, false), missing: () => plain(browser, true) };
             // One run says everything that fails.
             for (const [what, run] of Object.entries(cases)) {
                 await run(browser, name).catch(error => { failed = true; console.error(`${name}, ${what}:`, error); });

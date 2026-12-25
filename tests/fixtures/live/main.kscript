@@ -167,6 +167,21 @@ routes {
     get("/text", counted)
     get("/records", records)
     get("/moved", moved)
+    get("/hidden", maybe)
+    get("/strict", strict)
+    get("/wide", wide)
 }
 
 fn counted(): string => "plain"
+
+// A page may or may not draw a component.
+fn maybe(show: bool = false) => ```html
+    <h1>Maybe</h1><k:if show>{Counter()}</k:if>
+```
+view Alone() {
+    ```html
+    {Counter()}
+    ```
+}
+fn strict(): web.Response => routes.html(Alone())->withHeader("Content-Security-Policy", "default-src 'none'")
+fn wide(): web.Response => routes.html("<p>Mine</p>")->withHeader("Content-Security-Policy", http.livePolicy)

@@ -11,12 +11,6 @@ export fn member(self: Spec, name: string): Spec => self
 /// such as `500ms` may follow it too. The compiler reads this list.
 export const events: string = "live change blur address"
 
-/// The Content-Security-Policy for a page with a live component. List this
-/// exact text under `http.contentSecurityPolicy` in the `kscript.json` of the
-/// application. It allows no inline script, no other site and no frame. Without
-/// it the page works with plain form posts.
-export const policy: string = "default-src 'none'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
-
 // A page carries at most this much of one component, for at most 12 hours.
 fn largest(): int => 16384
 fn lasts(): int => 43200
