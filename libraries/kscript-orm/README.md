@@ -131,6 +131,19 @@ It prints `true`, `0 1` and `1`.
 | A table that is there | `timestamps()` and `softDeletes()` of [kscript/migration](../kscript-migration/README.md) add the columns. Old rows hold `null` |
 | Your own fields | `made: orm.CreatedAt?`, `changed: orm.UpdatedAt?` and `gone: orm.DeletedAt?` work without `with` |
 
+## Dates and times
+
+A field may be a `date` or a `datetime`. It needs a KScript release that has these types.
+
+```kscript fragment
+orm Book { id: orm.Id, title: string, published: date, sold: datetime? = null }
+
+Book->create(title: "Dune", published: "2026-03-01")
+Book->where(.published > "2026-01-01")->count()
+```
+
+The column holds the text, `2026-03-01` or `2026-12-25T10:00:00Z`, so it sorts by time. A value that is no date is refused, also when it is read from a row.
+
 ## Find and filter
 
 | Call | Result |

@@ -85,6 +85,8 @@ fn kind(type: FieldType): Field {
     if type.name == "email" { return Field.email }
     if type.name == "uuid" { return Field.uuid }
     if type.name == "slug" { return Field.slug }
+    if type.name == "date" { return Field.date }
+    if type.name == "datetime" { return Field.datetime }
     throw ModelError "Unsupported field type"
 }
 
@@ -200,6 +202,8 @@ fn scalar(item: Model, name: string, value: any): bool {
     if field == Field.real { return kind == "float" }
     if field == Field.boolean { return kind == "bool" }
     if field == Field.text { return kind == "string" }
+    // A stored date is text until the record type reads it, which checks it.
+    if (field == Field.date or field == Field.datetime) and kind == "string" { return true }
     return kind == field
 }
 

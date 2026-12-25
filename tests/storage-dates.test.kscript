@@ -1,0 +1,43 @@
+// Needs a compiler with the `date` and `datetime` types.
+import "kscript/sql" as sql
+import "kscript/orm" as orm
+import "kscript/migration" as migration
+import "kscript/database" as database
+import "kscript/calendar" as calendar
+
+orm Book { id: orm.Id, title: string, published: date, sold: datetime? = null }
+
+let plan = [database.tables([Book])]
+assert(database.migrate(plan) == 1)
+fn titles(rows: list<Book>): string => rows->sortBy(.published)->map(fn(book) => book.title)->join("")
+
+// A date and a time go in from text or from a typed record, and come out typed.
+let a = Book->create(title: "A", published: "2026-03-01", sold: "2026-03-01T12:00:00+02:00")
+let b = Book->create({title: "B", published: "2025-12-31"})
+assert(a.published->type() == "date" and a.published.year == 2026 and b.sold == null)
+assert((a.sold ?? "2000-01-01T00:00:00Z") == "2026-03-01T10:00:00Z")
+assert((Book->findBy(title: "A")?.published ?? "2000-01-01") == "2026-03-01")
+
+// Queries compare them in the order of time.
+let cut: date = "2026-01-01"
+assert(Book->where(.published > cut)->count() == 1 and Book->where(.published < "2026-01-01")->count() == 1)
+assert(Book->where(.sold > "2026-03-01T09:59:59Z")->count() == 1 and Book->where(sold: null)->count() == 1)
+assert(titles(Book->where(.id > 0)->rows(10)) == "BA")
+
+// kscript/calendar takes the text of a date.
+assert(calendar.formatDate(calendar.addDays(calendar.parseDate(a.published), 30)) == "2026-03-31")
+
+// A day that does not exist is refused, from a value and from a stored row.
+fn made(published: string): bool {
+    let _ = Book->create({title: "C", published: published}) catch Type => return false
+    return true
+}
+assert(not made("2026-02-31"))
+assert(sql.execute("UPDATE books SET published = '2026-02-31' WHERE title = 'B'").ok)
+fn read(): bool {
+    let _ = Book->findBy(title: "B") catch Type => return false
+    return true
+}
+assert(not read())
+assert(sql.rollback(migration.plan(plan, sql.dialect())).ok)
+echo "storage passed"

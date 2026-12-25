@@ -8,7 +8,7 @@ fn encode(value: any): string {
     if kind == "bool" { return value ? "b1" : "b0" }
     if kind == "int" { return "i{value}" }
     if kind == "float" { return "f{value}" }
-    if kind in ["string", "email", "uuid", "handle", "ip", "slug"] { return "t{value}" }
+    if kind in ["string", "email", "uuid", "handle", "ip", "slug", "date", "datetime"] { return "t{value}" }
     return ""
 }
 

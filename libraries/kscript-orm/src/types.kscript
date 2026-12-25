@@ -1,5 +1,5 @@
 /// Column kinds a model field can have.
-export enum Field { integer, text, real, boolean, email, uuid, slug }
+export enum Field { integer, text, real, boolean, email, uuid, slug, date, datetime }
 /// The types the database and this package fill in. `create` takes a record without them.
 export enum Filled { Id, CreatedAt, UpdatedAt, DeletedAt }
 /// When a row was made, in UTC: `2026-12-25T10:00:00Z`. `create` writes it.
