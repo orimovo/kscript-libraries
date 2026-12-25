@@ -268,10 +268,10 @@ def exercise(cli, service, root, case, code, first):
         grants = ["--read", data, "--edit", data]
     (app / entry).write_text(source, encoding="utf-8")
 
-    def run(*args, denied=False):
+    def run(*args, denied=None):
         proc = subprocess.run([cli, *args], cwd=app, input=TYPED.get(case, b""), capture_output=True, timeout=30)
         if denied:
-            assert proc.returncode and json.loads(proc.stdout)["diagnostics"][0]["code"] == "KS_GRANT", (case, proc)
+            assert proc.returncode and json.loads(proc.stdout)["diagnostics"][0]["code"] == denied, (case, proc)
         else:
             assert proc.returncode == 0, (case, proc)
 
@@ -285,7 +285,8 @@ def exercise(cli, service, root, case, code, first):
     run("lock", entry)
     run("check", entry, "--locked")
     if case in NEEDS_HOST:
-        run("run", entry, "--locked", denied=True)
+        # The catalogue under test names no window program, and nobody gave one.
+        run("run", entry, "--locked", denied="KS_PROGRAM" if case.startswith("desktop:") else "KS_GRANT")
         print(f"Checked {case} and verified grant denial ({NEEDS_HOST[case]})")
     elif case in {"test:1", "chrome:1"}:
         run("test", entry)

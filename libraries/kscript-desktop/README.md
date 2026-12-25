@@ -265,7 +265,7 @@ ui.text("Notes", style: {size: 22, weight: "bold"})   // one element only
 | --- | --- |
 | macOS | Tried with real windows |
 | Linux | Tried with real windows on a private X11 display in the branch run. Not yet tried by hand, nor on Wayland |
-| Windows | Drawn in tests, and opened by the branch run where its machine can. Not yet tried by hand |
+| Windows | Drawn in tests. No real window has been opened yet: the branch run of 24 December had no OpenGL 2 |
 
 Not there yet: dialogs to choose a file, a packaged app signed by its maker, an icon beside the clock, notifications, pictures, drag and drop, and text from right to left.
 

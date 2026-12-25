@@ -108,6 +108,12 @@ def start_of(path):
     return path / f"Test Notes{end}", path / "app", path / f"app/program{end}"
 
 
+def drawable(path):
+    """Where the test computer has no OpenGL 2: tools/test_windows.sh has it here."""
+    if gl := os.environ.get("KSCRIPT_TEST_GL"):
+        shutil.copy(Path(gl) / "opengl32.dll", path)
+
+
 def home_of(folder):
     """A home of its own, and where the app keeps its files in it."""
     home = folder / "home"
@@ -145,6 +151,7 @@ def main():
         work = folder / "project"
         work.mkdir()
         project(work, APP)
+        os.environ["PATH"] = os.pathsep.join(filter(None, (os.environ.get("KSCRIPT_TEST_GL"), os.environ["PATH"])))
         env, data = home_of(folder)
         kept = {"env": env | {"KSCRIPT_HOME": str(folder / "kscript")}, "cwd": work}
         build = [kscript, "build", "--app", "--service", f"desktop={window}"]
@@ -154,6 +161,7 @@ def main():
         # It says what the app may do, and nothing needs a right it lacks.
         assert any(line.startswith("May: ") for line in made["notes"]), made
         look(path)
+        drawable(path)
         exe, inside, program = start_of(path)
         print("ok: built and looked into")
 

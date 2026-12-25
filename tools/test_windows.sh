@@ -21,6 +21,27 @@ cli="toolchain/target/debug/kscript$ext"
 window="target-artifacts/kscript-desktop-$1$ext"
 # Artifacts and copies can lose it.
 chmod +x "$window"
+# These computers have no graphics card, and Windows itself only OpenGL 1.1.
+# MSYS2, which the runner brings, has Mesa, which draws without a card.
+if [[ "$RUNNER_OS" == Windows ]]; then
+  case "$1" in
+    *-arm64) place=clangarm64; package=mingw-w64-clang-aarch64-mesa ;;
+    *) place=ucrt64; package=mingw-w64-ucrt-x86_64-mesa ;;
+  esac
+  msys=/c/msys64
+  if [[ ! -x "$msys/usr/bin/pacman.exe" ]]; then
+    echo "::warning::No window was opened: this computer has no OpenGL 2 and no MSYS2 to get it from"
+    exit 0
+  fi
+  "$msys/usr/bin/pacman.exe" -Sy --noconfirm --needed "$package"
+  # The window program is started without a PATH, so all of it stands beside it.
+  gl="$PWD/target/gl"
+  mkdir -p "$gl"
+  cp "$msys/$place/bin/"*.dll "$window" "$gl/"
+  window="$gl/${window##*/}"
+  KSCRIPT_TEST_GL="$(cygpath -w "$gl")"
+  export KSCRIPT_TEST_GL
+fi
 "${runner[@]}" -B tests/window_program.py "$cli" "$window"
 "${runner[@]}" -B tests/app_program.py "$cli" "$window" --shell
 # The stand-in and the packages of the editor need a Unix shell.
