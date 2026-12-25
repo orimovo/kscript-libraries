@@ -239,7 +239,7 @@ async function plain(browser, options) {
     const first = component(page, "counter-1").getByRole("button", { name: /Count is/ });
     await first.click();
     await first.press("Enter");
-    assert.equal((await counts(page))[0], "Count is 2");
+    await until(async () => (await counts(page))[0] === "Count is 2", "the key");
     await page.goto(origin + "/basket");
     await page.getByRole("button", { name: 'Remove Apple & "pear"' }).click();
     assert.equal(await text(page, "#last"), 'Apple & "pear" of Bo');
@@ -247,7 +247,8 @@ async function plain(browser, options) {
     await page.getByRole("searchbox").fill("che");
     await page.getByRole("combobox").selectOption("name");
     await page.getByRole("searchbox").press("Enter");
-    assert.equal(await text(page, "#count"), "1 found");
+    // A key does not wait for the page that it loads.
+    await until(async () => (await text(page, "#count")) === "1 found", "the search");
     assert.equal(await text(page, "#sort"), "name false");
     await page.goto(origin + "/order");
     await page.getByRole("textbox", { name: "Title" }).fill("T");

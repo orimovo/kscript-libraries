@@ -111,10 +111,8 @@ module.exports = ({ origin, open, done, until, text, component, focused, LIVE })
         await page.waitForTimeout(300);
         assert.equal(await text(page, "#end"), "20");
         await page.mouse.move(100, 100);
-        for (const size of ["40", "60"]) {
-            await page.mouse.wheel(0, 100000);
-            await is(page, "#end", size);
-        }
+        // Firefox scrolls to where the page ended before, so go on, as a person does.
+        await until(async () => { await page.mouse.wheel(0, 100000); return (await text(page, "#end")) === "60"; }, "the end");
         // There is no more, so it stops asking.
         await page.mouse.wheel(0, 100000);
         await page.waitForTimeout(500);
@@ -194,12 +192,16 @@ module.exports = ({ origin, open, done, until, text, component, focused, LIVE })
         await done(page);
     }
 
-    async function going(browser) {
+    // Playwright's WebKit does not tell of a file that a script leads to. Safari saves it.
+    const saves = (page, name) => name === "webkit"
+        ? page.waitForRequest(request => request.url().endsWith("/file") && request.isNavigationRequest())
+        : page.waitForEvent("download").then(file => assert.equal(file.suggestedFilename(), "sales.csv"));
+
+    async function going(browser, name) {
         const page = await open(browser, "/going");
         const [given] = await Promise.all([page.waitForEvent("download"), button(page, "Give").click()]);
         assert.equal(fs.readFileSync(await given.path(), "utf8"), "tea,1\n");
-        const [fetched] = await Promise.all([page.waitForEvent("download"), button(page, "Fetch").click()]);
-        assert.equal(fetched.suggestedFilename(), "sales.csv");
+        await Promise.all([saves(page, name), button(page, "Fetch").click()]);
         // A new input that asks for the focus has it, and what is kept stays.
         await button(page, "Edit").click();
         await is(page, "#count", "1");
@@ -210,7 +212,7 @@ module.exports = ({ origin, open, done, until, text, component, focused, LIVE })
         await done(page);
     }
 
-    async function links(browser) {
+    async function links(browser, name) {
         const page = await open(browser, "/one");
         await page.waitForFunction(() => performance.getEntriesByType("resource").some(entry => entry.name.includes("/_live/more.")));
         await page.evaluate(() => { window.stays = true; document.querySelector("#player").textContent = "Playing"; });
@@ -230,7 +232,7 @@ module.exports = ({ origin, open, done, until, text, component, focused, LIVE })
         await button(page, "Row 1 is 1").click();
         await button(page, "Row 1 is 2").waitFor();
         // A file is a download, a page of another layout a full load.
-        await Promise.all([page.waitForEvent("download"), page.getByRole("link", { name: "File" }).click()]);
+        await Promise.all([saves(page, name), page.getByRole("link", { name: "File" }).click()]);
         await page.getByRole("link", { name: "Order" }).click();
         await is(page, "h1", "Order");
         assert.equal(await page.evaluate(() => window.stays), undefined);
@@ -243,7 +245,7 @@ module.exports = ({ origin, open, done, until, text, component, focused, LIVE })
         await button(page, "Five for 1").click();
         assert.equal(await text(page, "#tally"), "5");
         await button(page, "Row 1 is 5").press("Enter");
-        assert.equal(await text(page, "#total-a"), "6");
+        await is(page, "#total-a", "6");
         await page.goto(origin + "/lazy");
         await button(page, "Loading sales").click();
         assert.equal(await text(page, "#sales"), "Sales of 2026");
