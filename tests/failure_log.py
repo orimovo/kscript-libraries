@@ -7,6 +7,7 @@ Each part runs on the VM, as a built program and as a native build.
 """
 
 import argparse
+import json
 from pathlib import Path
 import re
 import tempfile
@@ -79,9 +80,23 @@ def place(text):
     return "routes/books.kscript:%d" % (1 + next(i for i, line in enumerate(lines) if text in line))
 
 
-def fields(line):
-    message, *rest = re.split(r" (?=[a-z]+=)", line)
-    return message, dict(part.split("=", 1) for part in rest)
+def entry(line, level="error"):
+    """The fields of the entry about a request. A newer compiler writes the logger's JSON to a pipe,
+    an older one a line of `name=value` after its words. The second goes when no supported compiler
+    writes it."""
+    if line.startswith("{"):
+        found = json.loads(line)
+        assert (found["logger"], found["level"]) == ("http", level), found
+        return found
+    found = dict(part.split("=", 1) for part in re.split(r" (?=[a-z]+=)", line)[1:])
+    for name in ("status", "ms"):
+        found[name] = int(found[name])
+    if "calls" in found:
+        found["calls"] = found["calls"].split(",")
+    # The logger's own message has that name, so the error's has another there.
+    if "message" in found:
+        found["message_"] = found.pop("message")
+    return found
 
 
 def log(site, name):
@@ -91,14 +106,16 @@ def log(site, name):
         assert answer.status == status, (name, answer)
         assert (b"for the visitor" in answer.body) == (path == "/told") and b"secret" not in answer.body, (name, answer)
         assert b"kscript" not in answer.body, (name, answer)
-        message, found = fields(site.line())
-        assert message == "Request failed" and found["method"] == "GET", (name, message, found)
-        assert (found["route"], found["status"], found.get("error")) == (routes.get(path, path), str(status), error), (name, found)
+        found = entry(site.line())
+        assert found["method"] == "GET", (name, found)
+        assert (found["route"], found["status"], found.get("error")) == (routes.get(path, path), status, error), (name, found)
         assert found.get("at") == (at and place(at)), (name, path, found)
         if caller:
-            assert place(caller) in found["calls"].split(","), (name, path, found)
-        assert found["ms"].isdigit() and not {"path", "message"} & set(found), (name, found)
-        assert "secret" not in str(found) and "77" not in str(found), (name, found)
+            assert place(caller) in found["calls"], (name, path, found)
+        assert found["ms"] >= 0 and not {"path", "message_"} & set(found), (name, found)
+        # A clock or a duration may hold any digits.
+        told = str({key: value for key, value in found.items() if key not in ("time", "ms")})
+        assert "secret" not in told and "77" not in told, (name, found)
     # What a handler deals with itself, or a visitor got wrong, is no failure.
     for path, status in (("/", 200), ("/caught", 200), ("/missing", 404), ("/nowhere", 404), ("/books/x", 404)):
         assert site.ask(path).status == status, (name, path)
@@ -108,8 +125,8 @@ def log(site, name):
 def requests(site, name):
     for path, route, status in (("/?a=secret", "/", 200), ("/missing", "/missing", 404), ("/secret", None, 404)):
         site.ask(path)
-        message, found = fields(site.line())
-        assert message == "Request answered" and (found.get("route"), found["status"]) == (route, str(status)), (name, found)
+        found = entry(site.line(), "info")
+        assert (found.get("route"), found["status"], found.get("error")) == (route, status, None), (name, found)
         assert "secret" not in str(found), (name, found)
 
 
@@ -126,8 +143,8 @@ def developing(site):
         assert error in page and f"GET {path}" in page and place(at) in page and at in page, page
         assert ("secret-message 77" in page) == (path == "/thrown/77") and "secret-query" not in page, page
         assert caller is None or place(caller) in page, page
-        _, found = fields(site.line())
-        assert found["path"] == path and ("message" in found) == (error == "Broken"), found
+        found = entry(site.line())
+        assert found["path"] == path and ("message_" in found) == (error == "Broken"), found
         assert site.ask(path, "HEAD").body == b""
         site.line()
     # What a visitor may read stays as it is.

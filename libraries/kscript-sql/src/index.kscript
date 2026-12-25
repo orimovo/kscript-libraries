@@ -21,10 +21,19 @@ fn decode(field: string): any {
     return field->slice(1)
 }
 
+// Only this file sets the SQL of a Statement, so data cannot bring any: a map
+// or parsed JSON in its place is KS_PRIVATE.
+
+/// SQL text with its bind parameters. statement() makes one.
+export interface Statement { text: private set string, params: list }
+/// A versioned migration with up and down statements. migration() makes one.
+export interface Migration { version: Version, up: list<string>, down: list<string> }
+
 /// Build a statement from SQL text and bind parameters. Values are sent apart from the text.
-export fn statement(text: string, params: list? = null): Statement {
+export fn statement(text: written string, params: list? = null): Statement {
     return {text: text, params: params ?? []}
 }
+
 
 fn append(fields: list, item: Statement): list {
     if item.params.length > 256 or fields.length + item.params.length + 2 > 8192 { return [] }
@@ -38,7 +47,7 @@ fn append(fields: list, item: Statement): list {
 }
 
 /// Run a read statement through the SQL service. Returns rows keyed by column, or a failure code without throwing for provider errors. A parallel entry may call it.
-export fn query(text: string, params: list? = null): Rows {
+export fn query(text: written string, params: list? = null): Rows {
     let fields = append(["sql.query"], statement(text, params: params))
     if fields.length == 0 { return {ok: false, code: "sql_bind", rows: []} }
     // Never share a function that also calls service.call: a parallel entry
@@ -47,7 +56,7 @@ export fn query(text: string, params: list? = null): Rows {
 }
 
 /// Run one write that returns rows: INSERT, UPDATE or DELETE with RETURNING, or a writing WITH. Constraint, limit and type errors roll the write back.
-export fn executeReturning(text: string, params: list? = null): Rows {
+export fn executeReturning(text: written string, params: list? = null): Rows {
     let fields = append(["sql.executeReturning"], statement(text, params: params))
     if fields.length == 0 { return {ok: false, code: "sql_bind", rows: []} }
     return decodeRows(service.call(fields))
@@ -84,16 +93,16 @@ fn write(operation: string, statements: list): Mutation {
 }
 
 /// Run one write statement. Returns the affected row count or a failure code.
-export fn execute(text: string, params: list? = null): Mutation {
+export fn execute(text: written string, params: list? = null): Mutation {
     return write("sql.execute", [statement(text, params: params)])
 }
 
 /// All writes go to one connection in one request. No transaction can be
 /// abandoned between requests or committed by a different worker.
-export fn transaction(statements: list): Mutation => write("sql.transaction", statements)
+export fn transaction(statements: list<Statement>): Mutation => write("sql.transaction", statements)
 
 /// Define a migration with a version and its up and down statements.
-export fn migration(version: Version, up: list<string>, down: list<string>): Migration {
+export fn migration(version: Version, up: written list<string>, down: written list<string>): Migration {
     return {version: version, up: up, down: down}
 }
 
