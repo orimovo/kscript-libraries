@@ -215,10 +215,6 @@ def waits(app, version):
 
 
 def exercise(cli, version, service, root, case, code, first):
-    if case.startswith("test-app:"):
-        # The app and its test belong together.
-        print(f"Left {case} to tests/test_app.py")
-        return
     app = root / case.replace(":", "-")
     app.mkdir()
     source = context(case, code, first)
@@ -449,6 +445,10 @@ if __name__ == "__main__":
         service = shutil.copy2(args.provider, root)
         (root / "kscript-services.json").touch(mode=0o600)
         cases = list(inventory())
+        # The app and its test belong together.
+        left = [case for case, _, _ in cases if case.startswith("test-app:")]
+        print(f"Left {', '.join(left)} to tests/test_app.py")
+        cases = [found for found in cases if found[0] not in left]
         cli = args.kscript.resolve(strict=True)
         version = json.loads(subprocess.check_output([cli, "context", "--json"]))["result"]["version"]
         for case, code, first in cases:

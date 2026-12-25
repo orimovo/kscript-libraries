@@ -10,12 +10,11 @@ import os
 from pathlib import Path
 import re
 import shutil
-import socket
 import subprocess
 import tempfile
 
 from local_packages import LIBRARIES, ROOT, application, drop_range
-from web import listening
+from web import listening, send
 
 EDGE = '''import "kscript/test" as test
 import "kscript/test-app" as app
@@ -247,9 +246,7 @@ def check_same_answers(kscript, root):
                 lines.append("Host: localhost")
             if body or method != "GET":
                 lines.append(f"Content-Length: {len(body)}")
-            with socket.create_connection(address, timeout=20) as visitor:
-                visitor.sendall(("\r\n".join(lines) + "\r\n\r\n" + body).encode())
-                answer = b"".join(iter(lambda: visitor.recv(65536), b"")).decode()
+            answer = send(address, ("\r\n".join(lines) + "\r\n\r\n" + body).encode()).decode()
             head, _, text = answer.partition("\r\n\r\n")
             first, *rows = head.split("\r\n")
             fields = sorted([row.partition(":")[0].lower(), row.partition(":")[2].strip()] for row in rows)
