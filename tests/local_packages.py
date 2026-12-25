@@ -20,7 +20,7 @@ def drop_range(path):
     return spec
 
 
-HOST = {"routes": {"listen": True}, "client": {"service": True}, "mail": {"service": True}}
+HOST = {"routes": {"listen": True}, "client": {"service": True}, "mail": {"service": True}, "ai": {"service": True}}
 
 
 def application(app, names, sources):
