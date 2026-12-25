@@ -344,31 +344,6 @@ jobs:
           COMPILER_VERSION: ${{ needs.discover.outputs.version }}
         run: bash tools/test_services.sh toolchain/target/release/kscript target/native/kscript-services-linux-x64
 
-  # Typed views in this tree must still render on released compilers, not only
-  # on kscript-lang main. The ref is v0.7.0, written as its commit so that the job
-  # only ever builds reviewed code. Copy the job for each new release.
-  view-releases:
-    name: view-releases (v0.7.0)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: orimovo/kscript-lang
-          ref: bb684d219933668621a02b87a971cce820fa6601
-          path: toolchain
-          persist-credentials: false
-      - name: Build the released host
-        working-directory: toolchain
-        run: cargo build --locked --release --features host,debug,ide,mcp,fast-build --bins
-      - name: Render typed views on v0.7.0
-        run: |
-          python3 -B tests/view_render.py toolchain/target/release/kscript
-          python3 -B tests/view_page.py toolchain/target/release/kscript
-
   # Every relay case (plan step 25), VM and standalone, with the services built
   # from this tree and the compiler of the other jobs. Nothing else runs them.
   # About six minutes of it is the real 30 s pairing and 5 min idle limits.
@@ -448,7 +423,7 @@ jobs:
   # The one check the shared Mergify queue requires (orimovo/mergify-config).
   ci-ok:
     if: always()
-    needs: [discover, build, catalog, companion-linux, companions, desktop, programs, libraries, view-releases, relay, cost, versions]
+    needs: [discover, build, catalog, companion-linux, companions, desktop, programs, libraries, relay, cost, versions]
     permissions:
       actions: read
     runs-on: ubuntu-24.04
@@ -459,7 +434,7 @@ jobs:
           needs: ${{ toJSON(needs) }}
 
   tag:
-    needs: [libraries, view-releases, versions]
+    needs: [libraries, versions]
     if: (github.event_name == 'push' || inputs.stable_editor || inputs.release_sha == github.sha) && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 5

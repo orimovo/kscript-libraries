@@ -1,0 +1,41 @@
+import "kscript/mail" as mail { reported }
+import "kscript/queue" as queue
+
+queue Idle {}
+error Login { secret: hidden string }
+error Payment { code: string }
+
+// The operator set `everySeconds` to 3, see mail_modes.py.
+fn pay(order: int): int->reported("checkout") {
+    if order == 0 => return 7
+    throw Payment "No money for order {order}" { code: "declined" }
+}
+fn login(name: string): bool->reported("login") {
+    let secret: hidden string = "pa55-word"
+    throw Login "{name} used {secret->reveal()}" { secret: secret }
+}
+fn failed(run: fn(): any): string {
+    try { let done = run() } catch err { return "{err.type}" }
+    return ""
+}
+
+mail.fake()
+assert(pay(0) == 7 and mail.sent().length == 0)
+
+// The failure goes on as it was, and the first one is mailed at once.
+assert(failed(fn() => pay(1)) == "Payment")
+let first = mail.sent(to: "ops@books.test")
+assert(first.length == 1 and first[0].from?.email == "shop@books.test")
+for part in ["Payment", "declined", "checkout", "order 1"] { assert(first[0].text->contains(part)) }
+// The subject says nothing that a visitor could have typed.
+assert(not first[0].subject->contains("Payment") and not first[0].subject->contains("order"))
+
+// The next ones share one mail when the time is up. A hidden value is not in it.
+for order in 2..5 { assert(failed(fn() => pay(order)) == "Payment") }
+assert(failed(fn() => login("Ann")) == "Login" and mail.report({type: "Stock", message: "None left"}, where: "shelf"))
+assert(mail.sent().length == 1)
+let idle = queue.work(Idle, fn(job) => {ok: true, code: ""}, maxIdlePolls: 24)
+let all = mail.sent()
+assert(all.length == 2)
+for part in ["Payment", "Times: 3", "Login", "Ann used", "Stock", "shelf"] { assert(all[1].text->contains(part)) }
+assert(not all[1].text->contains("pa55-word"))

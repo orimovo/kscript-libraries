@@ -95,7 +95,13 @@ echo server.deploy("shop", tied)->toJson()
     assert all(line.split()[1] == BASE for line in worker if line.startswith("FROM "))
     assert any(line.startswith("ADD --checksum=sha256:" + HEX["c"]) for line in worker)
     assert 'COPY ["site","."]' in worker and worker[-2] == "USER 65532:65532"
-    assert worker[-1] == 'CMD ["/app/worker","--serve","--listen-public","0.0.0.0:8080"]'
+    # The program may read what the server gives it, and the image holds no file with settings.
+    assert worker[-1] == ('CMD ["/app/worker","--serve","--listen-public","0.0.0.0:8080",'
+                          '"--read-env","APP_KEY","--read-env","DATABASE_URL"]')
+    copied = worker.index('COPY ["site","."]')
+    compiled = [number for number, line in enumerate(worker) if '"/opt/kscript/kscript","build"' in line]
+    assert len(compiled) == 2 and all('"--env","prod"' in worker[number] for number in compiled)
+    assert any(".env*" in line for line in worker[copied:compiled[0]])
     assert 'RUN ["chown","65532:65532","/data"]' in worker
     request = json.loads(steps[-1]["input"])
     assert request["images"] == {"front": "ghcr.io/acme/shop@${digest:IMAGE_FRONT}",
@@ -121,7 +127,7 @@ echo server.deploy("shop", tied)->toJson()
            build.format(good.replace("ghcr.io/acme/shop", "ghcr.io/acme/shop:latest")),
            build.format(good.replace('"public"', '"../secrets"')), build.format(good.replace('"public"', '".env"')),
            build.format(good.replace('"/app"', '"/app/../etc"')), build.format(good.replace(', copy: {"/app": "public"}', "")),
-           build.format(good + ', entry: "web.kscript"'), build.format(good + ', project: "/etc"'),
+           build.format(good + ', entry: "web.kscript"'), build.format(good + ', environment: "../x"'), build.format(good + ', project: "/etc"'),
            build.format(good + ', packages: ["--allow-unauthenticated"]'), build.format(good + ', packages: ["a;id"]'),
            build.format(good + ', command: ["a", "b' + "\\nRUN id" + '"]'),
            build.format(good + ", command: ['${env:GHCR_TOKEN}']"), build.format(good + ', platform: "windows/amd64"'),
@@ -131,7 +137,9 @@ echo server.deploy("shop", tied)->toJson()
         'networks: ["host"]', 'networks: ["edge", "edge"]', 'networks: ["-x"]', 'mounts: {"/x": "../etc"}',
         'mounts: {"/x": "/etc"}', 'mounts: {"/x": ".secret"}', 'volumes: {data: "/"}', 'volumes: {data: "data"}',
         'memory: "lots"', 'publish: true', 'container: "a b"', 'variables: ["PATH"]', 'variables: ["A", "A"]',
-        'variables: ["APP_KEY"], secrets: ["APP_KEY"]', 'services: {worker: server.Container(image: base)}', 'services: {x: server.Container(image: "x")}',
+        'variables: ["APP_KEY"], secrets: ["APP_KEY"]', 'values: {PATH: "x"}', 'values: {A: ""}', 'values: {A: 1}',
+        "values: {A: 'x${file:DEPLOY_SSH_KEY}'}", 'values: {A: "x"}, variables: ["A"]',
+        'values: {A: "x"}, secrets: ["A"]', 'services: {worker: server.Container(image: base)}', 'services: {x: server.Container(image: "x")}',
         'services: {x: server.Container(image: base, user: "0:0")}', 'tasks: {x: server.Task(command: ["id"], container: "none")}',
         'tasks: {x: server.Task(command: ["id"], writes: {"/x": "../y"})}', 'task: "x"', 'setAside: ["a/b"]',
         'access: access', 'registry: server.Registry(userVar: "X", tokenVar: "X")']]

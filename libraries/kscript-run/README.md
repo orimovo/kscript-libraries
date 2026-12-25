@@ -53,6 +53,35 @@ Use `steps` to append ordered commands before launch and after shutdown. Use arg
 
 Use `run(as: site, reload: true)` for a single-worker development site. Valid application edits take effect on the next request without restarting services. Invalid changes leave the previous program running. Explicit script runs skip the lifecycle. A managed launch starts services, checks readiness and runs startup steps. On application exit or graceful site shutdown, the host runs shutdown steps and stops containers in reverse order. Persistent data volumes remain. See the [managed site example](https://github.com/orimovo/kscript-lang/tree/main/examples/run/managed).
 
+## Values of a deployed app
+
+```text
+environment production {
+    run(as: site, entry: "web.kscript", port: 8080)
+    config({greeting: "Hello"})
+    env(set: {REGION_NAME: "Europe"}, require: ["DATABASE_URL"])
+    deploy(to: fly(app: "shop", image: pin, secrets: ["DATABASE_URL"]))
+}
+```
+
+| Write | How it reaches the app |
+| --- | --- |
+| `config({..})` | Built into the program, if the app has [settings](../kscript-settings/README.md) |
+| `env(set: {..})` | The target sends it as a variable. A target that does not send it stops the plan and names it |
+| `env(require: [..])` | You give it to the target. It is only needed for a name that is not a setting |
+
+Never write a secret here: the plan shows these values.
+
+An app with `kscript/settings` also gets a list of names in `kscript deploy --env production --plan`:
+
+| Key | Settings with |
+| --- | --- |
+| `settings.carried` | A value that goes along, in the program or through the target |
+| `settings.server` | No value yet. The target must have a place for each one, or the plan stops |
+| `settings.optional` | No value and no need for one |
+
+The program holds these values only when it is built with the name: `kscript build web.kscript --env production --out shop`. It reads a variable only when its command allows it: `shop --serve --listen 127.0.0.1:8080 --read-env DATABASE_URL`.
+
 ## Deployment
 
 Use a reviewed provider's `deploy` result as the destination. The handler checks the plan shape and program conventions. It cannot authenticate hand-written plans or check all arguments and input. Review the selected provider and project before granting execution. A child must bind its own destination because a rendered plan may contain its parent's deployment paths. Only the destination's four fields reach the deployment host. A provider that builds or uploads first gives a list of steps instead: Docker with settings of its own, `rsync` over SSH, or the server receiver. The example uses a placeholder image and assumes the database is reachable on the Docker network.

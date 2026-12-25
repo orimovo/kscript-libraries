@@ -1,0 +1,25 @@
+import "kscript/job" as job
+import "kscript/mail" as mail
+import "kscript/queue" as queue
+import "kscript/worker" as worker
+
+queue Letters {}
+
+mail Welcome(subject: 'Welcome, {name}', text: 'Hi {name}: {link}') {
+    to: email,
+    name: string,
+    link: string
+}
+
+job Greet(queues: [Letters]) {
+    to: email, name: string
+    fn handle(item: Greet): bool {
+        return Welcome->send(to: item.to, name: item.name, link: "https://books.test/start").accepted
+    }
+}
+
+mail.fake()
+assert(Greet->dispatch(to: "ann@books.test", name: "Ann") > 0)
+assert(not mail.hasSent("ann@books.test"))
+assert(worker(queue: Letters, jobs: [Greet], maxIdlePolls: 1) {}.status == worker.Status.done)
+assert(mail.sent().length == 1 and mail.sent(to: "ann@books.test")[0].text == "Hi Ann: https://books.test/start")

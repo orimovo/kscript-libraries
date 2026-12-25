@@ -7,10 +7,10 @@ impl Lab {
     fn settings(&self, mut limits: serde_json::Value) -> Config {
         match &self.kind {
             Kind::File(path) => limits["path"] = path.to_str().unwrap().into(),
-            Kind::Server(url) => {
+            Kind::Server(url) | Kind::Redis(url) => {
                 limits["url"] = url.as_str().into();
                 limits["name"] = self.name.as_str().into();
-                if let Some(ca) = Self::authority() {
+                if let Some(ca) = self.authority() {
                     limits["ca"] = ca.into();
                 }
             }
@@ -32,7 +32,7 @@ impl Lab {
         ]
         .map(|sql| self.number(sql));
         let kept = match &self.kind {
-            Kind::File(_) => [
+            Kind::File(_) | Kind::Redis(_) => [
                 "SELECT entries FROM totals",
                 "SELECT bytes FROM totals",
                 "SELECT locks FROM totals",
@@ -427,7 +427,7 @@ fn a_large_write_evicts_in_bounded_steps() {
         let rows = MAX_EVICTIONS * 5 + 10;
         let mut s = lab.shared(serde_json::json!({"maxBytes": rows}));
         match &lab.kind {
-            Kind::File(_) => lab.sql(&format!(
+            Kind::File(_) | Kind::Redis(_) => lab.sql(&format!(
                 "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<{rows})
                  INSERT INTO entries(key,value,bytes,expires_at)
                  SELECT 'row' || i, 'v', 1, 9000000000000 FROM n"

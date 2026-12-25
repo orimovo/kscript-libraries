@@ -17,7 +17,7 @@ flowchart LR
   Provider -->|origins| API["Approved HTTP API"]
 ```
 
-The process has no public listener. It adds a pipe round trip and a process per active worker using services. A static page, an HTTP listener or ordinary file access with `kscript/io` can run without it. [Mail](../libraries/kscript-mail/README.md) and [chat](../libraries/kscript-ai/README.md) use the outbound client. [Queues](../libraries/kscript-queue/README.md) persist jobs. The application supplies a worker to perform them.
+The process has no public listener. It adds a pipe round trip and a process per active worker using services. A static page, an HTTP listener or ordinary file access with `kscript/io` can run without it. [Mail](../libraries/kscript-mail/README.md) has mailers of its own, and [ai](../libraries/kscript-ai/README.md) has models. Neither uses `origins`. [Queues](../libraries/kscript-queue/README.md) persist jobs. The application supplies a worker to perform them.
 
 **The provider configuration is shared by the application and all its service-enabled libraries.** A service delegation alone cannot isolate one library to queue operations and another to SQL. Use a separate provider configuration and application for each trust boundary.
 
@@ -42,14 +42,19 @@ Create `kscript-services.json` alongside that executable. Use a private director
 | `identity` | [Accounts and sessions](../libraries/kscript-auth/README.md) in their own SQLite file |
 | `authThrottle` | Optional [password attempt limits](#limit-password-attempts) shared by all workers using the same `identity` database |
 | `recoveryOutbox` | Optional private directory for [one-time password recovery messages](../examples/browser-auth/README.md). Requires `identity`. Grant access to the trusted sender only and keep the directory outside application file grants. |
-| `mail` | [Links by mail](#mail-links-to-people) to sign in, confirm or change an address, and reset a password. Requires `recoveryOutbox` |
+| `mail` | [Mail servers, senders and limits](#send-mail). Without it no mail leaves the machine |
+| `ai` | [Models, keys and limits](#ask-a-model). Without it only a test has answers |
+| `accountMail` | [Links by mail](#mail-links-to-people) to sign in, confirm or change an address, and reset a password. Requires `recoveryOutbox` |
+| `state` | File for what the provider keeps itself, such as mail for a worker and questions to a model. Default: `kscript-services-state.sqlite` beside the executable, made on first use |
 | `codes` | How long each mailed code works, in seconds |
 | `tokens` | The [longest life of a named token](#limit-how-long-tokens-last). Requires `identity` |
 | `accounts` | [Powers over every account](#give-an-application-powers-over-accounts) for one application. Requires `identity` |
 | `oidc` | [Sign-in with an OpenID Connect provider](#sign-in-with-openid-connect). Requires `identity` |
-| `jobs` | [Persistent job queue](../libraries/kscript-queue/README.md) in its own SQLite file or in [PostgreSQL](#where-jobs-are-kept) |
-| `jobsCa`, `jobsName` | Certificate authority for that PostgreSQL server, and a name to keep several queues apart in one database |
-| `shared` | [Cache, locks and limits](#share-state-between-workers) shared by all workers, in its own SQLite file or in PostgreSQL |
+| `jobs` | [Persistent job queue](../libraries/kscript-queue/README.md) in its own SQLite file, in [PostgreSQL](#where-jobs-are-kept) or in [Redis](#redis-or-valkey) |
+| `jobsCa`, `jobsName` | Certificate authority for that server, and a name to keep several queues apart in one database |
+| `shared` | [Cache, locks and limits](#share-state-between-workers) shared by all workers, in its own SQLite file, in PostgreSQL or in Redis |
+| `redis` | [Values, counters and lists](../libraries/kscript-redis/README.md) in Redis or Valkey |
+| `privateNetwork` | Set to true to allow `redis://` without TLS to private addresses as well as this machine, such as on a container network |
 | `origins` | Array of exact [HTTP client origins](../libraries/kscript-client/README.md) |
 | `crypto` | Set to true for [password hashing, random tokens, HMAC-SHA256 and Ed25519](../libraries/kscript-crypto/README.md) |
 | `desktop` | Explicit local [Linux display](../libraries/kscript-desktop/README.md) for short, public dialogs |
@@ -123,6 +128,114 @@ People make [named tokens](../libraries/kscript-auth/README.md#tokens-for-progra
 
 `maxSeconds` takes 1 to 315360000 (ten years). A longer or missing time becomes this one. Tokens from before the change keep their end.
 
+## Send mail
+
+From 0.1.0-rc.22 the provider sends the mail of [kscript/mail](../libraries/kscript-mail/README.md). A program can name a mailer. It never sees a server, a password or a key.
+
+```json
+{
+  "mail": {
+    "default": "shop",
+    "from": { "email": "shop@books.example", "name": "Books" },
+    "mailers": {
+      "shop": { "transport": "smtp", "host": "smtp.books.example", "user": "shop", "passwordFile": "/srv/books/private/smtp.key" },
+      "bulk": { "transport": "sendgrid", "keyFile": "/srv/books/private/sendgrid.key" }
+    },
+    "errors": { "to": ["ops@books.example"] }
+  }
+}
+```
+
+For a local inbox such as Mailpit:
+
+```json
+{
+  "mail": {
+    "default": "inbox",
+    "from": { "email": "shop@books.example" },
+    "mailers": { "inbox": { "transport": "smtp", "host": "127.0.0.1", "encryption": "none" } }
+  }
+}
+```
+
+| `mail` | Rule |
+| --- | --- |
+| `default` | A mailer, `log` (the program prints the mail) or `fake` (kept for a test). Default `log`. With `log` or `fake` no mail leaves the machine, also when a program names a mailer |
+| `from` | The usual sender, `email` and optional `name` |
+| `allowFrom` | Other senders that a program may use: addresses, or `@books.example` for a whole domain. Real mail needs `from` or `allowFrom` |
+| `maxPerMinute` | For all workers together, 1 to 100,000. Default 60. After a quiet minute this many can go at once, and then one by one at that speed |
+| `keepDays`, `keepBytes` | How long and how much mail waits for a worker. Default 7 days (1 to 30) and 256 MiB |
+| `errors` | `to` gets the [failures](../libraries/kscript-mail/README.md#failures-by-mail), at most one mail every `everySeconds` (300). Needs `from` |
+
+| A mailer with `smtp` | Rule |
+| --- | --- |
+| `encryption` | `starttls` (default, port 587), `tls` (port 465) or `none` (port 1025) |
+| `host`, `port` | One server. Its certificate must have this name |
+| `user`, and `password`, `passwordFile` or `passwordEnv` | Optional sign-in. A file is read for each mail, so a new password needs no restart |
+| `ca` | A private file with the only authorities to trust for this server. For a server with a certificate of your own |
+| `plain` | ⚠️ `true` allows `none` to a server that is not a numeric address of this machine, such as `localhost` or a container. Everybody on the way can read mail and password |
+
+A mailer with `sendgrid` takes `key`, `keyFile` or `keyEnv`, and `origin` for another service with the same interface.
+
+- A file with a key is regular, not a link, has mode 0600 and at most 16 KiB. Otherwise the provider does not start.
+- ⚠️ `passwordEnv` and `keyEnv` do not work yet with `kscript --service`. The host gives the provider no variables.
+- A server that stops offering STARTTLS gets no mail. A certificate is always checked.
+- The state file holds mail in plain form until it was sent. Use a private directory. All workers of one machine share it.
+
+## Ask a model
+
+From 0.1.0-rc.22 the provider asks the models of [kscript/ai](../libraries/kscript-ai/README.md). A program names an entry, such as `using: "fast"`. It never sees a server or a key.
+
+```json
+{
+  "ai": {
+    "default": "claude",
+    "models": {
+      "claude": { "adapter": "claude", "keyFile": "/srv/books/private/claude.key" },
+      "fast": { "adapter": "claude", "keyFile": "/srv/books/private/claude.key", "model": "claude-haiku-5-5" }
+    }
+  }
+}
+```
+
+On your own machine, with the sign-in of the [ant command](https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart) after `ant auth login`, or with a local model:
+
+```json
+{
+  "ai": {
+    "default": "dev",
+    "models": {
+      "dev": { "adapter": "claude", "ant": "/usr/local/bin/ant" },
+      "local": { "adapter": "ollama", "model": "llama3.2", "context": 32768 }
+    }
+  }
+}
+```
+
+| `ai` | Rule |
+| --- | --- |
+| `default` | The entry for a program that names none, or `fake`: then every answer comes from `ai.fake`, also for a program that names an entry |
+| `maxPerMinute` | Questions and rounds of tool calls for all workers together, 1 to 100,000. Default 60. After a quiet minute this many can go at once. Another try of the same question does not count |
+
+| An entry of `models` | Rule |
+| --- | --- |
+| `adapter` | `claude`, `completions` (servers with `/v1/chat/completions`), `ollama` or `fake` |
+| `key`, `keyFile` or `keyEnv` | One of them for `claude`, optional for the others. A file is read for each question, so a new key needs no restart |
+| `ant` | Only for `claude`, in place of a key: the absolute path of the program itself, not of a link. Nobody else may be able to write to it. Asked again after 5 minutes or when the server refuses the token |
+| `origin` or `originEnv` | `https://…`, or `http://` with a numeric address of this machine. `completions` needs it |
+| `path` | Only for `completions`, when it is not `/v1/chat/completions` |
+| `model` or `modelEnv` | `claude` uses `claude-opus-5-6` without it. The others need it |
+| `models` | Other models that a program may name |
+| `maxTokens` | The longest answer that a program may ask for, up to 128,000. Default 16,000 |
+| `retries` | The most tries after the first that a program may ask for, 0 to 5. Default 5 |
+| `fallbacks` | Only for `claude`: whether the server may let another model answer what a safety check of the first one stopped. Default: yes for the models that have this |
+| `context` | Only for `ollama`: the size of its memory in tokens. ⚠️ Ollama cuts a longer question without a word |
+
+- ⚠️ `keyEnv`, `originEnv` and `modelEnv` do not work yet with `kscript --service`. The host gives the provider no variables.
+- ⚠️ `claude-opus-5-6` needs an account that keeps data for 30 days. With no retention use `"model": "claude-opus-5-5"`.
+- The state file holds a question until it is answered and the answer for a day, at most 256 MiB, in plain form. The next question removes what is older. Use a private directory.
+- The key, and the token of `ant`, are taken out of the errors of a server before a program hears them.
+
 ## Mail links to people
 
 From 0.1.0-rc.18 the provider writes and sends the messages of [kscript/auth](../libraries/kscript-auth/README.md#links-by-mail). An application cannot choose the link, the sender or the text.
@@ -131,10 +244,15 @@ From 0.1.0-rc.18 the provider writes and sends the messages of [kscript/auth](..
 {
   "identity": "/srv/notebook/data/accounts.sqlite",
   "recoveryOutbox": "/srv/notebook/private/outbox",
-  "mail": {
+  "accountMail": {
     "site": "https://notebook.example",
     "from": "accounts@notebook.example",
-    "sendgrid": { "key": "replace with the API key" }
+    "mailer": "accounts"
+  },
+  "mail": {
+    "default": "accounts",
+    "from": { "email": "accounts@notebook.example" },
+    "mailers": { "accounts": { "transport": "sendgrid", "keyFile": "/srv/notebook/private/sendgrid.key" } }
   }
 }
 ```
@@ -145,19 +263,19 @@ From 0.1.0-rc.18 the provider writes and sends the messages of [kscript/auth](..
 | `from` | The sender's address |
 | `paths` | The page of each link: `reset`, `signIn`, `verify`, `address`. Defaults: `/reset-password`, `/sign-in`, `/verify-address`, `/change-address` |
 | `texts` | Your own words: `reset`, `signIn`, `verify`, `address`, `notice`, each with `subject` and `text`. `{site}`, `{minutes}` and `{link}` are filled in. `{link}` must be in each text except `notice` |
-| `sendgrid` | `key`, and `origin` for another service with the same API. Without it, the finished messages stay in the outbox for a sender of your own |
+| `mailer` | One of the [mailers](#send-mail). Without it, or while `mail.default` is `log` or `fake`, the finished messages stay in the outbox for a sender of your own |
 
 `"codes": {"reset": 900, "signIn": 900, "verify": 3600, "address": 3600}` shows the default times. Each takes 300 to 3600 seconds.
 
-- A thread of the provider sends, so an answer never waits for the mail service. Several workers share an outbox, and a rename decides who sends a message.
-- A refused message is tried again every 30 seconds until its code ends. `ks-mail-error.json` in the outbox then holds the last status and time, and no address. The next message that goes out removes it.
-- A crash between the answer of the mail service and the clean-up can send a message twice.
+- A thread of the provider sends, so an answer never waits for the mail server. Several workers share an outbox, and a rename decides who sends a message.
+- A refused message is tried again every 30 seconds until its code ends. `ks-mail-error.json` in the outbox then holds the last code, the status of the server and the time, and no address. The next message that goes out removes it.
+- A crash between the answer of the mail server and the clean-up can send a message twice.
 - At start, and every ten minutes that somebody asks for a link, the provider removes what a crash left: messages that have ended and unfinished ones. It leaves other files alone.
 - If a code cannot be stored, for example on a full disk, a guest still gets the usual answer and no mail goes out. An error would show who has an account.
 
 | File in the outbox | Holds |
 | --- | --- |
-| `ks-{reset,sign-in,verify,address}-<digest of the code>.json` | `kind`, `address`, `code`, `expiresAt`, and with `mail` also `link`, `from`, `subject`, `text` |
+| `ks-{reset,sign-in,verify,address}-<digest of the code>.json` | `kind`, `address`, `code`, `expiresAt`, and with `accountMail` also `link`, `from`, `subject`, `text` |
 | `ks-notice-<digest>.json` | The notice to the old address. No code |
 | `ks-….<seconds>.claim` | A message that is being sent, or waits for its next try |
 
@@ -302,6 +420,7 @@ Tests: [service_cancel.rs](../tests/service_cancel.rs).
 | --- | --- | --- |
 | An absolute path | One server | A SQLite file of its own |
 | `postgresql://user:password@host/database` | Several servers, from 0.1.0-rc.17 | Any host but loopback needs TLS, as for [`database`](../libraries/kscript-sql/README.md) |
+| `rediss://user:password@host:6380`, or `valkeys://` | Several servers, from 0.1.0-rc.21 | [Redis 6.2 or newer, or Valkey](#redis-or-valkey) |
 
 ```json
 {
@@ -332,7 +451,7 @@ Every store keeps the same promises. [One set of tests](src/jobs/tests.rs) check
 
 | Start says | Meaning |
 | --- | --- |
-| `configuration` | A malformed address, a missing `jobsCa`, a bad `jobsName`, or a role that is also the one of `database` |
+| `configuration` | A malformed address, a missing `jobsCa` for PostgreSQL, a bad `jobsName`, or a role that is also the one of `database` |
 | `store_schema` | The role may not create or use its schema or tables |
 | `store_format` | A newer version changed the tables in a way this one cannot work with |
 | `storage` | Not UTF-8, or tables that are no job store |
@@ -345,6 +464,69 @@ Every store keeps the same promises. [One set of tests](src/jobs/tests.rs) check
 | ⚠️ Text | From 0.1.0-rc.17 a payload or key with the character U+0000 is refused with `input`, in every store, as PostgreSQL cannot hold it |
 
 There is no tool to move jobs from one store to another. Let the workers finish the old store first.
+
+## Redis or Valkey
+
+A queue, shared state and [kscript/redis](../libraries/kscript-redis/README.md) can each have a server. The addresses have [one form](../libraries/kscript-redis/README.md#address).
+
+```json
+{
+  "jobs": "rediss://shop:replace-me@redis.example.org:6380",
+  "jobsName": "shop",
+  "shared": {"url": "rediss://shop:replace-me@redis.example.org:6380", "name": "shop"},
+  "redis": "rediss://pages:replace-me@redis.example.org:6380/1"
+}
+```
+
+```sh
+./kscript-services check
+```
+
+This connects to each of them and says what to change. The service itself connects at the first call, and again after a lost connection, so a program goes on when the server is back. `jobsCa` and `ca` are only for a certificate of your own authority.
+
+| About | Rule |
+| --- | --- |
+| Version | Redis 6.2 or newer, or Valkey, without cluster mode. A hosted cluster works when its endpoint hides it |
+| Failover | Use one name that follows the primary. Sentinel is not asked |
+| Memory | `maxmemory-policy noeviction` for jobs and shared state. An `allkeys-…` policy is refused, as the server could drop jobs and locks |
+| No memory left | New jobs and values are refused with `store_full`. Workers still take, retry and finish jobs, which makes room |
+| Persistence | `appendonly yes`, or a restart empties the queue |
+| Keys | Everything is below `{kscript_jobs}:` and `{kscript_shared}:`, or `{kscript_jobs_shop}:` with a name. kscript/redis cannot open these |
+| Pauses | One operation removes at most 1,000 jobs or values at a time, so others wait for a few milliseconds at most |
+
+⚠️ **Redis answers before a job is safe on disk.** PostgreSQL answers after. So a queue in Redis keeps its promises only while the server keeps its data:
+
+| When | What can happen |
+| --- | --- |
+| The server crashes with `appendonly yes` | The last second is lost: a new job is missing, or a finished one runs again. With `appendfsync always` nothing is lost, and each write is slower |
+| It restarts without persistence | All jobs, locks and counts are gone |
+| It fails over to a replica that was behind | As in a crash, and a lock can be held twice, or a limit counts too low |
+| The reply to `dispatch` is lost | Unknown whether the job was added. Dispatch again with the same `key:` and there is only one |
+
+If no job may be lost, use PostgreSQL or `appendfsync always`.
+
+### Rights on a Redis server
+
+Give each address a user of its own with these rights and no more.
+
+```text
+ACL SETUSER shop  on >replace-me ~{kscript_* +@read +@write -@dangerous +evalsha +eval +time +info +ping +select
+ACL SETUSER pages on >replace-me ~page:* +get +mget +set +del +exists +pexpire +pttl +incrby +rpush +lpop +lrange +ping +select
+```
+
+The first is for `jobs` and `shared`, the second for `redis` with keys that begin with `page:`. The [tests](../tests/redis_server.py) run with the same rights.
+
+| `check` or a call says | Change |
+| --- | --- |
+| `unavailable` | The server does not run, or the host or port is wrong. Some servers also just hang up or stay silent when only one side uses TLS |
+| `login` | User or password |
+| `permission` | The rights above |
+| `tls` | `rediss://` for a server with TLS and `redis://` for one without, a certificate that fits the name, or `ca` |
+| `cluster`, `database` | A server without cluster mode, or a database that is there |
+| `store_eviction` | `maxmemory-policy noeviction` |
+| `store_full` | The server has no memory left |
+| `store_version`, `store_format` | A newer server, or a newer `kscript-services` |
+| `store_info` | The right `+info` |
 
 ## Share state between workers
 
@@ -362,15 +544,16 @@ Each connection gets a fresh VM, so [kscript/shared](../libraries/kscript-shared
 | --- | --- | --- |
 | `"path": "/srv/app/data/shared.sqlite"` | One server | A SQLite file of its own |
 | `"url": "postgresql://user:password@host/database"` | Several servers, from 0.1.0-rc.17 | The rules of a [queue in PostgreSQL](#where-jobs-are-kept): `ca` for any host but loopback, `name` to keep several apart, a role that is not the one of `database`, and a schema of its own, `kscript_shared` or `kscript_shared_shop` |
+| `"url": "rediss://user:password@host:6380"` | Several servers, from 0.1.0-rc.21 | [Redis or Valkey](#redis-or-valkey), with `ca` and `name` as above |
 
 The same program runs with either. Workers and servers that name the same place share state, which survives restarts. Give all of them the same three limits.
 
-- The cache holds at most `maxEntries` values and `maxBytes` of value data. Expired values go first, then those closest to expiry. A value is at most 1,000,000 bytes. One write evicts a bounded number of values, 8,192 in a file: a large value that needs more is refused, keeps the space it freed and succeeds on a later try.
+- The cache holds at most `maxEntries` values and `maxBytes` of value data. Expired values go first, then those closest to expiry. A value is at most 1,000,000 bytes. One write evicts a bounded number of values, 8,192 in a file and 8,000 in Redis: a large value that needs more is refused, keeps the space it freed and succeeds on a later try.
 - Stored values are cache data and can be evicted at any time. Keep records that must survive in a database. `put` and `forget` ignore locks, so only writers that use `save` are fenced.
 - Locks and limit counters each hold at most `maxKeys` keys. A full table refuses new locks and hits, and a new limit key stays refused until a window ends, up to its `per`. Live leases and counts are never evicted.
 - A lease lasts at most 60 seconds and a wait at most 2 seconds. Waiting polls without holding a database lock and is not first come, first served.
 - Keys and lease tokens are stored as SHA-256 digests. Key digests are unsalted, so addresses and other guessable keys can be recovered. Protect the store. **Values are stored as plain text.** Keep secrets out.
-- Expiry follows the clock of the host, or of the PostgreSQL server. Stepping it back keeps leases, values and windows alive longer. Stepping it forward ends them early.
+- Expiry follows the clock of the host, or of the PostgreSQL or Redis server. Stepping it back keeps leases, values and windows alive longer. Stepping it forward ends them early.
 - Every service-enabled library in the application can read and change every key. Key prefixes are not a boundary.
 - Recent writes to a file can be lost on power failure. The request deadline still applies: a timed-out call may already have counted or taken a lease.
 - Anyone who can create many distinct keys can fill a table. Prefer keys for signed-in users and limit clients at the proxy too.

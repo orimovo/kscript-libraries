@@ -51,8 +51,9 @@ The source of queues, jobs and workers is the same for every store, and never co
 | --- | --- |
 | `"/srv/app/data/jobs.sqlite"` | Any number of processes on one server |
 | `"postgresql://jobs:…@db.example.org/app"` | Several servers. Needs `kscript-services` 0.1.0-rc.17. [Setup and promises](../../services/README.md#where-jobs-are-kept) |
+| `"rediss://jobs:…@redis.example.org:6380"` | Several servers with Redis 6.2 or newer, or Valkey. Needs `kscript-services` 0.1.0-rc.21. [What it can lose](../../services/README.md#redis-or-valkey) |
 
-Design workers for at-least-once delivery. Commit the work before acknowledgement and handle duplicate deliveries idempotently, including timeouts with an unknown outcome. Keep lease values private. The service stores their digests. Payloads and keys are stored as plain text. A service error stops execution.
+Design workers for at-least-once delivery. Commit the work before acknowledgement and handle duplicate deliveries idempotently, including timeouts with an unknown outcome. Keep lease values private. The service stores their digests. Payloads and keys are stored as plain text. When the store does not answer, or refuses, a call throws a `QueueError` whose `code` says why, such as `unavailable`. So a loop can `catch` it and go on.
 
 ## Run a worker
 
@@ -205,11 +206,5 @@ if scheduled != null { echo "Queued {scheduled}" }
 Run this script periodically with an external timer. On the first call, the provider enqueues one job immediately. Later calls return null until the interval has elapsed **and** the previous job has been acknowledged or its failure explicitly discarded or pruned. Queued, leased, delayed and failed jobs all block another submission. Use a stable task slug of up to 128 bytes. Each queue and task pair has an independent, persistent record. An interval is 1 to 2592000 seconds. The next deadline uses the provider's clock and the interval at successful enqueue. A late call submits just one occurrence. Changing the interval takes effect at the next successful submission.
 
 Concurrent calls share one database transaction for the job and deadline. An expired lease can still cause redelivery of the **same** job. Make its work idempotent. For calendar times in a time zone, and for many tasks in one loop, use [kscript/schedule](../kscript-schedule/README.md).
-
-## Not yet
-
-| Wanted | Waits for |
-| --- | --- |
-| A queue in Redis or Valkey | A store for them in `kscript-services` |
 
 See the [public types](src/types.kscript) and the [tests that every store passes](../../services/src/jobs/tests.rs). From the repository root with a matching catalogue, run `python3 -B tests/queue_ops.py /path/to/kscript /path/to/kscript-services` to [kill and recover workers](../../tests/queue_ops.py) on the locked VM and standalone executable.
