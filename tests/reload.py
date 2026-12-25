@@ -220,8 +220,14 @@ def still(kscript, root):
     app = site_of(kscript, root)
     app.build()
     runs = [(app.vm(), {}), (app.vm("--dev", "--no-reload"), {}), (app.vm("--dev", "--locked"), {}),
-            (app.vm("--dev"), {"KSCRIPT_ENV": "prod"}), (app.alone(), {})]
+            (app.vm("--dev"), {"KSCRIPT_ENV": "prod"}), (app.vm("--dev", "--env", "prod"), {}), (app.alone(), {})]
+    # The file counts where the shell names nothing.
+    runs += [(app.vm("--dev"), file) for file in ("KSCRIPT_ENV=prod\n", "KSCRIPT_ENV=production\n", 'KSCRIPT_ENV="prod\n')]
     for command, environment in runs:
+        if isinstance(environment, str):
+            app.write(".env", environment)
+            app.environment.pop("KSCRIPT_ENV", None)
+            environment = {}
         app.write("books.kscript", BOOKS)
         with app.running(command, **environment) as site:
             app.write("books.kscript", BOOKS.replace("first", "second"))
