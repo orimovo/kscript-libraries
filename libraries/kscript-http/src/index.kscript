@@ -700,8 +700,8 @@ export fn mediaType(name: string): string {
         txt: "text/plain; charset=utf-8", csv: "text/csv; charset=utf-8", md: "text/markdown; charset=utf-8",
         ics: "text/calendar; charset=utf-8", vcf: "text/vcard; charset=utf-8", json: "application/json", xml: "application/xml",
         html: "text/html; charset=utf-8", css: "text/css; charset=utf-8", js: "text/javascript; charset=utf-8",
-        mjs: "text/javascript; charset=utf-8", webmanifest: "application/manifest+json; charset=utf-8",
-        woff: "font/woff", woff2: "font/woff2",
+        mjs: "text/javascript; charset=utf-8", webmanifest: "application/manifest+json; charset=utf-8", map: "application/json",
+        woff: "font/woff", woff2: "font/woff2", ttf: "font/ttf", otf: "font/otf",
         zip: "application/zip", gz: "application/gzip", tar: "application/x-tar", "7z": "application/x-7z-compressed",
         docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -715,8 +715,15 @@ export fn mediaType(name: string): string {
 
 // A closed list, so a stray file is never served under a guessed type.
 fn fileType(name: string): string {
-    let site = ["css", "js", "mjs", "svg", "txt", "webmanifest", "woff2", "woff", "png", "webp", "jpg", "jpeg", "gif", "avif", "ico"]
-    return extension(name) in site ? mediaType(name) : ""
+    let site = [
+        "css", "js", "mjs", "map", "json", "xml", "webmanifest", "html", "txt", "md", "csv", "pdf", "zip", "svg", "png", "webp", "jpg", "jpeg",
+        "gif", "avif", "ico", "woff2", "woff", "ttf", "otf", "mp4", "webm", "mp3"
+    ]
+    // The source of a component is no page and no style sheet.
+    let source = name->endsWith(".ks.css") or name->endsWith(".ks.html")
+    if extension(name) in site and not source { return mediaType(name) }
+    if name->contains(".") { hostNote("Not served: {name}. This type is never served", false) }
+    return ""
 }
 
 fn extension(name: string): string => name->contains(".") ? name->after(".", last)->lower() : ""
@@ -803,6 +810,13 @@ fn wanted(value: string, size: int): list<int>? {
     return [from, (to >= size ? size : to + 1) - from]
 }
 
+// The part of a file that a request may have, and the line that says so.
+fn ranged(request: Request, tag: string, size: int): list<int>? {
+    let whole = request.method != Method.GET or request.headers->get("if-range", tag) != tag
+    return whole ? null : wanted(request.headers->get("range", ""), size)
+}
+fn span(part: list<int>?, size: int): string => part == null ? "200 OK" : "206 Partial Content\r\nContent-Range: bytes {part[0]}-{part[0] + part[1] - 1}/{size}"
+
 /// Answers with a file of any size from `file(name)`, and 404 for null. `name`
 /// is what the browser saves it as. A client may ask for a part, as a player
 /// does to jump ahead. A file that changed since `file(name)` answers 503.
@@ -812,15 +826,12 @@ export fn respondFile(request: Request, file: File?, name?: string, show: bool =
     let common = "ETag: {tag}\r\nAccept-Ranges: bytes\r\n"
     let sent = request.headers
     if request.method in [Method.GET, Method.HEAD] and matchesTag(sent->get("if-none-match", ""), tag) => return hostSend("HTTP/1.1 304 Not Modified\r\n{fileOpening(request, ok, show, headers, cookies, setCookie)}{common}\r\n")
-    let whole = request.method != Method.GET or sent->get("if-range", tag) != tag
-    let part = whole ? null : wanted(sent->get("range", ""), file.size)
+    let part = ranged(request, tag, file.size)
     let from = part == null ? 0 : part[0]
     let length = part == null ? file.size : part[1]
     let fields = fileOpening(request, ok, show, headers, cookies, setCookie) + common
     if part != null and length == 0 => return hostSend("HTTP/1.1 416 Range Not Satisfiable\r\n{fields}Content-Range: bytes */{file.size}\r\nContent-Length: 0\r\n\r\n")
-    let range = part == null ? "" : "Content-Range: bytes {from}-{from + length - 1}/{file.size}\r\n"
-    let line = part == null ? "200 OK" : "206 Partial Content"
-    let head = "HTTP/1.1 {line}\r\n{fields}{describing(name ?? file.name, show)}{range}Content-Length: {length}\r\n\r\n"
+    let head = "HTTP/1.1 {span(part, file.size)}\r\n{fields}{describing(name ?? file.name, show)}Content-Length: {length}\r\n\r\n"
     if request.method == Method.HEAD => return hostSend(head)
     return hostSendRange(head, file.name, from, length, file.size, file.changed) or respond(request, serviceUnavailable)
 }
@@ -845,9 +856,22 @@ fn matchesTag(value: string, tag: string): bool {
     return false
 }
 
+/// The start of a path that no route answers and that names a file of the
+/// `--public` folder: `/static/` for `/static/site.css` and `/` for
+/// `/robots.txt`. Null when there is no such file.
+@internal
+export fn publicFile(request: Request): string? {
+    let path = request.path
+    let prefix = path->startsWith("/static/") ? "/static/" : "/"
+    if request.status != ok or not (request.method in [Method.GET, Method.HEAD]) or not (path->after("/", last)->contains(".")) => return null
+    let name = path->slice(prefix.length)
+    return fileType(name) != "" and hostFileInfo("/" + name) != null ? prefix : null
+}
+
 /// Serves GET and HEAD for files below the `--public` grant. Returns false,
 /// sending nothing, when the request is outside `prefix`. Missing, refused and
-/// unknown file types are all 404.
+/// unknown file types are all 404. A client may ask for a part of a file, as a
+/// player does to jump ahead.
 export fn serveFile(request: Request, prefix: string = "/static/", headers?: map, cookies?: list<Cookie>): bool {
     if not prefix->startsWith("/") or not prefix->endsWith("/") => throw HttpRoute "A file prefix starts and ends with a slash"
     if request.status != ok or not request.path->startsWith(prefix) => return false
@@ -863,18 +887,32 @@ export fn serveFile(request: Request, prefix: string = "/static/", headers?: map
         return true
     }
     let size: int = info->get("size", 0)
+    let changed: int = info->get("changed", 0)
+    // A large file has no hash.
     let sha256: string = info->get("sha256", "")
     let cache = versioned(request.query, sha256) ? "public, max-age=31536000, immutable" : "no-cache"
-    let tag = "\"sha256-{sha256->slice(0, 16)}\""
-    let fields = opening(request, ok, headers ?? {}, "DENY", "default-src 'none'", cookies ?? [], "", file: cache) + "ETag: {tag}\r\n"
+    let tag = sha256 == "" ? "\"{changed}-{size}\"" : "\"sha256-{sha256->slice(0, 16)}\""
+    let kind = extension(name)
+    // The policy of the site is for its pages and for a picture that can hold a script.
+    let page = kind in ["html", "svg"]
+    let policy = kind == "html" ? "default-src 'none'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'" : "default-src 'none'"
+    let saved = kind in ["zip", "csv", "md"] ? "Content-Disposition: attachment\r\n" : ""
+    let fields = opening(request, ok, headers ?? {}, "DENY", policy, cookies ?? [], "", page, cache) + "ETag: {tag}\r\nAccept-Ranges: bytes\r\n{saved}"
     if matchesTag(request.headers->get("if-none-match", ""), tag) {
         if not hostSend("HTTP/1.1 304 Not Modified\r\n{fields}\r\n") => throw HttpWrite "Could not send response"
         return true
     }
-    let head = "HTTP/1.1 200 OK\r\n{fields}Content-Type: {mime}\r\nContent-Length: {size}\r\n\r\n"
+    let part = ranged(request, tag, size)
+    if part != null and part[1] == 0 {
+        if not hostSend("HTTP/1.1 416 Range Not Satisfiable\r\n{fields}Content-Range: bytes */{size}\r\nContent-Length: 0\r\n\r\n") => throw HttpWrite "Could not send response"
+        return true
+    }
+    let from = part == null ? 0 : part[0]
+    let length = part == null ? size : part[1]
+    let head = "HTTP/1.1 {span(part, size)}\r\n{fields}Content-Type: {mime}\r\nContent-Length: {length}\r\n\r\n"
     if request.method == Method.HEAD {
         if not hostSend(head) => throw HttpWrite "Could not send response"
-    } else if not hostSendFile(head, name, sha256) {
+    } else if not (part == null and sha256 != "" ? hostSendFile(head, name, sha256) : hostSendPublic(head, name, from, length, size, changed)) {
         // The file changed after it was hashed.
         if not respond(request, serviceUnavailable) => throw HttpWrite "Could not send response"
     }

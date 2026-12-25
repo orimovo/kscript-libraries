@@ -473,8 +473,9 @@ export fn handleRedirect(self: Scope, value: Redirect): web.Response => matches(
 /// `get("/static/:rest*", routes.files)`. The part `:rest*` matched is the file
 /// name. A missing file answers 404.
 export fn files(request: http.Request, rest: string): Files {
-    let path = request.path
-    return {prefix: path->endsWith("/" + rest) ? path->slice(0, path.length - rest.length) : path + "/"}
+    // The path has the name as it was sent, such as `May%20report.pdf`.
+    let sent = request.path->split("/")
+    return {prefix: rest == "" ? request.path + "/" : sent->slice(0, sent.length - rest->split("/").length)->join("/") + "/"}
 }
 
 /// A handler returning `Files` sends the file itself, with the headers that
@@ -695,7 +696,9 @@ export fn finish(self: Scope): web.Response {
         return location == null ? status(self.status) : adding(status(http.seeOther), "location", location)
     }
     if self.allow.length > 0 => return adding(status(http.methodNotAllowed), "allow", self.allow->join(", "))
-    return status(http.notFound)
+    // A route wins over a file of the --public folder.
+    let asset = http.publicFile(request)
+    return asset == null ? status(http.notFound) : adding(status(http.ok), "asset", asset)
 }
 
 // Errors of the language and the libraries by their names. Their messages can
