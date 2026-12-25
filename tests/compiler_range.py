@@ -30,6 +30,12 @@ class CompilerRange(unittest.TestCase):
             with self.assertRaises(ValueError):
                 compiler_range.satisfies("0.4.0", bad)
 
+    def test_a_package_may_only_wait_for_the_next_release(self):
+        for range_, expected in ((">=0.17.0", True), (">=0.16.1", True), (">=0.71.0", False), (">=0.18.0", False),
+                                 ("<0.16.0", False)):
+            with self.subTest(range_):
+                self.assertEqual(compiler_range.next_satisfies("0.16.0", range_), expected)
+
 
 if __name__ == "__main__":
     unittest.main()

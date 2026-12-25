@@ -118,3 +118,9 @@ def satisfies(compiler, range_):
             ok &= _matches(version, filt)
         matched |= ok
     return matched
+
+
+def next_satisfies(compiler, range_):
+    """True when the next patch or minor release after this compiler meets the range."""
+    (major, minor, patch), _ = parse(compiler)
+    return any(satisfies(release, range_) for release in (f"{major}.{minor}.{patch + 1}", f"{major}.{minor + 1}.0"))
