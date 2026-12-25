@@ -106,8 +106,8 @@ Items, quotes and lists hold blocks of any kind, each indented as far as the tex
 | Part | Limit |
 | --- | --- |
 | Whole text | 262,144 characters and 10,000 lines. `blocks` reads 65,536 |
-| A text over 65,536 characters | 20,000 of the marks of links, code and cells together: `[`, a backtick, `@`, `<`, `\|`, `https://` |
-| Link definitions | 1,000 |
+| A text over 65,536 characters | Also 20,000 marks of links, code, cells and formulas together, and about 800,000 bytes of page. Ordinary guides are far below both |
+| Link definitions | 1,000, with 200,000 characters of addresses and titles. Their uses add at most 300,000 characters to a page |
 | One line | 9,999 characters |
 | Blocks | 10,000. Each list, item, quote and paragraph is one, so the longest list has 4,999 items |
 | The values of `blocks` | 1,040,000 bytes. A block takes about 90 on top of its words, and a change of the look or address about 30 |

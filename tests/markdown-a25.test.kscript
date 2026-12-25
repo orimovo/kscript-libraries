@@ -27,6 +27,20 @@ var many = false
 try { let _ = markdown.render((0..1001)->map(fn(i) => "[n{i}]: /a")->join("\n")) } catch MarkdownError { many = true }
 assert(many)
 
+// An address written once cannot fill the memory of a run.
+let long = "[a]: /" + "x"->repeat(1000) + " 'title'\n\n"
+for source in [long + "[a] "->repeat(600), long + "[ A  ] "->repeat(600), long + "![x][A] "->repeat(600), (0..201)->map(fn(i) => "[n{i}]: /" + "x"->repeat(1000))->join("\n")] {
+    var refused = false
+    try { let _ = markdown.render(source) } catch MarkdownError { refused = true }
+    assert(refused)
+}
+assert(markdown.render(long + "[a] "->repeat(250))->split("<a href").length == 251)
+let quoted = "[a]: /b '" + "&"->repeat(1000) + "'\n\n"
+var heavy = false
+try { let _ = markdown.render(quoted + "[a] "->repeat(100)) } catch MarkdownError { heavy = true }
+assert(heavy)
+same("[a\\]b]: /c\n\n[a\\]b]", "<p>[a]b]: /c</p><p>[a]b]</p>")
+
 // Formulas, marked up for a maths script.
 fn marked(source: string): string => markdown.html(source, math: true)->toString()
 assert(marked("Area $a*b*c$ and *d*") == '<p>Area <span class="math inline">\\(a*b*c\\)</span> and <em>d</em></p>')
@@ -49,4 +63,15 @@ for source in ["a "->repeat(131073), ("[a](/b) "->repeat(1000) + "\n\n")->repeat
     var refused = false
     try { let _ = markdown.render(source) } catch MarkdownError { refused = true }
     assert(refused)
+}
+
+for source in [("\"'&"->repeat(3000) + "\n\n")->repeat(20), ("$x$ "->repeat(2000) + "\n\n")->repeat(20), "```kscript\n" + ("if "->repeat(3000) + "\n")->repeat(20) + "```", ("<a@b.co> "->repeat(1000) + "\n\n")->repeat(20)] {
+    var refused = false
+    try { let _ = markdown.html(source, math: true)->toString() } catch MarkdownError { refused = true }
+    assert(refused)
+}
+for unit in ['"', "&", "a b\n"] {
+    let one = unit->repeat(9000->divFloor(unit.length)) + "\n\n"
+    let source = one->repeat(100000->divFloor(one.length))
+    try { let _ = markdown.render(source) } catch MarkdownError { }
 }

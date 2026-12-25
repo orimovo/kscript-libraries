@@ -519,11 +519,11 @@ fn allowed(url: string, picture: bool, options: Options): bool => options.anyAdd
 fn refName(text: string): string => text->replace("\n", " ")->replace("\t", " ")->split(" ")->filter(fn(word) => word != "")->join(" ")->lower()
 
 // The place of the `]` that ends the name at `from`, or -1. A name holds no
-// bracket and has at most 999 characters.
+// bracket, escaped or not, so `repeated` sees every use, and has at most 999 characters.
 fn nameEnd(chars: list<string>, from: int): int {
     var at = from
     while at < chars.length and at - from <= 999 and chars[at] != "]" {
-        if chars[at] == "[" => return -1
+        if chars[at] == "[" or escaped(chars, at) and chars[at + 1] in ["[", "]"] => return -1
         at += escaped(chars, at) ? 2 : 1
     }
     return at < chars.length and chars[at] == "]" ? at : -1
@@ -1066,6 +1066,47 @@ fn known(refs: map, found: list<Definition>): map {
     return all
 }
 
+// The characters of the addresses and titles. A value holds at most 1 MiB.
+fn heft(found: list<Definition>): int {
+    var size = 0
+    for one in found { size += one.url.length + one.title.length }
+    return size
+}
+
+// The characters that definitions add to the page: an address written once
+// can be used on every line, so the uses are counted before anything is drawn.
+fn repeated(text: string, refs: map): int {
+    var same = text->lower()->replace("\t", " ")->replace("\n", " ")
+    while same->contains("  ") { same = same->replace("  ", " ") }
+    same = same->replace("[ ", "[")->replace(" ]", "]")
+    var size = 0
+    for name, known in refs { size += same->countOf("[" + name + "]") * (escapedSize(known[0]) + escapedSize(known[1])) }
+    return size
+}
+
+// How long a text is at most once the page has escaped it.
+fn escapedSize(text: string): int {
+    var size = text.length
+    for mark in ['"', "'", "&"] { size += 5 * text->countOf(mark) }
+    for mark in ["<", ">"] { size += 3 * text->countOf(mark) }
+    return size
+}
+
+// What a long text needs beyond the limits of a short one. A page is one value
+// of at most 1 MiB and one run has so many steps, and neither can be caught.
+fn tooMuch(text: string): bool {
+    var marks = 0
+    for mark in ["[", "`", "@", "<", "|", "$", "https://"] { marks += text->countOf(mark) }
+    if marks > 20000 => return true
+    var size = escapedSize(text) + 40 * marks + 20 * text->countOf("\n")
+    for mark in ["*", "_", "~"] { size += 10 * text->countOf(mark) }
+    // Each keyword of KScript code sits in a `span`.
+    if text->contains("kscript") {
+        for word in ["export", "import", "fn", "let", "var", "if", "else", "for", "in", "while", "return", "echo"] { size += 30 * text->countOf(word) }
+    }
+    return size > 800000
+}
+
 // The block of the lines in `body`. `first` says whether it starts an item.
 fn ended(leaf: string, lines: list<string>, label: string, first: bool): Raw {
     var body = lines
@@ -1126,6 +1167,8 @@ fn blocksOf(lines: list<string>, options: Options): Page {
     var labels: list<string> = []
     var loose: map = {}
     var refs: map = {}
+    // The characters of the definitions in `refs`.
+    var held = 0
     // The kind and the last line of the block before.
     var before = ""
     var last = 0
@@ -1215,10 +1258,14 @@ fn blocksOf(lines: list<string>, options: Options): Page {
                 if named.lines == body.length {
                     // Only definitions stand above, so the line is text.
                     refs = known(refs, named.found)
+                    held += heft(named.found)
+                    if held > 200000 { throw MarkdownError "Expected at most 200000 characters in link definitions" }
                     body = [inner]
                     start = n
                 } else {
                     refs = known(refs, named.found)
+                    held += heft(named.found)
+                    if held > 200000 { throw MarkdownError "Expected at most 200000 characters in link definitions" }
                     body = body->skip(named.lines)
                     leaf = "heading"
                     label = found.label
@@ -1238,6 +1285,8 @@ fn blocksOf(lines: list<string>, options: Options): Page {
             if leaf == "text" and body.length > 0 and body[0]->startsWith("[") {
                 let named = definitions(body)
                 refs = known(refs, named.found)
+                held += heft(named.found)
+                if held > 200000 { throw MarkdownError "Expected at most 200000 characters in link definitions" }
                 body = body->skip(named.lines)
                 start += named.lines
                 if body.length == 0 { leaf = "" }
@@ -1385,10 +1434,10 @@ fn parse(source: string, options: Options, most: int = 262144): Page {
     for line in lines {
         if line.length > 9999 => throw MarkdownError "Expected at most 9999 characters in a line"
     }
-    // Ordinary text is far below this. A long one full of links, code or cells
-    // would go beyond the steps of a run, and that cannot be caught.
-    if source.length > 65536 and ["[", "`", "@", "<", "|", "https://"]->map(fn(mark) => text->countOf(mark))->sum() > 20000 => throw MarkdownError "Expected at most 20000 marks of links, code and cells in a long text"
+    // Ordinary text is far below this.
+    if source.length > 65536 and tooMuch(text) => throw MarkdownError "Expected a shorter text: this long one has too many marks, quotes or keywords for one page"
     let page = blocksOf(lines, options)
+    if page.options.refs.length > 0 and repeated(text, page.options.refs) > 300000 => throw MarkdownError "Expected at most 300000 characters of addresses from link definitions"
     // Emphasis takes the most steps to read. Headings full of it, read once for
     // the anchor and once for the page, would go beyond the steps of a run, and
     // that cannot be caught.
