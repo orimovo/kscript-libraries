@@ -65,6 +65,7 @@ echo card?.masked            // **** **** **** 1111
 
 | Call | Gives |
 | --- | --- |
+| `isIban(text)`, `isCard(text)` | Whether the text passes, as a `bool` |
 | `account(text)` | `Account?` with `number`, `country`, `check`, `printed` in groups of four. It checks the length of the country and the check digits (IBAN) |
 | `card(text)` | `Card?` with `brand`, `last4`, `masked` and `number`. It checks the check digit. `number` is hidden: `echo`, logs and JSON leave it out |
 

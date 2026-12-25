@@ -115,6 +115,7 @@ fn testAccounts() {
                   "GB82-WEST-1234-5698-7654-32", "8290WEST12345698765432", "GB82WEST1234569876543é"] {
         assert(money.account(wrong) == null)
     }
+    assert(money.isIban("GB82 WEST 1234 5698 7654 32") and not money.isIban("GB82 WEST 1234 5698 7654 33"))
     let typed: Payout = {iban: " gb82 west 1234 5698 7654 32 "}
     assert(money.account(typed.iban) != null)
     let shaped: Payout? = {iban: "not an account"} catch Type => null
@@ -128,6 +129,7 @@ fn testCards() {
                   ["3530111333300000", money.Brand.jcb], ["6200000000000005", money.Brand.unionpay],
                   ["6759649826438453", money.Brand.maestro]]
     for row in brands { assert(money.card(row[0])?.brand == row[1]) }
+    assert(money.isCard("4111 1111 1111 1111") and not money.isCard("4111111111111112"))
     let found = money.card("4111111111111111")
     assert(found?.last4 == "1111")
     assert(found?.masked == "**** **** **** 1111")

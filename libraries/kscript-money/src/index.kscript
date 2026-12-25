@@ -285,6 +285,12 @@ export fn account(text: string): Account? {
     return Account(number: number, country: country, check: number->slice(2, 4), printed: groups->join(" "))
 }
 
+/// Whether a text is an International Bank Account Number that passes `account`.
+export fn isIban(text: string): bool => account(text) != null
+
+/// Whether a text is a payment card number that passes `card`.
+export fn isCard(text: string): bool => card(text) != null
+
 // The first digits and the lengths of each brand, as the networks publish them.
 fn brandOf(number: string): Brand? {
     let two = number->slice(0, 2)->toInt()
