@@ -41,19 +41,19 @@ python3 -B tests/storage.py "$cli" "$service"
 python3 -B tests/service_reads.py "$cli" "$service"
 # Ubuntu's own package. The tests start a server of their own beside it.
 command -v redis-server || { sudo apt-get update -q; sudo apt-get install -y --no-install-recommends redis-server; }
+# With a Redis server of its own beside the file and PostgreSQL.
+redis=(python3 -B tests/redis_server.py python3 -B)
 python3 -B tests/redis.py "$cli" "$service"
 for entry in relations many where targets everyday model tables plans atomic changes; do
   python3 -B tests/storage.py "$cli" "$service" --entry "storage-$entry.test.kscript"
 done
-python3 -B tests/atomic.py "$cli" "$service"
+"${redis[@]}" tests/atomic.py "$cli" "$service"
 python3 -B tests/orm_queries.py "$cli" "$service"
 python3 -B tests/form_asks.py "$cli" "$service"
 python3 -B tests/migration.py "$cli" "$service"
 python3 -B tests/database_command.py "$cli" "$service"
 postgres=$KSCRIPT_TEST_POSTGRES
 unset KSCRIPT_TEST_POSTGRES
-# With a Redis server of its own beside the file and PostgreSQL.
-redis=(python3 -B tests/redis_server.py python3 -B)
 python3 -B tests/identity.py "$cli" "$service"
 python3 -B tests/browser_auth.py "$cli" "$service"
 python3 -B tests/accounts.py "$cli" "$service"
