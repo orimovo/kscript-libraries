@@ -11,6 +11,7 @@ import itertools
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -196,6 +197,49 @@ def pages(cli, provider, work):
         status, body = call(address, "GET", "/about")
         assert status == 200 and "<h1>About</h1>" in body and "<p>Pages: 3</p>" in body, body
         assert call(address, "GET", "/pens/create") == (200, "show_all")
+
+
+# The commands with libraries in docs/scaffolding.md of kscript-lang, as printed.
+GUIDE = """
+kscript make model Author name:string
+kscript make model Book title:string "pages:int = 100" "price:float?" author:Author --all
+kscript make view About "title:string = \\"About\\""
+kscript make controller Pens --functions index,show_all
+kscript make route /books/:book/cover --to books.cover
+kscript make route "/loans/:id<int>" --to loans.show
+kscript make route /about --view About --name about
+kscript make route /pens --resource pens
+kscript make route /health --to health.show --api
+"""
+
+
+def guide(cli, provider, work):
+    project = Project(cli, provider, work / "guide")
+    for line in GUIDE.strip().splitlines():
+        project.make(*shlex.split(line)[2:])
+        count("commands of the guide")
+    project.test(1)
+    # Every model that a file imports is there, so the database can start empty.
+    assert project.run("db", "make")["files"] == [], "the migration lacks something"
+
+
+def composed(cli, provider, work):
+    """A model with fields that another struct declares, one of them hidden."""
+    project = Project(cli, provider, work / "composed")
+    stamped = "export struct Stamped {\n    edition: int%s\n    pin: hidden string = \"0000\"\n}\n"
+    project.put("types/stamped.kscript", stamped % "")
+    project.put("models/print.kscript", 'import "kscript/orm" as orm\nimport "../types/stamped.kscript" { Stamped }\n\n'
+                "export orm Print(exposed) with [Stamped] {\n    id: orm.Id\n    title: string\n}\n")
+    before = project.files()
+    # A request could not set the edition, so no print could ever be saved.
+    project.run("make", "controller", "Prints", "--model", "Print", status=1)
+    assert project.files() == before
+    count("refusals")
+    project.put("types/stamped.kscript", stamped % " = 1")
+    result = project.make("controller", "Prints", "--model", "Print")
+    assert len(result["notes"]) == 2, result
+    assert "pin" not in "".join(project.read(file) for file in result["files"])
+    project.test(1)
 
 
 def refusals(cli, provider, work):
@@ -450,7 +494,7 @@ def main():
     parser.add_argument("kscript", type=Path)
     parser.add_argument("provider", type=Path)
     parser.add_argument("--quick", action="store_true")
-    parser.add_argument("--only", help="one of refusals, questions, pages, served, libraries, models and flags")
+    parser.add_argument("--only", help="one of refusals, questions, pages, guide, composed, served, libraries, models and flags")
     args = parser.parse_args()
     cli, provider = str(args.kscript.resolve(strict=True)), str(args.provider.resolve(strict=True))
     os.environ.pop("KSCRIPT_ENV", None)
@@ -463,7 +507,7 @@ def main():
         if probe.returncode != 0:
             print("Skipped: kscript make with fields needs the next KScript release")
             return
-        parts = {"refusals": refusals, "questions": questions, "pages": pages, "served": served,
+        parts = {"refusals": refusals, "questions": questions, "pages": pages, "guide": guide, "composed": composed, "served": served,
                  "libraries": libraries}
         for name, part in parts.items():
             if args.only in (None, name):
