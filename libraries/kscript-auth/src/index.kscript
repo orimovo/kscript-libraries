@@ -865,7 +865,7 @@ export struct Accounts {
         return owned(this.key->reveal(), "update", args).ok
     }
 
-    /// Set the address at once. It counts as unconfirmed. False when it is taken.
+    /// Set the address at once. It counts as unconfirmed, so a link mailed to it opens the account and removes the passkeys. False when it is taken.
     fn setAddress(id: int, address: email): bool => owned(this.key->reveal(), "setAddress", ["{id}", "{address}"]).ok
 
     /// Set a password under the usual rules. It ends every session and code of the person.

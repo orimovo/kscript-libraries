@@ -153,6 +153,19 @@ def rows(database):
             "SELECT id,name,address,updated_at,verified_at FROM users ORDER BY id", "SELECT id,digest FROM tokens ORDER BY id", "SELECT * FROM codes")]
 
 
+def twice(person, name, values):
+    """The status of a visit to /me behind a link, with one header sent twice."""
+    client = http.client.HTTPConnection(*person.address, timeout=20)
+    client.putrequest("GET", "/me", skip_host=True)
+    sent = {"Host": person.host, "Cookie": f"{SESSION}={person.jar[SESSION]}"} | {key.replace("_", "-"): value for key, value in LINK.items()}
+    for key, value in [*((key, value) for key, value in sent.items() if key != name), *((name, value) for value in values)]:
+        client.putheader(key, value)
+    client.endheaders()
+    status = client.getresponse().status
+    client.close()
+    return status
+
+
 def behind_a_link(address, site, jo, database):
     """A link on another site opens a page for a signed-in person, and nothing changes by it."""
     assert jo.send("/keep", method="POST", X_CSRF_Token=jo.csrf) == "true"
@@ -179,6 +192,11 @@ def behind_a_link(address, site, jo, database):
         jo.send("/member", 403, **sent)
         page = json.loads(jo.send("/account", **sent))
         assert page | {"link": None} == nobody and not jo.cookies, (wrong, page)
+    # The same header twice, in either order. Whoever adds one must not turn a frame into a page.
+    for name, other in (("Sec-Fetch-Dest", "iframe"), ("Sec-Fetch-Mode", "no-cors"), ("Sec-Fetch-Site", "same-origin")):
+        good = LINK[name.replace("-", "_")]
+        for pair in ((good, other), (other, good)):
+            assert twice(jo, name, pair) in (400, 401), (name, pair)
     # Somebody who is not signed in is a stranger as before. No answer carries a cookie:
     # a Strict one stays at home, and a new session would take its place.
     visitor = Client(address, site)

@@ -55,6 +55,18 @@ const { origin, host, port, mail, address } = JSON.parse(fs.readFileSync(0, "utf
         assert.equal(await visit(() => tab.getByRole("link").click()), 200);
         assert.equal(await tab.locator("#address").textContent(), address);
         assert.notEqual(await visit(() => tab.getByRole("button").click()), 200);
+        // A third site in between, a form that only asks, and a new window.
+        await context.route("https://short.test/", route => route.fulfill({ status: 302, headers: { location: origin + "/" } }));
+        await context.route("https://news.test/more", route => route.fulfill({
+            contentType: "text/html", body: `<a href="https://short.test/">Short</a><form action="${origin}/"><button>Ask</button></form>`,
+        }));
+        for (const role of ["link", "button"]) {
+            await tab.goto("https://news.test/more");
+            const answer = tab.waitForResponse(response => response.url().startsWith(origin));
+            await tab.getByRole(role).click();
+            const reply = await answer;
+            assert.deepEqual([reply.status(), await reply.headerValue("set-cookie")], [200, null]);
+        }
         // Without a click, as a page that moves on by itself.
         assert.equal(await visit(() => tab.evaluate(where => { location.href = where; }, origin + "/")), 200);
         assert.equal(await tab.locator("#address").textContent(), address);

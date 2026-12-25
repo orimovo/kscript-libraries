@@ -311,6 +311,7 @@ fn call(auth: &mut Identity, fields: &[&str]) -> Result<Vec<String>, &'static st
 }
 
 /// A page of one browser: the secret in its cookie and the proof in its forms.
+#[derive(Clone)]
 struct Page {
     secret: String,
     csrf: String,
@@ -1509,6 +1510,149 @@ fn a_mailed_link_gives_a_taken_address_to_its_owner() {
             assert_eq!(store.mails("passkey-hint-v1").len(), 1);
         }
         sign_in(auth, &watch).unwrap();
+    }
+}
+
+#[test]
+fn a_link_reaches_an_address_in_any_letter_case_and_no_similar_one() {
+    let store = Store::new();
+    let auth = &mut store.shop();
+    let mut phone = Device::new();
+    sign_up(auth, &mut phone, "JO@example.test");
+    let others = ["j.o@example.test", "jo+a@example.test", "jo@a.example.test"].map(|address| {
+        let mut device = Device::new();
+        sign_up(auth, &mut device, address);
+        device
+    });
+    let owner = Page::guest(auth);
+    owner
+        .post(auth, "auth.requestCode", &["signIn", "jo@EXAMPLE.test"])
+        .unwrap();
+    let mails = store.mails("sign-in-v1");
+    // The mail goes where the account says, not where the form says.
+    assert_eq!(mails.len(), 1);
+    assert_eq!(mails[0]["address"], "JO@example.test");
+    let code = mails[0]["code"].as_str().unwrap();
+    let done = owner
+        .post(auth, "auth.redeemCode", &["signIn", code, "3600"])
+        .unwrap();
+    assert_eq!(sign_in(auth, &phone).err(), Some("credentials"));
+    for device in &others {
+        sign_in(auth, device).unwrap();
+    }
+    assert_eq!(store.count("users WHERE verified_at IS NOT NULL"), 1);
+
+    // It is the owner's now, however somebody writes it.
+    let page = Page::with(auth, &done[0]);
+    let mut mine = Device::new();
+    let answer = page.make(auth, &mut mine, &["add"]);
+    page.passkey(auth, "add", &[&answer, "", ""]).unwrap();
+    for address in [JO, "JO@example.test", "Jo@Example.TEST"] {
+        let thief = Page::guest(auth);
+        let mut device = Device::new();
+        let answer = thief.make(auth, &mut device, &["signUp"]);
+        let sent = [address, &answer, "Eve", "{}", "3600"];
+        assert!(thief.passkey(auth, "register", &sent).is_err());
+        let thief = Page::guest(auth);
+        thief
+            .post(auth, "auth.requestCode", &["signIn", address])
+            .unwrap();
+    }
+    assert!(store.mails("sign-in-v1").is_empty());
+    sign_in(auth, &mine).unwrap();
+}
+
+#[test]
+fn what_a_stranger_began_before_the_link_ends_with_it() {
+    let store = Store::new();
+    let auth = &mut store.shop();
+    let mut phone = Device::new();
+    let stranger = sign_up(auth, &mut phone, JO);
+    let (door, confirm) = (Page::guest(auth), stranger.show(auth, &phone, "confirm"));
+    let sign_in = door.show(auth, &phone, "signIn");
+    let again = Page::guest(auth);
+    let sign_up = again.make(auth, &mut Device::new(), &["signUp"]);
+
+    let (owner, code) = by_mail(&store, auth, "sign-in-v1");
+    owner
+        .post(auth, "auth.redeemCode", &["signIn", &code, "60"])
+        .unwrap();
+    assert!(stranger.passkey(auth, "confirm", &[&confirm]).is_err());
+    assert!(door.passkey(auth, "login", &[&sign_in, "60"]).is_err());
+    let sent = [JO, &sign_up, "Eve", "{}", "60"];
+    assert!(again.passkey(auth, "register", &sent).is_err());
+    assert_eq!(store.count("passkeys"), 0);
+    assert_eq!(store.count("users"), 1);
+    assert_eq!(store.count("browsers WHERE user_id IS NOT NULL"), 1);
+}
+
+#[test]
+fn a_link_that_ended_or_was_replaced_changes_nothing() {
+    for (kind, table) in [
+        ("sign-in-v1", "codes"),
+        ("password-reset-v1", "password_resets"),
+    ] {
+        let store = Store::new();
+        let auth = &mut store.shop();
+        let mut phone = Device::new();
+        let stranger = sign_up(auth, &mut phone, JO);
+        let redeem = |auth: &mut Identity, page: &Page, code: &str| match kind {
+            "sign-in-v1" => page.post(auth, "auth.redeemCode", &["signIn", code, "60"]),
+            _ => page.post(auth, "auth.resetPassword", &[code, &phrase()]),
+        };
+        if kind == "sign-in-v1" {
+            // A code for something else, or one that went to another mailbox.
+            for other in ["purpose='verify'", "address='al@example.test'"] {
+                let (page, code) = by_mail(&store, auth, kind);
+                store.sql(&format!("UPDATE codes SET {other}"));
+                assert_eq!(redeem(auth, &page, &code), REFUSED);
+            }
+        }
+        let (late, old) = by_mail(&store, auth, kind);
+        store.sql(&format!("UPDATE {table} SET expires_at=unixepoch()"));
+        assert_eq!(redeem(auth, &late, &old), REFUSED);
+        assert_eq!(store.count("users WHERE verified_at IS NULL"), 1);
+        sign_in(auth, &phone).unwrap();
+        call(auth, &["auth.browser", &stranger.secret]).unwrap();
+
+        // The next one works, and the one before it stays without a use.
+        let (owner, code) = by_mail(&store, auth, kind);
+        assert_eq!(redeem(auth, &late, &old), REFUSED);
+        redeem(auth, &owner, &code).unwrap();
+        assert_eq!(redeem(auth, &owner, &code), REFUSED);
+        assert_eq!(store.count("passkeys"), 0);
+    }
+}
+
+#[test]
+fn one_of_several_links_at_once_takes_the_account() {
+    for same in [true, false] {
+        for _ in 0..5 {
+            let store = Store::new();
+            let auth = &mut store.shop();
+            sign_up(auth, &mut Device::new(), JO);
+            let first = by_mail(&store, auth, "sign-in-v1");
+            let asked: Vec<_> = (0..4)
+                .map(|_| match same {
+                    true => (first.0.clone(), first.1.clone()),
+                    false => by_mail(&store, auth, "sign-in-v1"),
+                })
+                .collect();
+            // Each worker of a server has a provider of its own.
+            let works: Vec<_> = asked
+                .into_iter()
+                .map(|(page, code)| {
+                    let mut auth = store.shop();
+                    std::thread::spawn(move || {
+                        page.post(&mut auth, "auth.redeemCode", &["signIn", &code, "60"])
+                    })
+                })
+                .collect();
+            let done: Vec<_> = works.into_iter().map(|work| work.join().unwrap()).collect();
+            assert_eq!(done.iter().filter(|one| one.is_ok()).count(), 1, "{done:?}");
+            assert_eq!(store.count("browsers WHERE user_id IS NOT NULL"), 1);
+            assert_eq!(store.count("passkeys") + store.count("codes"), 0);
+        }
     }
 }
 

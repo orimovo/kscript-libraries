@@ -53,6 +53,15 @@ for wrong in [
     assert(none->value("theme", "light") == "light" and none->all()->keys().length == 0 and none->flush() == 0)
 }
 assert(session->value("theme", "") == "dark")
+// Behind a link on another site a guest is a stranger, also with the cookie of a page.
+let link = {"sec-fetch-site": "cross-site", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document"}
+for sent in [visitor, ""] {
+    let behind = auth.session(request("GET", sent, link), sent == "" ? first.setCookie : "")
+    assert(behind->value("theme", "light") == "light" and not behind->put("theme", "blue") and behind->flush() == 0)
+}
+assert(auth.passkey(request("GET", visitor, link), auth.PasskeyUse.signIn) == "")
+assert(auth.passkey(request("GET", "", link), auth.PasskeyUse.signUp, first.setCookie) == "")
+assert(session->value("theme", "") == "dark")
 // Printing the value shows no secret. sessions.py looks for it in the output.
 echo session
 

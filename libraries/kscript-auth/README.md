@@ -491,6 +491,8 @@ The account gets a mail when a passkey is added or removed. The last passkey of 
 
 Your page gets the same answer in every case, and nobody learns which one it was. Ask people to confirm their address: until then they lose their passkeys with the first link that they use. The name and the facts of the account stay, so do not trust what a stranger may have written there.
 
+⚠️ Two more things stay after such a link, because only your program knows them: open [web sockets](../kscript-socket/README.md), and rows of your own with the `subject`, such as a connected Google account. Let people connect one only once `auth.verified` is true.
+
 1. `requestPasskeyRecovery(…, address)` gives a cookie to send, the same for every address. This way is for a [confirmed address](#links-by-mail).
 2. The mail has two links. The one to go on works after 24 hours, for 24 hours, once, and only in the browser that asked. The other one stops it, from any browser. Signing in with the passkey stops it too. ⚠️ If the owner does neither, whoever can read the mailbox gets in after the wait.
 3. `recoveryWait(request, code)` gives the seconds until the link works, 0 when it does, and null for a wrong one. Then show the form of `PasskeyUse.recover`.
@@ -506,7 +508,7 @@ Your page gets the same answer in every case, and nobody learns which one it was
 | Sign-up with an address that has an account | Null too. ⚠️ Somebody with a sound passkey can still conclude from it that the address is taken |
 | The options | Work for five minutes and once. The script fetches the page again for new ones |
 | Browsers without passkeys, or without JavaScript | Offer another way in, such as a password |
-| Somebody signs up with a stranger's address and a passkey | The owner asks for a sign-in link or a reset and has the account. Every passkey, session and token of the stranger ends |
+| Somebody signs up with a stranger's address and a passkey | The owner asks for a sign-in link or a reset and has the account. Every passkey, session and token of the stranger ends. ⚠️ Somebody who keeps asking, or keeps signing out everywhere, can [hold up that link](#links-by-mail). It never opens the account for them |
 | A bearer session of `login` | It has no proof. Use `addPasskey` and the others from a browser session |
 | Left out | A passkey as a second step after a password, backup codes, one passkey for several sites |
 

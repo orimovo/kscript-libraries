@@ -72,7 +72,9 @@ assert(signed.identity->owns(subject) and signed.identity.user?.name == "Jo B")
 assert(accounts->login(visit(headers), 99) == null)
 for wrong in [
     headers->set("sec-fetch-site", "cross-site"), headers->set("host", "other.example.test"),
-    headers->set("authorization", "Bearer {bearer}"), headers->set("cookie", "__Host-kscript=bad")
+    headers->set("authorization", "Bearer {bearer}"), headers->set("cookie", "__Host-kscript=bad"),
+    // A link on another site opens a page, and must sign nobody in.
+    headers->set("sec-fetch-site", "cross-site")->set("sec-fetch-mode", "navigate")->set("sec-fetch-dest", "document")
 ] { assert(accounts->login(visit(wrong), id) == null) }
 
 let imported = accounts->importAccount(none, "$2b$12$not-our-kind-of-hash", "Old", {old_id: "7"}, createdAt: 1600000000000)
