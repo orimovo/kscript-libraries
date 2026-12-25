@@ -142,10 +142,10 @@ fn entry_and_byte_limits_evict_the_soonest_to_expire() {
         for (name, ttl) in [("late", "90000"), ("soon", "10000"), ("mid", "50000")] {
             run(&mut s, &["shared.put", name, "aa", ttl]).unwrap();
         }
-        ask(&mut s, "shared.put new aa 1000").unwrap();
+        ask(&mut s, "shared.put new aa 40000").unwrap();
         assert!(ask(&mut s, "shared.get soon").unwrap().is_empty());
         assert_eq!(ask(&mut s, "shared.get new").unwrap(), ["aa"]);
-        ask(&mut s, "shared.put big aaaaaaaa 1000").unwrap();
+        ask(&mut s, "shared.put big aaaaaaaa 60000").unwrap();
         assert_eq!(ask(&mut s, "shared.get late").unwrap(), ["aa"]);
         assert!(ask(&mut s, "shared.get mid").unwrap().is_empty());
         assert_eq!(lab.counted()[1], 10);
@@ -169,7 +169,7 @@ fn leases_exclude_expire_and_fence_writes() {
             run(s, &["shared.extend", "job", lease, ttl]).unwrap()
         };
         let save = |s: &mut Shared, lease: &str, data: &str| {
-            run(s, &["shared.save", "job", lease, "k", data, "1000"]).unwrap()
+            run(s, &["shared.save", "job", lease, "k", data, "60000"]).unwrap()
         };
         let unlock =
             |s: &mut Shared, lease: &str| run(s, &["shared.unlock", "job", lease]).unwrap();
@@ -349,14 +349,18 @@ fn windows_count_only_admitted_calls_and_reset() {
 fn full_lock_and_limit_tables_fail_closed() {
     each(|lab| {
         let mut s = lab.shared(serde_json::json!({"maxKeys": 1}));
-        assert!(ask(&mut s, "shared.lock a 1000 0").is_ok());
+        let held = ask(&mut s, "shared.lock a 60000 0").unwrap();
         assert_eq!(ask(&mut s, "shared.lock b 60000 0"), Err("busy"));
-        let (a, b) = ("shared.take a 5 1000 1", "shared.take b 5 60000 1");
+        let (a, b) = ("shared.take a 5 60000 1", "shared.take b 5 60000 1");
         assert_eq!(ask(&mut s, a).unwrap()[0], "1");
         assert_eq!(ask(&mut s, b).unwrap(), ["0", "0", "60000"]);
         assert_eq!(ask(&mut s, a).unwrap()[0], "1");
-        // What has ended makes room.
-        pause(1100);
+        // What has ended makes room. Both of `a` end at once now.
+        let end = ["shared.extend", "a", &held[0], "1"];
+        assert_eq!(run(&mut s, &end).unwrap(), ["1"]);
+        assert_eq!(ask(&mut s, "shared.reset a").unwrap(), ["1"]);
+        assert_eq!(ask(&mut s, "shared.take a 5 1 1").unwrap()[0], "1");
+        pause(50);
         assert!(ask(&mut s, "shared.lock b 60000 0").is_ok());
         assert_eq!(ask(&mut s, b).unwrap()[..2], ["1", "4"]);
         assert_eq!(lab.counted()[2..], [1, 1]);

@@ -21,6 +21,8 @@ cli="toolchain/target/debug/kscript$ext"
 window="target-artifacts/kscript-desktop-$1$ext"
 # Artifacts and copies can lose it.
 chmod +x "$window"
+# Which files of a project an app takes. No window opens, so it needs no OpenGL.
+"${runner[@]}" -B tests/app_files.py "$cli" "$window" toolchain
 # These computers have no graphics card, and Windows itself only OpenGL 1.1.
 # MSYS2, which the runner brings, has Mesa, which draws without a card.
 if [[ "$RUNNER_OS" == Windows ]]; then
