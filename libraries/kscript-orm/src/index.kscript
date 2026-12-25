@@ -537,9 +537,12 @@ fn said(item: Model, terms: list<string>, values: map, params: list): Clause {
             continue
         }
         let left: Said = stack[stack.length - 2]
-        let sign = {"&": "AND", "|": "OR", "==": "IS NOT DISTINCT FROM", "!=": "IS DISTINCT FROM"}->get(term, term)
+        let sign = {"&": "AND", "|": "OR", "==": "IS NOT DISTINCT FROM", "!=": "IS DISTINCT FROM",
+            "<": "<", "<=": "<=", ">": ">", ">=": ">="}->get(term, "")
+        if sign == "" => throw ModelError "Invalid rule"
         // Only the order of text differs between the databases.
-        let exact = sign == term and left.column == "TEXT" and sql.dialect() == "postgres" ? ' COLLATE "C"' : ""
+        let ranked = term in ["<", "<=", ">", ">="]
+        let exact = ranked and left.column == "TEXT" and sql.dialect() == "postgres" ? ' COLLATE "C"' : ""
         stack = stack->slice(0, stack.length - 2)->push({text: "(" + left.text + " " + sign + " " + right.text + exact + ")", column: ""})
     }
     return {text: stack[0].text, params: bound}

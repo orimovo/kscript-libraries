@@ -78,6 +78,13 @@ assert(Ticket->bind(ticket)?.name == "T")
 assert(Ticket->bind("not-a-uuid") == null)
 // The database keeps the rules SQL can express, also for other programs.
 let first = Item->create(id: 1, code: "abc", level: 3, mode: "read", note: null)
+// rules() takes the operators it knows.
+fn unknownRefused(): bool {
+    let done = Item->rules([".code", ".level", "~"])->update(1, code: "xyz") catch ModelError => return true
+    return false
+}
+assert(unknownRefused())
+assert(Item->find(1)?.code == "abc")
 for row in ["2, 'ab', 3, 'read'", "2, 'abcdef', 3, 'read'", "2, 'bad', 3, 'read'", "2, 'it''s', 3, 'read'", "2, 'xyz', 0, 'read'", "2, 'xyz', 6, 'read'", "2, 'xyz', 3, 'delete'"] {
     assert(sql.execute("INSERT INTO items (id, code, level, mode) VALUES ({row})").code == "sql_constraint")
 }
