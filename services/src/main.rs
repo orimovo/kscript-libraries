@@ -58,6 +58,8 @@ struct Config {
     codes: Option<identity::Lifetimes>,
     #[serde(deserialize_with = "object")]
     tokens: Option<identity::TokenLimits>,
+    #[serde(deserialize_with = "object")]
+    passkeys: Option<identity::PasskeySettings>,
     jobs: Option<String>,
     #[serde(rename = "jobsCa")]
     jobs_ca: Option<String>,
@@ -151,7 +153,8 @@ impl Services {
             || c.accounts.is_some()
             || c.mail.is_some()
             || c.codes.is_some()
-            || c.tokens.is_some();
+            || c.tokens.is_some()
+            || c.passkeys.is_some();
         if accounts && c.identity.is_none() {
             return Err("configuration");
         }
@@ -197,6 +200,7 @@ impl Services {
                 identity::Identity::open(path, c.auth_throttle.unwrap_or_default())?
                     .with_recovery_outbox(c.recovery_outbox.as_deref())?
                     .with_accounts(c.accounts, c.mail, c.codes)?
+                    .with_passkeys(c.passkeys)?
                     .with_tokens(c.tokens)
             })
             .transpose()?;

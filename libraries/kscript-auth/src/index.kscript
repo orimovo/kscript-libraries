@@ -350,6 +350,7 @@ fn post(request: BrowserRequest, csrf: string, operation: string, args: list<str
     var fields = [operation, secret, csrf]
     for arg in args { fields = fields->push(arg) }
     let reply = service.call(fields)
+    if operation->startsWith("auth.passkey.") => passkeysOn(reply)
     if not reply.ok and not (reply.code in ["credentials", "input", "duplicate", "missing", "full"]) => throw AuthService "Browser operation failed"
     return reply
 }
@@ -471,7 +472,7 @@ export fn changeAddress(request: BrowserRequest, csrf: string, code: string): bo
     return accepted(post(request, csrf, "auth.redeemCode", ["address", code]))
 }
 
-/// Delete the account of the signed-in person with its sessions and codes. Returns a cookie header that clears the session, or null. An account with a password must give it. Without one the person must have signed in within ten minutes.
+/// Delete the account of the signed-in person with its sessions and codes. Returns a cookie header that clears the session, or null. An account with a password must give it, unless a passkey was shown within ten minutes. An account with only a passkey must show that. Without either the person must have signed in within ten minutes.
 export fn deleteAccount(request: BrowserRequest, csrf: string, password: string = ""): string? {
     return accepted(post(request, csrf, "auth.deleteAccount", [password])) ? cookie("", 0) : null
 }
@@ -493,6 +494,118 @@ export fn tokens(request: BrowserRequest): list<Token> {
 /// End a named token of the signed-in person by its `id`.
 export fn revokeToken(request: BrowserRequest, csrf: string, id: int): bool {
     return accepted(post(request, csrf, "auth.token.revoke", ["{id}"]))
+}
+
+fn passkeysOn(reply: service.Reply) {
+    if reply.ok or not (reply.code in ["denied", "operation"]) { return }
+    throw AuthService 'Passkeys need kscript-services 0.1.0-rc.26 or later with "passkeys": {"site": "https://shop.example"} in kscript-services.json. The page for a lost passkey also needs "mail".'
+}
+
+// A passkey belongs to the address that made it, so the program and the
+// provider must mean the same one. Only a look at your own computer has a port.
+fn samePlace(own: string, site: string) {
+    if own === site or (site === "http://localhost" and own->startsWith("http://localhost:")) { return }
+    if own->startsWith("http://") and site->startsWith("http://localhost") => throw AuthService "A passkey works at the name localhost only, not at a number. Open {site} with the port of your program in place of {own}"
+    throw AuthService "This site is {own}, and the provider keeps passkeys for {site}. Put one address in http.origin of kscript.json and in passkeys.site of kscript-services.json"
+}
+
+/// What `client/passkey.js` needs for one form: `<input type="hidden" data-passkey value="{{@options}}">`. Call it on the GET of the page.
+/// Empty when there is nothing to ask for: a request from another site, nobody signed in for `add` and `confirm`, or an account that must first `confirm`.
+/// Pass the cookie of `browser` on a visitor's first page. `recover` needs the `code` of the mailed link.
+export fn passkey(request: BrowserRequest, use: PasskeyUse, setCookie: string = "", code: string = ""): string {
+    let sent = own(request)
+    let fresh = setCookie->after("=")->before(";")
+    let secret = isHex256(fresh) and sameOrigin(request) ? fresh : sent
+    if secret == "" or not reads(request) { return "" }
+    let fields = ["auth.passkey.options", secret, "{use}"]
+    let reply = service.call(use == PasskeyUse.recover ? fields->push(code) : fields)
+    passkeysOn(reply)
+    if not reply.ok and reply.code == "credentials" { return "" }
+    if not reply.ok or reply.values.length != 2 => throw AuthService "Expected the options of a passkey"
+    samePlace(request.site ?? "", reply.values[1])
+    return reply.values[0]
+}
+
+/// Make an account that opens with a passkey and has no password. `answer` is the field that `passkey.js` filled. Signs the person in.
+/// Null for a wrong answer, and also for an address that has an account: say the same for both.
+export fn browserPasskeyRegister(request: BrowserRequest, csrf: string, address: email, answer: string, name: string = "", facts: map? = null, ttlSeconds: SessionSeconds = defaultSessionSeconds, sameSite: http.SameSite = http.SameSite.Lax, idleSeconds: IdleSeconds? = null): SignIn? {
+    return signIn(post(request, csrf, "auth.passkey.register", ["{address}", answer, name, json(facts), "{ttlSeconds}", seconds(idleSeconds), "v2"]), sameSite)
+}
+
+/// Sign in with a passkey. The person types no address: the device knows the account.
+export fn browserPasskeyLogin(request: BrowserRequest, csrf: string, answer: string, ttlSeconds: SessionSeconds = defaultSessionSeconds, sameSite: http.SameSite = http.SameSite.Lax, idleSeconds: IdleSeconds? = null): SignIn? {
+    return signIn(post(request, csrf, "auth.passkey.login", [answer, "{ttlSeconds}", seconds(idleSeconds), "v2"]), sameSite)
+}
+
+/// What the signed-in person has to show before a change of the account, on a GET. Pick the field of the form with it.
+export fn proofNeeded(request: BrowserRequest): Proof {
+    let secret = own(request)
+    if secret == "" { return Proof.signIn }
+    let reply = service.call(["auth.passkey.proof", secret])
+    if not reply.ok and reply.code == "credentials" { return Proof.signIn }
+    if not reply.ok or reply.values.length != 1 => throw AuthService "Expected what to show"
+    let needed: Proof = reply.values[0]
+    return needed
+}
+
+/// Show the passkey of the account again. Returns the new session cookie header, or null. For ten minutes it then counts as the password.
+export fn confirmPasskey(request: BrowserRequest, csrf: string, answer: string, sameSite: http.SameSite = http.SameSite.Lax): string? {
+    return issued(post(request, csrf, "auth.passkey.confirm", [answer]), sameSite)
+}
+
+/// The passkeys of the signed-in person, on a GET, oldest first.
+export fn passkeys(request: BrowserRequest): list<Passkey> {
+    let secret = own(request)
+    var found: list<Passkey> = []
+    if secret == "" { return found }
+    let reply = service.call(["auth.passkey.list", secret])
+    if not reply.ok and reply.code == "credentials" { return found }
+    if not reply.ok or reply.values.length % 5 != 0 => throw AuthService "Expected a list of passkeys"
+    for row in reply.values->chunk(5) {
+        found = found->push({id: row[0]->toInt(0), name: row[1], createdAt: row[2]->toInt(0), lastUsedAt: time(row[3]), synced: row[4] == "1"})
+    }
+    return found
+}
+
+/// Add a passkey to the account of the signed-in person. An account with a password must give it, unless a passkey was shown within ten minutes. `name` has up to 40 characters. An account holds 20.
+export fn addPasskey(request: BrowserRequest, csrf: string, answer: string, name: string = "", password: string = ""): bool {
+    return accepted(post(request, csrf, "auth.passkey.add", [answer, name, password]))
+}
+
+/// Give a passkey another name. It needs the same proof as `addPasskey`.
+export fn renamePasskey(request: BrowserRequest, csrf: string, id: int, name: string, password: string = ""): bool {
+    return accepted(post(request, csrf, "auth.passkey.rename", ["{id}", name, password]))
+}
+
+/// Remove a passkey. It needs the same proof as `addPasskey`. False for the last one of an account without a password, which nobody could open after that.
+export fn removePasskey(request: BrowserRequest, csrf: string, id: int, password: string = ""): bool {
+    return accepted(post(request, csrf, "auth.passkey.remove", ["{id}", password]))
+}
+
+/// Mail a link for a lost passkey. It works after a day, in this browser only, and the message also has a link that stops it.
+/// Returns a cookie to send, which lasts as long as the link: the same for every address. An account with a password gets the usual reset link.
+export fn requestPasskeyRecovery(request: BrowserRequest, csrf: string, address: email, sameSite: http.SameSite = http.SameSite.Lax): string? {
+    return issued(post(request, csrf, "auth.passkey.ask", ["{address}"]), sameSite)
+}
+
+/// The seconds until the mailed link for a lost passkey works, and 0 when it does. Null for a link that is wrong, used, stopped, too old or from another browser.
+export fn recoveryWait(request: BrowserRequest, code: string): int? {
+    let secret = own(request)
+    if secret == "" { return null }
+    let reply = service.call(["auth.passkey.wait", secret, code])
+    if not reply.ok and reply.code in ["credentials", "missing"] { return null }
+    if not reply.ok or reply.values.length != 1 => throw AuthService "Expected how long to wait"
+    return reply.values[0]->toInt(0)
+}
+
+/// Add a passkey through the link for a lost one. Everybody who was signed in is out. Returns a cookie header that clears this session: the person signs in with the new passkey.
+export fn recoverWithPasskey(request: BrowserRequest, csrf: string, code: string, answer: string, name: string = ""): string? {
+    return accepted(post(request, csrf, "auth.passkey.recover", [code, answer, name])) ? cookie("", 0) : null
+}
+
+/// Stop a recovery with the other link of the message, from any browser.
+export fn stopRecovery(request: BrowserRequest, csrf: string, code: string): bool {
+    return accepted(post(request, csrf, "auth.passkey.stop", [code]))
 }
 
 // The session secret of a request from this site, or an empty text.

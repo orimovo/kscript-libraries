@@ -1,6 +1,6 @@
 # kscript/auth
 
-Accounts for an application: sign-up, sign-in with a password or a mailed link, browser sessions with [values](#keep-values-in-a-session), [tokens for programs](#tokens-for-programs) and [guests](#guests). The [public types](src/types.kscript) use KScript's native `email` boundary. User IDs and session expiry come from the provider.
+Accounts for an application: sign-up, sign-in with a password, a [passkey](#passkeys) or a mailed link, browser sessions with [values](#keep-values-in-a-session), [tokens for programs](#tokens-for-programs) and [guests](#guests). The [public types](src/types.kscript) use KScript's native `email` boundary. User IDs and session expiry come from the provider.
 
 Use a host-enabled KScript build. Declare both `kscript/auth` and `kscript/service` in the application. Add `"service": true` alongside the auth dependency's path. Configure `"identity"` with an absolute path to a new private SQLite file in `kscript-services.json` beside the trusted executable. Run the locked app with `--service /absolute/path/to/kscript-services`. Keep the provider, configuration and all database files outside the application's file grants. The provider creates mode 0600 databases on Unix. Identity, jobs and application SQL each require a distinct database.
 
@@ -326,7 +326,7 @@ fn left(token: string): string {
 - It can do what the person can. There are no smaller rights yet. A token cannot make tokens.
 - ⚠️ Changing or resetting the password ends every token. `everywhere` keeps them, unless you add `tokens: true`.
 - An account has up to 50 live tokens. The last use is written at most once a minute. A token that ended by itself stays on the list for a week.
-- `createToken` asks for the password, because a stolen cookie must not become a lasting token. An account without a password needs a sign-in of at most ten minutes ago.
+- `createToken` asks for the password, because a stolen cookie must not become a lasting token. An account without a password needs a sign-in of at most ten minutes ago, or its [passkey](#before-a-change).
 - `token` counts as a sign-in for the limit on attempts.
 
 ## Links by mail
@@ -369,7 +369,7 @@ The [accounts example](../../examples/accounts/README.md) has all of these pages
 | `requestAddress` needs the password. The old address gets a notice, and the new one counts only after its code | A stolen cookie is not enough to take an account |
 | `requestAddress` is also true for an address of another account, and sends it nothing | As the first rule |
 
-An account can have no password, for example after an import. `requestAddress` and `deleteAccount` then need a sign-in of at most ten minutes ago. `requestRecovery` gives such an account a password.
+An account can have no password, for example after an import. `requestAddress` and `deleteAccount` then need a sign-in of at most ten minutes ago. `requestRecovery` gives such an account a password, unless it has [passkeys](#a-lost-passkey).
 
 ### A link from webmail
 
@@ -384,6 +384,93 @@ An account can have no password, for example after an import. `requestAddress` a
 ### Send the mail yourself
 
 Without `mail`, only the reset works, and the provider leaves the code in `recoveryOutbox` for [a sender of your own](../../examples/browser-auth/README.md#separate-delivery-worker). The other links then throw. A request within 60 seconds keeps the existing reset code. A failed outbox write keeps it too. True does not say that the mail arrived. Slow storage can still affect how long an answer takes, so limit public endpoints and watch the outbox.
+
+## Passkeys
+
+A passkey is a fingerprint, a face or a PIN on the person's own device in place of a password. The [passkeys example](../../examples/passkeys/README.md) has every page below. Add [`"passkeys": {}`](../../services/README.md#passkeys) to the provider's configuration first.
+
+````kscript
+import "kscript/auth" as auth
+import "kscript/html" as html
+import "kscript/http" as http
+import "kscript/routes" as routes
+import "kscript/web" as web
+
+fn page(request: http.Request): web.Response {
+    let view = auth.browser(request)
+    let options = auth.passkey(request, auth.PasskeyUse.signIn, view.setCookie)
+    let form = ```html
+<form method="post" action="/sign-in">
+  <input type="hidden" data-passkey value="{{@options}}">
+  <input type="hidden" name="csrf" value="{{@csrf}}">
+  <input type="hidden" name="answer">
+  <button>Sign in with a passkey</button>
+  <p role="status" data-passkey-status></p>
+</form>
+<script type="module" src="/static/passkey.js"></script>
+```
+    let body = html.compose(form, {options: options, csrf: view.csrf}, {})
+    return routes.html(body)->withHeader("Referrer-Policy", auth.referrerPolicy)
+        ->withHeader("Content-Security-Policy", auth.passkeyPolicy)->withSession(view.setCookie)
+}
+
+fn signIn(request: http.Request): web.Response {
+    let data = web.read(request)
+    if not data.ok => return routes.text("", data.status)
+    let input = web.check(data.values, [web.rule("csrf", maxLength: 64), web.rule("answer", maxLength: 8192)])
+    if not input.ok => return routes.text("", input.status)
+    let done = auth.browserPasskeyLogin(request, input.values.csrf, input.values.answer)
+    return done == null ? routes.text("That did not work.", http.forbidden) : routes.text("Welcome.")->withSession(done.setCookie)
+}
+````
+
+1. Copy [`client/passkey.js`](client/passkey.js) to a folder that you serve. It asks the browser for the passkey, fills `answer` and sends the form. It needs no other script and no JSON address.
+2. Send `auth.passkeyPolicy` as the `Content-Security-Policy` of the page, or allow `script-src 'self'` and `connect-src 'self'` in your own. Send `auth.referrerPolicy` as for every form.
+
+| Form | Options for `data-passkey` | On the POST |
+| --- | --- | --- |
+| Sign up without a password. Has a field `address` | `PasskeyUse.signUp` | `browserPasskeyRegister(…, address, answer, name, facts)` gives `{user, setCookie}` or null |
+| Sign in. No address needed | `PasskeyUse.signIn` | `browserPasskeyLogin(…, answer)` gives `{user, setCookie}` or null |
+| Add one to the signed-in account | `PasskeyUse.add` | `addPasskey(…, answer, name, password)` |
+| Show it again before a change | `PasskeyUse.confirm` | `confirmPasskey(…, answer)` gives the new cookie or null |
+| The page of a mailed link for a lost one | `PasskeyUse.recover`, with `code` | `recoverWithPasskey(…, code, answer, name)` gives a clearing cookie or null |
+
+`passkeys(request)` lists them with `id`, `name`, `createdAt`, `lastUsedAt` and `synced`. `renamePasskey(…, id, name, password)` and `removePasskey(…, id, password)` change one. An account holds 20.
+
+### Before a change
+
+A stolen cookie must not add or remove a way in. `proofNeeded(request)` says what the person has to show before adding, renaming or removing a passkey, `requestAddress`, `createToken` and `deleteAccount`.
+
+| `proofNeeded` | Show |
+| --- | --- |
+| `Proof.none` | Nothing. A passkey was shown, or the person signed in, within ten minutes |
+| `Proof.password` | The password field of the form. A passkey through `confirmPasskey` also counts |
+| `Proof.passkey` | The form of `PasskeyUse.confirm`. The account has no password |
+| `Proof.signIn` | Nobody is signed in, or a new sign-in is needed |
+
+The account gets a mail when a passkey is added or removed. The last passkey of an account without a password cannot be removed.
+
+### A lost passkey
+
+⚠️ No mailed link opens an account that has only passkeys. `requestLogin` and `requestRecovery` then mail a hint without a code, and your page gets the same answer as always.
+
+1. `requestPasskeyRecovery(…, address)` gives a cookie to send, the same for every address. The person needs a [confirmed address](#links-by-mail).
+2. The mail has two links. The one to go on works after 24 hours, for 24 hours, once, and only in the browser that asked. The other one stops it, from any browser. Signing in with the passkey stops it too.
+3. `recoveryWait(request, code)` gives the seconds until the link works, 0 when it does, and null for a wrong one. Then show the form of `PasskeyUse.recover`.
+4. `recoverWithPasskey` adds the new passkey, and ends every session and token of the account. The person signs in with it.
+
+An account with a password gets the usual reset link in place of this.
+
+| Limit | |
+| --- | --- |
+| A wrong, old, used or foreign answer | Always null or false. Do not tell the person which |
+| The options | Work for five minutes and once. The script fetches the page again for new ones |
+| Browsers without passkeys, or without JavaScript | Offer another way in, such as a password |
+| ⚠️ Somebody signs up with a stranger's address and a passkey | The owner cannot open that account by mail. The operator deletes it with [`accounts`](#reach-every-account) |
+| A bearer session of `login` | It has no proof. Use `addPasskey` and the others from a browser session |
+| Left out | A passkey as a second step after a password, backup codes, one passkey for several sites |
+
+Words of your own: listen for `passkeyproblem` on the form and call `preventDefault()`. `event.detail.reason` is `unsupported`, `cancelled`, `exists`, `old` or `failed`.
 
 ## Reach every account
 

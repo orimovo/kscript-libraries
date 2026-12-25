@@ -1,0 +1,12 @@
+import "kscript/auth" as auth
+
+// What a program tells whoever set it up: the first page of a guest, on `site`.
+fn look(site: string): string {
+    let request: auth.BrowserRequest = {status: 200, method: "GET", headers: {}, site: site}
+    let view = auth.browser(request)
+    return auth.passkey(request, auth.PasskeyUse.signIn, view.setCookie) == "" ? "none" : "options"
+}
+
+fn told(site: string): string => look(site) catch AuthService => "{err.message}"
+
+for site in ["https://shop.example", "http://127.0.0.1:8000"] { echo told(site) }

@@ -2,8 +2,8 @@
 //! people's accounts that an operator can give to one application.
 use super::{
     Identity, Life, NO_PASSWORD, Purpose, Reply, address, attempt_key, bound, digest, guests,
-    hash_password, is_token, mailer, own_profile, replace_password, revoke, sweep_browsers, token,
-    tokens, validate_new_password, verify_password, with_tokens,
+    hash_password, is_token, mailer, own_profile, passkeys, replace_password, revoke,
+    sweep_browsers, token, tokens, validate_new_password, verify_password, with_tokens,
 };
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use serde::Deserialize;
@@ -11,6 +11,8 @@ use serde_json::{Map, Value};
 use std::time::Duration;
 
 const VERSION: i32 = 1;
+/// How a session began, where it matters.
+pub(super) const PASSKEY: &str = "passkey";
 const FRESH_SECONDS: i64 = 600;
 const MAX_NAME: usize = 200;
 const MAX_FACTS: usize = 16;
@@ -54,6 +56,7 @@ pub(super) fn record(row: &Row<'_>, at: usize) -> rusqlite::Result<Vec<String>> 
 /// still open it. Each column is checked on its own, as in `oidc.rs`.
 pub(super) fn migrate(db: &mut Connection) -> Result<(), &'static str> {
     let guest_key = token()?;
+    let passkey_key = token()?;
     let run = |db: &mut Connection| -> rusqlite::Result<()> {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         for (table, name, definition) in [
@@ -67,6 +70,7 @@ pub(super) fn migrate(db: &mut Connection) -> Result<(), &'static str> {
             ("browsers", "auth_at", "REAL"),
             ("browsers", "method", "TEXT NOT NULL DEFAULT 'password'"),
             ("browsers", "sid", "INTEGER"),
+            ("browsers", "passkey_at", "REAL"),
         ] {
             let found: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
@@ -123,6 +127,7 @@ pub(super) fn migrate(db: &mut Connection) -> Result<(), &'static str> {
         ",
         )?;
         guests::migrate(&tx, &guest_key)?;
+        passkeys::migrate(&tx, &passkey_key)?;
         let version: i32 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         if version < VERSION {
             tx.pragma_update(None, "user_version", VERSION)?;
@@ -240,7 +245,17 @@ pub(super) fn insert(
     // Never recycle the public owner key, even when rowids start over. The
     // number of a deleted account is not used again either: an application
     // may have kept it with its own rows.
-    let subject = token()?;
+    insert_as(db, address, hash, profile, &token()?)
+}
+
+/// `insert` with a subject that nobody has had, from the provider's own key.
+pub(super) fn insert_as(
+    db: &Connection,
+    address: &str,
+    hash: &str,
+    profile: &Profile,
+    subject: &str,
+) -> Result<Option<Vec<String>>, &'static str> {
     let user: Option<i64> = db
         .query_row(
             concat!(
@@ -338,8 +353,8 @@ pub(super) fn open_browser(
         db.execute(
             "UPDATE browsers SET user_id=?2,expires_at=unixepoch('subsec')+?3,idle_seconds=?4,
                 seen_at=iif(?4 IS NULL,NULL,unixepoch('subsec')),auth_at=unixepoch('subsec'),
-                method=?5 WHERE digest=?1",
-            params![key, user, life.ttl, life.idle, method],
+                method=?5,passkey_at=iif(?5=?6,unixepoch('subsec'),NULL) WHERE digest=?1",
+            params![key, user, life.ttl, life.idle, method, PASSKEY],
         )
     };
     run().map_err(|_| "storage")?;
@@ -358,6 +373,40 @@ pub(super) fn signed_in(db: &Connection, secret: &str) -> Result<i64, &'static s
         ),
         [digest(secret)],
         |row| row.get(0),
+    )
+    .optional()
+    .map_err(|_| "storage")?
+    .ok_or("credentials")
+}
+
+/// The signed-in person, and whether the way they signed in still counts as a
+/// proof: a passkey for ten minutes, or any sign-in when there is neither a
+/// password nor a passkey to ask for.
+pub(super) struct Standing {
+    pub user: i64,
+    pub hash: String,
+    pub recent: bool,
+    address: String,
+}
+
+pub(super) fn standing(db: &Connection, secret: &str) -> Result<Standing, &'static str> {
+    db.query_row(
+        concat!(
+            "SELECT u.id,u.password_hash,u.address,coalesce(abs(unixepoch('subsec')-iif(
+                u.password_hash=?3 AND NOT EXISTS(SELECT 1 FROM passkeys WHERE user_id=u.id),
+                auth_at,passkey_at))<?2,0)
+             FROM users u JOIN browsers b ON b.user_id=u.id WHERE b.digest=?1 AND ",
+            live!()
+        ),
+        params![digest(secret), FRESH_SECONDS, NO_PASSWORD],
+        |row| {
+            Ok(Standing {
+                user: row.get(0)?,
+                hash: row.get(1)?,
+                address: row.get(2)?,
+                recent: row.get(3)?,
+            })
+        },
     )
     .optional()
     .map_err(|_| "storage")?
@@ -405,7 +454,8 @@ fn remove(
 ) -> Result<(Vec<String>, Vec<(Purpose, String)>), &'static str> {
     let account = find(db, user)?;
     let mut messages = revoke(db, user, true)?;
-    messages.push((Purpose::Notice, mailer::notice_key(&account[2])));
+    let notice = mailer::notice_key(&account[2]);
+    messages.extend(Purpose::NOTICES.map(|purpose| (purpose, notice.clone())));
     for scope in ["verify", "register"] {
         db.execute(
             "DELETE FROM auth_attempts WHERE digest=?1",
@@ -432,28 +482,17 @@ impl Identity {
         secret: &str,
         password: &str,
     ) -> Result<Confirmed, &'static str> {
-        let (user, hash, address, fresh): (i64, String, String, bool) = self
-            .db
-            .query_row(
-                concat!(
-                    "SELECT u.id,u.password_hash,u.address,
-                            coalesce(abs(unixepoch('subsec')-auth_at)<?2,0)
-                     FROM users u JOIN browsers b ON b.user_id=u.id WHERE b.digest=?1 AND ",
-                    live!()
-                ),
-                params![digest(secret), FRESH_SECONDS],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-            )
-            .optional()
-            .map_err(|_| "storage")?
-            .ok_or("credentials")?;
+        let Standing {
+            user,
+            hash,
+            address,
+            recent,
+        } = standing(&self.db, secret)?;
         let mut attempt = None;
-        if hash == NO_PASSWORD {
-            // There is nothing to type, so the sign-in itself must be recent.
-            if !fresh {
+        if !recent {
+            if hash == NO_PASSWORD {
                 return Err("credentials");
             }
-        } else {
             attempt = Some(
                 self.reserve_attempt(&attempt_key("verify", &address), None)?
                     .ok_or("credentials")?,

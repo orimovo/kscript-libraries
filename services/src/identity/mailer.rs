@@ -46,6 +46,8 @@ struct Paths {
     sign_in: String,
     verify: String,
     address: String,
+    recover: String,
+    stop_recovery: String,
 }
 
 impl Default for Paths {
@@ -55,6 +57,8 @@ impl Default for Paths {
             sign_in: "/sign-in".into(),
             verify: "/verify-address".into(),
             address: "/change-address".into(),
+            recover: "/recover-account".into(),
+            stop_recovery: "/stop-recovery".into(),
         }
     }
 }
@@ -74,6 +78,11 @@ struct Texts {
     verify: Option<Text>,
     address: Option<Text>,
     notice: Option<Text>,
+    recover: Option<Text>,
+    passkey_hint: Option<Text>,
+    passkey_added: Option<Text>,
+    passkey_removed: Option<Text>,
+    passkey_recovered: Option<Text>,
 }
 
 #[derive(Deserialize)]
@@ -115,13 +124,39 @@ impl Settings {
             || self.sendgrid.is_none() && on_this_computer(&self.site);
         let sound = site
             && address(&self.from).is_ok()
-            && [&paths.reset, &paths.sign_in, &paths.verify, &paths.address]
-                .into_iter()
-                .all(path)
-            && [&texts.reset, &texts.sign_in, &texts.verify, &texts.address]
-                .into_iter()
-                .all(|t| text(t, true))
-            && text(&texts.notice, false)
+            && [
+                &paths.reset,
+                &paths.sign_in,
+                &paths.verify,
+                &paths.address,
+                &paths.recover,
+                &paths.stop_recovery,
+            ]
+            .into_iter()
+            .all(path)
+            && [
+                &texts.reset,
+                &texts.sign_in,
+                &texts.verify,
+                &texts.address,
+                &texts.recover,
+                &texts.passkey_hint,
+            ]
+            .into_iter()
+            .all(|t| text(t, true))
+            // The owner of an account must be able to say no.
+            && texts
+                .recover
+                .as_ref()
+                .is_none_or(|t| t.text.contains("{stop}"))
+            && [
+                &texts.notice,
+                &texts.passkey_added,
+                &texts.passkey_removed,
+                &texts.passkey_recovered,
+            ]
+            .into_iter()
+            .all(|t| text(t, false))
             && self.sendgrid.as_ref().is_none_or(|sendgrid| {
                 origin(&sendgrid.origin)
                     && (1..=256).contains(&sendgrid.key.len())
@@ -132,7 +167,7 @@ impl Settings {
 }
 
 /// `http://localhost:8000`, `http://127.0.0.1:8000` or `http://[::1]:8000`.
-fn on_this_computer(site: &str) -> bool {
+pub(super) fn on_this_computer(site: &str) -> bool {
     let Some(host) = site.strip_prefix("http://") else {
         return false;
     };
@@ -151,6 +186,8 @@ fn on_this_computer(site: &str) -> bool {
 pub(super) struct Mail {
     settings: Settings,
     sender: Option<mpsc::Sender<()>>,
+    /// Only the message about a lost passkey says it.
+    pub recovery_hours: i64,
 }
 
 impl Mail {
@@ -172,7 +209,20 @@ impl Mail {
                 Ok::<_, &'static str>(wake)
             })
             .transpose()?;
-        Ok(Self { settings, sender })
+        Ok(Self {
+            settings,
+            sender,
+            recovery_hours: 0,
+        })
+    }
+
+    pub fn site(&self) -> &str {
+        &self.settings.site
+    }
+
+    /// Whether messages leave this computer.
+    pub fn sends(&self) -> bool {
+        self.sender.is_some()
     }
 
     fn words(&self, purpose: Purpose) -> (&str, &str) {
@@ -203,6 +253,31 @@ impl Mail {
                 "Your address at {site}",
                 "Someone who is signed in to your account at {site} asked to use another address for it. The change happens when they confirm the new address. If this was not you, choose a new password now.",
             ),
+            Purpose::Recover => (
+                &texts.recover,
+                "A lost passkey for {site}",
+                "Someone asked for a way into your account at {site} without its passkey.\n\nIf this was not you, stop it now:\n\n{stop}\n\nSigning in with your passkey stops it too.\n\nIf it was you, keep this message. In {hours} hours, open this link in the browser where you asked, and add a new passkey:\n\n{link}\n\nIt then works once, for a day.",
+            ),
+            Purpose::PasskeyHint => (
+                &texts.passkey_hint,
+                "Your account at {site} opens with a passkey",
+                "Your account at {site} has no password, and no link in a message opens it. Sign in with your passkey.\n\nIf you lost it, start here:\n\n{link}\n\nIf you did not ask for this message, ignore it.",
+            ),
+            Purpose::PasskeyAdded => (
+                &texts.passkey_added,
+                "A new passkey for {site}",
+                "A passkey was added to your account at {site}. If this was not you, sign in, remove it on your account page and sign out everywhere.",
+            ),
+            Purpose::PasskeyRemoved => (
+                &texts.passkey_removed,
+                "A passkey was removed at {site}",
+                "A passkey was removed from your account at {site}. If this was not you, sign in, look at the ones that are left and sign out everywhere.",
+            ),
+            Purpose::PasskeyRecovered => (
+                &texts.passkey_recovered,
+                "Your account at {site} has a new passkey",
+                "The link for a lost passkey was used, and your account at {site} has a new one. Everybody who was signed in is signed out. If this was not you, someone reads your mail: tell the people who run {site}.",
+            ),
         };
         own.as_ref()
             .map_or((subject, text), |own| (&own.subject, &own.text))
@@ -219,21 +294,48 @@ pub(super) fn compose(
     now: i64,
     seconds: i64,
 ) -> String {
+    composed(mail, purpose, to, (carries, None), now, seconds)
+}
+
+/// The message with two codes: one goes on, the other one says no.
+pub(super) fn compose_recovery(
+    mail: Option<&Mail>,
+    to: &str,
+    (code, stop): (&str, &str),
+    now: i64,
+    seconds: i64,
+) -> String {
+    composed(mail, Purpose::Recover, to, (code, Some(stop)), now, seconds)
+}
+
+fn composed(
+    mail: Option<&Mail>,
+    purpose: Purpose,
+    to: &str,
+    (carries, stop): (&str, Option<&str>),
+    now: i64,
+    seconds: i64,
+) -> String {
     let kind = match purpose {
         Purpose::Reset => "password-reset-v1",
         Purpose::SignIn => "sign-in-v1",
         Purpose::Verify => "verify-address-v1",
         Purpose::Address => "change-address-v1",
         Purpose::Notice => "address-notice-v1",
-    };
-    let carried = if purpose == Purpose::Notice {
-        "account"
-    } else {
-        "code"
+        Purpose::Recover => "recover-account-v1",
+        Purpose::PasskeyHint => "passkey-hint-v1",
+        Purpose::PasskeyAdded => "passkey-added-v1",
+        Purpose::PasskeyRemoved => "passkey-removed-v1",
+        Purpose::PasskeyRecovered => "passkey-recovered-v1",
     };
     let mut message = json!({
-        "kind": kind, "address": to, carried: carries, "expiresAt": (now + seconds) * 1000
+        "kind": kind, "address": to, "expiresAt": (now + seconds) * 1000
     });
+    if Purpose::NOTICES.contains(&purpose) {
+        message["account"] = json!(carries);
+    } else if purpose != Purpose::PasskeyHint {
+        message["code"] = json!(carries);
+    }
     if let Some(mail) = mail {
         let site = &mail.settings.site;
         let paths = &mail.settings.paths;
@@ -242,15 +344,21 @@ pub(super) fn compose(
             Purpose::SignIn => Some(&paths.sign_in),
             Purpose::Verify => Some(&paths.verify),
             Purpose::Address => Some(&paths.address),
-            Purpose::Notice => None,
+            Purpose::Recover => Some(&paths.recover),
+            _ => None,
         }
-        .map(|path| format!("{site}{path}?code={carries}"));
+        .map(|path| format!("{site}{path}?code={carries}"))
+        // This page asks for the address. The code would open nothing.
+        .or_else(|| (purpose == Purpose::PasskeyHint).then(|| format!("{site}{}", paths.recover)));
+        let stop = stop.map(|code| format!("{site}{}?code={code}", paths.stop_recovery));
         let host = site
             .trim_start_matches("https://")
             .trim_start_matches("http://");
         let fill = |text: &str| {
             text.replace("{site}", host)
                 .replace("{minutes}", &(seconds / 60).to_string())
+                .replace("{hours}", &mail.recovery_hours.to_string())
+                .replace("{stop}", stop.as_deref().unwrap_or(""))
                 .replace("{link}", link.as_deref().unwrap_or(""))
         };
         let (subject, text) = mail.words(purpose);
@@ -259,6 +367,9 @@ pub(super) fn compose(
         message["text"] = json!(fill(text));
         if let Some(link) = &link {
             message["link"] = json!(link);
+        }
+        if let Some(stop) = &stop {
+            message["stop"] = json!(stop);
         }
     }
     message.to_string()
@@ -497,7 +608,11 @@ fn live(db: &Connection, purpose: Purpose, key: &str, message: &Value) -> Option
             "SELECT EXISTS(SELECT 1 FROM password_resets WHERE digest=?1 AND expires_at>unixepoch())",
             key,
         ),
-        Purpose::Notice => (
+        Purpose::Recover => (
+            "SELECT EXISTS(SELECT 1 FROM passkey_recoveries WHERE digest=?1 AND expires_at>unixepoch())",
+            key,
+        ),
+        purpose if Purpose::NOTICES.contains(&purpose) => (
             "SELECT EXISTS(SELECT 1 FROM users WHERE subject=?1)",
             message["account"].as_str()?,
         ),

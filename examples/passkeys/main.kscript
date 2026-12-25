@@ -1,0 +1,175 @@
+import "kscript/auth" as auth
+import "kscript/http" as http
+import "kscript/routes" as routes
+import "kscript/web" as web
+import "./pages.kscript" as pages
+
+fn reply(status: http.StatusCode): web.Response => routes.text("", status)
+
+fn page(body: string, cookie: string = ""): web.Response {
+    let made = routes.html(body)->withHeader("Referrer-Policy", auth.referrerPolicy)->withHeader("Content-Security-Policy", auth.passkeyPolicy)
+    return cookie == "" ? made : made->withSession(cookie)
+}
+
+fn done(ok: bool): web.Response => ok ? page(pages.note("Done.")) : reply(http.forbidden)
+
+fn signed(cookie: string?): web.Response => cookie == null ? reply(http.forbidden) : page(pages.note("Done."), cookie)
+
+// Runs `act` with the proof and the values of a sound form.
+fn form(request: http.Request, rules: list, act: fn(string, map): web.Response): web.Response {
+    let data = web.read(request)
+    if not data.ok => return reply(data.status)
+    let input = web.check(data.values, rules->push(web.rule("csrf", maxLength: 64)))
+    if not input.ok => return reply(input.status)
+    return act(input.values.csrf, input.values)
+}
+
+fn text(name: string, maxLength: int): web.Rule => web.rule(name, required: false, maxLength: maxLength)
+fn addressRule(): web.Rule => web.rule("address", web.Kind.email)
+fn passwordRule(): web.Rule => text("password", 1024)
+fn answerRule(): web.Rule => text("answer", 8192)
+fn codeRule(): web.Rule => web.rule("code", maxLength: 64)
+fn idRule(): web.Rule => web.rule("id", web.Kind.positive)
+
+fn home(request: http.Request): web.Response {
+    let view = auth.browser(request)
+    let user = view.identity.user
+    if user != null {
+        let needed = auth.proofNeeded(request)
+        let use = needed == auth.Proof.passkey ? auth.PasskeyUse.confirm : auth.PasskeyUse.add
+        return page(pages.account(user, view.csrf, needed, auth.passkey(request, use), auth.passkeys(request)))
+    }
+    if not view.identity->isGuest() => return reply(http.forbidden)->withSession(view.setCookie)
+    let signIn = auth.passkey(request, auth.PasskeyUse.signIn, view.setCookie)
+    let signUp = auth.passkey(request, auth.PasskeyUse.signUp, view.setCookie)
+    return page(pages.guest(view.csrf, signIn, signUp), view.setCookie)
+}
+
+fn signUp(request: http.Request): web.Response {
+    return form(request, [addressRule(), text("name", 200), answerRule()], fn(csrf, input) {
+        return signed(auth.browserPasskeyRegister(request, csrf, input.address, input->get("answer", ""), input->get("name", ""))?.setCookie)
+    })
+}
+
+fn signIn(request: http.Request): web.Response {
+    return form(request, [answerRule()], fn(csrf, input) => signed(auth.browserPasskeyLogin(request, csrf, input->get("answer", ""))?.setCookie))
+}
+
+fn register(request: http.Request): web.Response {
+    return form(request, [addressRule(), passwordRule()], fn(csrf, input) {
+        return done(auth.browserRegister(request, csrf, input.address, input->get("password", "")))
+    })
+}
+
+fn login(request: http.Request): web.Response {
+    return form(request, [addressRule(), passwordRule()], fn(csrf, input) {
+        return signed(auth.browserLogin(request, csrf, input.address, input->get("password", "")))
+    })
+}
+
+fn confirm(request: http.Request): web.Response {
+    return form(request, [answerRule()], fn(csrf, input) => signed(auth.confirmPasskey(request, csrf, input->get("answer", ""))))
+}
+
+fn add(request: http.Request): web.Response {
+    return form(request, [answerRule(), text("name", 40), passwordRule()], fn(csrf, input) {
+        return done(auth.addPasskey(request, csrf, input->get("answer", ""), input->get("name", ""), input->get("password", "")))
+    })
+}
+
+fn rename(request: http.Request): web.Response {
+    return form(request, [idRule(), text("name", 40), passwordRule()], fn(csrf, input) {
+        return done(auth.renamePasskey(request, csrf, input.id, input->get("name", ""), input->get("password", "")))
+    })
+}
+
+fn remove(request: http.Request): web.Response {
+    return form(request, [idRule(), passwordRule()], fn(csrf, input) {
+        return done(auth.removePasskey(request, csrf, input.id, input->get("password", "")))
+    })
+}
+
+fn logout(request: http.Request): web.Response {
+    return form(request, [], fn(csrf, input) => signed(auth.browserLogout(request, csrf)))
+}
+
+fn delete(request: http.Request): web.Response {
+    return form(request, [passwordRule()], fn(csrf, input) => signed(auth.deleteAccount(request, csrf, input->get("password", ""))))
+}
+
+fn askVerify(request: http.Request): web.Response {
+    return form(request, [], fn(csrf, input) => done(auth.requestVerification(request, csrf)))
+}
+
+fn verify(request: http.Request): web.Response {
+    return form(request, [codeRule()], fn(csrf, input) => done(auth.verifyAddress(request, csrf, input.code)))
+}
+
+// A mailed link opens a page with a button. Mail scanners open links too, and
+// they do not press buttons.
+fn landing(request: http.Request, path: string, code: string): web.Response {
+    if auth.fromLink(request) => return page(pages.again(path, code))
+    let view = auth.browser(request)
+    if view.identity.state == auth.State.invalid => return reply(http.forbidden)->withSession(view.setCookie)
+    return page(pages.press(path, code, view.csrf), view.setCookie)
+}
+
+fn openVerify(request: http.Request, code: string = ""): web.Response => landing(request, "/verify-address", code)
+fn openStop(request: http.Request, code: string = ""): web.Response => landing(request, "/stop-recovery", code)
+
+// Without a code this page asks for the address. With one it waits, or adds a passkey.
+fn openLost(request: http.Request, code: string = ""): web.Response {
+    if auth.fromLink(request) => return page(pages.again("/recover-account", code))
+    let view = auth.browser(request)
+    if view.identity.state == auth.State.invalid => return reply(http.forbidden)->withSession(view.setCookie)
+    if code == "" => return page(pages.lost(view.csrf), view.setCookie)
+    let wait = auth.recoveryWait(request, code)
+    if wait == null => return reply(http.forbidden)
+    if wait > 0 => return page(pages.note("Come back in {wait / 3600 + 1} hours, in this browser."))
+    return page(pages.recover(view.csrf, code, auth.passkey(request, auth.PasskeyUse.recover, code: code)))
+}
+
+fn askLost(request: http.Request): web.Response {
+    return form(request, [addressRule()], fn(csrf, input) {
+        let cookie = auth.requestPasskeyRecovery(request, csrf, input.address)
+        // The same words for every address, so nobody learns who has an account.
+        return cookie == null ? reply(http.forbidden) : page(pages.note("Look in your mailbox."), cookie)
+    })
+}
+
+fn recover(request: http.Request): web.Response {
+    return form(request, [codeRule(), answerRule()], fn(csrf, input) {
+        return signed(auth.recoverWithPasskey(request, csrf, input.code, input->get("answer", "")))
+    })
+}
+
+fn stop(request: http.Request): web.Response {
+    return form(request, [codeRule()], fn(csrf, input) => done(auth.stopRecovery(request, csrf, input.code)))
+}
+
+fn main() {
+    let request = http.receive()
+    // `public/passkey.js`, a copy of `client/passkey.js` of kscript/auth.
+    if http.serveFile(request) => return
+    routes(request: request) {
+        get("/", home)
+        post("/sign-up", signUp)
+        post("/sign-in", signIn)
+        post("/register", register)
+        post("/login", login)
+        post("/confirm", confirm)
+        post("/passkeys", add)
+        post("/passkeys/rename", rename)
+        post("/passkeys/remove", remove)
+        post("/logout", logout)
+        post("/delete", delete)
+        post("/ask-verify", askVerify)
+        get("/verify-address", openVerify)
+        post("/verify-address", verify)
+        get("/recover-account", openLost)
+        post("/ask-lost", askLost)
+        post("/recover-account", recover)
+        get("/stop-recovery", openStop)
+        post("/stop-recovery", stop)
+    }
+}

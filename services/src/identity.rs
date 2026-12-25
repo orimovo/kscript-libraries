@@ -25,6 +25,7 @@ mod accounts;
 mod codes;
 mod guests;
 mod mailer;
+mod passkeys;
 mod tokens;
 mod values;
 
@@ -32,6 +33,7 @@ use codes::Purpose;
 pub use accounts::Access;
 pub use codes::Lifetimes;
 pub use mailer::Settings as MailSettings;
+pub use passkeys::Settings as PasskeySettings;
 pub use tokens::TokenLimits;
 
 pub struct Identity {
@@ -45,6 +47,7 @@ pub struct Identity {
     access: Option<Access>,
     guests: guests::Guests,
     tokens: Option<TokenLimits>,
+    passkeys: Option<passkeys::Passkeys>,
 }
 
 #[derive(serde::Deserialize)]
@@ -508,6 +511,7 @@ impl Identity {
         Ok(Self {
             guests: guests::Guests::open(&db)?,
             tokens: None,
+            passkeys: None,
             db,
             path: path.into(),
             throttle,
@@ -705,6 +709,9 @@ impl Identity {
                     ("auth.token.revoke", [id]) => self.revoke_token(secret, id),
                     _ => Err("operation"),
                 }
+            }
+            [op, secret, args @ ..] if op.starts_with("auth.passkey.") => {
+                self.passkey_call(op, secret, args)
             }
             [op, key, args @ ..] if op.starts_with("auth.accounts.") => {
                 self.accounts(op, key, args)
@@ -1002,6 +1009,10 @@ impl Identity {
         tx.execute("DELETE FROM browsers WHERE digest=?1", [digest(secret)])
             .map_err(|_| "storage")?;
         let user = reset_user(&tx, &key, self.codes.reset)?;
+        if passkeys::only(&tx, user)? {
+            return Err("credentials");
+        }
+        passkeys::drop_unproven(&tx, user)?;
         let revoked = replace_password(&tx, user, &next)?;
         // The code went to the stored address and nowhere else.
         accounts::mark_verified(&tx, user)?;
@@ -1035,6 +1046,11 @@ impl Identity {
 
     // Without a guest the owner just signed in with a password that is too short.
     fn mail_reset(&mut self, guest: Option<&str>, email: &str) -> Reply {
+        if let Some(secret) = guest
+            && let Some(owner) = self.passkey_owner(email)?
+        {
+            return self.mail_hint(secret, &owner);
+        }
         let dir = self.outbox.as_deref().ok_or("denied")?;
         let code = token()?;
         let key = digest(&code);
