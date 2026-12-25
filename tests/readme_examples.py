@@ -31,6 +31,7 @@ from compiler_range import satisfies
 PACKAGES = {p.name: p for tree in ("libraries", "providers") for p in (ROOT / tree).glob("kscript-*")}
 # Make a disappeared fence or a new example that needs a fixture visible in CI.
 INVENTORY = {
+    0: "debug docs ide lsp mcp oidc service worker",
     1: "backups cache caddy chrome clock collections csv docs-site fly json "
        "kubernetes lets-encrypt mailpit mariadb markdown mask meilisearch "
        "middleware mysql net nginx policy postgres query random redis-provider "
