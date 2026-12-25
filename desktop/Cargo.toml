@@ -39,7 +39,8 @@ egui_system_font_provider = "0.38.1"
 egui_kittest = { version = "0.38.1", features = ["snapshot", "wgpu"] }
 
 [lints.rust]
-# Only `menu.rs` has some: the menu bar of a window on Windows.
+# Only `menu.rs` and `pack/links.rs` have some: the menu bar of a window on
+# Windows, and two questions about an open file there.
 unsafe_code = "deny"
 
 [profile.release]
