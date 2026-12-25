@@ -22,6 +22,7 @@ import shutil
 import socket
 import subprocess
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -200,6 +201,19 @@ def serving(command, cwd, env):
             child.stderr.close()
 
 
+def while_closing(action):
+    """For the files of a server that was just ended: its service program can
+    still be closing the database, and SQLite's files go one by one."""
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            return action()
+        except OSError:
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(0.1)
+
+
 class Stay(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *_):
         return None
@@ -285,7 +299,8 @@ def one_command(install):
         assert any("0001_create_notes" in each for each in said), said
         guests(address, True)
         tried["servers"] += 1
-    shutil.rmtree(project.root / ".kscript/services")
+    while_closing(lambda: shutil.rmtree(project.root / ".kscript/services"))
+    assert not (project.root / ".kscript/services").exists()
     opened(project.root)
     with serving(line, project.root, install.env) as (address, said):
         assert any("0001_create_notes" in each for each in said), said
@@ -299,7 +314,8 @@ def one_command(install):
     settings = json.loads((made / "kscript-services.json").read_text(encoding="utf-8"))
     assert sorted(settings) == ["database", "jobs"], settings
     if not WINDOWS:
-        assert all(each.stat().st_mode & 0o077 == 0 for each in made.iterdir())
+        modes = while_closing(lambda: [each.stat().st_mode for each in made.iterdir()])
+        assert all(mode & 0o077 == 0 for mode in modes), modes
     # A model that came later: its migration runs at the next start.
     project.run("make", "model", "Book", "title:string", "--migration", "--controller")
     project.run("lock")
