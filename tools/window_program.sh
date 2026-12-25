@@ -17,3 +17,6 @@ case "$RUNNER_OS" in
 esac
 mkdir -p target-artifacts
 cp "target/window/release/kscript-desktop$ext" "target-artifacts/kscript-desktop-$platform$ext"
+if [[ "$RUNNER_OS" == Linux ]]; then
+  bash tools/debian12_check.sh "target-artifacts/kscript-desktop-$platform"
+fi

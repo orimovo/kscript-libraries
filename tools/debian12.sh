@@ -13,7 +13,10 @@ cargo=$(realpath "${CARGO_HOME:-$HOME/.cargo}")
 rustup=$(realpath "${RUSTUP_HOME:-$HOME/.rustup}")
 settings=()
 for name in $(compgen -e | grep -E '^(KSCRIPT_|CARGO_PROFILE_)' || true); do settings+=(--env "$name"); done
+# Ubuntu's compiler hardens C code by itself and this one does not, so it is
+# asked to. What a caller set comes after, and wins.
+cflags="-fstack-protector-strong -D_FORTIFY_SOURCE=2${CFLAGS:+ $CFLAGS}"
 exec docker run --rm --user "$(id -u):$(id -g)" --workdir "$PWD" \
     --volume "$PWD:$PWD" --volume "$cargo:$cargo" --volume "$rustup:$rustup" \
     --env HOME=/tmp --env CARGO_HOME="$cargo" --env RUSTUP_HOME="$rustup" \
-    --env PATH="$cargo/bin:/usr/local/bin:/usr/bin:/bin" "${settings[@]}" "$image" "$@"
+    --env PATH="$cargo/bin:/usr/local/bin:/usr/bin:/bin" --env CFLAGS="$cflags" "${settings[@]}" "$image" "$@"

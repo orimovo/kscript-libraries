@@ -6,10 +6,22 @@ if [[ "$RUNNER_OS" == Windows ]]; then ext=.exe; fi
 mkdir target-artifacts
 for tool in services registry; do
   manifest="$tool/Cargo.toml"
-  cargo build --locked --release --manifest-path "$manifest"
+  build=(cargo build --locked --release --manifest-path "$manifest")
+  built=target/native
+  if [[ "$RUNNER_OS" == Linux ]]; then
+    # The runner's C library is newer than that of many computers. A folder of
+    # its own, so that nothing the runner linked, or a cache kept, goes out.
+    built=target/debian12
+    RUSTUP_TOOLCHAIN='' bash tools/debian12.sh cargo "+$RUSTUP_TOOLCHAIN" "${build[@]:1}" --target-dir "$built"
+  else
+    "${build[@]}"
+  fi
   cargo test --locked --release --manifest-path "$manifest"
-  cp "target/native/release/kscript-$tool$ext" "target-artifacts/kscript-$tool-$PLATFORM$ext"
+  cp "$built/release/kscript-$tool$ext" "target-artifacts/kscript-$tool-$PLATFORM$ext"
 done
+if [[ "$RUNNER_OS" == Linux ]]; then
+  bash tools/debian12_check.sh "target-artifacts/kscript-services-$PLATFORM" "target-artifacts/kscript-registry-$PLATFORM"
+fi
 if [[ "$PLATFORM" == linux-x64 ]]; then
   cargo test --locked --release --manifest-path services/Cargo.toml -- --ignored --exact client::tls::https_certificate_validation | tee target/tls-test.log
   grep -F "test result: ok. 1 passed" target/tls-test.log
@@ -77,5 +89,5 @@ if [[ "$PLATFORM" == linux-x64 ]]; then
   grep -F "test result: ok. 1 passed" target/redis-tls-test.log
   "${redis[@]}" "${stores[@]}" redis:: jobs:: shared::
   "${redis[@]}" --tls "${stores[@]}" redis:: jobs:: shared::
-  python3 -B tests/registry.py target/native/release/kscript-registry
+  python3 -B tests/registry.py "target-artifacts/kscript-registry-$PLATFORM"
 fi
