@@ -232,6 +232,30 @@ class Catalog(unittest.TestCase):
         self.assertEqual(json.loads(assets[CATALOG]), dict(
             schemaVersion=1, ideSha256=sha256(assets[EDITOR]).hexdigest(), files=files))
 
+    def test_every_tagged_package_version_is_listed_for_lib_update(self):
+        def git(*args):
+            subprocess.run(["git", "-C", self.root, "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                            "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false",
+                            "-c", "core.autocrlf=false", *args], check=True, capture_output=True)
+
+        manifest = self.manifest.read_bytes()
+        source = self.entry.read_bytes()
+        parts = [(self.libs / "kscript-io" / name).read_bytes()
+                 for name in json.loads(manifest).get("parts", [])]
+        git("init", "-q")
+        git("add", "libraries")
+        git("commit", "-qm", "packages")
+        git("tag", "io/v1.2.3+build-1")
+        git("tag", "catalog/1.1")
+        # A later change has no tag, so it is no release yet.
+        self.entry.write_bytes(source + b"\n")
+        digests = "".join(sha256(text).hexdigest() for text in [source, *parts])
+        code = sha256(digests.encode()).hexdigest() if parts else digests
+        both = sha256(manifest).hexdigest() + code
+        files = json.loads(self.bundle("stable")[CATALOG])["files"]
+        self.assertEqual(files["released.txt"],
+                         f"kscript/io 1.2.3+build-1 {sha256(both.encode()).hexdigest()}\n")
+
     def test_contracts_are_explicit_relative_and_distinct(self):
         data = json.loads(self.manifest.read_bytes())
         for parts in ([], ["src/index.kscript"], ["src/../other.kscript"], ["src/missing.kscript"],
