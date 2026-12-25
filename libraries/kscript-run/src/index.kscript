@@ -192,7 +192,12 @@ fn resolved(self: Setup): Setup {
             required = required->push(password)
         }
         if name == mailpit {
-            settings = settings->set("mail", {driver: "smtp", host: address, port: 1025, encryption: "none"})
+            // The `mail` settings of kscript-services.
+            var mailer = {transport: "smtp", host: address, port: 1025, encryption: "none"}
+            if self.runtime == docker { mailer = mailer->set("plain", true) }
+            settings = settings->set("mail", {
+                default: "mailpit", from: {email: "app@example.test"}, mailers: {mailpit: mailer}
+            })
         }
         if name == meilisearch {
             settings = settings->set("search", {
@@ -515,9 +520,40 @@ fn checked(name: string, given: map): map {
     return destination
 }
 
-/// Returns a Setup with a validated provider Plan set as its destination. The plan must match the Setup name and an allowed program; throws Validation otherwise.
+// Whether a text has a name in it, and not only as a part of a longer one.
+fn names(text: string, key: string): bool {
+    let word = "ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789"
+    var before = ""
+    for part in text->split(key) {
+        if before != "" and part != "" {
+            if not word->contains(before->slice(-1)) and not word->contains(part[0]) => return true
+        }
+        before = part
+    }
+    return false
+}
+
+// Whether a plan starts a new version of the app. A rollback, a task and an
+// upload have no place for a value, and lose none.
+fn starts(plan: map): bool {
+    if plan->has("steps") {
+        for step in plan.steps {
+            let old = step.input->contains('"action":"rollback"') or step.input->contains('"action":"task"')
+            if step.program != "rsync" and not old => return true
+        }
+        return false
+    }
+    return plan.program != "kubectl" or not ("rollout" in plan.args)
+}
+
+/// Returns a Setup with a validated provider Plan set as its destination. The plan must match the Setup name and an allowed program. A value of `env(set:)` that is not in the plan would be lost, so that is an error with its name. Throws Validation otherwise.
 export fn deploy(self: Setup, to: map): Setup {
-    return self->set("destination", checked(self.name, to))
+    let destination = checked(self.name, to)
+    let text = destination->toJson()
+    for key in starts(destination) ? self.variables->keys() : [] {
+        if not names(text, key) => throw Validation "The target does not send {key} of env(set:) to the app. Put the value in config or kscript.json and build the program with --env {self.name}"
+    }
+    return self->set("destination", destination)
 }
 
 /// Returns the validated deployment plan for a target Setup. Throws Validation if the target has no destination or its name does not match.

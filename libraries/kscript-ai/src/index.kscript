@@ -1,48 +1,463 @@
-import "kscript/client" as client
-import "kscript/json" as json
+import "kscript/service" as service
 
-/// Builds a chat message for a role.
-export fn message(role: Role, text: string): Message => {role: role, content: text}
+/// Why an answer ended. `length` was cut off by `maxTokens` and `context` by the size of the
+/// model. With `refused` the model did not want to answer. `schema` is an answer that the server
+/// could not keep to its fields. `tool` waits for a tool, and `other` is new to this library.
+export enum Stop { end, length, context, tool, refused, schema, other }
 
-fn failure(code: string): Reply => {ok: false, code: code, text: ""}
+/// A complete answer. `attempts` counts the requests it took.
+export interface Reply { text: string, stop: Stop, model: string, inputTokens: int, outputTokens: int, requestId: string, attempts: int }
 
-// Check the whole conversation before encoding, including messages built
-// directly as records. Never execute model text or interpolate it as code.
-fn valid(messages: list): bool {
-    if messages.length == 0 or messages.length > maxMessages { return false }
-    var total = 0
-    for item in messages {
-        let turn: Message = item
-        total += turn.content.length
-        if total > maxCharacters or turn.content->trim() == "" { return false }
-    }
-    return true
+/// There is no answer, or not a whole one. `code` says why, see the README. `status` is the one of
+/// the server, or 0. `partial` has the text of an answer that was cut off.
+export error AiError { code: string, status: int, requestId: string, attempts: int, partial: string }
+
+export enum Role { user, assistant }
+
+/// One message of a conversation.
+export interface Message { role: Role, content: string }
+
+/// Names a question that `ai.start` asked. Keep it in a session, a page or a job. Whoever has it
+/// can read the answer.
+export type Task with [string] { pattern: '[0-9a-f]{64}' }
+
+/// A message of the person.
+export fn user(content: string): Message => {role: Role.user, content: content}
+
+/// An answer that the model gave before.
+export fn assistant(content: string): Message => {role: Role.assistant, content: content}
+
+fn fault(code: string, message: string, status: int = 0, requestId: string = "", attempts: int = 0, partial: string = "") {
+    throw AiError(message: message, code: code, status: status, requestId: requestId, attempts: attempts, partial: partial)
 }
 
-/// Returns a canned answer without any network call, after the same conversation checks as chat.
-/// Fails with code input or protocol.
-export fn fake(messages: list, answer: string): Reply {
-    if not valid(messages) { return failure("input") }
-    if answer == "" { return failure("protocol") }
-    return {ok: true, text: answer, code: ""}
+fn reason(code: string): string {
+    let known = {
+        input: "The question is not valid, or larger than 900,000 bytes",
+        auth: "The model server did not accept the key",
+        billing: "The account of the model server cannot pay for this",
+        permission: "The key may not use this model",
+        notFound: "The model server does not know this model or address",
+        tooLarge: "The question or the answer is too large",
+        rateLimit: "Too many questions at the moment",
+        spendLimit: "The spending limit at the model server is reached",
+        server: "The model server failed",
+        timeout: "The answer took too long",
+        overloaded: "The model server is overloaded",
+        network: "The model server was not reached, or the connection broke",
+        protocol: "The model server answered in a form that is not known",
+        refused: "The model refused to answer",
+        length: "The answer was cut off by maxTokens",
+        schema: "The model server could not keep the answer to its fields",
+        stop: "The answer ended for a reason that is not known",
+        shape: "The answer does not have the declared fields",
+        steps: "The model called tools more often than maxSteps allows",
+        gone: "This question is not known, or older than a day",
+        busy: "Eight questions run already in this worker",
+        lost: "The question was started three times and ended each time without an answer",
+        denied: "The configuration does not allow this entry, model or number of tokens",
+        notConfigured: "No model is set up: add ai to kscript-services.json",
+        configuration: "The key of the model cannot be read",
+        fake: "No answer of ai.fake is left for this question",
+        full: "There is no room for another question",
+        real: "Only a provider without a real model can fake it: set ai.default to fake"
+    }
+    return known->get(code, "The question failed ({code})")
 }
 
-/// Sends a non-streamed chat request and returns the reply text, or a failed Reply with a short code.
-/// Checks message count and size, model, and token characters first. The token is only sent as a Bearer header and is never echoed.
-export fn chat(endpoint: string, model: string, messages: list, adapter: Adapter = Adapter.completions, token: string = "", limit: OutputLimit = defaultLimit): Reply {
-    if model.length > 128 or model->trim() == "" or not valid(messages) { return failure("input") }
-    var headers = [["Content-Type", "application/json"], ["Accept", "application/json"]]
-    if token != "" {
-        if token.length > 4096 or not token->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~+/=") { return failure("input") }
-        headers = headers->push(["Authorization", "Bearer " + token])
+fn called(fields: list<string>): list<string> {
+    let reply = service.call(fields)
+    if not reply.ok => fault(reply.code, reason(reply.code))
+    return reply.values
+}
+
+// ---- Asking ----
+
+/// Asks a model and waits for the whole answer, up to `timeout` of at most 15 minutes. `messages`
+/// is what was said before. `using` names another entry of the configuration, and `model` another
+/// model that the entry allows. The model may call the `tools` up to `maxSteps` times. An answer
+/// that did not end on its own throws, or comes back as it is with the flag `partial`. A web
+/// request has five seconds, so there use `start`.
+@example {
+    ai.fake(["The Loire, the Rhone and the Seine"])
+    let reply = ai.ask("Name three rivers of France", system: "Answer in one line")
+    assert(reply.text->contains("Loire") and reply.stop == ai.Stop.end)
+}
+export fn ask(prompt: string, system: string = "", messages: list<Message>? = null, using: string = "", model: string = "", maxTokens: int? = null, timeout: duration = 2m, retries: int = 2, tools: list<Spec>? = null, maxSteps: int = 8, partial: bool = false): Reply {
+    limited(maxSteps)
+    let task = sent(prompt, system, messages, using, model, maxTokens, timeout, retries, tools, null)
+    return whole(waited(task, tools ?? [], maxSteps), partial)
+}
+
+/// Asks without waiting for the answer. `result` gives it to a later request, also in another
+/// process, for one day. With `shape: Ticket` the answer is a `Ticket`: read it with
+/// `Ticket->answerTo(task)`.
+@example {
+    ai.fake(["Done"])
+    let task = ai.start("Write a long story")
+    var reply = ai.result(task)
+    while reply == null { reply = ai.result(task) }
+    assert(reply?.text == "Done")
+}
+export fn start(prompt: string, system: string = "", messages: list<Message>? = null, using: string = "", model: string = "", maxTokens: int? = null, timeout: duration = 2m, retries: int = 2, tools: list<Spec>? = null, shape: Spec? = null): Task {
+    return sent(prompt, system, messages, using, model, maxTokens, timeout, retries, tools, shape)
+}
+
+/// The answer to a question that `start` asked, or null while the model is still busy. Give it the
+/// same `tools`: they run here.
+export fn result(task: Task, tools: list<Spec>? = null, maxSteps: int = 8, partial: bool = false): Reply? {
+    let step = stepped(task, tools ?? [], maxSteps, 0)
+    return step == null ? null : whole(step, partial)
+}
+
+/// Stops a question and forgets it.
+export fn cancel(task: Task) {
+    let gone = called(["ai.cancel", task])
+}
+
+fn sent(prompt: string, system: string, messages: list<Message>?, using: string, model: string, maxTokens: int?, timeout: duration, retries: int, tools: list<Spec>?, shape: Spec?): Task {
+    if timeout < 1s or timeout > 15m => fault("input", "Expected a timeout from 1s to 15m")
+    if retries < 0 or retries > 5 => fault("input", "Expected 0 to 5 retries")
+    let said = (messages ?? [])->map(fn(message) => {role: "{message.role}", content: message.content})
+    let request = {
+        system: system, messages: said->push({role: "user", content: prompt}), maxTokens: maxTokens, model: model,
+        tools: (tools ?? [])->map(formed), shape: shape == null ? null : formed(shape)
     }
-    let turns = messages->map(fn(item) => '{"role":' + json.quote(item.role) + ',"content":' + json.quote(item.content) + '}')
-    let budget = adapter == Adapter.ollama ? '"options":{"num_predict":' + limit->toString() + '}' : '"max_tokens":' + limit->toString()
-    let body = '{"model":' + json.quote(model) + ',"stream":false,' + budget + ',"messages":[' + turns->join(",") + ']}'
-    let reply = client.post(endpoint, body, headers)
-    if not reply.ok { return failure(reply.code) }
-    let path = adapter == Adapter.ollama ? "/message/content" : "/choices/0/message/content"
-    let answer = reply->jsonString(path) ?? ""
-    if answer == "" { return failure("protocol") }
-    return {ok: true, text: answer, code: ""}
+    let text = request->toJson()
+    if service.byteLength(text) > 900000 => fault("input", reason("input"))
+    return called(["ai.start", using, "{(timeout / 1ms)->floor()}", "{retries}", text])[1]
+}
+
+fn limited(maxSteps: int) {
+    if maxSteps < 1 or maxSteps > 32 => fault("input", "Expected maxSteps from 1 to 32")
+}
+
+interface Call { id: string, name: string, input: any }
+interface Step { calls: list<Call>, steps: int, text: string }
+interface Answer { text: string, stop: Stop, model: string, inputTokens: int, outputTokens: int, requestId: string, attempts: int, reason: string }
+interface Failed { code: string, status?: int, message?: string, requestId?: string, attempts?: int }
+
+// The provider works on while a long answer is written, and is asked again.
+fn waited(task: Task, tools: list<Spec>, maxSteps: int): Answer {
+    while true {
+        let answer = stepped(task, tools, maxSteps, 4000)
+        if answer != null => return answer
+    }
+    throw "never"
+}
+
+// Null while somebody works on it. The calls of the model run on the way.
+fn stepped(task: Task, tools: list<Spec>, maxSteps: int, millis: int): Answer? {
+    limited(maxSteps)
+    let reply = called(["ai.wait", task, "{millis}"])
+    if reply[0] == "running" => return null
+    if reply[0] == "failed" {
+        let why: Failed = reply[1]->parseJson()
+        let field = why.code == "shape" and (why.message ?? "") != ""
+        let message = field ? "The answer has a wrong value in {why.message}" : why.message ?? ""
+        fault(why.code, message == "" ? reason(why.code) : message, why.status ?? 0, why.requestId ?? "", why.attempts ?? 0)
+    }
+    if reply[0] == "done" => return reply[1]->parseJson()
+    let step: Step = reply[1]->parseJson()
+    if step.steps > maxSteps {
+        cancel(task)
+        fault("steps", reason("steps"), partial: step.text)
+    }
+    var fields: list<string> = ["ai.continue", task]
+    for call in step.calls {
+        let done = performed(call, tools)
+        fields = fields->push(call.id)->push(done.text)->push(done.failed ? "true" : "false")
+    }
+    if fields->map(fn(text) => service.byteLength(text))->sum() > 900000 {
+        cancel(task)
+        fault("input", "The tools returned more than 900,000 bytes")
+    }
+    let next = called(fields)
+    return null
+}
+
+interface Performed { text: string, failed: bool }
+
+// Runs one tool. What goes wrong in it is for the model, which can try something else.
+fn performed(call: Call, tools: list<Spec>): Performed {
+    for tool in tools {
+        if tool.name == call.name => return ran(tool, call)
+    }
+    return {text: "There is no such tool", failed: true}
+}
+
+fn ran(tool: Spec, call: Call): Performed {
+    if call.input->type() != "map" => return {text: "The input is not a JSON object", failed: true}
+    let extra = call.input->keys()->filter(fn(name) => not tool.fields->has(name))
+    if extra.length > 0 => return {text: "The input has a field that the tool does not take", failed: true}
+    try {
+        return {text: tool->run(call.input), failed: false}
+    } catch Type as err {
+        let field = err->has("path") and "{err.path}" != "" ? " in {err.path}" : ""
+        return {text: "Type: {err.message}{field}", failed: true}
+    } catch err {
+        if err.type == "NoRun" => fault("input", "A tool needs fn run(input: {tool.name}): string")
+        return {text: "{err.type}: {err.message}"->slice(0, 2000), failed: true}
+    }
+}
+
+fn whole(answer: Answer, partial: bool): Reply {
+    let stop = answer.stop
+    if stop != Stop.end and not partial {
+        let codes = {length: "length", context: "tooLarge", refused: "refused", schema: "schema"}
+        let code = codes->get("{stop}", "stop")
+        let message = answer.reason == "" ? reason(code) : "{reason(code)}: {answer.reason->slice(0, 400)}"
+        fault(code, message, 200, answer.requestId, answer.attempts, answer.text)
+    }
+    return {
+        text: answer.text, stop: stop, model: answer.model, inputTokens: answer.inputTokens,
+        outputTokens: answer.outputTokens, requestId: answer.requestId, attempts: answer.attempts
+    }
+}
+
+// ---- Declared answers and tools (`ai Ticket(about: "…") { summary: string }`) ----
+
+/// The compiler describes each field of an `ai Name(…) { … }` block.
+export interface FieldType { name: string, nullable: bool, refinement: string?, default: any, rule?: list, hasDefault?: bool }
+
+/// The fields of an answer or of a tool.
+export interface Spec { name: string, about: string, parts: map, fields: map, listed: string? }
+
+/// `ai Ticket(about: "A report of a customer") { category: Category, summary: string }` declares the
+/// type `Ticket`. `Ticket->answer(prompt)` asks for one. With `fn run(input: Ticket): string` it is a
+/// tool for `ai.ask(prompt, tools: [Ticket])`. `about` tells the model what it is for. A block that
+/// is the type of a field goes into `parts`.
+export fn block(name: string, about: string = "", parts: list<Spec>? = null): Spec {
+    if about.length > 1000 => fault("input", "Expected about with up to 1,000 characters")
+    var known = {}
+    for part in parts ?? [] { known = known->set(part.name, part) }
+    return {name: name, about: about, parts: known, fields: {}, listed: null}
+}
+
+export fn field(self: Spec, name: string, type: FieldType): Spec {
+    if self.fields->keys().length >= 32 => fault("input", "Expected at most 32 fields")
+    if type.hasDefault ?? false => fault("input", "Field {name}: the model fills every field, so it takes no default")
+    let place = type.refinement == null ? "" : type.refinement->split(".")->last() ?? ""
+    let elements = type.name->endsWith("[]")
+    var listed = self.listed
+    var schema: map = {}
+    if type.name->startsWith("#") and elements {
+        // The compiler does not name the type of such a list. With one part that nothing else uses,
+        // and one such type, it can only be that part.
+        let only = self.parts->keys()->first()
+        let clear = self.parts->keys().length == 1 and (listed ?? type.name) == type.name and not used(self, only ?? "")
+        if not clear or only == null => fault("input", "Field {name}: a list of a declared type needs that block as the only one in parts, and no other field of it")
+        listed = type.name
+        schema = {type: "array", items: described(self.parts[only ?? ""])}
+    } else if elements {
+        schema = {type: "array", items: scalar(name, type.name->slice(0, type.name.length - 2), null)}
+    } else if type.name == "map" {
+        if not self.parts->has(place) => fault("input", "Field {name}: put its block into parts")
+        if listed != null => fault("input", "Field {name}: a block is either in a list or in a field of its own")
+        schema = described(self.parts[place])
+    } else { schema = scalar(name, type.name, type.rule) }
+    let entry = {schema: schema, kind: type.name, part: type.name == "map" ? place : "", nullable: type.nullable}
+    return {name: self.name, about: self.about, parts: self.parts, fields: self.fields->set(name, entry), listed: listed}
+}
+
+fn used(self: Spec, part: string): bool => self.fields->values()->filter(fn(field) => field.part == part).length > 0
+
+// What the language reads as text of its own type, a little narrower than it does.
+fn textForms(): map => {
+    email: '[a-zA-Z0-9_%+-]+(\.[a-zA-Z0-9_%+-]+)*@([a-zA-Z0-9]+(-[a-zA-Z0-9]+)*\.)+[a-zA-Z]{2,24}',
+    uuid: '[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}',
+    slug: '[a-z0-9]+(-[a-z0-9]+)*',
+    handle: '@[a-z0-9_]+',
+    duration: '[0-9]{1,9}(ms|s|m|h|d)',
+    money: '-?[A-Z]{3}[0-9]{1,12}(\.[0-9]{1,2})?',
+    semver: '[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}',
+    ip: '((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
+}
+
+// `rule` is [min, max, oneOf, fold, pattern, ...values], as the compiler gives it.
+fn scalar(name: string, kind: string, rule: list?): map {
+    let kinds = {string: "string", int: "integer", float: "number", bool: "boolean", port: "integer"}
+    let texts = textForms()
+    if texts->has(kind) => return {type: "string", pattern: texts[kind]}
+    if not kinds->has(kind) => fault("input", "Field {name}: a model cannot fill a field of this type")
+    if kind == "port" => return {type: "integer", minimum: 1, maximum: 65535}
+    var schema: map = {type: kinds[kind]}
+    if rule == null => return schema
+    let ends = kind == "int" ? ["minimum", "maximum"] : ["minLength", "maxLength"]
+    if rule[0] != null { schema = schema->set(ends[0], rule[0]) }
+    if rule[1] != null { schema = schema->set(ends[1], rule[1]) }
+    if rule[3] != 0 { schema = schema->set("fold", rule[3]) }
+    if rule[4] != null { schema = schema->set("pattern", rule[4]) }
+    let values = rule->slice(5)
+    if values.length == 0 => return schema
+    if rule[2] => return schema->set("enum", values)
+    // The language refuses these. A schema has no word for it.
+    return schema->set("description", "Never one of: {values->toJson()}")
+}
+
+fn described(self: Spec): map {
+    var properties: map = {}
+    for name, field in self.fields {
+        properties = properties->set(name, field.nullable ? {anyOf: [field.schema, {type: "null"}]} : field.schema)
+    }
+    let schema = {type: "object", properties: properties, required: self.fields->keys(), additionalProperties: false}
+    return self.about == "" ? schema : schema->set("description", self.about)
+}
+
+fn formed(self: Spec): map {
+    if self.fields->keys().length == 0 => fault("input", "{self.name} has no fields")
+    return {name: self.name, about: self.about, schema: described(self)}
+}
+
+/// Runs when the model calls the tool. The input was checked: a wrong one never gets here, and the
+/// model hears why. What it returns or throws goes to the model.
+export fn optionalRun(self: Spec, input: Self): string { throw NoRun "This block has no fn run" }
+
+/// Asks a model for this form and waits for it, as `ask` does. The answer has every field and
+/// nothing else. When it does not fit, the model hears so and tries once more. Then it throws
+/// AiError with the code `shape` and the name of the field.
+@example {
+    ai Trip(about: "A journey by train") { from: string, to: string, changes: int }
+    ai.fake([{from: "Leeds", to: "York", changes: 0}])
+    let trip = Trip->answer("From Leeds to York without a change")
+    assert(trip.to == "York" and trip.changes == 0)
+}
+export fn answer(self: Spec, prompt: string, system: string = "", messages: list<Message>? = null, using: string = "", model: string = "", maxTokens: int? = null, timeout: duration = 2m, retries: int = 2, tools: list<Spec>? = null, maxSteps: int = 8): Self {
+    limited(maxSteps)
+    let task = sent(prompt, system, messages, using, model, maxTokens, timeout, retries, tools, self)
+    return filled(self, whole(waited(task, tools ?? [], maxSteps), false))
+}
+
+/// The answer to `ai.start(prompt, shape: Ticket)`, or null while the model is still busy.
+export fn answerTo(self: Spec, task: Task, tools: list<Spec>? = null, maxSteps: int = 8): Self? {
+    let step = stepped(task, tools ?? [], maxSteps, 0)
+    return step == null ? null : filled(self, whole(step, false))
+}
+
+fn filled(self: Spec, reply: Reply): map {
+    let data: map? = reply.text->parseJson() catch Type => null
+    if data == null => fault("shape", reason("shape"), 200, reply.requestId, reply.attempts)
+    let wrong = misfit(self, data ?? {}, "")
+    if wrong != null => fault("shape", "The answer has a wrong value in {wrong}", 200, reply.requestId, reply.attempts)
+    return data ?? {}
+}
+
+// The provider checked everything but the types that only the language knows, such as money.
+fn misfit(self: Spec, data: map, path: string): string? {
+    for name, field in self.fields {
+        let at = path + name
+        if not data->has(name) => return at
+        let value = data[name]
+        if value == null {
+            if not field.nullable => return at
+        } else if field.part != "" {
+            let inner = misfit(self.parts[field.part], value, at + ".")
+            if inner != null => return inner
+        } else if field.kind->startsWith("#") {
+            for item in value {
+                let inner = misfit(self.parts->values()[0], item, at + "[].")
+                if inner != null => return inner
+            }
+        } else if field.kind->endsWith("[]") {
+            for item in value { if not read(field.kind->slice(0, field.kind.length - 2), item) => return at }
+        } else if not read(field.kind, value) => return at
+    }
+    return null
+}
+
+fn read(kind: string, value: any): bool {
+    var fits: any = true
+    if kind == "email" {
+        let one: email? = value catch Type => null
+        fits = one
+    }
+    if kind == "uuid" {
+        let one: uuid? = value catch Type => null
+        fits = one
+    }
+    if kind == "slug" {
+        let one: slug? = value catch Type => null
+        fits = one
+    }
+    if kind == "handle" {
+        let one: handle? = value catch Type => null
+        fits = one
+    }
+    if kind == "duration" {
+        let one: duration? = value catch Type => null
+        fits = one
+    }
+    if kind == "money" {
+        let one: money? = value catch Type => null
+        fits = one
+    }
+    if kind == "semver" {
+        let one: semver? = value catch Type => null
+        fits = one
+    }
+    if kind == "ip" {
+        let one: ip? = value catch Type => null
+        fits = one
+    }
+    return fits != null
+}
+
+// ---- Tests ----
+
+/// One question as `asked` shows it. The role is `user`, `assistant` or `tool`.
+export interface Said { role: string, content: string }
+export interface Asked { entry: string, model: string, system: string, messages: list<Said>, tools: list<string>, shape: string? }
+
+// No field of an answer has this name.
+fn planned(): string => "kscript/ai"
+
+/// Answers every question from now on with these, each once and in their order, and forgets the
+/// earlier ones. An answer is text, the fields of a declared answer, or one of `says`, `gives`,
+/// `calls` and `fails`. One with `when` comes first for a question that contains those words. It
+/// also counts for pages, jobs and other programs that share the provider. For tests: it throws
+/// where a real model is set up.
+@example {
+    ai.fake(["Tea", ai.says("Coffee", when: "morning")])
+    assert(ai.ask("What to drink in the morning?").text == "Coffee")
+    assert(ai.asked()[0].messages[0].content->contains("drink"))
+}
+export fn fake(answers: list) {
+    let script = answers->map(fn(answer) {
+        if answer->type() == "string" { return {text: answer} }
+        if answer->type() != "map" { fault("input", "Expected text, fields, or one of says, gives, calls and fails") }
+        return answer->has(planned()) ? answer[planned()] : {shape: answer}
+    })
+    let text = script->toJson()
+    if service.byteLength(text) > 900000 => fault("input", "Expected answers of up to 900,000 bytes")
+    let done = called(["ai.fake", "script", text])
+}
+
+fn plan(answer: map, when: string): map {
+    let whole = when == "" ? answer : answer->set("when", when)
+    return {}->set(planned(), whole)
+}
+
+/// For `fake`: an answer with this text. With `when` it waits for a question with those words.
+/// `stop` is for an answer that did not end on its own.
+export fn says(text: string, when: string = "", stop: Stop = Stop.end): map => plan({text: text, stop: "{stop}"}, when)
+
+/// For `fake`: the fields of a declared answer, for a question that contains `when`.
+export fn gives(fields: map, when: string): map => plan({shape: fields}, when)
+
+/// For `fake`: the model calls this tool.
+export fn calls(tool: Spec, input: map, when: string = ""): map => plan({calls: [{name: tool.name, input: input}]}, when)
+
+/// For `fake`: the question fails with this code of AiError, such as `overloaded`.
+export fn fails(code: string, when: string = ""): map => plan({fails: code}, when)
+
+/// Every question since `fake`, first to last, with each step of its tools.
+export fn asked(): list<Asked> {
+    var all: list<Asked> = []
+    var row = called(["ai.fake", "asked", "0"])
+    while row.length > 0 {
+        let one: Asked = row[1]->parseJson()
+        all = all->push(one)
+        row = called(["ai.fake", "asked", row[0]])
+    }
+    return all
 }

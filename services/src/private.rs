@@ -1,0 +1,157 @@
+//! Files and values that belong to the operator alone.
+use rustls::{
+    ClientConfig, RootCertStore,
+    crypto::ring,
+    pki_types::{CertificateDer, pem::PemObject},
+};
+use std::{fs, io::Read, path::Path, sync::Arc};
+
+const MAX_CA: u64 = 64 * 1024;
+const MAX_SECRET: u64 = 16 * 1024;
+
+/// A regular file that only its owner can read, at an absolute path without a
+/// link. `None` for anything else.
+pub(crate) fn file(path: &str, max: u64) -> Option<Vec<u8>> {
+    let path = Path::new(path);
+    let meta = path.symlink_metadata().ok()?;
+    if !path.is_absolute() || !meta.is_file() || meta.len() > max {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.mode() & 0o077 != 0 || meta.nlink() != 1 {
+            return None;
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return None;
+        }
+    }
+    let mut data = vec![];
+    fs::File::open(path)
+        .and_then(|f| f.take(max + 1).read_to_end(&mut data))
+        .ok()?;
+    (data.len() as u64 <= max).then_some(data)
+}
+
+/// The certificates in a private file, instead of the public roots.
+pub(crate) fn authority(path: &str) -> Option<RootCertStore> {
+    let pem = file(path, MAX_CA)?;
+    let mut roots = RootCertStore::empty();
+    for certificate in CertificateDer::pem_slice_iter(&pem) {
+        roots.add(certificate.ok()?).ok()?;
+    }
+    (!roots.is_empty()).then_some(roots)
+}
+
+/// Checks the certificate and the name of the server, always.
+pub(crate) fn tls(roots: RootCertStore) -> Option<ClientConfig> {
+    // Deprecated for lacking post-quantum key exchange. It is the provider the
+    // HTTP client already links, and builds on every release platform.
+    #[allow(deprecated)]
+    let provider = ring::default_provider();
+    let tls = ClientConfig::builder_with_provider(Arc::new(provider))
+        .with_safe_default_protocol_versions()
+        .ok()?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    Some(tls)
+}
+
+/// A password or key, from exactly one of three places. A file and a variable
+/// are read at each use, so a new key needs no restart.
+pub(crate) enum Secret {
+    Value(String),
+    File(String),
+    Variable(String),
+}
+
+impl Secret {
+    /// `None` when no place is named. Two places or an unusable one are wrong.
+    pub(crate) fn new(
+        value: Option<String>,
+        file: Option<String>,
+        variable: Option<String>,
+    ) -> Result<Option<Self>, &'static str> {
+        let secret = match (value, file, variable) {
+            (None, None, None) => return Ok(None),
+            (Some(value), None, None) => Self::Value(value),
+            (None, Some(path), None) => Self::File(path),
+            (None, None, Some(name)) => Self::Variable(name),
+            _ => return Err("configuration"),
+        };
+        secret.read()?;
+        Ok(Some(secret))
+    }
+
+    pub(crate) fn read(&self) -> Result<String, &'static str> {
+        let text = match self {
+            Self::Value(value) => value.clone(),
+            Self::File(path) => file(path, MAX_SECRET)
+                .and_then(|data| String::from_utf8(data).ok())
+                .map(|text| text.trim_end_matches(['\r', '\n']).to_owned())
+                .ok_or("configuration")?,
+            // The host starts this process with an empty environment and adds
+            // only what the person who starts it names.
+            Self::Variable(name) => std::env::var(name).map_err(|_| "configuration")?,
+        };
+        if text.is_empty() || text.len() > 4096 || text.chars().any(char::is_control) {
+            return Err("configuration");
+        }
+        Ok(text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lab::folder;
+
+    #[test]
+    fn a_secret_has_one_private_place() {
+        let dir = folder("secret");
+        let path = dir.join("key");
+        let write = |text: &str| {
+            fs::write(&path, text).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+            }
+        };
+        let some = |text: &str| Some(text.to_owned());
+        let from = |path: &Path| Secret::new(None, some(path.to_str().unwrap()), None);
+        assert!(matches!(Secret::new(None, None, None), Ok(None)));
+        assert!(Secret::new(some("a"), some("/b"), None).is_err());
+        assert!(Secret::new(some("a"), None, some("B")).is_err());
+        for bad in ["", "a\r\nb", "a\0"] {
+            assert!(Secret::new(some(bad), None, None).is_err());
+        }
+        assert!(Secret::new(None, None, some("KSCRIPT_NO_SUCH_VARIABLE")).is_err());
+        assert!(from(&path).is_err());
+        write("one\n");
+        let secret = from(&path).unwrap().unwrap();
+        assert_eq!(secret.read().unwrap(), "one");
+        // A new key counts at once.
+        write("two");
+        assert_eq!(secret.read().unwrap(), "two");
+        write(&"x".repeat(MAX_SECRET as usize + 1));
+        assert!(secret.read().is_err());
+        write("three");
+        assert!(Secret::new(None, some("key"), None).is_err());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{PermissionsExt, symlink};
+            let link = dir.join("link");
+            symlink(&path, &link).unwrap();
+            assert!(from(&link).is_err());
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+            assert!(secret.read().is_err());
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

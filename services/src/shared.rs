@@ -3,6 +3,7 @@
 //! to a file of one host or a server that many hosts reach. The store owns the
 //! clock. Keys and lock tokens are stored as digests only.
 mod pg;
+mod redis;
 mod sqlite;
 #[cfg(test)]
 mod tests;
@@ -91,9 +92,16 @@ trait Store: Send {
     /// With `keep`, a live value wins and is returned.
     fn put(&mut self, entry: &Entry<'_>, keep: bool) -> Result<Option<String>>;
     fn forget(&mut self, key: &str) -> Result<bool>;
-    /// When the lease ends, or None while somebody else has the lock. Takes
-    /// about `left` at most.
-    fn acquire(&mut self, key: &str, lease: &str, ttl: i64, left: Duration) -> Result<Option<i64>>;
+    /// When the lease ends, or None while somebody else has the lock. May wait
+    /// for `left`. The caller began at `since`, and the host counts from there.
+    fn acquire(
+        &mut self,
+        key: &str,
+        lease: &str,
+        ttl: i64,
+        left: Duration,
+        since: Instant,
+    ) -> Result<Option<i64>>;
     fn unlock(&mut self, key: &str, lease: &str) -> Result<bool>;
     fn extend(&mut self, key: &str, lease: &str, ttl: i64) -> Result<bool>;
     /// Stores the entry in one step with the check that the lease holds.
@@ -142,7 +150,13 @@ fn entry<'a>(key: &'a str, data: &'a str, ttl: &str) -> Result<Entry<'a>> {
 }
 
 impl Shared {
-    pub fn open(config: Config) -> Result<Self> {
+    #[cfg(test)]
+    fn open(config: Config) -> Result<Self> {
+        Self::open_with(config, false)
+    }
+
+    /// `private` is `privateNetwork` of the configuration.
+    pub fn open_with(config: Config, private: bool) -> Result<Self> {
         if !(1..=1_048_576).contains(&config.max_entries)
             || !(1..=1 << 30).contains(&config.max_bytes)
             || !(1..=1_048_576).contains(&config.max_keys)
@@ -158,6 +172,14 @@ impl Shared {
         Ok(Self(match (config.path, config.url) {
             (Some(path), None) if ca.is_none() && name.is_none() && !path.contains("://") => {
                 Box::new(sqlite::Sqlite::open(&path, limits)?)
+            }
+            (None, Some(url)) if crate::redis::named(&url) => {
+                let place = crate::redis::Place {
+                    url: &url,
+                    ca,
+                    private,
+                };
+                Box::new(redis::Redis::open(place, name, limits)?)
             }
             (None, Some(url)) => Box::new(pg::Postgres::open(&url, ca, name, limits)?),
             _ => return Err("configuration"),
@@ -209,11 +231,13 @@ impl Shared {
 
     fn lock(&mut self, name: &str, ttl: i64, wait: i64) -> Reply {
         let lease = token()?;
-        let until = Instant::now() + Duration::from_millis(wait as u64);
+        let since = Instant::now();
+        let until = since + Duration::from_millis(wait as u64);
         let left = || until.saturating_duration_since(Instant::now());
         let mut pause = Duration::from_millis(2);
         loop {
-            if let Some(expires) = self.0.acquire(name, &digest(&lease), ttl, left())? {
+            let found = self.0.acquire(name, &digest(&lease), ttl, left(), since)?;
+            if let Some(expires) = found {
                 return Ok(vec![lease, expires.to_string()]);
             }
             let left = left();

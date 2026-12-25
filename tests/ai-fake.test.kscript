@@ -1,0 +1,31 @@
+import "kscript/ai" as ai
+
+ai Ticket { summary: string }
+
+fn failure(work: fn(): any): string {
+    try {
+        let value = work()
+    } catch ai.AiError as err { return "{err.code} {err.status}" }
+    return ""
+}
+
+ai.fake(["one", ai.says("tea", when: "drink"), ai.gives({summary: "s"}, when: "form"), "two", ai.fails("overloaded")])
+assert(Ticket->answer("Fill the form").summary == "s")
+assert(ai.ask("What to drink?", system: "Short", messages: [ai.user("Hi"), ai.assistant("Hello")], using: "fast", model: "small").text == "tea")
+assert(ai.ask("What to drink?").text == "one")
+assert(ai.ask("Hi").text == "two")
+assert(failure(fn() => ai.ask("Hi")) == "overloaded 529")
+assert(failure(fn() => ai.ask("Hi")) == "fake 0")
+
+let asked = ai.asked()
+assert(asked.length == 6 and asked[0].shape == "Ticket" and asked[0].tools == [])
+assert(asked[1].entry == "fast" and asked[1].model == "small" and asked[1].system == "Short")
+assert(asked[1].messages->map(fn(one) => one.role) == ["user", "assistant", "user"])
+
+// It starts over.
+ai.fake([])
+assert(ai.asked() == [])
+assert(failure(fn() => ai.fake([ai.fails("unknown")])) == "input 0")
+assert(failure(fn() => ai.fake([3])) == "input 0")
+assert(failure(fn() => ai.fake("a"->repeat(1001)->chars())) == "full 0")
+echo "fake"

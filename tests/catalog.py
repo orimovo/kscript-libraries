@@ -97,8 +97,13 @@ class Catalog(unittest.TestCase):
         self.reject()
         # Without one of its packages there is no starter at all.
         shutil.copyfile(ROOT / "examples/issues-web/STARTER.md", self.root / "examples/issues-web/STARTER.md")
-        view = self.libs / "kscript-view/kscript.json"
-        view.write_text(json.dumps(json.loads(view.read_bytes()) | {"kscript": ">=9.0.0"}))
+        waiting = {"kscript/view"}
+        for _ in self.libs.glob("kscript-*"):  # And the packages that need it.
+            for path in self.libs.glob("kscript-*/kscript.json"):
+                data = json.loads(path.read_bytes())
+                if data["name"] in waiting or waiting & data["dependencies"].keys():
+                    waiting.add(data["name"])
+                    path.write_text(json.dumps(data | {"kscript": ">=9.0.0"}))
         self.output = self.root / "without view"
         self.assertEqual(self.cli("--compiler", "0.5.0").returncode, 0)
         files = json.loads((self.output / CATALOG).read_bytes())["files"]
@@ -123,6 +128,16 @@ class Catalog(unittest.TestCase):
             self.output = self.root / f"bad{len(bad)}"
             self.assertNotEqual(self.cli("--compiler", "0.5.0").returncode, 0)
             self.assertFalse(self.output.exists())
+        # A package that stays must find each package it needs.
+        graph.write_text(json.dumps(json.loads(graph.read_bytes()) | {"kscript": ">=9.0.0"}))
+        io = json.loads(self.manifest.read_bytes())
+        self.manifest.write_text(json.dumps(io | {"dependencies": {"kscript/graph": {"shared": True}}}))
+        self.output = self.root / "broken"
+        self.assertNotEqual(self.cli("--compiler", "0.5.0").returncode, 0)
+        self.assertFalse(self.output.exists())
+        self.manifest.write_text(json.dumps(io | {"dependencies": {"kscript/graph": {"shared": True}}, "kscript": ">=9.0.0"}))
+        self.assertEqual(self.cli("--compiler", "0.5.0").returncode, 0)
+        self.manifest.write_text(json.dumps(io))
         ide = self.libs / "kscript-ide/kscript.json"
         graph.write_text(json.dumps(json.loads(graph.read_bytes()) | {"kscript": "*"}))
         ide.write_text(json.dumps(json.loads(ide.read_bytes()) | {"kscript": ">=9.0.0"}))

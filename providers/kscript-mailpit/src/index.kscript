@@ -1,35 +1,32 @@
 import "kscript/service-plan" as plan
 
 export type MessageLimit with [int] { min: 1, max: 1000000 }
-export type Sender with [string] { max: 254 }
 export interface Environment {
-    name: string, image: string, port: int, inboxPort: port, keep: MessageLimit, from: Sender
+    name: string, image: string, port: int, inboxPort: port, keep: MessageLimit, from: email?
 }
 
 fn checked(target: Environment): Environment {
     if target->keys() != ["from", "image", "inboxPort", "keep", "name", "port"] => throw Validation "Unexpected mail provider fields"
     plan.check(target)
     if target.inboxPort == target.port => throw Validation "The inbox and SMTP ports must differ"
-    for byte in target.from->utf8Bytes() {
-        if not (byte >= 32 and byte != 127) => throw Validation "Sender contains a control character"
-    }
     return target
 }
 
 export fn block(
-    name: string, image: string, port: port = 1025, inboxPort: port = 8025, keep: MessageLimit = 500, from: Sender = ""
+    name: string, image: string, port: port = 1025, inboxPort: port = 8025, keep: MessageLimit = 500, from: email? = null
 ): Environment {
     return checked({name: name, image: image, port: port, inboxPort: inboxPort, keep: keep, from: from})
 }
 
+/// The `mail` settings for `kscript-services.json` that send every mail to this inbox. With
+/// `local: false` the provider runs in a container beside it, and `plain` accepts that this
+/// network carries mail in the open.
 export fn settings(target: Environment, local: bool = true): map {
     let inbox = checked(target)
-    var mail = {
-        driver: "smtp", host: local ? "127.0.0.1" : "mailpit",
-        port: local ? inbox.port : 1025, encryption: "none"
-    }
-    if inbox.from != "" { mail = mail->set("from", inbox.from) }
-    return {mail: mail}
+    var mailer = {transport: "smtp", host: "127.0.0.1", port: inbox.port, encryption: "none"}
+    if not local { mailer = mailer->merge({host: "mailpit", port: 1025, plain: true}) }
+    let from: email = inbox.from ?? "app@example.test"
+    return {mail: {default: "mailpit", from: {email: from}, mailers: {mailpit: mailer}}}
 }
 
 export fn deploy(name: string, target: Environment): map {
