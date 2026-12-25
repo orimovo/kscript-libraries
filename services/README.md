@@ -224,27 +224,6 @@ A frame may start with the field `read` (from 0.1.0-rc.15). The mark asks the pr
 
 An unmarked `sql.query` runs with the same protection. ⚠️ A `READ ONLY` transaction does not stop PostgreSQL administration functions or extensions with their own connections ([limits](../libraries/kscript-sql/README.md#bound-values-and-migrations)). Use a least-privilege role. Tests: [service_reads.rs](../tests/service_reads.rs) and [service_reads.py](../tests/service_reads.py).
 
-## Bytes and large answers
-
-From 0.1.0-rc.20 a frame may end with bytes, and an answer may come in parts.
-
-| Frame | Reply |
-| --- | --- |
-| `features` | Also lists `bytes` and `stream` |
-| Fields, then one last field whose length has bit 31 set | That field is bytes and not text. Only `http.requestBytes` takes one |
-| `http.requestBytes`, method, URL, milliseconds, `maxBytes`, an empty field, headers … | Status, an empty field, headers …, and the body as bytes |
-| `stream`, id, milliseconds, `http.download`, URL, `maxBytes`, headers … | Status, an empty field, headers …, and the first part of a 2xx answer |
-| `next`, id | The next part of up to 256 KiB, or no bytes: that was all |
-| `cancel`, id | Drops the download and closes its connection |
-
-| Limit | Value |
-| --- | --- |
-| Frame of text only | 1 MiB, as before |
-| Frame that ends in bytes | 1,114,112 bytes, of which 1 MiB are the bytes |
-| One download | 4 GiB and 15 minutes, one at a time per process |
-| Silence of the other server | 5 seconds, then `timeout` |
-
-An answer that ends before its `Content-Length` is `network`. The host keeps the parts in a file of its own and gives it a name only after the last one. Tests: [service_bytes.rs](../tests/service_bytes.rs) and [client_files.py](../tests/client_files.py).
 ## Transactions that stay open
 
 From 0.1.0-rc.20. Only the host writes the mark `held`, for the functions of `kscript/sql` that [`atomic`](../libraries/kscript-sql/README.md#read-decide-and-write-as-one-change) uses, so it always knows that something is open.
@@ -272,6 +251,28 @@ From 0.1.0-rc.20. A plan is the version, the up statements and the down statemen
 On SQLite, a run that makes a table again or drops one looks at every foreign key once at the end (`sql_reference`), not at each statement. `REBUILD note,age` stands before the statements of such a copy and names the columns it leaves out. A column that is missing and not named stops it (`sql_column`), and the other indexes are made again.
 
 SQLite does not read `"note"` as a text when there is no such column, except in a migration. A text with the character `\u0000` is refused (`sql_bind`). Tests: [tests_change.rs](src/storage/tests_change.rs) and [database_command.py](../tests/database_command.py).
+
+## Bytes and large answers
+
+From 0.1.0-rc.20 a frame may end with bytes, and an answer may come in parts.
+
+| Frame | Reply |
+| --- | --- |
+| `features` | Also lists `bytes` and `stream` |
+| Fields, then one last field whose length has bit 31 set | That field is bytes and not text. Only `http.requestBytes` takes one |
+| `http.requestBytes`, method, URL, milliseconds, `maxBytes`, an empty field, headers … | Status, an empty field, headers …, and the body as bytes |
+| `stream`, id, milliseconds, `http.download`, URL, `maxBytes`, headers … | Status, an empty field, headers …, and the first part of a 2xx answer |
+| `next`, id | The next part of up to 256 KiB, or no bytes: that was all |
+| `cancel`, id | Drops the download and closes its connection |
+
+| Limit | Value |
+| --- | --- |
+| Frame of text only | 1 MiB, as before |
+| Frame that ends in bytes | 1,114,112 bytes, of which 1 MiB are the bytes |
+| One download | 4 GiB and 15 minutes, one at a time per process |
+| Silence of the other server | 5 seconds, then `timeout` |
+
+An answer that ends before its `Content-Length` is `network`. The host keeps the parts in a file of its own and gives it a name only after the last one. Tests: [service_bytes.rs](../tests/service_bytes.rs) and [client_files.py](../tests/client_files.py).
 
 ## Stop a read
 

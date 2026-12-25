@@ -7,7 +7,6 @@ import "kscript/web" as web
 import './models.kscript' { Team, User }
 
 struct Signup {
-    id: int
     email: email
     team: Team.Id
     teams?: list<string>
@@ -41,7 +40,7 @@ view SignupPage(form: web.Form) {
 }
 
 fn signup(input: Signup): web.Response {
-    User->create({id: input.id, email: input.email, team: input.team, password: input.password})
+    User->create({email: input.email, team: input.team, password: input.password})
     return routes.text("saved {input.email}", http.created)
 }
 fn owns(user: User, request: http.Request): bool => request->header("X-User") == "{user.id}"

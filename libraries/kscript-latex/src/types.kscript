@@ -1,0 +1,26 @@
+/// A formula that cannot be read. `command` is the command, mark or name it stopped at, and `at` its place, counted from 1.
+export error MathError { command: string, at: int }
+
+/// A cell of a matrix.
+export struct Cell { nodes: list<Node> }
+
+/// A piece of a formula. Lists hold the pieces of one row in order.
+/// `kind` of an atom is `o` ordinary, `b` between two values such as `+`, `r` a relation such as `=`, `(` or `)` a bracket, and `p` punctuation. It sets the space around it.
+/// `font` is empty, or `rm`, `bf`, `it`, `sf`, `tt`, `bb`, `cal` or `frak`.
+/// `size` of a fraction is `d` for the size of a formula on its own line, `t` for that inside a line, or empty.
+/// `limits` puts what stands above and below an operator there, in a formula on its own line. `named` marks one that is a word, such as `lim`.
+/// `form` is the name of the environment, and `sides` has `l`, `c` or `r` for each column. `accent` is a name such as `hat`.
+export enum Node {
+    atom(text: string, kind: string)
+    words(text: string, font: string)
+    space(em: float)
+    group(body: list<Node>)
+    styled(font: string, body: list<Node>)
+    fraction(top: list<Node>, bottom: list<Node>, bar: bool, size: string)
+    root(body: list<Node>, index: list<Node>)
+    scripts(base: list<Node>, below: list<Node>, above: list<Node>)
+    operator(text: string, named: bool, limits: bool)
+    fenced(left: string, right: string, body: list<Node>)
+    matrix(form: string, sides: string, cells: list<Cell>)
+    accent(accent: string, body: list<Node>)
+}

@@ -35,8 +35,10 @@ fi
 "$runner" -B tests/providers.py "$cli"
 "$runner" -B tests/docker.py "$cli"
 "$runner" -B tests/latex.py "$cli"
+"$runner" -B tests/documents.py "$cli"
+"$runner" -B tests/office.py "$cli"
 "$runner" -B tests/debug.py "$cli"
 "$runner" -B tests/docs.py "$cli"
 "$runner" -B tests/ide/grammar.py "$cli"
 "$runner" -B tests/ide/check.py "$cli" --editor
-"$cli" test libraries
+"$runner" -B tests/library_examples.py "$cli"

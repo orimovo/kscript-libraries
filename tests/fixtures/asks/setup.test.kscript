@@ -1,11 +1,11 @@
 import "kscript/sql" as sql
 import "kscript/orm" as orm
-import './models.kscript' { Team, User }
+import './models.kscript' { User }
 import './tables.kscript' { plan }
 
 if sql.verify(plan()).ok { assert(sql.rollback(plan()).ok) }
 assert(sql.migrate(plan()).ok)
-Team->create({id: 7, slug: "red"})
-Team->create({id: 8, slug: "blue"})
-User->create({id: 1, email: "ann@example.test", team: 7, password: "a long enough secret"})
-User->create({id: 2, email: "bob@example.test", team: 7, password: "a long enough secret"})
+// Team 7 and 8, as the forms of the test name them.
+assert(sql.execute("INSERT INTO teams (id, slug) VALUES (7, 'red'), (8, 'blue')").ok)
+User->create(email: "ann@example.test", team: 7, password: "a long enough secret")
+User->create(email: "bob@example.test", team: 7, password: "a long enough secret")

@@ -1204,31 +1204,48 @@ fn measured(self: Model, column: string, name: string): any {
 }
 
 // The values of an `ask` line as the column holds them, so ` Ann ` is asked as
-// the text a row would have. A value of another type is left out.
-fn questioned(item: Model, column: string, values: list): list {
+// the text a row would have. A value no row can hold is left out.
+fn askable(item: Model, column: string, values: list): list {
     if not item.fields->has(column) or isTarget(item, column) or column in (item.hidden ?? []) => throw ModelError "Not a field to ask about"
-    let field: Field = item.fields[column]
-    let rule = (item.rules ?? {})->get(column, null)
-    var held = []
+    let rules = item.rules ?? {}
+    var found = []
     for given in values {
-        let value: any = native(field, given)
-        if value == null or not scalar(item, column, value) { continue }
-        held = held->push(rule == null ? value : folds(ruled(rule), value))
+        var value: any = given
+        if rules->has(column) {
+            let rule = ruled(rules[column])
+            value = folding(rule, value)
+            if outside(rule, value) { continue }
+        }
+        if item.fields[column] == Field.real and value->type() == "int" {
+            let number: float = value
+            value = number
+        }
+        value = native(item.fields[column], value)
+        if value == null or value->isHidden() or not scalar(item, column, value) { continue }
+        found = found->push(value)
     }
-    return held
+    return found
 }
 
-// `trim`, `lower` and `upper` of a field's type, which the compiler gives as one number.
-fn folds(rule: list, value: any): any {
+// Whether a text or a whole number is out of the bounds or the list of its rule.
+fn outside(rule: list, value: any): bool {
+    if not (value->type() in ["string", "int"]) { return false }
+    let size: int = value->type() == "string" ? value.length : value
+    let low: int? = rule[0]
+    let high: int? = rule[1]
+    if (low != null and size < low) or (high != null and size > high) { return true }
+    let allow: bool = rule[2]
+    return (value in rule->slice(5, rule.length)) != allow
+}
+
+// `trim`, `lower` and `upper` of the column's type, by the number the
+// compiler gives them.
+fn folding(rule: list, value: any): any {
     if value->type() != "string" or not (rule[3] in [1, 2, 3, 4, 5]) { return value }
     let flags: int = rule[3]
     let text: string = flags->modFloor(2) == 1 ? value->trim() : value
     if flags >= 4 { return text->upper() }
     return flags >= 2 ? text->lower() : text
-}
-
-fn counted(item: Model, what: string, clause: Clause, tail: string = ""): list {
-    return answered(sql.query("SELECT " + what + " AS n FROM " + quoted(item.table) + clause.text + tail, params: clause.params))
 }
 
 /// `ask email free in User.email` of a typed form: true when no row has the value. `except` is the key of the record that is being edited, which may keep its own. The column must be `unique`, because the index still decides when the row is saved. A failed read throws Unavailable and never answers.
@@ -1237,12 +1254,11 @@ export fn askFree(self: Model, column: Self.Field?, values: list, except: any): 
     let item = checked(self)
     let name: string = column ?? item.key
     if name != item.key and not (name in (item.unique ?? [])) => throw ModelError "Only a unique field can be asked to be free"
-    let held = questioned(item, name, values)
-    if held.length == 0 { return true }
+    let found = askable(item, name, values)
+    if found.length == 0 { return true }
     var text = quoted(name) + " = $1"
     if except != null { text = text + " AND " + quoted(item.key) + " <> $2" }
-    let clause = matching(item, text, except == null ? [held[0]] : [held[0], except])
-    return counted(item, "1", clause, " LIMIT 1")->isEmpty()
+    return not one(item, matching(item, text, except == null ? [found[0]] : [found[0], except]))
 }
 
 /// `ask team exists in Team` of a typed form: true when a row has the value as its key, or in the field the line names. For a list each item must exist, which is one query. A failed read throws Unavailable and never answers.
@@ -1250,14 +1266,15 @@ export fn askFree(self: Model, column: Self.Field?, values: list, except: any): 
 export fn askExists(self: Model, column: Self.Field?, values: list, except: any): bool {
     let item = checked(self)
     let name: string = column ?? item.key
-    let given = questioned(item, name, values)
+    let given = askable(item, name, values)
     if given.length < values.length { return false }
-    let held = given->unique()
+    if given->isEmpty() { return true }
+    let found = given->unique()
     var slots = []
-    for i in 0..held.length { slots = slots->push("$" + (i + 1)->toString()) }
-    let clause = matching(item, quoted(name) + " IN (" + slots->join(", ") + ")", held)
-    let found = counted(item, "COUNT(DISTINCT " + quoted(name) + ")", clause)
-    return found.length == 1 and found[0].n == held.length
+    for i in 0..found.length { slots = slots->push("$" + (i + 1)->toString()) }
+    let clause = matching(item, quoted(name) + " IN (" + slots->join(", ") + ")", found)
+    let rows = answered(sql.query("SELECT COUNT(DISTINCT " + quoted(name) + ") AS n FROM " + quoted(item.table) + clause.text, params: clause.params))
+    return rows.length == 1 and rows[0].n == found.length
 }
 
 /// The total of a number field over the rows that match: an int for an int field, a float for a float field, and 0 for no rows. A total too large for the type throws Unavailable.

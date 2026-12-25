@@ -265,7 +265,7 @@ routes {
 | Case | Answer |
 | --- | --- |
 | A field is missing or wrong | The page, 422. Without a browser JSON, 422 |
-| The handler calls `web.refuse("title", "…")`, or a write of [kscript/orm](../kscript-orm/README.md#save) finds the value taken | The same |
+| The handler calls `web.refuse("title", "…")`, or `Book->create(…)` of [kscript/orm](../kscript-orm/README.md#save) is refused | The same |
 | The form could not be read | The page with the message for the whole form, and the status 400, 413 or 415 |
 | A guard or `->bodyLimit` refuses | Its own answer, without the page |
 | Any other failure, `throw Validation "…"` included | Its bare status, as without a page |
@@ -293,7 +293,6 @@ orm Team(table: "teams") { id: orm.Id, name: string }
 orm User(table: "users") { id: orm.Id, email: email(unique), team: Team.Id }
 
 struct Signup {
-    id: int
     email: email
     team: Team.Id
     ask email free in User.email
@@ -323,7 +322,7 @@ routes {
 | The email is not an email | 422. Only the team is asked about |
 | `budget` answers `false` | 429 with one problem for the whole form, and no question. With another problem in the form, 422 with that one |
 | The database does not answer | 500 without a body |
-| Someone takes the email in between | The index refuses the write, and the answer is 422 at `email` |
+| Someone takes the email in between | The index refuses the write, and `create` answers 422 at `email` |
 
 | Rule | Detail |
 | --- | --- |

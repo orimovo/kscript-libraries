@@ -137,18 +137,6 @@ A condition is made of these. The compiler refuses any other.
 | Limits | 64 tests, 8 levels of brackets, 200 values in a list, 256 values together |
 | ⚠️ Text order | `orderBy` sorts text as the database does. SQLite puts capitals first. `<` and `>` in a condition compare by character code on both |
 
-## Questions of a form
-
-`ask email free in User.email` in a struct asks this model before the handler runs. [kscript/routes](../kscript-routes/README.md#ask-the-database) shows a whole form.
-
-| Line | True when | Query |
-| --- | --- | --- |
-| `ask email free in User.email` | No row has the value, except the record that is being edited | One. The field must be `unique`, or the request fails with `ModelError` |
-| `ask team exists in Team` | A row has it as its key | One |
-| `ask tags exists in Tag.name` | Every item of the list is there | One, for up to 100 items |
-
-A value is asked as its column holds it, after `trim`, `lower` and `upper`. A failed read throws `Unavailable`, which is 500. The answer can be old by the time the row is saved: `create` then throws `Validation`, because the unique index decides.
-
 ## Relations
 
 ```kscript
