@@ -245,6 +245,7 @@ fn select(self: Scope, methods: list<http.Method>, path: string): Scope {
     }
     // A browser asks about every method of a path. No route answers that.
     if selected and not http.isPreflight(self.request) {
+        http.routed(pattern)
         // Before the guards, so another site learns nothing about a visitor.
         let own = self.anySite == true or web.sameSite(self.request)
         return {request: self.anySite == true ? adding(self.request, "crossSite", null) : self.request, status: own ? self.status : http.forbidden, selected: true, allow: [],

@@ -327,6 +327,11 @@ export fn receive(largest: int = 0): Request {
     return text == null ? asked->set("bytes", raw) : asked->set("body", text)
 }
 
+/// Names the route of this request for the log of the server, such as
+/// `/books/:id`. `routes` does it, and the log never has the address itself.
+@internal
+export fn routed(pattern: string): bool => hostRoute(pattern)
+
 /// The scheme and host of this request, such as `https://shop.example.com`,
 /// for a link in a mail. Behind a proxy it needs `--trust-proxy`.
 export fn origin(self: Request): string => "{self.scheme ?? "http"}://{self.headers->get("host", "localhost")}"
