@@ -49,7 +49,7 @@ NOT_SQL = set("""
     migration.table.table migration.text.name migration.unique.columns migration.unique.name
     orm.bind.key orm.block.key orm.block.name orm.block.table orm.field.name
     orm.linkSchema.dialect orm.model.key orm.ownedBy.owner orm.model.nullable orm.model.table orm.rules.terms
-    orm.schema.dialect sql.adopt.ending
+    orm.schema.dialect orm.search.text sql.adopt.ending
 """.split())
 
 # A list, map or value of any type can hold text too. These take migrations and
