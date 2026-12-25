@@ -39,8 +39,8 @@ INVENTORY = {
     2: "convert crypto docker html invoice latex math openapi process providers redis release schedule settings test-app view word",
     3: "database desktop i18n job server sql terminal web",
     4: "calendar graph http orm pdf",
-    5: "ai client component io migration",
-    6: "document mail",
+    5: "ai client component migration",
+    6: "document io mail",
     7: "queue",
     8: "auth",
     12: "routes",
@@ -241,6 +241,10 @@ def exercise(cli, version, ahead, service, root, case, code, first):
         folder.mkdir(parents=True)
         (folder / ("first.txt" if case == "storage:1" else "name.txt")).write_text("tea", encoding="utf-8")
         grants = ["--read", data, "--write", data]
+    if case == "io:6":
+        manifest = json.loads((app / "kscript.json").read_text(encoding="utf-8"))
+        (app / "kscript.json").write_text(json.dumps({**manifest, "name": "acme/notes"}), encoding="utf-8")
+        grants = ["--app-data"]
     if case in ("pdf:1", "pdf:4"):
         data = app / "data"
         (data / "fonts").mkdir(parents=True)
@@ -271,7 +275,8 @@ def exercise(cli, version, ahead, service, root, case, code, first):
     (app / entry).write_text(source, encoding="utf-8")
 
     def run(*args, denied=None):
-        proc = subprocess.run([cli, *args], cwd=app, input=TYPED.get(case, b""), capture_output=True, timeout=30)
+        proc = subprocess.run([cli, *args], cwd=app, input=TYPED.get(case, b""), capture_output=True, timeout=30,
+                              env={**os.environ, "KSCRIPT_APP_DATA": str(app / "kept")})
         if denied:
             assert proc.returncode and json.loads(proc.stdout)["diagnostics"][0]["code"] in denied, (case, proc)
         else:
@@ -474,6 +479,10 @@ def exercise(cli, version, ahead, service, root, case, code, first):
             assert (data / "count.txt").read_text(encoding="utf-8") == "1"
         if case == "io:4":
             assert (data / "copy.png").read_bytes() == PICTURE and (data / "backup.mp4").read_bytes() == PICTURE * 200000
+        if case == "io:6":
+            kept = app / "kept/acme/notes"
+            assert (kept / "config/theme.txt").read_text(encoding="utf-8") == "light"
+            assert (kept / "logs/notes.log").read_text(encoding="utf-8") == "started with light\n"
         if case == "io:5":
             assert not any(data.rglob("*.txt"))
     return True
