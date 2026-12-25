@@ -51,7 +51,8 @@ def exercise(cli, provider, root):
     # the same way examples/route-groups does.
     spec["dependencies"]["kscript/routes"]["listen"] = True
     manifest.write_text(json.dumps(spec), encoding="utf-8")
-    for name in ["auth", "sql", "orm", "database"]:
+    # Only the migration needs database, so the others still deny after it.
+    for name in ["database", "auth", "sql", "orm"]:
         run("lib", "get")
         denied = run("lock", "main.kscript", denied=True)
         assert b"KS_GRANT" in denied.stdout + denied.stderr, denied
