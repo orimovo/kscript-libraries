@@ -1,1 +1,12 @@
 extends: mergify-config
+
+# Stricter than the shared rule: a green pull request does not land by itself.
+# It lands once somebody has read it and set the label, or with `@mergifyio queue`.
+merge_protections_settings:
+  auto_merge_conditions:
+    - label=ready-to-land
+    - base~=^(main|master)$
+    - -draft
+    - -conflict
+    - head-repo-full-name~=^orimovo/
+    - -author~=\[bot\]$
