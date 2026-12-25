@@ -25,6 +25,7 @@ fi
 "$runner" -B tests/i18n.py "$cli"
 "$runner" -B tests/localized.py "$cli"
 "$runner" -B examples/calendar/check.py "$cli"
+"$runner" -B tests/clock.py "$cli"
 "$runner" -B tests/timezone.py "$cli"
 "$runner" -B examples/codecs/check.py "$cli"
 "$runner" -B examples/deploy/check.py "$cli"

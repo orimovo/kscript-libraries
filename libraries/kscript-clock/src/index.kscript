@@ -1,0 +1,36 @@
+import "kscript/calendar" as calendar
+
+/// There is no such date, or the offset is not from -840 to 840 minutes.
+export error ClockError { offsetMinutes: int }
+
+/// The time now in Unix milliseconds, for caches, expiry and timing.
+export fn millis(): int => hostClock()
+
+/// The date and time now: UTC, or at an offset in minutes east of it.
+export fn now(offsetMinutes: int = 0): calendar.DateTime {
+    let utc = calendar.fromUnix(millis()->divFloor(1000))
+    return calendar.atOffset(utc, offsetMinutes)
+        ?? throw ClockError(message: "No date for this offset", offsetMinutes: offsetMinutes)
+}
+
+/// Today's date: in UTC, or at an offset in minutes east of it.
+export fn today(offsetMinutes: int = 0): calendar.Date => now(offsetMinutes).date
+
+// Negative for a day before today.
+fn daysFromToday(date: calendar.Date, offsetMinutes: int): int {
+    return calendar.daysBetween(today(offsetMinutes), date)
+        ?? throw ClockError(message: "No such date", offsetMinutes: offsetMinutes)
+}
+
+/// True for a day before today.
+export fn isPast(date: calendar.Date, offsetMinutes: int = 0): bool => daysFromToday(date, offsetMinutes) < 0
+
+/// True for a day after today.
+export fn isFuture(date: calendar.Date, offsetMinutes: int = 0): bool => daysFromToday(date, offsetMinutes) > 0
+
+/// True for today.
+export fn isToday(date: calendar.Date, offsetMinutes: int = 0): bool => daysFromToday(date, offsetMinutes) == 0
+
+/// In a test only: holds the clock at a time in Unix milliseconds until the case ends.
+/// null goes back to the real time. Outside `kscript test` this stops with KS_TEST_ONLY.
+export fn freeze(at: int?) { hostSetClock(at) }

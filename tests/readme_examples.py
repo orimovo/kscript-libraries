@@ -32,8 +32,8 @@ PACKAGES = {p.name: p for tree in ("libraries", "providers") for p in (ROOT / tr
 # Make a disappeared fence or a new example that needs a fixture visible in CI.
 INVENTORY = {
     0: "debug docs ide lsp mcp oidc service worker",
-    1: "backups cache caddy chrome collections csv fly json kubernetes "
-       "lets-encrypt mailpit mariadb markdown mask meilisearch mysql nginx postgres redis-provider run "
+    1: "backups cache caddy chrome clock collections csv fly json kubernetes "
+       "lets-encrypt mailpit mariadb markdown mask meilisearch mysql nginx postgres random redis-provider run "
        "rustfs service-plan socket systemd valkey "
        "middleware net policy query router search session shared storage style test website xml docs-site static-site timezone zip",
     2: "convert crypto docker html invoice latex math openapi process providers redis release schedule settings test-app view word",

@@ -1,0 +1,53 @@
+/// `from` is above `to`, or one of them is further from 0 than 9007199254740992.
+export error RandomRange { from: int, to: int }
+
+// Seven bytes from the system's secure source, as a number below 2 to the 56th.
+fn draw(): int {
+    let bytes: hex = "0x" + hostRandom(7)
+    return bytes->toNumber()
+}
+
+/// A random fraction, at least 0.0 and below 1.0.
+export fn fraction(): float {
+    // 53 bits, which a float holds exactly.
+    return draw()->divFloor(8) * 1.0 / 9007199254740992.0
+}
+
+/// A random whole number from `from` to `to`, both included. Each is as likely.
+export fn between(from: int, to: int): int {
+    let largest = 9007199254740992
+    if from > to or from < -largest or to > largest {
+        throw RandomRange(message: "Not a range of whole numbers", from: from, to: to)
+    }
+    let span = to - from + 1
+    // A draw past the last whole multiple of the span would favour low numbers.
+    let draws = 72057594037927936
+    let fair = draws - draws % span
+    var drawn = draw()
+    while drawn >= fair { drawn = draw() }
+    return from + drawn % span
+}
+
+// 32 hex digits as a UUID. The 13th is the version, and the 17th starts with the bits 10.
+fn shaped(digits: string, version: string): uuid {
+    let low = "0123456789abcdef"->indexOf(digits->slice(16, 17)) % 4
+    let variant = "89ab"->slice(low, low + 1)
+    let id: uuid = "{digits->slice(0, 8)}-{digits->slice(8, 12)}-{version}{digits->slice(13, 16)}-{variant}{digits->slice(17, 20)}-{digits->slice(20, 32)}"
+    return id
+}
+
+/// A new random id (UUID version 4).
+export fn uuid(): uuid => shaped(hostRandom(16), "4")
+
+/// A new id that starts with the time (UUID version 7), so later ones sort later.
+/// Two made in the same millisecond have no order.
+export fn uuid7(): uuid {
+    let hex = "0123456789abcdef"
+    var millis = hostClock()
+    var time = ""
+    for _ in 0..12 {
+        time = hex->slice(millis % 16, millis % 16 + 1) + time
+        millis = millis->divFloor(16)
+    }
+    return shaped(time + hostRandom(10), "7")
+}

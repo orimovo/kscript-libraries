@@ -1,0 +1,57 @@
+import "kscript/cache" as cache
+import "kscript/calendar" as calendar
+import "kscript/clock" as clock
+import "kscript/random" as random
+
+// 2025-12-31T23:59:59Z
+fn newYearsEve() => clock.freeze(at: 1767225599000)
+
+fn testTheRealTime() {
+    assert(clock.millis() > 1767225599000)
+    assert(clock.now().offsetMinutes == 0)
+    assert(clock.isToday(clock.today()))
+}
+
+fn testAHeldTime() {
+    newYearsEve()
+    assert(clock.millis() == 1767225599000)
+    assert(clock.now() == {date: {year: 2025, month: 12, day: 31}, time: {hour: 23, minute: 59, second: 59}, offsetMinutes: 0})
+    assert(clock.today() == {year: 2025, month: 12, day: 31})
+    assert(clock.today(offsetMinutes: 1) == {year: 2026, month: 1, day: 1})
+    clock.freeze(at: null)
+    assert(clock.millis() > 1767225599000)
+}
+
+fn testPastFutureAndToday() {
+    newYearsEve()
+    let day = {year: 2025, month: 12, day: 31}
+    assert(clock.isToday(day) and not clock.isPast(day) and not clock.isFuture(day))
+    assert(clock.isPast({year: 2025, month: 12, day: 30}))
+    assert(clock.isFuture({year: 2026, month: 1, day: 1}))
+    // An hour east it is already the next day.
+    assert(clock.isPast(day, offsetMinutes: 60) and not clock.isToday(day, offsetMinutes: 60))
+    assert(clock.isToday({year: 2026, month: 1, day: 1}, offsetMinutes: 60))
+    assert(not clock.isFuture({year: 2026, month: 1, day: 1}, offsetMinutes: 60))
+}
+
+fn testBadInput() {
+    let offset = clock.now(offsetMinutes: 841) catch clock.ClockError => err.offsetMinutes
+    assert(offset == 841)
+    let day = clock.isPast({year: 2025, month: 2, day: 30}) catch clock.ClockError => null
+    assert(day == null)
+}
+
+// What cache, schedule and database code needs the time for.
+fn testCacheScheduleAndIds() {
+    newYearsEve()
+    let store = cache.put(cache.memory(), "key", "value", now: clock.millis(), ttl: 5s)
+    assert(cache.lookup(store, "key", now: clock.millis()) == "value")
+    assert(calendar.formatDateTime(calendar.nextCron("0 9 * * *", clock.now())) == "2026-01-01T09:00:00Z")
+    let first = random.uuid7()->toString()
+    assert(first->startsWith("019b76da-a418-7"))
+    clock.freeze(at: 1767225600000)
+    assert(random.uuid7()->toString()->startsWith("019b76da-a800-7"))
+    assert(cache.lookup(store, "key", now: clock.millis()) == "value")
+    clock.freeze(at: 1767225604000)
+    assert(cache.lookup(store, "key", now: clock.millis()) == null)
+}

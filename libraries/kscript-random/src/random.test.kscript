@@ -1,0 +1,42 @@
+import "./index.kscript" as random
+
+fn testFraction() {
+    for _ in 0..200 {
+        let drawn = random.fraction()
+        assert(drawn >= 0.0 and drawn < 1.0)
+    }
+}
+
+fn testBetweenGivesBothEnds() {
+    var seen = []
+    for _ in 0..600 {
+        let drawn = random.between(1, 6)
+        assert(drawn >= 1 and drawn <= 6)
+        if not (drawn in seen) { seen = seen->push(drawn) }
+    }
+    assert(seen.length == 6)
+    assert(random.between(7, 7) == 7)
+    let wide = random.between(-9007199254740992, 9007199254740992)
+    assert(wide >= -9007199254740992 and wide <= 9007199254740992)
+}
+
+fn testBadRange() {
+    for range in [[2, 1], [0, 9007199254740993], [-9007199254740993, 0]] {
+        let refused = random.between(range[0], range[1]) catch random.RandomRange => err.from
+        assert(refused == range[0])
+    }
+}
+
+fn testIds() {
+    var seen = []
+    for _ in 0..100 {
+        let random4 = random.uuid()
+        let timed = random.uuid7()
+        assert(random4.version == 4 and timed.version == 7)
+        for text in [random4->toString(), timed->toString()] {
+            assert(text->slice(19, 20) in ["8", "9", "a", "b"])
+            assert(not (text in seen))
+            seen = seen->push(text)
+        }
+    }
+}
