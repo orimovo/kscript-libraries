@@ -33,6 +33,8 @@ winit = { version = "0.30.13", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6.2"
+# How many names a file has, which the standard library does not yet say.
+winapi-util = "0.1.11"
 
 [dev-dependencies]
 egui_system_font_provider = "0.38.1"
