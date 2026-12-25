@@ -8,7 +8,7 @@ fn testEveryLevelIsKept() {
     let all = log.entries()
     assert(all->map(fn(entry: log.Entry) => entry.level) == ["debug", "info", "warn", "error"])
     assert(all->map(fn(entry: log.Entry) => entry.message) == ["a", "b", "c", "d"])
-    assert(all[1].fields == {id: 4, took: 12ms} and all[1].name == null)
+    assert(all[1].fields == {id: 4, took: 12ms} and all[1].logger == null)
 }
 
 fn testALoggerAddsItsNameAndFields() {
@@ -17,9 +17,9 @@ fn testALoggerAddsItsNameAndFields() {
     db->with({shard: 3})->named("replica")->info("ready")
     log.with({job: 7})->error("failed")
     let all = log.entries()
-    assert(all[0].name == "db" and all[0].fields == {table: "books", tries: 2, took: 2s})
-    assert(all[1].name == "replica" and all[1].fields == {table: "books", tries: 1, shard: 3})
-    assert(all[2].name == null and all[2].fields == {job: 7})
+    assert(all[0].logger == "db" and all[0].fields == {table: "books", tries: 2, took: 2s})
+    assert(all[1].logger == "replica" and all[1].fields == {table: "books", tries: 1, shard: 3})
+    assert(all[2].logger == null and all[2].fields == {job: 7})
 }
 
 struct Account { name: string, key: hidden string }
@@ -33,4 +33,13 @@ fn testAHiddenValueIsNotInAnEntry() {
 
 fn testInfoIsTheFirstLevelThatIsWritten() {
     assert(not log.enabled("debug") and log.enabled("info") and log.enabled("error"))
+}
+
+fn testAFieldMayHaveAnyName() {
+    let key: hidden string = "s3cret"
+    log.info("signed up", {name: "Ann", message: key, logger: 1})
+    try { throw Conflict "row 7" } catch err { log.error("not saved", {type: err.type, message: err.message}) }
+    let all = log.entries()
+    assert(all[0].message == "signed up" and all[0].fields == {name: "Ann", message_: "<hidden>", logger_: 1})
+    assert(all[1].fields == {type: "Conflict", message_: "row 7"})
 }

@@ -23,15 +23,17 @@ let db = log.named("db")->with({table: "books"})
 db->warn("slow query", {took: 2s})
 log.debug("cache miss", {key: "a"})
 shop.sell(3)
+log.info("signed up", {name: "Ann", message: key})
 echo "done"
 '''
 SHOP = '''import "kscript/log" as log
 export fn sell(count: int) { log.named("shop")->info("sold", {count: count}) }
 '''
 SAVED = {"level": "info", "message": "book saved", "id": 4, "took": "12ms", "key": "<hidden>"}
-SLOW = {"level": "warn", "message": "slow query", "name": "db", "table": "books", "took": "2s"}
+SLOW = {"level": "warn", "message": "slow query", "logger": "db", "table": "books", "took": "2s"}
 MISS = {"level": "debug", "message": "cache miss", "key": "a"}
-SOLD = {"level": "info", "message": "sold", "name": "shop", "count": 3}
+SOLD = {"level": "info", "message": "sold", "logger": "shop", "count": 3}
+JOINED = {"level": "info", "message": "signed up", "name": "Ann", "message_": "<hidden>"}
 
 
 def exercise(cli, root):
@@ -64,7 +66,7 @@ def exercise(cli, root):
             assert b"s3cret" not in done.stderr, done
         return ran.stderr.decode().splitlines(), built.stderr.decode().splitlines()
 
-    for options, expected in (((), [SAVED, SLOW, SOLD]), (("--log-level", "debug"), [SAVED, SLOW, MISS, SOLD]), (("--log-level", "warn"), [SLOW])):
+    for options, expected in (((), [SAVED, SLOW, SOLD, JOINED]), (("--log-level", "debug"), [SAVED, SLOW, MISS, SOLD, JOINED]), (("--log-level", "warn"), [SLOW])):
         for found in lines(*options):
             entries = [json.loads(line) for line in found]
             assert all(entry.pop("time").endswith("Z") for entry in entries)
@@ -73,7 +75,8 @@ def exercise(cli, root):
         assert [line[9:] for line in found] == [
             "INFO  book saved id=4 key=<hidden> took=12ms",
             "WARN  [db] slow query table=books took=2s",
-            "INFO  [shop] sold count=3"], found
+            "INFO  [shop] sold count=3",
+            "INFO  signed up message_=<hidden> name=Ann"], found
     print("Log lines agree on the VM and standalone, and a package needs no right")
 
 
