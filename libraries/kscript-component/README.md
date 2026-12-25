@@ -377,11 +377,11 @@ The focus, the text in other inputs, scroll places and open `<details>` stay as 
 
 ## Your own scripts
 
-A script from `--public` can listen. Both events start at the component and reach `document`.
+A script from `--public` can listen. Both events start at the component and reach `document`. A check of one input, from `bind.blur` or `bind.live` in a form, runs no action and sends neither.
 
 | Event | When | `event.detail` |
 | --- | --- | --- |
-| `live:send` | A press is about to be sent | `id` of the component and `call`, such as `add` |
+| `live:send` | A press is about to be sent | `id` of the component and `call`: the action with its arguments, such as `add` or `say {"what":"hi"}`. Empty for a bound input outside a form |
 | `live:drawn` | The answer is in place, or none came | `id`, `call` and `status`, which is `undefined` without an answer |
 
 ```text
@@ -426,7 +426,7 @@ The key is made at each start. With more than one process, or to keep pages open
 
 Buttons and forms work as plain forms. Typing, dragging and the other events need the script, so give what matters a button too. A press loads the page again with the new values. The components around the pressed one keep theirs, and others on the page start again. On a site without TLS that is not `localhost`, a browser hides where a plain form comes from, so it is refused.
 
-The script is [one file](client/component.js) without dependencies, 25.7 kB as sent before compression. [Another](client/more.js) of 7.3 kB comes only on a page with `drag`, `data-drop` or `component.links()`. `kscript/routes` serves both under addresses that name their contents.
+The script is [one file](client/component.js) without dependencies, 26.0 kB as sent before compression. [Another](client/more.js) of 7.3 kB comes only on a page with `drag`, `data-drop` or `component.links()`. `kscript/routes` serves both under addresses that name their contents.
 
 ## Test a component
 

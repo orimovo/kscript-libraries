@@ -118,6 +118,37 @@ module.exports = ({ origin, open, done, until, loads, text, component, focused, 
         assert.deepEqual(await page.evaluate(() => window.heard), [["live:send", call, null], ["live:drawn", call, 200]]);
         await grows.fill("");
         assert.equal(await height(grows), low);
+        // Neither the page nor a box around a tall field moves: not while it is
+        // typed in, and not when the component is drawn again.
+        await page.setViewportSize({ width: 800, height: 400 });
+        const long = "line\n".repeat(30);
+        await grows.fill(long);
+        const inside = page.getByRole("textbox", { name: "Inside" });
+        await inside.fill(long);
+        const where = () => page.evaluate(() => [scrollY, document.querySelector("#panel").scrollTop]);
+        await page.evaluate(() => {
+            // Not a style of the element, which the next answer would take away.
+            const sheet = new CSSStyleSheet();
+            sheet.replaceSync("#panel { height: 100px; overflow: auto }");
+            document.adoptedStyleSheets = [sheet];
+            document.querySelector("#panel").scrollTop = 150;
+            scrollTo(0, document.documentElement.scrollHeight);
+        });
+        const at = await where();
+        assert.ok(at[0] > 100 && at[1] === 150, `scrolled ${at}`);
+        for (const field of [grows, inside]) await field.evaluate(node => node.dispatchEvent(new Event("input", { bubbles: true })));
+        assert.deepEqual(await where(), at);
+        const times = await text(page, "#times");
+        await button(page, "Again").evaluate(node => node.click());
+        await until(async () => (await text(page, "#times")) !== times, "the answer");
+        assert.deepEqual(await where(), at);
+        // A check of one input is no press, and no script hears of one.
+        const [heard, posts] = [await page.evaluate(() => window.heard.length), page.posts.length];
+        await page.getByRole("textbox", { name: "Nick" }).fill("Ann");
+        await page.getByRole("textbox", { name: "Nick" }).blur();
+        await until(() => page.posts.length > posts, "the check");
+        await page.waitForTimeout(300);
+        assert.equal(await page.evaluate(() => window.heard.length), heard);
         await done(page);
     }
 

@@ -123,8 +123,11 @@ function morph(from, to) {
     if (attribute(from, "data-keep") !== null && attribute(to, "data-keep") !== null) return;
     // A person opened it, so an update never closes it.
     const held = name => name === "open" && ["DETAILS", "DIALOG"].includes(nodeName(from));
+    // A field that grew stays as tall until it is measured again.
+    const tall = nodeName(from) === "TEXTAREA" && attribute(from, "data-grow") !== null && from.style.height;
     for (const { name } of [...attributes(from)]) if (attribute(to, name) === null && !held(name)) removeAttribute(from, name);
     for (const { name, value } of attributes(to)) if (attribute(from, name) !== value) put(from, name, value);
+    if (tall) from.style.height = tall;
     const old = [...childNodes(from)];
     const fresh = [...childNodes(to)];
     const names = identify(old, fresh);
@@ -227,11 +230,13 @@ function signs() {
 
 // `<textarea data-grow>` is as tall as what is in it.
 function grow(area) {
-    const at = scrollY;
+    // It is short while it is measured, which moves what is scrolled around it.
+    const scrolled = [];
+    for (let part = area.parentElement; part; part = part.parentElement) if (part.scrollTop) scrolled.push([part, part.scrollTop]);
     area.style.height = "";
     // One that nobody sees yet has no size to take.
     if (area.scrollHeight) area.style.height = `${area.scrollHeight + area.offsetHeight - area.clientHeight}px`;
-    if (scrollY !== at) scrollTo(scrollX, at);
+    for (const [part, top] of scrolled) if (part.scrollTop !== top) part.scrollTo({ top, behavior: "instant" });
 }
 listen("input focusin", event => event.target.matches?.("textarea[data-grow]") && grow(event.target));
 
@@ -344,7 +349,8 @@ async function send(press) {
         for (const part of [node, press.button]) if (part) put(part, "aria-busy", "true");
         show(node, id, call, "busy");
     }
-    node?.dispatchEvent(new CustomEvent("live:send", { bubbles: true, detail: { id, call } }));
+    // A check of one input runs no action, so no script of the site hears of it.
+    if (!press.check) node?.dispatchEvent(new CustomEvent("live:send", { bubbles: true, detail: { id, call } }));
     let answer = null;
     try {
         answer = await ask(addressOf(id), bodyOf(press), press.files && (part => { for (const bar of bars) bar.value = part; }));
@@ -388,7 +394,7 @@ async function send(press) {
     if (!press.quiet && !press.auto && [413, 422].includes(status) && node.contains(document.activeElement)) {
         select(node, "[aria-invalid=true]").find(control => own(control, id))?.focus();
     }
-    node.dispatchEvent(new CustomEvent("live:drawn", { bubbles: true, detail: { id, call, status } }));
+    if (!press.check) node.dispatchEvent(new CustomEvent("live:drawn", { bubbles: true, detail: { id, call, status } }));
 }
 
 async function push(press) {

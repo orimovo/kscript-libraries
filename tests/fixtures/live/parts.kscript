@@ -50,6 +50,7 @@ component Keys {
     action key(key: string) => {last: "key " + key}
     action say(what: string) => {last: what, times: times + 1}
     action typed(value: string) => {last: "typed " + value}
+    action named(nick: string) => {last: "named " + nick}
     action point(x: int, y: int) => {last: "at " + (x >= 0 and y >= 0 and x < 2000 ? "point" : "nowhere")}
     action deep(x: int, y: int) => {last: y > 500 ? "deep" : "shallow"}
     ```html
@@ -65,6 +66,8 @@ component Keys {
     <div id="own" on:dblclick.self={say("own")}><span id="inner">Inner</span> Own</div><div id="lift" on:release={say("released")}>Lift</div>
     <button popovertarget="tip">Tip</button><div id="tip" popover>Seen {times} <button on:click={say("tip")}>Again</button></div>
     <textarea data-grow aria-label="Grows" rows="2"></textarea><textarea aria-label="Stays" rows="2"></textarea>
+    <div id="panel"><p>Above</p><textarea data-grow aria-label="Inside" rows="2"></textarea></div>
+    <form on:submit={named}><label>Nick <input bind.blur={nick}></label></form>
     <p id="last" on:load={say("loaded")}>{last}</p><p id="times">{times}</p>
     ```
 }
