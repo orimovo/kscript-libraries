@@ -419,7 +419,7 @@ def deployments(install, quick):
                 assert "/api/health" in worker["healthcheck"]["test"][-1]
                 recipe(database, cache, worker["build"]["dockerfile_inline"])
                 ignored = (root / ".dockerignore").read_text().splitlines()
-                assert ".env*" in ignored and ".kscript" in ignored
+                assert {"**/.env*", "**/.git", "**/.kscript"} <= set(ignored)
             elif target == "server":
                 assert [step["program"] for step in plan["steps"]] == ["docker"] * 4 + ["ssh"]
                 recipe(database, cache, plan["steps"][1]["input"])
@@ -433,6 +433,14 @@ def deployments(install, quick):
                 assert plan["program"] == program and all(name in " ".join(made["notes"]) for name in plan["required"])
             if target == "server" and database == "sqlite":
                 as_the_image_does(project)
+    # Each file that lets everybody change the data is named, also a route that asks nobody.
+    open_ = Project(install, "open", "--api")
+    routes = open_.root / "routes/api.kscript"
+    asked = "->can(notePolicy.Note.delete)"
+    named = lambda file: file in " ".join(open_.run("make", "deploy", "--to", "fly", "--add", "--dry-run")["notes"])
+    assert named("policies/note.kscript") and not named("routes/api.kscript")
+    routes.write_text(routes.read_text(encoding="utf-8").replace(asked, ""), encoding="utf-8")
+    assert named("routes/api.kscript")
     # The choices of a new project are the same files.
     new = Project(install, "server-sqlite2", "--api", "--cache", "--docker", "--deploy", "server")
     for target, file in (("docker", "environments/docker.kscript"), ("server", "environments/production.kscript")):
@@ -461,6 +469,42 @@ def as_the_image_does(project):
         with serving([str(bin_ / f"worker{SUFFIX}"), "--serve", "--listen", "127.0.0.1:0", "--service", service], empty, env) as (address, _):
             notes(address, text, False)
     tried["built programs"] += 2
+
+
+SETUPS = '''import "kscript/run" as environment
+
+environment here(default) { run(as: site, entry: "main.kscript") }
+
+environment production { run(as: site, entry: "main.kscript") }
+
+environment live(extends: production) { run(as: site, entry: "main.kscript") }
+'''
+
+
+def production(install):
+    """The local service never starts for production, whoever names it."""
+    project = Project(install, "guarded", "--api")
+    made = project.root / ".kscript"
+    project.run("lib", "add", "kscript/run")
+    (project.root / "environments").mkdir()
+    (project.root / "environments/setups.kscript").write_text(SETUPS, encoding="utf-8")
+    for lock in (["lock"], ["lock", "--env", "dev"], ["deploy", "--lock"]):
+        project.run(*lock)
+    line = ["serve", "--port", "0", "--service", "local"]
+    for name in ("live", "production"):
+        assert project.run(*line, "--env", name, status=1)["code"] == "KS_LOCAL_SERVICE", name
+        tried["refusals"] += 1
+    values = project.root / ".env"
+    values.write_text("KSCRIPT_ENV=live\n")
+    values.chmod(0o600)
+    assert project.run(*line, status=1)["code"] == "KS_LOCAL_SERVICE"
+    tried["refusals"] += 1
+    values.unlink()
+    # Refused before anything was made or migrated.
+    assert not made.exists()
+    with serving([str(install.cli), *line], project.root, install.env) as (address, _):
+        notes(address, "Milk", False)
+        tried["servers"] += 1
 
 
 def without_a_store(install):
@@ -561,6 +605,7 @@ def main():
         install = Install(Path(args.cli).resolve(), Path(args.provider).resolve(), Path(tmp).resolve())
         refusals(install)
         one_command(install)
+        production(install)
         without_a_store(install)
         postgres(install, args.postgres)
         at_a_terminal(install)
