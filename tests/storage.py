@@ -37,7 +37,13 @@ def check(cli, provider, work, name="storage.test.kscript"):
         deps[f"kscript/{slug}"] = {"path": folder}
     app = work / "kscript.json"
     entry = work / name
-    entry.write_text(written((ROOT / "tests" / name).read_text(encoding="utf-8")), encoding="utf-8")
+    source = written((ROOT / "tests" / name).read_text(encoding="utf-8"))
+    entry.write_text(source, encoding="utf-8")
+    for slug in ("calendar", "clock"):
+        if f'import "kscript/{slug}"' in source:
+            shutil.copytree(ROOT / "libraries" / f"kscript-{slug}", work / f"kscript-{slug}")
+            newer.loosen(work / f"kscript-{slug}")
+            deps[f"kscript/{slug}"] = {"path": f"kscript-{slug}"}
     service = Path(shutil.copy2(provider, work))
     config = work / "kscript-services.json"
     config.touch(mode=0o600)
@@ -101,6 +107,20 @@ def check(cli, provider, work, name="storage.test.kscript"):
     ):
         entry.write_text(imports + case + "\n", encoding="utf-8")
         command("run", error="KS_THROW")
+
+    # `deleted_at` belongs to soft delete. A model that has it otherwise is refused where it is declared.
+    for case in (
+        'orm User { id: orm.Id, deleted_at: string = "" }',
+        'orm User { id: orm.Id, deleted_at: int = 0 }',
+        'orm User { id: orm.Id, deleted_at: string? }',
+        'orm User { id: orm.Id, deleted_at: orm.CreatedAt? }',
+        'orm User with [orm.SoftDeletes] { id: orm.Id }\norm Old { id: orm.Id, gone: orm.DeletedAt?, deleted_at: string? }',
+        'let users = orm.model("users", {id: orm.Field.integer, deleted_at: orm.Field.text})',
+    ):
+        entry.write_text(imports + case + '\necho "declared"\n', encoding="utf-8")
+        command("run", error="KS_THROW")
+    entry.write_text(imports + 'orm User { id: orm.Id, deleted_at: orm.DeletedAt? }\norm Post with [orm.SoftDeletes] { id: orm.Id }\necho "declared"\n', encoding="utf-8")
+    assert command("run")["output"] == "declared"
 
     entry.write_text(imports + 'echo hostService(["sql.query"])\n', encoding="utf-8")
     command("check", error="KS_CALL")
