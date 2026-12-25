@@ -20,7 +20,7 @@ const OWN: &str = "{kscript_";
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
-    url: String,
+    pub url: String,
     ca: Option<String>,
     name: Option<String>,
 }

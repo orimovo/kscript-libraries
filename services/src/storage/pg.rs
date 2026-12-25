@@ -12,7 +12,7 @@ use postgres::{
 };
 use std::{
     collections::HashMap,
-    net::IpAddr,
+    net::{IpAddr, ToSocketAddrs},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering::SeqCst},
@@ -44,6 +44,8 @@ pub(crate) struct Target {
     pub(crate) lost: bool,
     /// On this machine, so not the database that other people use.
     pub(super) local: bool,
+    /// Looked up at each connection: every address of it has to be private.
+    near: Option<(String, u16)>,
 }
 
 struct Session<'a, C> {
@@ -99,9 +101,14 @@ impl Attempt {
     fn new(target: &Target) -> Self {
         let (done, ready) = mpsc::sync_channel(1);
         let (config, tls) = (target.config.clone(), target.tls.clone());
-        let setup = target.setup.clone();
+        let (setup, near) = (target.setup.clone(), target.near.clone());
         thread::spawn(move || {
-            let _ = done.send(start(&config, tls, &setup));
+            let mut config = config;
+            let _ = done.send(match near {
+                Some(place) => nearest(&mut config, &place.0, &resolve(&place))
+                    .and_then(|()| start(&config, tls, &setup)),
+                None => start(&config, tls, &setup),
+            });
         });
         Self {
             ready,
@@ -168,8 +175,30 @@ fn error(e: postgres::Error) -> &'static str {
     }
 }
 
+fn resolve(place: &(String, u16)) -> Vec<IpAddr> {
+    let found = (place.0.as_str(), place.1).to_socket_addrs();
+    found.map_or(vec![], |all| all.map(|one| one.ip()).collect())
+}
+
+/// The connection goes to the addresses that were looked at, and to no other.
+fn nearest(config: &mut Config, name: &str, addresses: &[IpAddr]) -> Result<()> {
+    if addresses.is_empty() || !addresses.iter().all(|ip| crate::redis::near(*ip, true)) {
+        return Err(UNAVAILABLE);
+    }
+    for (index, address) in addresses.iter().take(8).enumerate() {
+        // It takes one name for each address, and tries them in turn.
+        if index > 0 {
+            config.host(name);
+        }
+        config.hostaddr(*address);
+    }
+    Ok(())
+}
+
 impl Target {
-    pub(crate) fn new(url: &str, ca: Option<&str>, setup: &str) -> Result<Self> {
+    /// `private` is `privateNetwork` of the configuration: one name or address
+    /// of a private network may be reached without TLS.
+    pub(crate) fn new(url: &str, ca: Option<&str>, setup: &str, private: bool) -> Result<Self> {
         let mut config = url.parse::<Config>().map_err(|_| "invalid_database")?;
         // Never let hostaddr override a checked socket or host.
         if config.get_hosts().is_empty()
@@ -189,8 +218,20 @@ impl Target {
             #[cfg(unix)]
             Host::Unix(_) => true,
         });
+        let near = match (config.get_hosts(), config.get_ports()) {
+            ([Host::Tcp(name)], ports) if private && ca.is_none() && !local => {
+                let literal = name.parse::<IpAddr>();
+                if literal.is_ok_and(|ip| !crate::redis::near(ip, true))
+                    || config.get_ssl_mode() == SslMode::Require
+                {
+                    return Err("invalid_database");
+                }
+                Some((name.clone(), ports.first().copied().unwrap_or(5432)))
+            }
+            _ => None,
+        };
         let tls = match ca {
-            None if !local => return Err("invalid_database"),
+            None if !local && near.is_none() => return Err("invalid_database"),
             None => None,
             // A configured authority means TLS. Refuse any form that could
             // connect without it: another sslmode, or a socket.
@@ -210,6 +251,7 @@ impl Target {
         config.connect_timeout(Duration::from_secs(5));
         Ok(Self {
             local,
+            near,
             config,
             tls,
             setup: setup.to_owned(),
@@ -247,12 +289,13 @@ pub(crate) fn same(one: &str, other: &str) -> bool {
 }
 
 impl Postgres {
-    pub(super) fn open(url: &str, ca: Option<&str>) -> Result<Self> {
+    pub(super) fn open(url: &str, ca: Option<&str>, private: bool) -> Result<Self> {
         let mut target = Target::new(
             url,
             ca,
             "SET statement_timeout = '5s'; SET lock_timeout = '3s';
             SET search_path = public;",
+            private,
         )?;
         Ok(Self {
             client: Some(target.connect(None)?),
@@ -668,3 +711,53 @@ impl<C: GenericClient> Driver for Session<'_, C> {
 #[cfg(test)]
 #[path = "../../../tests/postgres_tls.rs"]
 mod tls;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_password_leaves_this_machine_without_tls_only_on_a_private_network() {
+        let new = |url: &str, ca: Option<&str>, private: bool| Target::new(url, ca, "", private);
+        for url in [
+            "postgresql://app:x@database/shop",
+            "postgresql://app:x@database:5433/shop?sslmode=disable",
+            "postgresql://app:x@10.1.2.3/shop",
+        ] {
+            assert!(new(url, None, false).is_err(), "{url}");
+            let target = new(url, None, true).unwrap_or_else(|code| panic!("{url} {code}"));
+            assert!(target.near.is_some() && !target.local);
+        }
+        for url in [
+            "postgresql://app:x@8.8.8.8/shop",
+            "postgresql://app:x@one,two/shop",
+            // Whoever asks for TLS has to get it.
+            "postgresql://app:x@database/shop?sslmode=require",
+        ] {
+            assert!(new(url, None, true).is_err(), "{url}");
+        }
+        assert!(new("postgresql://app:x@127.0.0.1/shop", None, true).is_ok_and(|t| t.near.is_none()));
+
+        let looked = |addresses: &[&str]| {
+            let all: Vec<IpAddr> = addresses.iter().map(|a| a.parse().unwrap()).collect();
+            let mut config = "postgresql://app@database".parse::<Config>().unwrap();
+            nearest(&mut config, "database", &all).map(|()| config.get_hostaddrs().to_vec())
+        };
+        let two = ["172.18.0.2", "fd00::2"];
+        assert_eq!(looked(&two), Ok(two.map(|a| a.parse().unwrap()).to_vec()));
+        for bad in [&[][..], &["8.8.8.8"], &["172.18.0.2", "8.8.8.8"], &["::ffff:8.8.8.8"]] {
+            assert_eq!(looked(bad), Err(UNAVAILABLE), "{bad:?}");
+        }
+    }
+
+    /// The name of this machine leads to an address that is near.
+    #[test]
+    fn a_name_of_the_private_network_reaches_the_server() {
+        let Ok(url) = std::env::var("KSCRIPT_TEST_POSTGRES") else {
+            return;
+        };
+        let named = url.replace("127.0.0.1", "localhost");
+        assert!(Postgres::open(&named, None, false).is_err());
+        assert!(Postgres::open(&named, None, true).is_ok());
+    }
+}

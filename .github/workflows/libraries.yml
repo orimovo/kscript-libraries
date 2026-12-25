@@ -464,6 +464,8 @@ jobs:
           persist-credentials: false
       - run: python3 -B tests/releases.py
       - run: python3 -B tests/cut_release.py
+      - run: python3 -B tests/images.py
+      - run: python3 -B tools/images.py --check
       - run: python3 -B tools/releases.py
 
   # The one check the shared Mergify queue requires (orimovo/mergify-config).

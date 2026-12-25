@@ -110,7 +110,7 @@ impl Lab {
         };
         let setup = format!("SET search_path = {}", self.schema());
         let ca = self.authority();
-        let mut target = Target::new(url, ca.as_deref(), &setup).unwrap();
+        let mut target = Target::new(url, ca.as_deref(), &setup, false).unwrap();
         target.connect(None).unwrap()
     }
 }

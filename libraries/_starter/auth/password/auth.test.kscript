@@ -1,0 +1,22 @@
+import "kscript/auth" as auth
+import "kscript/web" as web
+import "./auth-views.kscript" as pages
+
+fn sent(): web.Form => web.fill({address: "ada@example.com", name: "<b>Ada</b>", password: "correct horse battery"})
+
+fn testAPageShowsWhatWasTypedAndNoPassword() {
+    let page = pages.SignUp(sent(), "proof")
+    assert(page->contains('value="ada@example.com"') and page->contains('value="proof"'))
+    assert(page->contains("&lt;b&gt;Ada") and not page->contains("<b>Ada"))
+    assert(not page->contains("correct horse"))
+}
+
+fn testEveryFormHasAProof() {
+    let user: auth.User = {id: 1, address: "ada@example.com", subject: "s", name: "Ada", facts: {}}
+    let form = web.fill()
+    let made = [pages.SignUp(form, "proof"), pages.SignIn(form, "proof"), pages.Forgot(form, "proof"), pages.Reset(form, "proof"),
+        pages.Verify("code", "proof"), pages.Account(form, user, "proof"), pages.Password(form, user, "proof"), pages.Delete(form, user, "proof")]
+    for page in made {
+        assert(page->split('method="post"').length == page->split('name="csrf" value="proof"').length)
+    }
+}

@@ -29,6 +29,13 @@ ISSUES = {
     "README.md": "examples/issues-web/STARTER.md",
     "close.test.kscript": "tests/issue-contract.test.kscript",
 }
+# `kscript make auth` copies one of these into a project, with the browser's half
+# of the package beside it. An older tree has no templates.
+AUTH = {
+    **{f"{kind}/{name}": f"libraries/_starter/auth/{kind}/{name}" for kind in ("password", "passkeys")
+       for name in ("auth.kscript", "auth-views.kscript", "auth.test.kscript")},
+    "passkeys/public/passkey.js": "libraries/kscript-auth/client/passkey.js",
+}
 CATALOG = "kscript-libraries-v1.json"
 EDITOR = "kscript-ide.vsix"
 MAX_CATALOG = 4 * 1024 * 1024
@@ -137,6 +144,13 @@ def build(editor, output, libraries=LIBRARIES, builds=None, tag=None, compiler=N
                 files[f"_starter/issues/{name}"] = source(path, root)
         else:
             print("Excluded the issues starter: a package is not in this catalogue", file=sys.stderr)
+    if (libraries / "_starter/auth").is_dir():
+        sources = {f"_starter/auth/{name}": source(path, root) for name, path in AUTH.items()}
+        wanted = set(re.findall(r'^import "kscript/([a-z-]+)"', "\n".join(sources.values()), re.M))
+        if wanted <= versions.keys():
+            files |= sources
+        else:
+            print("Excluded the sign-in pages: a package is not in this catalogue", file=sys.stderr)
 
     vsix = read(editor, MAX_EDITOR)
     with ZipFile(BytesIO(vsix)) as archive:

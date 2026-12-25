@@ -32,17 +32,19 @@ PACKAGES = {p.name: p for tree in ("libraries", "providers") for p in (ROOT / tr
 # Make a disappeared fence or a new example that needs a fixture visible in CI.
 INVENTORY = {
     0: "debug docs ide lsp mcp oidc service worker",
-    1: "backups cache caddy chrome collections csv fly json kubernetes "
-       "lets-encrypt mailpit mariadb markdown mask meilisearch mysql nginx postgres redis-provider run "
-       "rustfs service-plan socket systemd valkey "
-       "middleware net policy query router search session shared storage style test website xml docs-site static-site timezone zip",
-    2: "convert crypto docker html invoice latex math openapi process providers redis release schedule settings test-app view word",
-    3: "database desktop i18n job server sql terminal web",
+    1: "backups cache caddy chrome collections csv docs-site fly json kubernetes lets-encrypt mailpit "
+       "mariadb markdown mask meilisearch middleware mysql net nginx policy postgres query redis-provider "
+       "router run rustfs search service-plan session shared socket static-site storage style systemd test "
+       "timezone valkey website xml zip",
+    2: "convert crypto html invoice latex math openapi process providers redis release schedule settings "
+       "test-app view word",
+    3: "database desktop docker i18n job sql terminal web",
     4: "calendar graph http orm pdf",
-    5: "ai client migration",
+    5: "ai client migration server",
     6: "io mail",
     7: "document queue",
-    8: "auth component",
+    8: "component",
+    10: "auth",
     12: "routes",
 }
 # What the model says to each example of kscript/ai.
@@ -305,7 +307,7 @@ def exercise(cli, version, ahead, service, root, case, code, first):
         run("test", entry)
     elif case == "web:2":
         run("test", entry)
-    elif case.startswith(("http:", "web:", "website:", "routes:", "session:")) or case in ("auth:3", "component:1", "component:2", "component:3", "component:4", "component:5", "component:6", "component:7", "pdf:2", "word:2"):
+    elif case.startswith(("http:", "web:", "website:", "routes:", "session:")) or case in ("auth:3", "auth:4", "component:1", "component:2", "component:3", "component:4", "component:5", "component:6", "component:7", "pdf:2", "word:2"):
         public = []
         if case == "http:2":
             (app / "public").mkdir()
@@ -339,6 +341,10 @@ def exercise(cli, version, ahead, service, root, case, code, first):
                     else:
                         verify(reply, status, body)
             elif case == "auth:3":
+                # Nobody is signed in, so the handler never runs.
+                verify(send(address, b"GET /me HTTP/1.1\r\n" + HOST + b"\r\n"), 401)
+                verify(send(address, b"POST /me HTTP/1.1\r\n" + HOST + b"Content-Length: 0\r\n\r\n"), 401)
+            elif case == "auth:4":
                 # Nobody is signed in, so no session service is needed.
                 verify(send(address, b"GET /sign-in HTTP/1.1\r\n" + HOST + b"\r\n"), 200, b"Sign in")
                 verify(send(address, b"GET /account HTTP/1.1\r\n" + HOST + b"\r\n"), 401)

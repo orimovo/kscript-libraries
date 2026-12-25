@@ -48,28 +48,40 @@ fn text(value: string) {
 fn encode(value: any): string {
     let kind = value->type()
     if kind == "int" { return value->toString() }
-    if kind == "string" { return '"' + value + '"' }
+    if kind == "string" { return '"' + value->replace("\\", "\\\\")->replace('"', '\\"') + '"' }
     if kind == "list" { return '[' + value->map(encode)->join(",") + ']' }
     if kind != "map" => throw Validation "Unsupported Compose value"
     let fields = value->keys()->map(fn(key) => encode(key) + ":" + encode(value[key]))
     return '{' + fields->join(",") + '}'
 }
 
-// The health command is always an exec array. No caller-supplied process or shell fragment.
-fn probe(service: string, values: map): list {
+fn secret(source: string): string => "/run/secrets/" + source
+
+// Redis and Meilisearch read a password from a settings file. The container
+// writes it in its own memory, so no command and no variable holds the value.
+fn withSettings(line: string, source: string, file: string, rest: string): list<string> {
+    return ["sh", "-c", "sed 's/[\\\\\"]/\\\\&/g;s/.*/" + line + "/;q' " + secret(source) + " > " + file + " && exec " + rest]
+}
+
+// The health command is always an exec array of fixed text and a checked name.
+fn probe(service: string, values: map, required: list): list {
     if service == "mysql" { return ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1"] }
     if service == "mariadb" { return ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"] }
     if service == "postgres" {
         return ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", values.POSTGRES_USER, "-d", values.POSTGRES_DB]
     }
-    if service == "redis" or service == "valkey" { return ["CMD", service + "-cli", "-e", "ping"] }
+    if service == "redis" or service == "valkey" {
+        if required.length == 0 { return ["CMD", service + "-cli", "-e", "ping"] }
+        // Compose reads "$$" as one dollar sign.
+        return ["CMD", "sh", "-c", 'test "$$(REDISCLI_AUTH="$$(cat ' + secret(required[0]) + ')" ' + service + '-cli ping)" = PONG']
+    }
     if service == "mailpit" { return ["CMD", "/mailpit", "readyz"] }
     if not (service == "rustfs" or service == "meilisearch") => throw Validation "Unknown service health probe"
     let port = service == "rustfs" ? 9000 : 7700
     return ["CMD", "curl", "-q", "--fail", "--silent", "http://127.0.0.1:{port}/health"]
 }
 
-/// Builds the docker compose command and document for one fixed service. Ports bind to 127.0.0.1, only allowlisted variables and credential names are accepted, and credentials appear only as required environment references, never as values. Throws Validation on any unsupported input.
+/// Builds the docker compose command and document for one fixed service. Ports bind to 127.0.0.1, only allowlisted variables and credential names are accepted, and each credential is a secret file of the container, never a value of the plan. Throws Validation on any unsupported input.
 export fn compose(
     service: string, target: Target, internal: port, values: map, credentials: map,
     data: string = "", extra: int = 0, extraInternal: int = 0
@@ -84,8 +96,7 @@ export fn compose(
     }
     var spec = {
         image: target.image, pull_policy: "never", restart: "unless-stopped",
-        security_opt: ["no-new-privileges:true"], ports: ports,
-        healthcheck: {test: probe(service, values), interval: "5s", timeout: "3s", retries: 24}
+        security_opt: ["no-new-privileges:true"], ports: ports
     }
     var env = {}
     for key, item in values {
@@ -108,21 +119,32 @@ export fn compose(
         if source->type() != "string" => throw Validation "Expected a credential variable name"
         variable(source)
         if env->has(key) or source in required => throw Validation "Duplicate credential mapping"
-        env = env->set(key, '${' + source + ':?required}')
+        if not (service in ["redis", "valkey", "meilisearch"]) { env = env->set(key + "_FILE", secret(source)) }
         required = required->push(source)
     }
     if env.length > 0 { spec = spec->set("environment", env) }
-    if service == "redis" or service == "valkey" {
+    if service in ["redis", "valkey"] {
         var command = [service + "-server", "--appendonly", "yes"]
         if required.length > 0 {
             if required.length != 1 => throw Validation "Expected a single cache password"
-            command = command->push("--requirepass", '${' + required[0] + ':?required}')
+            command = withSettings('requirepass "&"', required[0], "/dev/shm/server.conf", "docker-entrypoint.sh " + service + "-server /dev/shm/server.conf --appendonly yes")
         }
         spec = spec->set("command", command)
     }
+    if service == "meilisearch" and required.length > 0 {
+        spec = spec->set("command", withSettings('master_key = "&"', required[0], "/dev/shm/server.toml", "/bin/meilisearch --config-file-path /dev/shm/server.toml"))
+    }
+    spec = spec->set("healthcheck", {test: probe(service, values, required), interval: "5s", timeout: "3s", retries: 24})
     if service == "mailpit" { spec = spec->set("mem_limit", "64m") }
     let name = target.name
     var document = {name: name}
+    if required.length > 0 {
+        // Compose copies the value into a file of the container. `docker inspect` does not show it.
+        var secrets = {}
+        for source in required { secrets = secrets->set(source, {environment: source}) }
+        spec = spec->set("secrets", required)
+        document = document->set("secrets", secrets)
+    }
     if data != "" {
         if not (data in ["/var/lib/mysql", "/var/lib/postgresql/data", "/data", "/meili_data"]) => throw Validation "Unsupported data directory"
         let volume = service + "-data"

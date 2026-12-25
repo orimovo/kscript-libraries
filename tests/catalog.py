@@ -76,7 +76,7 @@ class Catalog(unittest.TestCase):
         self.assertNotEqual(files["kscript.json"], (self.libs / "kscript.json").read_bytes().decode())
 
     def test_the_issues_starter_is_the_tested_example_with_the_client(self):
-        self.assertFalse(any(k.startswith("_starter/") for k in json.loads(self.bundle("stable")[CATALOG])["files"]))
+        self.assertFalse(any(k.startswith("_starter/issues/") for k in json.loads(self.bundle("stable")[CATALOG])["files"]))
         shutil.copytree(ROOT / "examples/issues-web", self.root / "examples/issues-web")
         (self.root / "tests").mkdir(exist_ok=True)
         shutil.copyfile(ROOT / "tests/issue-contract.test.kscript", self.root / "tests/issue-contract.test.kscript")
@@ -106,6 +106,18 @@ class Catalog(unittest.TestCase):
         self.assertEqual(self.cli("--compiler", "0.5.0").returncode, 0)
         files = json.loads((self.output / CATALOG).read_bytes())["files"]
         self.assertFalse(any(k.startswith("_starter/") for k in files))
+
+    def test_the_sign_in_pages_come_with_the_browser_half_of_their_package(self):
+        files = json.loads(self.bundle("stable")[CATALOG])["files"]
+        pages = {k.removeprefix("_starter/auth/"): v for k, v in files.items() if k.startswith("_starter/auth/")}
+        self.assertEqual(pages.pop("passkeys/public/passkey.js"), (self.libs / "kscript-auth/client/passkey.js").read_bytes().decode())
+        kept = {p.relative_to(self.libs / "_starter/auth").as_posix(): p.read_bytes().decode()
+                for p in (self.libs / "_starter/auth").rglob("*") if p.is_file()}
+        self.assertEqual(pages, kept)
+        # A missing file is an error, not fewer pages.
+        (self.libs / "_starter/auth/password/auth.test.kscript").unlink()
+        self.output = self.root / "incomplete"
+        self.reject()
 
     def test_compiler_range_keeps_only_supported_packages(self):
         graph = self.libs / "kscript-graph/kscript.json"
@@ -214,6 +226,9 @@ class Catalog(unittest.TestCase):
             names.extend(folder.name + "/" + name for name in manifest.get("parts", []))
         moved = {"kscript.json": "_starter/kscript.json", "kscript.lock": "_starter/kscript.lock"}
         files = {name: (self.libs / moved.get(name, name)).read_bytes().decode("utf-8") for name in names}
+        for path in (self.libs / "_starter/auth").rglob("*.kscript"):
+            files[path.relative_to(self.libs).as_posix()] = path.read_bytes().decode("utf-8")
+        files["_starter/auth/passkeys/public/passkey.js"] = (self.libs / "kscript-auth/client/passkey.js").read_bytes().decode("utf-8")
         self.assertEqual(json.loads(assets[CATALOG]), dict(
             schemaVersion=1, ideSha256=sha256(assets[EDITOR]).hexdigest(), files=files))
 

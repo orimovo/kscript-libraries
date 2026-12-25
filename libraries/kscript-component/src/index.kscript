@@ -131,7 +131,7 @@ export fn arrive(request: http.Request): http.Request {
     if marks.length == 0 or request.method != http.Method.POST => return request
     let headers = request.headers->remove("content-type")->remove("content-length")
     let shown = fn(status: http.StatusCode): http.Request => {status: status, method: http.Method.GET, path: request.path, query: query, headers: headers, body: "",
-        ip: request.ip, scheme: request.scheme, visitor: request.visitor, crossSite: request.crossSite}
+        ip: request.ip, scheme: request.scheme, visitor: request.visitor, crossSite: request.crossSite, site: request.site}
     let id = marks[0]->after("=")
     if not local(request.headers) => return shown(http.forbidden)
     if request.waiting != null {

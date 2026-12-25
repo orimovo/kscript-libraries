@@ -170,7 +170,7 @@ export fn deploy(name: string, target: Environment): map {
 }
 
 // In an environment block, `deploy(to: fly(...))` lowers to this hook with the setup built so far.
-export interface Source { name: string, kind: string, port: int, required?: list, variables?: map }
+export interface Source { name: string, kind: string, port: int, required?: list, variables?: map, services?: map }
 
 export fn destination(
     setup: Source, app: string, image: string, region: string = "",
@@ -181,6 +181,9 @@ export fn destination(
     volume: string = "", volumeSize: VolumeGiB = 1, action: Action = Action.deploy,
     secrets: list<string>? = null, command: list<string>? = null
 ): map {
+    for name, _ in setup.services ?? {} {
+        throw Deployment "{name} does not run beside the application here. Run it elsewhere and write provide({name}, external: true)"
+    }
     let variables = setup.variables ?? {}
     // A rollback starts what ran before, with what it had.
     for key in action == "deploy" ? setup.required ?? [] : [] {

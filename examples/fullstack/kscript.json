@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "main": "main.kscript",
-  "http": { "referrerPolicy": ["same-origin"] },
+  "http": { "origin": "https://books.example.test", "referrerPolicy": ["same-origin"] },
   "dependencies": {
     "kscript/component": { "path": "kscript-component" },
     "kscript/view": { "path": "kscript-view" },

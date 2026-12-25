@@ -14,6 +14,8 @@ export const minimumPasswordLength: int = 15
 export const defaultSessionSeconds: SessionSeconds = 3600
 /// Life of a guest's form session when none is given, 15 minutes.
 export const defaultGuestSeconds: GuestSeconds = 900
+/// The most bytes of JSON that one value of `auth.session` holds.
+export const largestSessionValue: int = 4096
 /// The `Referrer-Policy` for every page that holds a form for a `browser*` POST.
 /// Under `no-referrer` a browser posts `Origin: null`, which those calls refuse.
 /// This value tells only this site where a request came from. `kscript/http`
@@ -38,13 +40,24 @@ export interface Lifetime { expiresAt?: int, secondsLeft?: int }
 export interface SignIn { user: User, setCookie: string }
 /// A browser that you know again, signed in or not. Keep `id` with rows of your own. Send `cookie` when it is there.
 export interface Guest { id: string, cookie?: http.Cookie }
+/// What a page asks a passkey for. An answer for one of them is worth nothing for another.
+export enum PasskeyUse { signUp, signIn, add, confirm, recover }
+/// A passkey in the list of its owner. `synced` says that it is also on other devices of the person.
+export interface Passkey { id: int, name: string, createdAt: int, lastUsedAt?: int, synced: bool }
+/// What the signed-in person has to show before a change of the account: nothing, the password, a passkey, or a new sign-in.
+export enum Proof { none, password, passkey, signIn }
+/// The `Content-Security-Policy` for a page with `passkey.js` from this site. List it under `http.contentSecurityPolicy` in the application's `kscript.json`.
+export const passkeyPolicy: string = "default-src 'none'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
 /// Request identity state: no credentials, a valid session, or rejected credentials.
 export enum State { guest, authenticated, invalid }
 /// Who a request acts as. The user is set only when the state is authenticated.
 export interface Identity { state: State, user?: User }
 
 /// Structural subset of an accepted kscript/http request. The auth package
-/// itself needs no listener grant or dependency on the HTTP adapter.
-export interface BrowserRequest { status: int, method: string, headers: map }
+/// itself needs no listener grant or dependency on the HTTP adapter. `site` is
+/// what kscript/http found: the `http.origin` of kscript.json, or an empty text
+/// for a request to another host. `body` and `parts` hold the form that `browser`
+/// reads on a POST.
+export interface BrowserRequest { status: int, method: string, headers: map, site?: string, body?: string, parts?: list<http.Part> }
 /// Outcome of reading a browser request: the identity, a CSRF token and any Set-Cookie value to send.
 export interface Browser { identity: Identity, csrf: string, setCookie: string }

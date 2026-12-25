@@ -26,7 +26,7 @@ export interface Setup {
     name: string, runtime: string, kind: string, entry: string, port: int,
     serviceName: string, restart: string, args: list, reload: bool,
     providers: list, variables: map, required: list, envFile: string,
-    settings: map, before: list, after: list, health: map, services: map, images: map,
+    settings: map, before: list, after: list, health: map, services: map, images: map, database: string,
     destination: map, overrides: map, requirements: list
 }
 
@@ -47,6 +47,25 @@ fn variable(key: string) {
 
 fn provider(name: string) {
     if not (name in [mySql, mariaDb, postgres, redis, valkey, mailpit, rustFs, meilisearch]) => throw Validation "Unknown provider"
+}
+
+// The setting with the password of a provider. All three databases share one.
+fn passwordOf(name: string): string {
+    if name == redis => return "REDIS_PASSWORD"
+    if name == valkey => return "VALKEY_PASSWORD"
+    return "DATABASE_PASSWORD"
+}
+
+fn defaultImage(name: string): string => match name {
+    mySql => mySqlImage
+    mariaDb => mariaDbImage
+    postgres => postgresImage
+    redis => redisImage
+    valkey => valkeyImage
+    mailpit => mailpitImage
+    rustFs => rustFsImage
+    meilisearch => meilisearchImage
+    _ => throw Validation "Unknown provider"
 }
 
 fn checkImage(image: string) {
@@ -92,51 +111,72 @@ fn overlay(base: map, changes: map): map {
     return result
 }
 
-// Provider secrets are names only. Docker receives no expanded credentials in argv.
+// Where a container finds a secret. The value stands in this file alone: never in
+// a command, in a variable of the container or in what `docker inspect` shows.
+fn secret(name: string): string => "/run/secrets/" + name
+
+// Redis and Meilisearch read a password from their own settings file. It is
+// written in memory of the container, with the two marks that end a text escaped.
+fn withSettings(line: string, name: string, file: string, program: string): list<string> {
+    let quoted = "sed 's/[\\\\\"]/\\\\&/g;s/.*/" + line + "/;q' "
+    return ["sh", "-c", quoted + secret(name) + " > " + file + " && exec " + program + " " + file]
+}
+
+// `user`, `temp` and `readOnly` are what a server asks for, so this machine runs the same.
 fn provision(name: string, image: string, database: string): map {
+    let base = {image: image, readOnly: true}
     if name in [mySql, mariaDb] {
         let prefix = name == mySql ? "MYSQL" : "MARIADB"
-        let values = {}->set(prefix + "_DATABASE", database)->set(prefix + "_USER", "app")
-        return {
-            image: image, ports: ["3306:3306"], variables: values, data: "/var/lib/mysql",
-            required: [prefix + "_PASSWORD", prefix + "_ROOT_PASSWORD"],
-            ready: name == mySql ? ["mysqladmin", "ping", "-h", "127.0.0.1"] : ["healthcheck.sh", "--connect", "--innodb_initialized"]
-        }
+        return base->merge({
+            ports: ["3306:3306"], data: "/var/lib/mysql", user: "999:999", temp: ["/tmp", "/run/mysqld"],
+            variables: {}->set(prefix + "_DATABASE", database)->set(prefix + "_USER", "app"),
+            secretFiles: {}->set(prefix + "_PASSWORD_FILE", "DATABASE_PASSWORD")->set(prefix + "_ROOT_PASSWORD_FILE", "DATABASE_ROOT_PASSWORD"),
+            ready: name == mySql ? ["mysqladmin", "ping", "-h", "127.0.0.1", "--silent"] : ["healthcheck.sh", "--connect", "--innodb_initialized"]
+        })
     }
     if name == postgres {
-        return {
-            image: image, ports: ["5432:5432"], variables: {POSTGRES_DB: database, POSTGRES_USER: "app"},
-            data: "/var/lib/postgresql/data", required: ["POSTGRES_PASSWORD"],
+        return base->merge({
+            ports: ["5432:5432"], variables: {POSTGRES_DB: database, POSTGRES_USER: "app"},
+            data: "/var/lib/postgresql/data", user: "70:70", temp: ["/tmp", "/run/postgresql"],
+            secretFiles: {POSTGRES_PASSWORD_FILE: "DATABASE_PASSWORD"},
             ready: ["pg_isready", "-h", "127.0.0.1", "-U", "app", "-d", database]
-        }
+        })
     }
     if name in [redis, valkey] {
-        // The pinned image must configure authentication and supply this probe.
-        return {
-            image: image, ports: ["6379:6379"], data: "/data", ready: [name + "-ready"],
-            required: [name == redis ? "REDIS_PASSWORD" : "VALKEY_PASSWORD"]
-        }
+        let password = passwordOf(name)
+        let ask = "test \"$(REDISCLI_AUTH=\"$(cat " + secret(password) + ")\" " + name + "-cli ping)\" = PONG"
+        return base->merge({
+            ports: ["6379:6379"], data: "/data", user: "999:1000", temp: ["/tmp"],
+            secretFiles: {}->set(password + "_FILE", password), ready: ["sh", "-c", ask],
+            command: withSettings('requirepass "&"', password, "/dev/shm/server.conf", name + "-server")
+        })
     }
     if name == mailpit {
-        return {
-            image: image, ports: ["1025:1025", "8025:8025"], memory: "64m", ready: ["/mailpit", "readyz"],
+        return base->merge({
+            ports: ["1025:1025", "8025:8025"], memory: "64m", user: "65532:65532", temp: ["/tmp"], ready: ["/mailpit", "readyz"],
             variables: {MP_SMTP_BIND_ADDR: "0.0.0.0:1025", MP_UI_BIND_ADDR: "0.0.0.0:8025", MP_MAX_MESSAGES: "500"}
-        }
+        })
     }
     if name == meilisearch {
-        return {
-            image: image, ports: ["7700:7700"], data: "/meili_data", required: ["MEILI_MASTER_KEY"],
-            variables: {MEILI_HTTP_ADDR: "0.0.0.0:7700", MEILI_NO_ANALYTICS: "true", MEILI_ENV: "production"},
+        // Its own folder belongs to root. This one takes files of every user.
+        return base->merge({
+            ports: ["7700:7700"], data: "/var/tmp", user: "65532:65532", temp: ["/tmp"],
+            secretFiles: {MEILI_MASTER_KEY_FILE: "MEILI_MASTER_KEY"},
+            variables: {
+                MEILI_HTTP_ADDR: "0.0.0.0:7700", MEILI_NO_ANALYTICS: "true", MEILI_ENV: "production",
+                MEILI_DB_PATH: "/var/tmp/data.ms", MEILI_DUMP_DIR: "/var/tmp/dumps", MEILI_SNAPSHOT_DIR: "/var/tmp/snapshots"
+            },
+            command: withSettings('master_key = "&"', "MEILI_MASTER_KEY", "/dev/shm/server.toml", "/bin/meilisearch --config-file-path"),
             ready: ["curl", "-q", "--fail", "--silent", "http://127.0.0.1:7700/health"]
-        }
+        })
     }
     if name != rustFs => throw Validation "Unknown sidecar provider"
-    return {
-        image: image, ports: ["9000:9000", "9001:9001"], data: "/data",
+    return base->merge({
+        ports: ["9000:9000", "9001:9001"], data: "/data", user: "10001:10001", temp: ["/tmp", "/logs"],
         variables: {RUSTFS_VOLUMES: "/data", RUSTFS_ADDRESS: ":9000", RUSTFS_CONSOLE_ADDRESS: ":9001", RUSTFS_CONSOLE_ENABLE: "true"},
-        required: ["RUSTFS_ACCESS_KEY", "RUSTFS_SECRET_KEY"],
+        secretFiles: {RUSTFS_ACCESS_KEY_FILE: "RUSTFS_ACCESS_KEY", RUSTFS_SECRET_KEY_FILE: "RUSTFS_SECRET_KEY"},
         ready: ["curl", "-q", "--fail", "--silent", "http://127.0.0.1:9000/health"]
-    }
+    })
 }
 
 fn checkPorts(services: map, listen: int) {
@@ -168,22 +208,23 @@ fn resolved(self: Setup): Setup {
     var required = self.requirements
     for name in self.providers {
         provider(name)
+        let database = self.database == "" ? self.name->replace("-", "_") : self.database
         if self.images->has(name) {
-            services = services->set(name, provision(name, self.images[name], self.name->replace("-", "_")))
+            services = services->set(name, provision(name, self.images[name], database))
         }
         let address = self.runtime == host ? "127.0.0.1" : name
         if name in [mySql, mariaDb, postgres] {
-            let password = name == mySql ? "MYSQL_PASSWORD" : (name == mariaDb ? "MARIADB_PASSWORD" : "POSTGRES_PASSWORD")
+            let password = passwordOf(name)
             let db = {
                 driver: name == postgres ? "postgres" : "mysql", host: address,
-                port: name == postgres ? 5432 : 3306, database: self.name->replace("-", "_"),
+                port: name == postgres ? 5432 : 3306, database: database,
                 username: "app", password: {env: password}
             }
             settings = settings->set("database", {connections: {main: db}})
             required = required->push(password)
         }
         if name in [redis, valkey] {
-            let password = name == redis ? "REDIS_PASSWORD" : "VALKEY_PASSWORD"
+            let password = passwordOf(name)
             let store = {host: address, port: 6379, password: {env: password}}
             settings = settings->merge({
                 redis: {connections: {main: store}}, cache: {store: "redis"},
@@ -230,7 +271,7 @@ export fn block(name: string, parent: map): Setup {
         name: name, runtime: host, kind: "script", entry: "", port: 0,
         serviceName: "", restart: "no", args: [], reload: false,
         providers: [], variables: {}, required: [], envFile: "", settings: {},
-        before: [], after: [], health: {}, services: {}, images: {}, destination: {},
+        before: [], after: [], health: {}, services: {}, images: {}, database: "", destination: {},
         overrides: {}, requirements: []
     }
 }
@@ -283,20 +324,33 @@ export fn without(self: Setup, providers: string|list<string>): Setup {
     return resolved(self->merge({providers: kept, images: images, services: services}))
 }
 
-/// `image` pins a single provider inline: provide(mailpit, image: pin).
-export fn provide(self: Setup, providers: string|list<string>, image: string? = null, images: map? = null): Setup {
+/// Starts providers beside the application, each from an image that is checked and pinned here, such as `postgresImage`. `image` or `images` replaces it, and
+/// `external: true` says that the provider runs elsewhere. `database` names the database, instead of the environment.
+export fn provide(
+    self: Setup, providers: string|list<string>, image: string? = null, images: map? = null,
+    external: bool = false, database: string? = null
+): Setup {
     let added = selected(providers)
     if image != null and (images != null or added.length != 1) => throw Validation "An inline image needs exactly one provider and no images map"
+    if external and (image != null or images != null) => throw Validation "A provider that runs elsewhere has no image here. Leave out external: or the image"
+    if database != null and not (database?.length > 0 and database?.length <= 63 and database->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789_") and "abcdefghijklmnopqrstuvwxyz"->contains(database[0])) => throw Validation "A database name has lowercase letters, digits and underscores, and starts with a letter"
     var result = without(self, added)
     var names = result.providers
     for item in added => names = names->push(item)
     let pins = image == null ? (images ?? {}) : {}->set(added[0], image)
     for key, pin in pins {
-        if not (key in added and not result.services->has(key)) => throw Validation "Image must belong to a selected provider without a custom sidecar"
+        if not (key in added) => throw Validation "Image must belong to a selected provider without a custom sidecar"
         if pin->type() != "string" => throw Validation "Expected an image reference string"
         checkImage(pin)
     }
-    return resolved(result->merge({providers: names->unique(), images: result.images->merge(pins)}))
+    var chosen = result.images
+    if not external {
+        for item in added {
+            if result.services->has(item) => throw Validation "Image must belong to a selected provider without a custom sidecar"
+            chosen = chosen->set(item, pins->get(item) ?? defaultImage(item))
+        }
+    }
+    return resolved(result->merge({providers: names->unique(), images: chosen, database: database ?? result.database}))
 }
 
 /// Returns a Setup with environment values set, required variable names added and an optional local env file named. Values must be strings and names are validated; the file name cannot contain path separators.
@@ -338,15 +392,25 @@ fn checkArgs(args: list) {
     if not (args[0]->trim() != "" and not args[0]->startsWith("-")) => throw Validation "Expected a nonempty program name without a leading dash"
 }
 
-/// Returns a Setup with a custom sidecar container added. Validates the image, ports, variables, commands, data directory and memory limit, and rejects reserved or duplicate names.
+fn folder(path: string) {
+    if not (path.length <= 240 and path->startsWith("/") and path != "/") => throw Validation "Expected an absolute folder of at most 240 characters"
+    for part in path->split("/")->skip(1) {
+        if not (part.length > 0 and part->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.")) => throw Validation "Invalid folder name"
+        if not (part != "." and part != "..") => throw Validation "Relative folder names are forbidden"
+    }
+}
+
+/// Returns a Setup with a custom sidecar container added. `secretFiles: {DB_PASSWORD_FILE: "DATABASE_PASSWORD"}` puts the
+/// value of that setting in a file for the container, and its path in the variable. `temp` names folders in memory.
 export fn service(
     self: Setup, name: string, image: string, ports: list<string>? = null, variables: map? = null,
     command: list<string>? = null, ready: list<string>? = null, data: string = "", memory: string = "",
-    readOnly: bool = false, required: list<string>? = null
+    readOnly: bool = false, secretFiles: map? = null, user: string = "", temp: list<string>? = null
 ): Setup {
     let givenPorts = ports ?? []
     let givenVariables = variables ?? {}
-    let givenRequired = required ?? []
+    let givenSecrets = secretFiles ?? {}
+    let givenTemp = temp ?? []
     let givenReady = ready ?? []
     let givenCommand = command ?? []
     label(name)
@@ -355,17 +419,22 @@ export fn service(
     // Keep image-only services compatible with existing deployment providers.
     var spec = {image: image}
     if givenPorts.length > 0 => spec = spec->set("ports", givenPorts)
-    if not (givenVariables.length <= 64 and givenRequired.length <= 64 and givenRequired == givenRequired->unique()) => throw Validation "Expected up to 64 variables and 64 distinct requirements"
+    if not (givenVariables.length <= 64 and givenSecrets.length <= 64) => throw Validation "Expected up to 64 variables and 64 secret files"
     for key, text in givenVariables {
         variable(key)
         if not (text->type() == "string" and text.length <= 4096) => throw Validation "Expected a string variable of at most 4096 characters"
+        for end in ["PASSWORD", "SECRET", "TOKEN", "KEY"] {
+            if key->endsWith(end) => throw Validation "{key} would show its value to everybody who can use Docker. Name it in secretFiles:"
+        }
     }
-    for key in givenRequired {
+    for key, name in givenSecrets {
         variable(key)
-        if givenVariables->has(key) => throw Validation "A required variable cannot also have a value"
+        if givenVariables->has(key) => throw Validation "{key} has a value and is also in secretFiles:"
+        if name->type() != "string" => throw Validation "Give each secret file the name of a setting"
+        variable(name)
     }
     if givenVariables.length > 0 => spec = spec->set("variables", givenVariables)
-    if givenRequired.length > 0 => spec = spec->set("required", givenRequired)
+    if givenSecrets.length > 0 => spec = spec->set("secretFiles", givenSecrets)
     if givenCommand.length > 0 {
         checkArgs(givenCommand)
         spec = spec->set("command", givenCommand)
@@ -375,12 +444,21 @@ export fn service(
         spec = spec->set("ready", givenReady)
     }
     if data != "" {
-        if not (data.length <= 240 and data->startsWith("/") and data != "/") => throw Validation "Expected an absolute data directory of at most 240 characters"
-        for part in data->split("/")->skip(1) {
-            if not (part.length > 0 and part->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.")) => throw Validation "Invalid data directory component"
-            if not (part != "." and part != "..") => throw Validation "Relative directory components are forbidden"
-        }
+        folder(data)
         spec = spec->set("data", data)
+    }
+    if user != "" {
+        let ids = user->split(":")
+        if ids.length != 2 => throw Validation "Give the user as UID:GID"
+        for id in ids {
+            if not (id.length > 0 and id.length <= 6 and id->containsOnly("0123456789") and not id->startsWith("0")) => throw Validation "Give the user as UID:GID, and never root"
+        }
+        spec = spec->set("user", user)
+    }
+    if givenTemp.length > 0 {
+        if givenTemp.length > 16 or givenTemp->unique() != givenTemp => throw Validation "Expected at most 16 distinct temporary folders"
+        for item in givenTemp => folder(item)
+        spec = spec->set("temp", givenTemp)
     }
     if memory != "" {
         if not (memory.length >= 2 and memory.length <= 10 and memory->slice(-1) in ["k", "m", "g"]) => throw Validation "Expected a memory limit ending in k, m or g"

@@ -28,5 +28,9 @@ export interface Part { name: string, text?: string, file?: Upload }
 ///
 /// `crossSite` is true when a page of another site made the browser send this
 /// to change something. `routes` and `web.dispatch` answer 403.
+///
+/// `site` is the `http.origin` of kscript.json when the request came to it, and
+/// an empty text when it came to another host. It is not there without that key.
+/// While you develop with `--env dev` or `local` it can be `http://localhost:8000`.
 // A rejected request can carry an unknown method or an empty token.
-export interface Request { status: StatusCode, method: string, path: string, query: string, headers: map, body: string, bytes?: bytes, parts?: list<Part>, waiting?: int, ip?: string, scheme?: string, visitor?: string, crossSite?: bool }
+export interface Request { status: StatusCode, method: string, path: string, query: string, headers: map, body: string, bytes?: bytes, parts?: list<Part>, waiting?: int, ip?: string, scheme?: string, visitor?: string, crossSite?: bool, site?: string }
