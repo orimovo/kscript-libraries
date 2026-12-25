@@ -27,41 +27,13 @@ impl Icon {
         Ok(bytes.into_inner())
     }
 
-    /// Those that Windows picks from, each with its side. It reads a PNG picture
-    /// for certain only at 256 pixels, so the smaller ones are bitmaps.
+    /// Those that Windows picks from, each with its side.
     pub fn sizes(&self) -> Result<Vec<(u32, Vec<u8>)>, String> {
-        let mut all: Vec<_> = [16, 20, 24, 32, 40, 48, 64]
+        let sides = [16, 20, 24, 32, 40, 48, 64, 128, 256];
+        sides
             .into_iter()
-            .map(|side| (side, self.bitmap(side)))
-            .collect();
-        all.push((256, self.png(256)?));
-        Ok(all)
-    }
-
-    /// A bitmap as an icon holds it: its head names twice the height, the rows
-    /// go from the bottom up, and a mask of one bit a pixel follows the colours.
-    fn bitmap(&self, side: u32) -> Vec<u8> {
-        let image = self
-            .0
-            .resize_exact(side, side, FilterType::Lanczos3)
-            .to_rgba8();
-        let mut out = [40, side, side * 2, 1 | 32 << 16, 0, 0, 0, 0, 0, 0]
-            .map(u32::to_le_bytes)
-            .concat();
-        let mut mask = vec![];
-        for y in (0..side).rev() {
-            let mut row = vec![0u8; side.div_ceil(32) as usize * 4];
-            for x in 0..side {
-                let [r, g, b, a] = image.get_pixel(x, y).0;
-                out.extend([b, g, r, a]);
-                if a == 0 {
-                    row[x as usize / 8] |= 0x80 >> (x % 8);
-                }
-            }
-            mask.extend(row);
-        }
-        out.extend(mask);
-        out
+            .map(|side| Ok((side, self.png(side)?)))
+            .collect()
     }
 
     /// The icon file of macOS. The second of two names for one size is that of
@@ -113,36 +85,4 @@ fn a_small_or_other_picture_is_no_icon() {
         u32::from_be_bytes(icns[4..8].try_into().unwrap()) as usize,
         icns.len()
     );
-}
-
-#[test]
-fn windows_gets_bitmaps_and_one_png() {
-    // Red above blue, and the first column is not there.
-    let mut image = image::RgbaImage::from_pixel(256, 256, image::Rgba([255, 0, 0, 255]));
-    for (x, y, pixel) in image.enumerate_pixels_mut() {
-        if y >= 128 {
-            *pixel = image::Rgba([0, 0, 255, 255]);
-        }
-        if x < 64 {
-            *pixel = image::Rgba([0, 0, 0, 0]);
-        }
-    }
-    let sizes = Icon(DynamicImage::ImageRgba8(image)).sizes().unwrap();
-    let (last, small) = sizes.split_last().unwrap();
-    assert_eq!(last.0, 256);
-    assert!(last.1.starts_with(b"\x89PNG"));
-    for (side, data) in small {
-        let (side, row) = (*side as usize, side.div_ceil(32) as usize * 4);
-        assert_eq!(data[..4], 40u32.to_le_bytes());
-        assert_eq!(data[8..12], (side as u32 * 2).to_le_bytes());
-        assert_eq!(data.len(), 40 + side * side * 4 + side * row);
-        // The bottom row comes first, blue before green and red.
-        let at = |x: usize, y: usize| &data[40 + (y * side + x) * 4..][..4];
-        assert_eq!(at(side - 2, 0), [255, 0, 0, 255]);
-        assert_eq!(at(side - 2, side - 1), [0, 0, 255, 255]);
-        assert_eq!(at(0, 0)[3], 0);
-        let mask = &data[40 + side * side * 4..];
-        let gone = |x: usize| mask[x / 8] & (0x80 >> (x % 8)) != 0;
-        assert_eq!((gone(0), gone(side - 1)), (true, false));
-    }
 }
