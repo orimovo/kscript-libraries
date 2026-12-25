@@ -242,7 +242,8 @@ def exercise(cli, provider, root, place, only=None):
                 assert time.monotonic() < limit
                 time.sleep(0.002)
             if not reached.exists():
-                assert process.returncode == 0
+                # An error of a built program does not name the call. The last one here is it.
+                assert process.returncode == 0, (turn, relay.with_name("calls").read_text().splitlines()[-3:])
                 return None
             call = reached.read_text()
             if meanwhile:
