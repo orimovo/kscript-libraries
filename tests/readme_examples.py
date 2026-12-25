@@ -290,7 +290,7 @@ def exercise(cli, version, ahead, service, root, case, code, first):
     run("check", entry, "--locked")
     if case in NEEDS_HOST:
         # The catalogue under test names no window program, and nobody gave one.
-        run("run", entry, "--locked", denied=("KS_PROGRAM" if case.startswith("desktop:") else "KS_GRANT",))
+        run("run", entry, "--locked", denied=("KS_WINDOW" if case.startswith("desktop:") else "KS_GRANT",))
         print(f"Checked {case} and verified grant denial ({NEEDS_HOST[case]})")
     elif case in {"test:1", "chrome:1"}:
         run("test", entry)
