@@ -12,6 +12,9 @@ import time
 
 PACKAGE = Path(__file__).resolve().parents[1] / "libraries" / "kscript-terminal"
 IMPORT = 'import "kscript/terminal" as terminal\n'
+TYPES = """type Age with [int] { min: 18, max: 120 }
+struct Trip { days: int with { min: 1 }, to: string }
+"""
 KEPT = "\t\n"
 CONTROLS = [chr(code) for code in (*range(0x20), *range(0x7F, 0xA0)) if chr(code) not in KEPT]
 SHOW = """
@@ -88,6 +91,19 @@ ANSWERS = [
     ('chooseMany("Q", ["a", "b", "c"], default: ["b"])', "\n", ["b"]),
     ('password("Q")->reveal()', "\n pw \n", " pw "),
     ('password("Q")', "", None),
+    ('askAs("Q", fn(typed): Age => typed->toInt())', "ten\n12\n\n21\n", 21),
+    ('askAs("Q", fn(typed): Age => typed->toInt(), default: 30)', "12\n\n", 30),
+    ('askAs("Q", fn(typed): Age => typed->toInt(), default: 30)', "", 30),
+    ('askAs("Q", fn(typed): Age => typed->toInt())', "12\n" * 100 + "21\n", None),
+    ('askAs("Q", fn(typed): Age => typed->toInt())', "12\n", None),
+    ('askAs("Q", fn(typed): email => typed, default: "me@example.com")', "nobody\njoan@example.com\n", "joan@example.com"),
+    ('askAs("Q", fn(typed): Trip => {days: typed->before(" ")->toInt(), to: typed->after(" ")})', "x Rome\n0 Rome\n3 Rome\n", {"days": 3, "to": "Rome"}),
+    ('askAs("Q", fn(typed): string => typed == "" ? throw Validation "Say more" : typed)', "\n  a \n", "a"),
+    ('askInt("Q", min: 1, again: "AGAIN")', "0\n1\n", 1),
+    ('askNumber("Q", again: "AGAIN")', "x\n1.5\n", 1.5),
+    ('askEmail("Q", again: "AGAIN")', "x\na@example.com\n", "a@example.com"),
+    ('confirm("Q", again: "AGAIN")', "x\ny\n", True),
+    ('askAs("Q", fn(typed): Age => typed->toInt(), again: "AGAIN")', "SECRET\n12\n18\n", 18),
 ]
 
 
@@ -96,7 +112,7 @@ def answers(kscript):
         f'    if number == {index} {{ return {{answer: terminal.{call}}} }}' for index, (call, _, _) in enumerate(ANSWERS)
     )
     source = (
-        f"fn asked(number: int): any {{\n{rows}\n    return null\n}}\n"
+        f"{TYPES}fn asked(number: int): any {{\n{rows}\n    return null\n}}\n"
         'let result = asked(terminal.askInt("Which?")) catch NoAnswer => {question: err.question}\n'
         "echo result->toJson()\n"
     )
@@ -109,7 +125,10 @@ def answers(kscript):
                 assert done.returncode == 0, (call, typed, done)
                 wanted = {"question": "Q"} if expected is None else {"answer": expected}
                 assert json.loads(done.stdout) == wanted, (call, typed, done)
-                assert "pw" not in done.stderr, done
+                assert "pw" not in done.stderr and "SECRET" not in done.stderr, done
+                # A question that is asked again says so, in the words of the script when it has some.
+                if '"AGAIN"' in call:
+                    assert done.stderr.count("AGAIN\n") == typed.count("\n") - 1, (call, done)
 
 
 PERSON = """
@@ -176,7 +195,17 @@ def packages(kscript):
         locked(kscript, call, host, wanted)
 
 
-def locked(kscript, call, host, wanted, given=None):
+    # Whoever asks answers for the function that reads the answer, not this library.
+    asks = "terminal.print(terminal.text(terminal.askAs(name, give)))"
+    reads = 'fn(text: string): string => files.readText(text)'
+    locked(kscript, asks, ["ask"], "KS_GRANT", reads)
+    locked(kscript, asks, ["ask"], None, "fn(text: string): string => text")
+    locked(kscript, asks, None, "KS_GRANT", "fn(text: string): string => text")
+    locked(kscript, "terminal.print(terminal.text(name))", None, None, main=f"let read = {reads}\n"
+           "echo [read].length\necho terminal.askAs(\"File?\", read)")
+
+
+def locked(kscript, call, host, wanted, given=None, main=""):
     """Whether a package with this call may be locked."""
     with tempfile.TemporaryDirectory() as folder:
         app = Path(folder)
@@ -190,11 +219,13 @@ def locked(kscript, call, host, wanted, given=None):
         (app / "acme/index.kscript").write_text(
             f"{IMPORT}export fn hello(name: string{also}) {{ {call} }}\n", encoding="utf-8")
         dependency = {"path": "acme", **({"host": host} if host else {})}
+        shutil.copytree(PACKAGE.parent / "kscript-io", app / "kscript-io")
         (app / "kscript.json").write_text(json.dumps({"schemaVersion": 1, "dependencies": {
-            "acme/hello": dependency, "kscript/terminal": {"path": PACKAGE.name}}}), encoding="utf-8")
+            "acme/hello": dependency, "kscript/terminal": {"path": PACKAGE.name},
+            "kscript/io": {"path": "kscript-io"}}}), encoding="utf-8")
         argument = f", {given}" if given else ""
         (app / "main.kscript").write_text(
-            f'{IMPORT}import "acme/hello" as hello\nhello.hello("Name?"{argument})\n', encoding="utf-8")
+            f'{IMPORT}import "acme/hello" as hello\nimport "kscript/io" as files\nhello.hello("Name?"{argument})\n{main}\n', encoding="utf-8")
         done = subprocess.run([kscript, "lock", "main.kscript"], cwd=app, capture_output=True, text=True, timeout=30)
         code = json.loads(done.stdout)["diagnostics"][0]["code"] if done.returncode else None
         assert code == wanted, (call, given, host, done)
