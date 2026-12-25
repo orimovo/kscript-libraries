@@ -12,6 +12,9 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 IDE = ROOT / "libraries/kscript-ide"
+sys.path.insert(0, str(IDE))
+from generate import LATER
+
 # Contextual words are block heads, not lexer keywords. The grammar colours them
 # at the start of a line before a block.
 BLOCK_HEADS = ["model", "routes", "app", "policy", "component", "on"]
@@ -111,6 +114,12 @@ def main():
     kscript = Path(sys.argv[1]).resolve()
     subprocess.run([sys.executable, "-B", IDE / "generate.py", kscript, "--check"], check=True)
     grammar = json.loads((IDE / "vscode/syntaxes/kscript.tmLanguage.json").read_text(encoding="utf-8"))
+    # Every type of this compiler, and those that a later one brings.
+    described = subprocess.run([kscript, "describe", "--json"], check=True, capture_output=True, timeout=15)
+    types = set(json.loads(described.stdout)["result"]["types"]) - {"null"} | LATER
+    rule = next(r["match"] for r in grammar["patterns"] if r.get("name") == "support.type.kscript")
+    missing = sorted(t for t in types if not re.search(rule, f"let x: {t} = y"))
+    assert not missing, f"the grammar does not colour types: {missing}"
     found = keywords(kscript) - {"true", "false", "null"}
     assert len(found) > 20, found
     lines = PROBE.split("\n")

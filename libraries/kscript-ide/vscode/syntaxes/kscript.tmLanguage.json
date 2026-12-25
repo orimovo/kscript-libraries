@@ -165,7 +165,7 @@
     },
     {
       "name": "support.type.kscript",
-      "match": "\\b(any|bool|bytes|cidr|duration|email|filePath|float|function|handle|hex|int|ip|list|mac|map|money|port|semver|slug|string|uuid)\\b"
+      "match": "\\b(any|bool|bytes|cidr|duration|email|filePath|float|function|handle|hex|int|ip|list|mac|map|money|port|regex|semver|slug|string|uuid)\\b"
     },
     {
       "name": "keyword.operator.kscript",

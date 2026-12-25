@@ -81,4 +81,4 @@ Fenced blocks tagged `kscript` in Markdown files and the Markdown preview use th
 
 ### Regenerate editor syntax
 
-The IDE library owns [the native snippet generator](syntax/generate.kscript). From this directory run `python3 -B generate.py /path/to/kscript` with the pinned developer CLI. It executes the KScript generator and reads `kscript describe --json` for the grammar's native types. The checked-in snapshots keep the offline build independent of the compiler build. The editor tests regenerate both in memory and reject drift. No generator runs when opening a project.
+The IDE library owns [the native snippet generator](syntax/generate.kscript). From this directory run `python3 -B generate.py /path/to/kscript` with the pinned developer CLI. It executes the KScript generator and reads `kscript describe --json` for the grammar's native types. A type that only a later compiler has goes into `LATER` in `generate.py`, so the snapshot is the same with both compilers. The checked-in snapshots keep the offline build independent of the compiler build. The editor tests regenerate both in memory and reject drift. No generator runs when opening a project.
