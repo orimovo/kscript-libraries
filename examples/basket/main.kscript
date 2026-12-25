@@ -1,0 +1,147 @@
+import "kscript/auth" as auth
+import "kscript/http" as http
+import "kscript/routes" as routes
+import "kscript/web" as web
+import "./basket.kscript" as basket
+import "./pages.kscript" as pages
+
+// The public HTTPS origin. Never take it from a request.
+export const origin = "https://shop.example.test"
+export const ttlSeconds = 2592000
+// How long a guest's session keeps the theme. The basket has the lasting id.
+export const guestSeconds = 2592000
+
+fn reply(status: http.StatusCode): web.Response => routes.text("", status)
+
+fn page(body: string): web.Response => routes.html(body)->withHeader("Referrer-Policy", auth.referrerPolicy)
+
+fn home(cookie: string = ""): web.Response {
+    let response = routes.redirect(shop)->asResponse()
+    return cookie == "" ? response : response->withSession(cookie)
+}
+
+fn show(request: http.Request): web.Response {
+    let view = auth.browser(request, origin, guestSeconds: guestSeconds)
+    if view.identity.state == auth.State.invalid {
+        return view.setCookie == "" ? reply(http.forbidden) : reply(http.forbidden)->withSession(view.setCookie)
+    }
+    let user = view.identity.user
+    let guest = auth.guestId(request)
+    let kept = auth.session(request, origin, view.setCookie)
+    let owner = user?.subject ?? guest.id
+    var response = page(pages.shop(user, view.csrf, kept->value("theme", "light"), kept->value("note"), basket.items(owner)))
+    if view.setCookie != "" { response = response->withSession(view.setCookie) }
+    let cookie = guest.cookie
+    return cookie == null ? response : response->addCookie(cookie)
+}
+
+// Runs `act` with the proof and the values of a sound form.
+fn form(request: http.Request, rules: list, act: fn(string, map): web.Response): web.Response {
+    let data = web.read(request)
+    if not data.ok => return reply(data.status)
+    let input = web.check(data.values, rules->push(web.rule("csrf", maxLength: 64)))
+    if not input.ok => return reply(input.status)
+    return act(input.values.csrf, input.values)
+}
+
+fn itemRule(): web.Rule => web.rule("item", maxLength: 100)
+fn passwordRule(): web.Rule => web.rule("password", minLength: auth.minimumPasswordLength, maxLength: 1024)
+
+fn add(request: http.Request): web.Response {
+    return form(request, [itemRule()], fn(csrf, input) {
+        let who = auth.browserPost(request, origin, csrf)
+        if who.state == auth.State.invalid => return reply(http.forbidden)
+        basket.add(who.user?.subject ?? auth.guestId(request).id, input.item)
+        return home()
+    })
+}
+
+fn theme(request: http.Request): web.Response {
+    return form(request, [web.rule("theme", maxLength: 10)], fn(csrf, input) {
+        if auth.browserPost(request, origin, csrf).state == auth.State.invalid => return reply(http.forbidden)
+        let kept = auth.session(request, origin)
+        kept->put("theme", input.theme)
+        kept->flash("note", "Theme saved.")
+        return home()
+    })
+}
+
+fn register(request: http.Request): web.Response {
+    return form(request, [web.rule("address", web.Kind.email), passwordRule()], fn(csrf, input) {
+        return auth.browserRegister(request, origin, csrf, input.address, input.password) ? home() : reply(http.forbidden)
+    })
+}
+
+fn login(request: http.Request): web.Response {
+    return form(request, [web.rule("address", web.Kind.email), passwordRule()], fn(csrf, input) {
+        let done = auth.attempt(request, origin, csrf, input.address, input.password, ttlSeconds)
+        if done == null => return reply(http.forbidden)
+        // The session's values come along by themselves. Rows are the application's.
+        basket.move(auth.guestId(request).id, done.user.subject)
+        auth.session(request, origin, done.setCookie)->flash("note", "Welcome back.")
+        return home(done.setCookie)
+    })
+}
+
+fn logout(request: http.Request): web.Response {
+    return form(request, [], fn(csrf, input) {
+        let cookie = auth.browserLogout(request, origin, csrf)
+        return cookie == null ? reply(http.forbidden) : home(cookie)
+    })
+}
+
+fn tokens(request: http.Request): web.Response {
+    let view = auth.browser(request, origin)
+    if not view.identity->isSignedIn() => return reply(http.forbidden)
+    return page(pages.tokens(auth.tokens(request, origin), view.csrf))
+}
+
+fn makeToken(request: http.Request): web.Response {
+    return form(request, [web.rule("name", maxLength: 64), passwordRule()], fn(csrf, input) {
+        let made = auth.createToken(request, origin, csrf, input.name, input.password)
+        return made == null ? reply(http.forbidden) : page(pages.made(made.token))
+    })
+}
+
+fn endToken(request: http.Request): web.Response {
+    return form(request, [web.rule("id", web.Kind.integer)], fn(csrf, input) {
+        return auth.revokeToken(request, origin, csrf, input.id) ? tokensAgain() : reply(http.forbidden)
+    })
+}
+
+fn tokensAgain(): web.Response => routes.redirect(tokenPage)->asResponse()
+
+// A browser with its cookie, or a program with its token.
+fn list(user: auth.User): web.Response => routes.json(basket.items(user.subject)->toJson())
+
+// The same for a write. A browser also sends the proof of its page.
+fn put(request: http.Request): web.Response {
+    let who = auth.identify(request, origin, request->header("X-CSRF-Token") ?? "")
+    let user = who.user
+    if user == null => return reply(http.forbidden)
+    let data = web.read(request)
+    let input = data.ok ? web.check(data.values, [itemRule()]) : data
+    if not input.ok => return reply(input.status)
+    basket.add(user.subject, input.values.item)
+    return reply(http.noContent)
+}
+
+fn offers(user: auth.User): string => "Offers for {user.address}"
+
+routes {
+    get("/", show)->name(shop)
+    post("/basket", add)
+    post("/theme", theme)
+    post("/register", register)
+    post("/login", login)
+    post("/logout", logout)
+    get("/tokens", tokens)->name(tokenPage)
+    post("/tokens", makeToken)
+    post("/tokens/end", endToken)
+    get("/api/basket", list)
+    post("/api/basket", put)
+    // Only for a person who confirmed the address.
+    group("/offers", use: auth.verified) {
+        get("/", offers)
+    }
+}

@@ -34,13 +34,20 @@ type Cache = HashMap<String, Statement>;
 pub(super) struct Postgres {
     /// None after a cancelled read, until the next request connects again.
     client: Option<Client>,
+    pub(super) target: Target,
+    cache: Cache,
+}
+
+/// A checked address, the authority it needs and the settings of its sessions.
+/// The queue and the shared state keep their tables behind one too.
+pub(crate) struct Target {
+    config: Config,
+    tls: Option<MakeRustlsConnect>,
+    setup: String,
     /// At most one, so that short reads cannot pile up connections.
     attempt: Option<Attempt>,
     /// An attempt hung. Only a new process gets rid of it.
-    pub(super) lost: bool,
-    config: Config,
-    tls: Option<MakeRustlsConnect>,
-    cache: Cache,
+    pub(crate) lost: bool,
 }
 
 struct Session<'a, C> {
@@ -101,18 +108,13 @@ fn connector(path: &str) -> Result<MakeRustlsConnect> {
     Ok(MakeRustlsConnect::new(tls))
 }
 
-fn start(config: &Config, tls: Option<MakeRustlsConnect>) -> Result<Client> {
+fn start(config: &Config, tls: Option<MakeRustlsConnect>, setup: &str) -> Result<Client> {
     let mut client = match tls {
         Some(tls) => config.connect(tls),
         None => config.connect(NoTls),
     }
     .map_err(|_| UNAVAILABLE)?;
-    client
-        .batch_execute(
-            "SET statement_timeout = '5s'; SET lock_timeout = '3s';
-            SET search_path = public;",
-        )
-        .map_err(error)?;
+    client.batch_execute(setup).map_err(error)?;
     Ok(client)
 }
 
@@ -124,11 +126,12 @@ struct Attempt {
 }
 
 impl Attempt {
-    fn new(config: &Config, tls: &Option<MakeRustlsConnect>) -> Self {
+    fn new(target: &Target) -> Self {
         let (done, ready) = mpsc::sync_channel(1);
-        let (config, tls) = (config.clone(), tls.clone());
+        let (config, tls) = (target.config.clone(), target.tls.clone());
+        let setup = target.setup.clone();
         thread::spawn(move || {
-            let _ = done.send(start(&config, tls));
+            let _ = done.send(start(&config, tls, &setup));
         });
         Self {
             ready,
@@ -185,8 +188,8 @@ fn error(e: postgres::Error) -> &'static str {
     }
 }
 
-impl Postgres {
-    pub(super) fn open(url: &str, ca: Option<&str>) -> Result<Self> {
+impl Target {
+    pub(crate) fn new(url: &str, ca: Option<&str>, setup: &str) -> Result<Self> {
         let mut config = url.parse::<Config>().map_err(|_| "invalid_database")?;
         // Never let hostaddr override a checked socket or host.
         if config.get_hosts().is_empty()
@@ -225,27 +228,56 @@ impl Postgres {
             }
         };
         config.connect_timeout(Duration::from_secs(5));
-        let mut session = Self {
-            client: None,
-            attempt: None,
-            lost: false,
+        Ok(Self {
             config,
             tls,
-            cache: Cache::new(),
-        };
-        session.client = Some(session.connect(None)?);
-        Ok(session)
+            setup: setup.to_owned(),
+            attempt: None,
+            lost: false,
+        })
     }
 
     /// A read that ends first leaves the attempt to the next request.
-    fn connect(&mut self, flight: Option<&Flight>) -> Result<Client> {
-        let attempt = self
-            .attempt
-            .get_or_insert_with(|| Attempt::new(&self.config, &self.tls));
-        let result = attempt.wait(flight)?;
+    pub(crate) fn connect(&mut self, flight: Option<&Flight>) -> Result<Client> {
+        if self.attempt.is_none() {
+            self.attempt = Some(Attempt::new(self));
+        }
+        let result = self.attempt.as_ref().unwrap().wait(flight)?;
         self.attempt = None;
         self.lost = result.is_none();
         result.unwrap_or(Err(UNAVAILABLE))
+    }
+}
+
+/// Whether both name the same user of the same database, so that one can read
+/// the other's tables. An address written in another way is not noticed.
+pub(crate) fn same(one: &str, other: &str) -> bool {
+    let place = |url: &str| {
+        let config = url.parse::<Config>().ok()?;
+        let ports = match config.get_ports() {
+            [] => vec![5432],
+            ports => ports.to_vec(),
+        };
+        let user = config.get_user()?.to_owned();
+        let name = config.get_dbname().unwrap_or(&user).to_owned();
+        Some((config.get_hosts().to_vec(), ports, user, name))
+    };
+    place(one).is_some_and(|one| Some(one) == place(other))
+}
+
+impl Postgres {
+    pub(super) fn open(url: &str, ca: Option<&str>) -> Result<Self> {
+        let mut target = Target::new(
+            url,
+            ca,
+            "SET statement_timeout = '5s'; SET lock_timeout = '3s';
+            SET search_path = public;",
+        )?;
+        Ok(Self {
+            client: Some(target.connect(None)?),
+            target,
+            cache: Cache::new(),
+        })
     }
 
     pub(super) fn run(
@@ -255,14 +287,14 @@ impl Postgres {
     ) -> Result<Vec<String>> {
         let mut client = match self.client.take() {
             Some(client) => client,
-            None => self.connect(flight)?,
+            None => self.target.connect(flight)?,
         };
         let mut clean = true;
         let result = if let Some(flight) = flight {
             let over = Arc::new(AtomicBool::new(false));
             let stop = {
                 let (token, tls, over) =
-                    (client.cancel_token(), self.tls.clone(), Arc::clone(&over));
+                    (client.cancel_token(), self.target.tls.clone(), Arc::clone(&over));
                 move || cancel(token, tls, over)
             };
             let work = || self.dispatch(&mut client, request, Some(flight), &mut clean);

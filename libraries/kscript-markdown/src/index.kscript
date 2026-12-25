@@ -6,19 +6,33 @@ import "kscript/view" as view
 /// A heading for a list of contents. `text` is plain text: a view escapes it.
 export struct Section { level: int, id: string, text: string }
 
-struct Options { headingIds: bool = false, ownHosts: list<string>? = null, tableClass: string? = null }
+/// What a block of `blocks` is. The blocks that a list, item or quote holds come right after it, one deeper.
+export enum Kind { heading, text, item, bullets, numbers, quote, code, rule, table }
+/// Words of one look. `style` has a letter for each mark: `b` bold, `i` italic, `s` struck out, `c` code, `p` for a picture, with its description as `text`, and `$` for a formula, or `$$` for one between two dollar signs.
+/// `url` is the address of the link or picture. A line break is the text `"\n"`. `note` has the words of a footnote, and only `extras` finds one.
+export struct Span { text: string, style: string, url: string, note?: list<Span> }
+/// The cells of a table row, each with its words.
+export struct Cell { spans: list<Span> }
+export struct Row { cells: list<Cell> }
+/// A block for a program that draws Markdown itself. `depth` counts the lists, items and quotes around it.
+/// `level` is that of a heading, or the first number of an item that sets one. `id` is written as `# Title \{#id\}`.
+/// `label` is the language of code, `$$` for a formula on lines of its own, `done` or `open` for a task, or a letter for each column of a table: `l`, `c`, `r`, or `-` when it is not set.
+/// `loose` says that blank lines part the items of a list. `text` is the code as written.
+export struct Block { kind: Kind, depth: int, level: int, id: string, label: string, loose: bool, text: string, spans: list<Span>, rows: list<Row> }
+
+struct Options { headingIds: bool = false, ownHosts: list<string>? = null, tableClass: string? = null, anyAddress: bool = false, extras: bool = false }
 
 // A piece of a line: text, `code`, a `picture`, a line end, or a mark or link
 // that holds the pieces after it, up to `close`.
-struct Span { kind: string, text: string = "", url: string = "", title: string = "", close: int = -1 }
+struct Piece { kind: string, text: string = "", url: string = "", title: string = "", close: int = -1 }
 // The pieces of one text in order. `ends` is the place after the last piece
 // that each one holds.
-struct Line { spans: list<Span>, ends: list<int> }
+struct Line { spans: list<Piece>, ends: list<int> }
 
 // A block and how deep it sits. The blocks it holds come right after it. `label`
 // is a heading's level, a list's first number, a code block's language or the
 // state of a task.
-struct Block { kind: string, depth: int = 0, text: string = "", label: string = "" }
+struct Raw { kind: string, depth: int = 0, text: string = "", label: string = "" }
 // The blocks in order, with a list for each field: a full page then stays well
 // inside the runtime's limit for one value. `loose` has the place of each list
 // with its texts in paragraphs, and `ids` the anchor of each heading.
@@ -30,9 +44,9 @@ view Blocks(page: Page, parent: int, tight: bool) {
     ```
 }
 
-view Part(page: Page, at: int, block: Block, tight: bool) {
+view Part(page: Page, at: int, block: Raw, tight: bool) {
     ```html
-    <k:match block.kind><k:case "text" /><k:if tight>{Task(block.label)}{Words(block.text, page.options)}<k:else /><p>{Task(block.label)}{Words(block.text, page.options)}</p></k:if><k:case "item" /><k:if (block.label == "")><li>{Blocks(page, at, tight)}</li><k:else /><li value="{block.label}">{Blocks(page, at, tight)}</li></k:if><k:case "bullets" /><ul>{Blocks(page, at, not page.loose->has("{at}"))}</ul><k:case "numbers" /><ol>{Blocks(page, at, not page.loose->has("{at}"))}</ol><k:case "quote" /><blockquote>{Blocks(page, at, false)}</blockquote><k:case "heading" />{Heading(block.label, page.ids->get("{at}"), Words(titled(block, page), page.options))}<k:case "code" />{Code(block.text, block.label)}<k:case "rule" /><hr><k:case "table" />{Wide(page.options.tableClass, Table(block.text->split("\n"), page.options))}</k:match>
+    <k:match block.kind><k:case "text" /><k:if tight>{Task(block.label)}{Words(block.text, page.options)}<k:else /><p>{Task(block.label)}{Words(block.text, page.options)}</p></k:if><k:case "item" /><k:if (block.label == "")><li>{Blocks(page, at, tight)}</li><k:else /><li value="{block.label}">{Blocks(page, at, tight)}</li></k:if><k:case "bullets" /><ul>{Blocks(page, at, not page.loose->has("{at}"))}</ul><k:case "numbers" /><ol>{Blocks(page, at, not page.loose->has("{at}"))}</ol><k:case "quote" /><blockquote>{Blocks(page, at, false)}</blockquote><k:case "heading" />{Heading(block.label, page.ids->get("{at}"), Words(titled(block, page), page.options))}<k:case "code" />{Code(block.text, block.label)}<k:case "rule" /><hr><k:case "table" />{Wide(page.options.tableClass, Table(block.text->split("\n"), block.label, page.options))}</k:match>
     ```
 }
 
@@ -48,10 +62,31 @@ view Heading(level: string, id: string?, body: view.Html) {
     ```
 }
 
-view Table(rows: list<string>, options: Options) {
-    let header = cells(rows[0])
+// `side` has `c` or `r` for a column in the middle or on the right. The page has
+// no style of its own for that, so the attribute says it.
+view Placed(side: string, body: view.Html) {
     ```html
-    <table><thead><tr><k:for cell in header><th>{Words(cell, options)}</th></k:for></tr></thead><tbody><k:for row in rows->skip(1)><tr><k:for cell in cells(row)->take(header.length)><td>{Words(cell, options)}</td></k:for></tr></k:for></tbody></table>
+    <k:match side><k:case "c" /><td align="center">{body}</td><k:case "r" /><td align="right">{body}</td><k:else /><td>{body}</td></k:match>
+    ```
+}
+
+view Headed(side: string, body: view.Html) {
+    ```html
+    <k:match side><k:case "c" /><th align="center">{body}</th><k:case "r" /><th align="right">{body}</th><k:else /><th>{body}</th></k:match>
+    ```
+}
+
+view Table(rows: list<string>, sides: string, options: Options) {
+    let header = cells(rows[0])
+    let places = sides->chars()
+    ```html
+    <table><thead><tr><k:for at in 0..header.length>{Headed(places[at], Words(header[at], options))}</k:for></tr></thead><tbody><k:for row in rows->skip(1)><tr>{Across(cells(row)->take(header.length), places, options)}</tr></k:for></tbody></table>
+    ```
+}
+
+view Across(cells: list<string>, places: list<string>, options: Options) {
+    ```html
+    <k:for at in 0..cells.length>{Placed(places[at], Words(cells[at], options))}</k:for>
     ```
 }
 
@@ -87,7 +122,7 @@ view Pieces(line: Line, from: int, to: int) {
     ```
 }
 
-view Link(link: Span, body: view.Html) {
+view Link(link: Piece, body: view.Html) {
     ```html
     <k:if (link.title == "")><k:match link.kind><k:case "away" /><a href="{link.url}" rel="noopener">{body}</a><k:case "fragment" /><a href="#{link.url}">{body}</a><k:else /><a href="{link.url}">{body}</a></k:match><k:else /><k:match link.kind><k:case "away" /><a href="{link.url}" title="{link.title}" rel="noopener">{body}</a><k:case "fragment" /><a href="#{link.url}" title="{link.title}">{body}</a><k:else /><a href="{link.url}" title="{link.title}">{body}</a></k:match></k:if>
     ```
@@ -182,9 +217,9 @@ fn hostLength(text: string, after: string): int {
 
 // Text with each bare mail address as a link. `before` and `after` are the
 // characters around it, past any emphasis marker.
-fn addresses(raw: string, before: string, after: string): list<Span> {
+fn addresses(raw: string, before: string, after: string): list<Piece> {
     let parts = raw->split("@")
-    var spans: list<Span> = []
+    var spans: list<Piece> = []
     var left = parts[0]
     var previous = before
     for pos in 1..parts.length {
@@ -193,28 +228,28 @@ fn addresses(raw: string, before: string, after: string): list<Span> {
         let host = name < 0 ? -1 : hostLength(right, pos + 1 < parts.length ? "@" : after)
         let address = host < 0 ? "" : left->slice(left.length - name) + "@" + right->slice(0, host)
         if host > 0 and destination("mailto:" + address) {
-            if left.length > name { spans->push(Span(kind: "text", text: left->slice(0, left.length - name))) }
-            spans->push(Span(kind: "mail", text: address, url: "mailto:" + address))
+            if left.length > name { spans->push(Piece(kind: "text", text: left->slice(0, left.length - name))) }
+            spans->push(Piece(kind: "mail", text: address, url: "mailto:" + address))
             left = right->slice(host)
         } else {
-            spans->push(Span(kind: "text", text: left + "@"))
+            spans->push(Piece(kind: "text", text: left + "@"))
             left = right
         }
         previous = "@"
     }
-    if left != "" { spans->push(Span(kind: "text", text: left)) }
+    if left != "" { spans->push(Piece(kind: "text", text: left)) }
     return spans
 }
 
 // A checked address as a link. Its label follows it, up to `close`.
-fn anchor(url: string, title: string, close: int, options: Options): Span {
+fn anchor(url: string, title: string, close: int, options: Options): Piece {
     // The view percent-encodes a fragment that is not plain ASCII.
     if url->startsWith("#") and not url->slice(1)->containsOnly(letters() + "0123456789-._~:/?&=+") {
-        return Span(kind: "fragment", url: url->slice(1), title: title, close: close)
+        return Piece(kind: "fragment", url: url->slice(1), title: title, close: close)
     }
     let host = url->slice(8)->before("/")->before("?")->before("#")->lower()
     let away = url->startsWith("https://") and options.ownHosts != null and host not in (options.ownHosts ?? [])
-    return Span(kind: away ? "away" : "link", url: url, title: title, close: close)
+    return Piece(kind: away ? "away" : "link", url: url, title: title, close: close)
 }
 
 // A picture loads by itself, so its address is a site path or HTTPS.
@@ -374,17 +409,19 @@ fn ticks(chars: list<string>): map {
 }
 
 // The places where a mark can start, and the end of the text.
-fn stops(text: string, chars: list<string>): list<int> {
+fn stops(text: string, chars: list<string>, extras: bool): list<int> {
     var found: list<int> = []
     // A short text is quicker to read one character at a time.
     if chars.length < 40 and not text->contains("https://") {
         for i in 0..chars.length {
-            if "\\`*_~[]<\n"->contains(chars[i]) or chars[i] == "!" and i + 1 < chars.length and chars[i + 1] == "[" { found->push(i) }
+            let opens = chars[i] == "!" or extras and chars[i] == "^"
+            if "\\`*_~[]<\n"->contains(chars[i]) or opens and i + 1 < chars.length and chars[i + 1] == "[" or extras and chars[i] == "$" { found->push(i) }
         }
         found->push(chars.length)
         return found
     }
-    for mark in ["\\", "`", "*", "_", "~", "[", "]", "![", "<", "\n", "https://"] {
+    for mark in ["\\", "`", "*", "_", "~", "[", "]", "![", "<", "\n", "https://", "$", "^["] {
+        if not extras and mark in ["$", "^["] { continue }
         if text->contains(mark) {
             var at = 0
             for part in text->split(mark) {
@@ -426,6 +463,20 @@ fn codeAt(chars: list<string>, at: int, lastTicks: map): Found {
     return Found(kind: "code", text: padded ? code->slice(1, code.length - 1) : code, end: close)
 }
 
+// A formula, by the rules of Pandoc: `$x$` has no space inside the signs and no
+// digit after them, so `$5 and $6` stays text.
+fn formulaAt(chars: list<string>, at: int): Found {
+    let double = at + 1 < chars.length and chars[at + 1] == "$"
+    let from = double ? at + 2 : at + 1
+    var end = from
+    while end < chars.length and chars[end] != "$" { end += chars[end] == "\\" ? 2 : 1 }
+    let whole = chars->slice(from, end < chars.length ? end : chars.length)->join("")
+    let next = end + 1 < chars.length ? chars[end + 1] : ""
+    let closed = end < chars.length and not whole->isBlank() and (double ? next == "$" : whole->trim() == whole and (next == "" or not "0123456789$"->contains(next)))
+    if not closed => return Found(end: double ? from : at + 1)
+    return Found(kind: double ? "display" : "formula", text: whole->replace("\n", " ")->trim(), end: double ? end + 2 : end + 1)
+}
+
 // An address in angle brackets.
 fn angledAt(chars: list<string>, at: int): Found {
     var end = at + 1
@@ -446,9 +497,9 @@ fn bareAt(chars: list<string>, at: int): Found {
 }
 
 // What follows the `]` at `at`: the address of a link or picture.
-fn closeAt(chars: list<string>, at: int, picture: bool): Found {
+fn closeAt(chars: list<string>, at: int, picture: bool, anyAddress: bool): Found {
     let to = target(chars, at + 1)
-    if to != null and (picture ? pictured(to.url) : destination(to.url)) => return Found(kind: picture ? "picture" : "label", url: to.url, title: to.title, end: to.end)
+    if to != null and (anyAddress ? to.url != "" : picture ? pictured(to.url) : destination(to.url)) => return Found(kind: picture ? "picture" : "label", url: to.url, title: to.title, end: to.end)
     var end = at + 1
     if end < chars.length and chars[end] == "(" {
         end += 1
@@ -459,12 +510,12 @@ fn closeAt(chars: list<string>, at: int, picture: bool): Found {
 
 // Reads the marks of one text. Code and addresses come before links, and links
 // before emphasis, as in CommonMark. HTML is text.
-fn scan(text: string, options: Options): list<Span> {
+fn scan(text: string, options: Options): list<Piece> {
     let chars: list<string> = text->chars()
-    let places = stops(text, chars)
-    if places.length == 1 => return [Span(kind: "text", text: text)]
+    let places = stops(text, chars, options.extras)
+    if places.length == 1 => return [Piece(kind: "text", text: text)]
     let lastTicks = text->contains("`") ? ticks(chars) : {}
-    var spans: list<Span> = []
+    var spans: list<Piece> = []
     var runs: list<Run> = []
     // The open brackets, and how many runs came before each. A link holds no
     // link, so the first `used` brackets cannot start one any more.
@@ -481,7 +532,7 @@ fn scan(text: string, options: Options): list<Span> {
     var place = 0
     var more = true
     var found = Found(end: 0)
-    let none = Span(kind: "none")
+    let none = Piece(kind: "none")
 
     while more {
         while places[place] < at { place += 1 }
@@ -501,24 +552,26 @@ fn scan(text: string, options: Options): list<Span> {
             }
         } else if char == "\n" {
             kind = "soft"
-        } else if char == "[" or char == "!" {
+        } else if char == "[" or char == "!" or char == "^" {
             kind = "open"
-            if char == "!" { end += 1 }
+            if char != "[" { end += 1 }
         } else if char == "]" {
             var picture = false
             var link = false
+            var note = false
             if brackets.length > 0 {
                 open = brackets->pop()
                 outside = before->pop()
                 picture = spans[open].text == "!["
-                link = not picture and brackets.length >= used
+                note = spans[open].text == "^["
+                link = not picture and not note and brackets.length >= used
             }
-            found = closeAt(chars, at, picture)
+            found = note ? Found(kind: "note", end: at + 1) : closeAt(chars, at, picture, options.anyAddress)
             end = found.end
-            if picture or link { kind = found.kind }
+            if picture or link or note { kind = found.kind }
             if kind == "label" or used > brackets.length { used = brackets.length }
         } else if char != "h" or at >= refused {
-            found = char == "\\" ? escapeAt(chars, at) : char == "`" ? codeAt(chars, at, lastTicks) : char == "<" ? angledAt(chars, at) : bareAt(chars, at)
+            found = char == "\\" ? escapeAt(chars, at) : char == "`" ? codeAt(chars, at, lastTicks) : char == "<" ? angledAt(chars, at) : char == "$" ? formulaAt(chars, at) : bareAt(chars, at)
             kind = found.kind
             end = found.end
         }
@@ -535,33 +588,36 @@ fn scan(text: string, options: Options): list<Span> {
         // The text before it, without the spaces at the end of a line.
         let words = chars->slice(from, at)->join("")
         let kept = char == "\n" ? ("x" + words)->trim()->slice(1) : words
-        if kept != "" { spans->push(Span(kind: "text", text: kept)) }
+        if kept != "" { spans->push(Piece(kind: "text", text: kept)) }
         // Emphasis inside a link or picture is finished first.
-        if runs.length > outside and kind in ["picture", "label", "end"] {
+        if runs.length > outside and kind in ["picture", "label", "note", "end"] {
             for pair in pairs(runs->skip(outside)) {
                 for i in 0..pair.size {
                     spans[pair.from + i] = none
                     spans[pair.to + i] = none
                 }
-                spans[pair.from] = Span(kind: pair.kind, close: pair.to)
+                spans[pair.from] = Piece(kind: pair.kind, close: pair.to)
             }
             runs = runs->take(outside)
         }
         if kind == "run" {
-            let mark = Span(kind: "mark", text: char)
+            let mark = Piece(kind: "mark", text: char)
             for i in at..end { spans->push(mark) }
         } else if kind == "open" {
             brackets->push(spans.length)
             before->push(runs.length)
-            spans->push(Span(kind: "text", text: char == "[" ? "[" : "!["))
+            spans->push(Piece(kind: "text", text: char == "[" ? "[" : char + "["))
         } else if kind == "address" {
             spans->push(anchor(found.url, "", spans.length + 2, options))
-            spans->push(Span(kind: "literal", text: found.text))
+            spans->push(Piece(kind: "literal", text: found.text))
             spans->push(none)
         } else if kind == "picture" {
             let label = spoken(spans, open + 1)
             while spans.length > open { spans->pop() }
-            spans->push(Span(kind: "picture", text: label, url: found.url, title: found.title))
+            spans->push(Piece(kind: "picture", text: label, url: found.url, title: found.title))
+        } else if kind == "note" {
+            spans[open] = Piece(kind: "note", close: spans.length)
+            spans->push(none)
         } else if kind == "label" {
             for i in open + 1..spans.length {
                 if spans[i].kind in ["link", "away", "fragment"] { spans[i] = none }
@@ -569,7 +625,7 @@ fn scan(text: string, options: Options): list<Span> {
             spans[open] = anchor(found.url, found.title, spans.length, options)
             spans->push(none)
         } else if kind != "end" {
-            spans->push(kind != "soft" ? Span(kind: kind, text: found.text) : Span(kind: words->endsWith("  ") ? "break" : "soft"))
+            spans->push(kind != "soft" ? Piece(kind: kind, text: found.text) : Piece(kind: words->endsWith("  ") ? "break" : "soft"))
         }
         at = end
         from = at
@@ -580,7 +636,7 @@ fn scan(text: string, options: Options): list<Span> {
 fn read(text: string, options: Options): Line => settled(scan(text, options))
 
 // What the pieces from `from` on say, without their markup.
-fn spoken(spans: list<Span>, from: int): string {
+fn spoken(spans: list<Piece>, from: int): string {
     var words: list<string> = []
     for i in from..spans.length { words->push(spans[i].kind in ["soft", "break"] ? " " : spans[i].text) }
     return words->join("")
@@ -589,9 +645,9 @@ fn spoken(spans: list<Span>, from: int): string {
 // Joins text that lies together, links the mail addresses in it and leaves out
 // closed marks. Beyond twelve levels, marks and links are left out as well, so
 // a view never calls itself without end.
-fn settled(spans: list<Span>): Line {
+fn settled(spans: list<Piece>): Line {
     if spans.length == 1 and spans[0].kind == "text" and not spans[0].text->contains("@") => return Line(spans: spans, ends: [1])
-    var kept: list<Span> = []
+    var kept: list<Piece> = []
     var ends: list<int> = []
     // The marks that are open: their place in `kept`, where they close, and
     // whether one is a link.
@@ -603,7 +659,7 @@ fn settled(spans: list<Span>): Line {
     var previous = ""
     // The turn after the last piece writes the text that is left.
     for i in 0..=spans.length {
-        let span = i < spans.length ? spans[i] : Span(kind: "none")
+        let span = i < spans.length ? spans[i] : Piece(kind: "none")
         // An asterisk that marks nothing is text, yet no part of an address.
         if span.kind == "text" or span.kind == "mark" and span.text != "*" {
             text += span.text
@@ -612,7 +668,7 @@ fn settled(spans: list<Span>): Line {
         if text != "" {
             // The shortest address is `a@b.co`.
             let mail = link < 0 and text.length > 5 and text->contains("@")
-            for piece in mail ? addresses(text, previous, following(spans, i)) : [Span(kind: "text", text: text)] {
+            for piece in mail ? addresses(text, previous, following(spans, i)) : [Piece(kind: "text", text: text)] {
                 kept->push(piece)
                 ends->push(kept.length)
             }
@@ -643,9 +699,9 @@ fn settled(spans: list<Span>): Line {
             continue
         }
         if span.kind == "soft" {
-            kept->push(Span(kind: "text", text: "\n"))
+            kept->push(Piece(kind: "text", text: "\n"))
         } else if span.kind in ["literal", "mark"] {
-            kept->push(Span(kind: "text", text: span.text))
+            kept->push(Piece(kind: "text", text: span.text))
         } else {
             kept->push(span)
         }
@@ -656,7 +712,7 @@ fn settled(spans: list<Span>): Line {
 }
 
 // The first two characters of what comes at `from`, past any mark.
-fn following(spans: list<Span>, from: int): string {
+fn following(spans: list<Piece>, from: int): string {
     for i in from..spans.length {
         let span = spans[i]
         if span.kind in ["soft", "break"] => return " "
@@ -694,7 +750,7 @@ fn portions(text: string): list<string> {
     return parts
 }
 
-fn flat(spans: list<Span>): Line {
+fn flat(spans: list<Piece>): Line {
     var ends: list<int> = []
     for i in 1..=spans.length { ends->push(i) }
     return Line(spans: spans, ends: ends)
@@ -702,21 +758,21 @@ fn flat(spans: list<Span>): Line {
 
 fn codeLine(line: string): view.Html {
     let keywords = ["export", "import", "fn", "let", "var", "if", "else", "for", "in", "while", "return", "echo"]
-    var spans: list<Span> = []
+    var spans: list<Piece> = []
     var text = ""
     var first = true
     for word in line->split(" ") {
         if not first { text += " " }
         first = false
         if word in keywords {
-            spans->push(Span(kind: "text", text: text))
-            spans->push(Span(kind: "keyword", text: word))
+            spans->push(Piece(kind: "text", text: text))
+            spans->push(Piece(kind: "keyword", text: word))
             text = ""
         } else {
             text += word
         }
     }
-    spans->push(Span(kind: "text", text: text + "\n"))
+    spans->push(Piece(kind: "text", text: text + "\n"))
     return Drawn(flat(spans))
 }
 
@@ -740,6 +796,11 @@ fn delimiter(line: string, header: string): bool {
         if not dashes->containsOnly("-") => return false
     }
     return true
+}
+
+// The side each column of a table is set to, from its second row.
+fn sides(line: string): string {
+    return cells(line)->map(fn(mark) => mark->endsWith(":") ? (mark->startsWith(":") ? "c" : "r") : mark->startsWith(":") ? "l" : "-")->join("")
 }
 
 // How many columns of space a line starts with. A tab goes to the next fourth
@@ -842,7 +903,7 @@ fn startOf(line: string, space: int, leaf: string, inside: string, above: string
         let first = mark.length == 1 ? 1 : mark->slice(0, mark.length - 1)->toInt()
         return Start(kind: "item", label: first == 1 ? "" : "{first}", mark: mark)
     }
-    if inside == "text" and delimiter(whole, above) => return Start(kind: "table", text: above)
+    if inside == "text" and delimiter(whole, above) => return Start(kind: "table", text: above, label: sides(whole))
     return Start(kind: "text", text: line)
 }
 
@@ -854,19 +915,19 @@ fn taskOf(text: string): string {
 }
 
 // The block of the lines in `body`. `first` says whether it starts an item.
-fn ended(leaf: string, lines: list<string>, label: string, first: bool): Block {
+fn ended(leaf: string, lines: list<string>, label: string, first: bool): Raw {
     var body = lines
     if leaf == "indented" {
         while body->last()->isBlank() { body->pop() }
     }
     let text = body->join("\n")
-    if leaf in ["fence", "code", "indented"] => return Block(kind: "code", text: body.length == 0 ? "" : text + "\n", label: label)
-    if leaf == "table" => return Block(kind: leaf, text: text)
+    if leaf in ["fence", "code", "indented"] => return Raw(kind: "code", text: body.length == 0 ? "" : text + "\n", label: label)
+    if leaf == "table" => return Raw(kind: leaf, text: text, label: label)
     let state = leaf == "text" and first ? taskOf(text) : ""
     // Its lines come without the spaces and tabs they start with. What else a
     // text starts with is kept, such as the wide space of a Japanese paragraph.
     let words = state == "" ? text : text->slice(4)->trim()
-    return Block(kind: leaf, text: ("x" + words)->trim()->slice(1), label: state == "" ? label : state)
+    return Raw(kind: leaf, text: ("x" + words)->trim()->slice(1), label: state == "" ? label : state)
 }
 
 // How many of the open lists, items and quotes a line goes on with, and what is
@@ -986,7 +1047,10 @@ fn blocksOf(lines: list<string>, options: Options): Page {
             let space = indent(rest, column)
             let inner = dedent(rest, column, space)
             let inside = matched == boxes.length ? leaf : ""
-            let found = rest->isBlank() ? Start(kind: "blank") : startOf(inner, space, leaf, inside, inside == "text" ? body->last() : "", matched < 13)
+            // Two dollar signs on a line of their own open a formula, unless
+            // they close one that the text above opened.
+            let formula = options.extras and space < 4 and inner->trim() == "$$" and not (inside == "text" and body->join("\n")->countOf("$$") % 2 == 1)
+            let found = rest->isBlank() ? Start(kind: "blank") : formula ? Start(kind: "fence", label: "$$", mark: "$$") : startOf(inner, space, leaf, inside, inside == "text" ? body->last() : "", matched < 13)
             // A text goes on even where the quote or item around it does not.
             if found.kind == "text" and (leaf == "text" or inside == "table") {
                 body->push(inner)
@@ -1078,7 +1142,7 @@ fn customId(text: string): string {
     return known and text->endsWith(" \{#" + id + "\}") ? id : ""
 }
 
-fn blockAt(page: Page, at: int): Block => Block(kind: page.kinds[at], depth: page.depths[at], text: page.texts[at], label: page.labels[at])
+fn blockAt(page: Page, at: int): Raw => Raw(kind: page.kinds[at], depth: page.depths[at], text: page.texts[at], label: page.labels[at])
 
 // The blocks that `parent` holds itself. The page is -1.
 fn children(page: Page, parent: int): list<int> {
@@ -1093,7 +1157,7 @@ fn children(page: Page, parent: int): list<int> {
 }
 
 // A heading's text without the id written after it.
-fn titled(block: Block, page: Page): string {
+fn titled(block: Raw, page: Page): string {
     let id = page.options.headingIds and block.depth == 0 ? customId(block.text) : ""
     return id == "" ? block.text : block.text->slice(0, block.text.length - id.length - 4)->trim()
 }
@@ -1179,6 +1243,114 @@ export fn html(source: string, headingIds: bool = false, ownHosts: list<string>?
     let page = parse(source, Options(headingIds: headingIds, ownHosts: ownHosts, tableClass: tableClass))
     let ids = headingIds ? contents(page).ids : {}
     return Blocks(Page(kinds: page.kinds, depths: page.depths, texts: page.texts, labels: page.labels, loose: page.loose, ids: ids, options: page.options), -1, false)
+}
+
+// The words of a text.
+fn wordsOf(text: string, options: Options): list<Span> {
+    var spans: list<Span> = []
+    for part in portions(text) {
+        let line = read(part, options)
+        if spans.length > 4000 and spans.length + line.spans.length > 9999 => throw MarkdownError "Expected at most 9999 changes of the look or address in a paragraph"
+        for span in wordsIn(line, 0, line.spans.length) {
+            let last = spans.length - 1
+            let joins = last >= 0 and span.text != "\n" and spans[last].text != "\n" and not span.style->contains("$") and span.url == "" and spans[last].url == "" and spans[last].style == span.style and span->get("note", null) == null and spans[last]->get("note", null) == null
+            if joins { spans[last] = spanOf(spans[last].text + span.text, span.style, "") } else { spans->push(span) }
+        }
+    }
+    return spans
+}
+
+// A piece without a `note` key, which every one of them would otherwise carry.
+fn spanOf(text: string, style: string, url: string): Span {
+    let span: Span = {text: text, style: style, url: url}
+    return span
+}
+
+// What a mark or link holds comes right after it, so the marks still open give
+// the look of each piece.
+fn wordsIn(line: Line, from: int, to: int): list<Span> {
+    var spans: list<Span> = []
+    // Text comes in pieces, one for each mark that stayed text.
+    var held = spanOf("", "", "")
+    var styles = [""]
+    var urls = [""]
+    var until: list<int> = []
+    // The place after a footnote, whose words are its own.
+    var after = from
+    for at in from..to {
+        if at < after { continue }
+        while until.length > 0 and until->last() <= at {
+            until->pop()
+            styles->pop()
+            urls->pop()
+        }
+        let piece = line.spans[at]
+        let style = styles->last()
+        let url = urls->last()
+        if piece.kind == "text" {
+            let words = piece.text->replace("\n", " ")
+            if held.style == style and held.url == url {
+                held = spanOf(held.text + words, style, url)
+            } else {
+                if held.text != "" { spans->push(held) }
+                held = spanOf(words, style, url)
+            }
+            continue
+        }
+        if held.text != "" { spans->push(held) }
+        held = spanOf("", "", "")
+        if piece.kind == "break" {
+            spans->push(spanOf("\n", "", ""))
+        } else if piece.kind in ["code", "picture", "formula", "display"] {
+            let mark = piece.kind == "code" ? "c" : piece.kind == "picture" ? "p" : piece.kind == "formula" ? "$" : "$$"
+            spans->push(spanOf(piece.text, style + mark, piece.kind == "picture" ? piece.url : url))
+        } else if piece.kind == "mail" {
+            spans->push(spanOf(piece.text, style, piece.url))
+        } else if piece.kind == "note" {
+            let note: Span = {text: "", style: style, url: "", note: wordsIn(line, at + 1, line.ends[at])}
+            spans->push(note)
+            after = line.ends[at]
+        } else {
+            let mark = piece.kind == "strong" ? "b" : piece.kind == "em" ? "i" : piece.kind == "del" ? "s" : ""
+            until->push(line.ends[at])
+            styles->push(mark == "" or style->contains(mark) ? style : style + mark)
+            urls->push(mark != "" ? url : piece.kind == "fragment" ? "#" + piece.url : piece.url)
+        }
+    }
+    if held.text != "" { spans->push(held) }
+    return spans
+}
+
+/// The blocks of a Markdown text as values, for a program that draws them itself, such as kscript/document.
+/// `anyAddress` keeps a link or picture with an address that `html` refuses, such as `http://` or a relative path. Check each `url` before use then.
+/// `extras` reads formulas, `$x^2$` in a line and `$$` on a line before and after, and footnotes: `^[its words]`.
+/// Throws MarkdownError as `html` does, and for more than 1,040,000 bytes of blocks. A block has about 90 bytes on top of its words, and a change of the look or address about 30.
+export fn blocks(source: string, anyAddress: bool = false, extras: bool = false): list<Block> {
+    let page = parse(source, Options(headingIds: true, anyAddress: anyAddress, extras: extras))
+    var found: list<Block> = []
+    // One value holds all blocks, and the limit of the runtime cannot be caught.
+    var bytes = 0
+    for at in 0..page.kinds.length {
+        let raw = blockAt(page, at)
+        let kind = raw.kind
+        let heading = kind == "heading"
+        var rows: list<Row> = []
+        if kind == "table" {
+            let lines = raw.text->split("\n")
+            let width = cells(lines[0]).length
+            for line in lines { rows->push(Row(cells: cells(line)->take(width)->map(fn(cell) => Cell(spans: wordsOf(cell, page.options))))) }
+        }
+        let number = heading or kind == "item" ? (raw.label == "" ? 0 : raw.label->toInt()) : 0
+        let block = Block(
+            kind: kind, depth: raw.depth, level: number, id: heading and raw.depth == 0 ? customId(raw.text) : "",
+            label: heading or kind == "item" ? "" : raw.label, loose: page.loose->has("{at}"), text: kind == "code" ? raw.text : "",
+            spans: heading or kind == "text" ? wordsOf(heading ? titled(raw, page) : raw.text, page.options) : [], rows: rows
+        )
+        bytes += "{block}"->toBytes().length + 2
+        if bytes > 1040000 => throw MarkdownError "Expected at most 1040000 bytes of words and their looks, and found more by block {at + 1}"
+        found->push(block)
+    }
+    return found
 }
 
 /// The top-level headings and their anchors, as `html` with `headingIds` writes them.

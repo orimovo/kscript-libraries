@@ -1,0 +1,32 @@
+import "kscript/invoice" as invoice
+
+// What a shop knows of an order. Yours come from a database.
+struct Line { what: string, price: money, count: float = 1 }
+struct Order { id: int, day: string, due: string, buyer: string, lines: list<Line>, paid: money }
+
+fn orders(): list<Order> => [
+    Order(
+        id: 42, day: "2026-11-20", due: "2026-12-20", buyer: "Example University\nAccounts Payable\nOxford OX1 3QD", paid: GBP500,
+        lines: [
+            Line(what: "Workshop: cellular automata for beginners", price: GBP450, count: 2),
+            Line(what: "Pattern library design, in hours", price: GBP85, count: 12.5),
+            Line(what: "Travel", price: GBP64.20)
+        ]
+    ),
+    Order(id: 43, day: "2026-11-21", due: "2026-12-21", buyer: "Joan Miller\n3 Mill Lane\nYork YO1 7AA", paid: GBP0, lines: [Line(what: "Poster", price: GBP18.50, count: 3)])
+]
+
+/// The invoice of an order, or null for an order that is not there.
+export fn invoiceOf(id: int): invoice.Invoice? {
+    for order in orders() {
+        if order.id != id { continue }
+        var bill = invoice.new(
+            number: "INV-2026-{order.id}", date: order.day, due: order.due, tax: 20, to: order.buyer,
+            from: "Life Lab Ltd\n12 Grid Street\nCambridge CB1 2AB", notes: "Please pay by bank transfer and write the invoice number on it."
+        )
+        for line in order.lines { bill->item(line.what, line.price, quantity: line.count) }
+        if order.paid > GBP0 { bill->paid(order.paid) }
+        return bill
+    }
+    return null
+}

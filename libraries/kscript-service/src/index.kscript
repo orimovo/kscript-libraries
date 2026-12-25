@@ -1,5 +1,11 @@
 // A service has a separate grant from running processes or reading files.
 export fn call(fields: list<string>): Reply => hostService(fields)
-/// Ask for a read. The host refuses any operation other than sql.query and http.request with GET or HEAD, so a parallel entry may call this.
+/// Sends bytes behind the fields. An older service answers `unavailable`.
+export fn callBytes(fields: list<string>, data: bytes): Reply => hostServiceBytes(fields, data)
+/// Ask for a read. The host refuses any operation other than sql.query and http.request or http.requestBytes with GET or HEAD, so a parallel entry may call this.
 export fn read(fields: list<string>): Reply => hostServiceRead(fields)
+/// Asks for an answer of any size and creates a file with it, once all of it is there. Needs --write, and a package also needs "write" in the application's manifest.
+export fn save(fields: list<string>, name: string, timeout: duration): Reply => hostServiceSave(fields, name, timeout)
+/// As save, and takes the place of a file that is there. Needs --edit, and a package also needs "edit".
+export fn replace(fields: list<string>, name: string, timeout: duration): Reply => hostServiceReplace(fields, name, timeout)
 export fn byteLength(text: string): int => hostByteLength(text)

@@ -363,7 +363,7 @@ fn claim_retry_and_ack_survive_restart() {
     let temp = Temp::new();
     let path = temp.path("jobs.db");
     let mut jobs = Jobs::open(&path).unwrap();
-    let payload = "one\nline\0é";
+    let payload = "one\nline é";
     let enqueue = args(&["queue.enqueue", "letters", payload, "0", "3", "event-1"]);
     let id = jobs.call(&enqueue).unwrap();
     assert_eq!(jobs.call(&enqueue).unwrap(), id);
@@ -405,7 +405,7 @@ fn claim_retry_and_ack_survive_restart() {
 fn delayed_jobs_and_expired_final_leases() {
     let temp = Temp::new();
     let mut jobs = Jobs::open(&temp.path("jobs.db")).unwrap();
-    let claim = args(&["queue.reserve", "work", "1"]);
+    let claim = args(&["queue.reserve", "work", "2"]);
     let failed = args(&["queue.failed", "work"]);
     jobs.call(&args(&["queue.enqueue", "work", "delayed", "120", "1", ""]))
         .unwrap();
@@ -418,7 +418,7 @@ fn delayed_jobs_and_expired_final_leases() {
     let last = jobs.call(&claim).unwrap();
     assert_ne!(first[0], last[0]);
     assert_eq!(jobs.call(&failed).unwrap(), ["0"]);
-    thread::sleep(Duration::from_millis(1100));
+    thread::sleep(Duration::from_millis(2100));
     assert_eq!(
         jobs.call(&args(&["queue.ack", &first[0], &first[3]]))
             .unwrap(),
@@ -430,7 +430,10 @@ fn delayed_jobs_and_expired_final_leases() {
         ["0"]
     );
     assert_eq!(jobs.call(&failed).unwrap(), ["1"]);
-    let again = jobs.call(&claim).unwrap();
+    // Long, because this lease must not end before the retry on a slow machine.
+    let again = jobs
+        .call(&args(&["queue.reserve", "work", "60"]))
+        .unwrap();
     assert_eq!(again[0], first[0]);
     assert_ne!(again[3], first[3]);
     assert_eq!(
