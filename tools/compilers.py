@@ -4,9 +4,10 @@
 the newest release of KScript. `other` is kscript-lang main, which
 other-kscript.yml reports on and which stops nothing.
 
-While needs-newer-kscript.txt names the newest release, main of the libraries
-needs something that came after it. Then the two change places. A newer release
-ends that by itself.
+needs-newer-kscript.txt is one line, a release and why it is not enough:
+`0.17.0 orm needs the new date type`. While that is the newest release, main of
+the libraries needs something that came after it, and the two change places. A
+newer release ends that by itself.
 
 Writes sha, version and ref as GitHub step outputs. `version` is always the
 release, which the catalogue is built for.
@@ -47,9 +48,11 @@ def waits(release, root):
     marker = root / MARKER
     if not marker.is_file():
         return False
-    named = marker.read_text(encoding="utf-8").strip()
-    if not re.fullmatch(VERSION, named) or number(named) > number(release):
-        raise ValueError(f"{MARKER} holds the newest release that is not enough, such as {release}, not {named!r}")
+    line = marker.read_text(encoding="utf-8").strip()
+    named, _, why = line.partition(" ")
+    if "\n" in line or not why.strip() or not re.fullmatch(VERSION, named) or number(named) > number(release):
+        raise ValueError(f"{MARKER} is one line, the newest release that is not enough and why, "
+                         f"such as '{release} orm needs the new date type', not {line!r}")
     return named == release
 
 

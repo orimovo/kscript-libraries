@@ -30,8 +30,8 @@ class Choice(unittest.TestCase):
     def resolve(self, side, asked="", tags=()):
         return compilers.resolve(side, asked, self.root, list(tags), self.ask)
 
-    def waits_for_more_than(self, version):
-        (self.root / compilers.MARKER).write_text(version + "\n")
+    def waits_for_more_than(self, line):
+        (self.root / compilers.MARKER).write_text(line + "\n")
 
     def package(self, slug, **extra):
         folder = self.root / f"libraries/kscript-{slug}"
@@ -57,17 +57,17 @@ class Choice(unittest.TestCase):
             compilers.resolve("gate", "", self.root, [], lambda *args: "v1.0.0")
 
     def test_a_library_that_needs_newer_than_the_release_lets_main_decide(self):
-        self.waits_for_more_than("0.17.0")
+        self.waits_for_more_than("0.17.0 orm needs the new date type")
         self.assertEqual(self.resolve("gate")["ref"], "heads/main")
         self.assertEqual(self.resolve("other")["ref"], "tags/v0.17.0")
 
     def test_the_line_counts_no_more_after_the_next_release(self):
-        self.waits_for_more_than("0.17.0")
+        self.waits_for_more_than("0.17.0 orm needs the new date type")
         self.releases.append("v0.18.0")
         self.assertEqual(self.resolve("gate")["ref"], "tags/v0.18.0")
 
-    def test_a_line_that_names_no_release_is_an_error(self):
-        for text in ("0.18.0", "0.17", "soon", ""):
+    def test_the_line_needs_a_release_and_a_reason(self):
+        for text in ("0.17.0", "0.18.0 why", "0.17 why", "soon why", "", "0.17.0\nwhy", "0.17.0 why\n0.17.0 more"):
             self.waits_for_more_than(text)
             with self.subTest(text), self.assertRaises(ValueError):
                 self.resolve("gate")

@@ -190,7 +190,9 @@ A change here needs no new KScript and no change to its `catalogue.json`.
 | The newest release | Stops the change: no `ci-ok`, no version tag, no catalogue | KScript libraries |
 | kscript-lang main | Stops nothing. It goes to the compiler's owner | Other KScript |
 
-A change that needs something only main has, such as the second half of a language change, puts the newest release in `needs-newer-kscript.txt`, for example `0.17.0`. Then main decides and the release is only reported on. The next release ends that: the line counts no more, and the file can go.
+A change that needs something only main has, such as the second half of a language change, writes `needs-newer-kscript.txt`: one line with the newest release and the reason, for example `0.17.0 orm needs the new date type`. Then main decides and the release is only reported on. The next release ends that: the line counts no more, and the file can go.
+
+⚠️ The file covers the whole repository. While it counts, every change that is red with that release, for any reason, still gets version tags and a catalogue. No KScript fetches a newer catalogue by itself: each release names its own by tag. Before one does, a catalogue must say which KScript it passed with.
 
 [tools/compilers.py](tools/compilers.py) makes the choice, once for each run. It also refuses a `kscript` range that would drop a published package from the catalogue.
 
