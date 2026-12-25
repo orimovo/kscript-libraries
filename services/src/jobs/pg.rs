@@ -296,6 +296,16 @@ impl Store for Postgres {
         })
     }
 
+    fn fail_waiting(&mut self, name: &str, id: i64) -> Result<bool> {
+        let sql = concat!(
+            "UPDATE jobs SET attempts=max_attempts, lease_hash=NULL, available_at=clock_timestamp()
+             WHERE ",
+            waiting!(),
+            " AND id=$2"
+        );
+        Ok(self.change(sql, &[&name, &id])? > 0)
+    }
+
     fn clear(&mut self, name: &str, limit: i64) -> Result<i64> {
         // A worker that takes one of them right now keeps it.
         let sql = concat!(

@@ -125,7 +125,7 @@ let aged = Mailing->failures()->filter(fn(item) => item.job == "Digest")
 assert(aged.length == 1 and aged[0].error == "Boom" and aged[0].message == "" and aged[0].at == null and aged[0].attempts == 3)
 assert(Mailing->forgetAll(olderThan: 1h) == 0 and Mailing->failures().length == 3)
 
-// What does not parse is never listed, run or removed. It stays where it is.
+// What does not parse is no letter: never listed, given up, run or removed.
 let forged = [
     "kdead1:nope", "kdead1:[]", "kdead1:7",
     'kdead1:{"queue":"mailing"}',
@@ -140,17 +140,31 @@ let bounded = Mailing->failures()
 assert(bounded.length == 4)
 let far = bounded[3]
 assert(far.job.length <= 100 and far.message.length <= queue.maxMessage and far.attempts >= 1 and far.at == null and not far.code->contains("\n"))
-let untouched = queue.failed("letters")
+let before = queue.waiting(Letters, limit: 100)
+assert(before.length == forged.length and queue.failed("letters") == 5)
 assert(Mailing->forgetAll() == 4 and Mailing->failures() == [])
-assert(queue.failed("letters") == untouched - 4 and queue.failed("letters") == forged.length + 1)
+assert(queue.waiting(Letters, limit: 100)->map(fn(item) => item.id) == before->map(fn(item) => item.id) and queue.failed("letters") == 1)
 
-// A job that is not a dead letter stops the listing instead of being hidden or used up.
-assert(queue.enqueue("letters", "a normal job", maxAttempts: 3) > 0)
-let stopped = Mailing->failures() catch QueueError => null
-assert(stopped == null)
-let normal = queue.reserve("letters")
-assert(normal?.payload == "a normal job")
-if normal != null { assert(queue.ack(normal)) }
+// Other jobs in the dead-letter queue keep their attempts and their place, whatever is asked.
+assert(Letters->clear() == forged.length)
+let once = queue.enqueue("letters", "a normal job", maxAttempts: 1)
+let thrice = queue.enqueue("letters", "another", maxAttempts: 3)
+let delayed = queue.enqueue("letters", "later", delaySeconds: 100)
+for turn in 0..3 {
+    assert(queue.enqueue("mailing", "to di", maxAttempts: 1) > 0)
+    assert(queue.work(Mailing, refuse, maxIdlePolls: 1).status == queue.Ended.deadLettered)
+    if turn == 0 { assert(Mailing->failures()->map(fn(item) => item.code) == ["http"] and Mailing->forgetAll() == 1) }
+    if turn == 1 { assert(Mailing->rerunAll() == 1 and Mailing->clear() == 1) }
+    if turn == 2 { assert(Mailing->forgetAll() == 1) }
+    assert(Mailing->failures() == [] and queue.waiting(Letters)->map(fn(item) => item.attempts) == [0, 0, 0])
+}
+assert(queue.failed("letters") == 1 and queue.inspectWaiting("letters", delayed)?.attempts == 0)
+for id in [once, thrice] {
+    let front = queue.reserve("letters")
+    assert(front?.id == id and front?.attempts == 1)
+    if front != null { assert(queue.ack(front)) }
+}
+assert(Letters->clear() == 1)
 
 // A worker that died after writing the letter, or an older one that wrote it without the
 // message, leaves one letter and no second copy.

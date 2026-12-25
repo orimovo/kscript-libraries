@@ -63,6 +63,24 @@ LOST = HEAD + '''for number in 0..2 {
     let held = queue.reserve("brittle", 3600)
     if held != null and number == 0 { assert(queue.bury(Brittle, held, {job: "Single", code: "failed"})) }
 }'''
+# A job of a queue without a dead-letter queue, whose letter stays with it.
+LOST_ALONE = HEAD + '''let sent = queue.enqueue("final", "x", maxAttempts: 1)
+let held = queue.reserve("final", 3600)
+assert(held != null and queue.bury(Final, held, {job: "", code: "failed"}) and queue.ack(held))'''
+TAKE = HEAD + '''let held = queue.reserve("letters", 3600)
+assert(held != null and held.payload->startsWith("kdead1:") and queue.ack(held))'''
+# Two letters in the dead-letter queue, with a job behind each that is no letter.
+MIXED = HEAD + '''for number in 0..2 {
+    let id = Single->dispatch(number: number)
+    let held = queue.reserve("brittle", 3600)
+    if held != null { assert(queue.bury(Brittle, held, {job: "Single", code: "failed"}) and queue.ack(held)) }
+    let other = queue.enqueue("letters", "other {number}", maxAttempts: 1 + 2 * number)
+}'''
+DRAIN = HEAD + '''while true {
+    let held = queue.reserve("letters")
+    if held == null => break
+    echo "{held.payload->slice(0, 7)} {held.attempts}"
+}'''
 SAME = HEAD + '''let state = job.batch("same", [Part->prepare(batch: "same", good: true)], whenFinished: Last->prepare(batch: "same", forgets: false))'''
 FORGET = HEAD + 'echo job.forgetBatch("same")'
 SAID = HEAD + 'let state = job.progress("same")\necho "{state?.done} {state?.finished}"'
@@ -90,13 +108,15 @@ def pair(queue):
 let state = job.batch("pair", jobs, whenFinished: Last->prepare(batch: "pair", forgets: false))'''
 
 
-def click(verb):
+def click(verb, queue="Brittle"):
     """Run again or remove each failed job whose number waits in `todo`."""
     return HEAD + f'''while true {{
     let todo = queue.reserve("todo")
     if todo == null => break
     let taken = queue.ack(todo)
-    echo Brittle->{verb}(todo.payload->toInt(0))
+    let done = {queue}->{verb}(todo.payload->toInt(0))
+    echo done
+    let said = queue.enqueue("said", "{{done}}")
 }}'''
 
 
@@ -199,9 +219,10 @@ def exercise(cli, provider, root, place, only=None):
         return done.stdout.decode("utf-8")
 
     def program(name, text):
-        if (folder / name).exists():
-            return folder / name
         source = folder / f"{name}.test.kscript"
+        if source.exists():
+            assert source.read_text(encoding="utf-8") == text, f"two programs are called {name}"
+            return folder / name
         source.write_text(text, encoding="utf-8")
         run(cli, "lock", source)
         run(cli, "build", source, "--out", folder / name, "--locked")
@@ -471,6 +492,29 @@ def exercise(cli, provider, root, place, only=None):
             assert db.rows("SELECT count(*) FROM jobs WHERE name = 'letters'") == [("0",)], call
         raise AssertionError("more calls than batches")
 
+    def forgotten_beside_a_worker(queue):
+        # A counted job comes back after its batch ended. Its worker is slow while somebody forgets the batch.
+        sends, forget = program(f"pair-{queue.lower()}", pair(queue)), program("forget-pair", HEAD + 'assert(job.forgetBatch("pair"))')
+
+        def counted(turn):
+            db.rows("DELETE FROM jobs")
+            run(sends, "--service", service)
+            return stop(one[queue], turn)
+
+        dies = next(turn for turn in range(1, BATCHES) if counted(turn).startswith("queue.ack"))
+        for turn in range(1, BATCHES):
+            counted(dies)
+            run(rest[queue], "--service", service)
+            run(lasts, "--service", service)
+            db.release()
+            call = stop(one[queue], turn, lambda: run(forget, "--service", service))
+            if call is None:
+                return turn - 1
+            ran = [text for (text,) in db.rows("SELECT payload FROM jobs WHERE name = 'ran' ORDER BY id")]
+            assert ran[-1] == "last pair", (call, ran)
+            assert db.rows("SELECT name FROM jobs WHERE name <> 'ran'") == [("ks-past",)], call
+        raise AssertionError("more calls than batches")
+
     def single_job():
         places_seen = 0
         # A single job whose worker died between its letter and the end of the job is one failed job,
@@ -515,7 +559,7 @@ def exercise(cli, provider, root, place, only=None):
     def listed_by_the_dead(verb):
         # Somebody lists the failed jobs and dies. The next one sees each job once right away, and acts on
         # each number when the ticket of the dead is over.
-        lose, clicks = program("lose", LOST), program(verb, click(verb))
+        lose, clicks = program("lose", LOST), program(f"click-{verb}", click(verb))
         lists = program("all", ALL), program("pages", PAGES)
         for turn in range(1, 100):
             db.rows("DELETE FROM jobs")
@@ -580,6 +624,76 @@ def exercise(cli, provider, root, place, only=None):
             assert call is None
         return seen
 
+    def refused_by_the_dead(verb):
+        # A listing died between the letter and the end of the job. The ticket of the dead runs out while
+        # somebody acts on the job. The job is not run or removed without its letter: a yes means both.
+        lose, clicks = program("lose", LOST), program(f"click-{verb}", click(verb))
+        for turn in range(1, 100):
+            for dies in range(1, 100):
+                db.rows("DELETE FROM jobs")
+                run(lose, "--service", service)
+                db.release()
+                if stop(look, dies) == "queue.forgetFailed brittle":
+                    break
+            db.add("todo", db.rows("SELECT min(id) FROM jobs WHERE name = 'brittle'")[0][0], 1)
+            call = stop(clicks, turn, db.release)
+            if call is None:
+                return turn - 1
+            db.release()
+            run(again, "--service", service)
+            queued, said = failed_jobs(), db.rows("SELECT payload FROM jobs WHERE name = 'said'")
+            left = 1 if verb == "forget" and said == [("true",)] else 2
+            assert len(set(queued)) == len(queued) == left, (call, queued, said)
+        raise AssertionError("one click makes 100 calls")
+
+    def removed_while_run(block, lost, place, jobs):
+        # Somebody runs a letter again and is slow. Another one who removes it gets a no, or the job is gone.
+        lose, clicks = program(f"lose-{block.lower()}", lost), program(f"again-{block.lower()}", click("rerun", block))
+        removes, left = program(f"forget-{block.lower()}", HEAD + f"echo {block}->forgetAll()"), program(f"left-{block.lower()}", HEAD + f"echo {block}->failures().length")
+        for turn in range(1, 100):
+            db.rows("DELETE FROM jobs")
+            run(lose, "--service", service)
+            db.release()
+            run(left, "--service", service)
+            db.add("todo", db.rows(f"SELECT min(id) FROM jobs WHERE name = '{place}'")[0][0], 1)
+            removed = []
+            call = stop(clicks, turn, lambda: removed.append(int(run(removes, "--service", service))))
+            if call is None:
+                return turn - 1
+            queued = db.rows(f"SELECT payload FROM jobs WHERE name = '{block.lower()}'")
+            assert removed[0] + len(queued) == jobs, (call, removed, queued)
+        raise AssertionError("one click makes 100 calls")
+
+    def other_jobs(verb):
+        # While somebody looks at the failed jobs, a worker of the dead-letter queue takes the first letter.
+        # The jobs there that are no letters keep their attempts and their order.
+        mixed, takes, drain = program("mixed", MIXED), program("take", TAKE), program("drain", DRAIN)
+        looks = program(f"looks-{verb}", HEAD + f'let done = queue.enqueue("done", "{{Brittle->{verb}()}}")')
+
+        def taken():
+            waiting = db.rows("SELECT payload FROM jobs WHERE name = 'letters' AND attempts < max_attempts ORDER BY id LIMIT 1")
+            if waiting and waiting[0][0].startswith("kdead1:"):
+                run(takes, "--service", service)
+
+        for turn in range(1, 100):
+            db.rows("DELETE FROM jobs")
+            run(mixed, "--service", service)
+            call = stop(looks, turn, taken)
+            left = [line for line in run(drain, "--service", service).splitlines() if line.startswith("other")]
+            assert left == ["other 0 1", "other 1 1"], (call, left)
+            if call is None:
+                return turn - 1
+        raise AssertionError("one look makes 100 calls")
+
+    def used_up():
+        # A batch job whose workers died until its lane gave up. Its letter does not make a listing go round.
+        db.add("ks-lane-brittle", "kbatch1:used:1:0:x", 1, attempts=1)
+        (job,), = db.rows("SELECT id FROM jobs WHERE name = 'ks-lane-brittle'")
+        letter = json.dumps({"queue": "brittle", "job": "Part", "code": "failed", "attempts": 1, "error": "", "payload": "x", "id": int(job)})
+        db.add("letters", "kdead1:" + letter, 1, attempts=1)
+        assert int(run(look, "--service", service)) == 2
+        return 0
+
     def long_list():
         # A job without a reason does not make the listing read every letter.
         first = program("first", FIRST)
@@ -599,6 +713,13 @@ def exercise(cli, provider, root, place, only=None):
         "single-job": single_job, "run-again-twice": run_again_twice, "oldest-again": oldest_again,
         "listed-rerun": lambda: listed_by_the_dead("rerun"), "listed-forget": lambda: listed_by_the_dead("forget"),
         "listed-while-moved": listed_while_moved, "long-list": long_list,
+        "forgotten-tough": lambda: forgotten_beside_a_worker("Tough"), "forgotten-brittle": lambda: forgotten_beside_a_worker("Brittle"),
+        "refused-rerun": lambda: refused_by_the_dead("rerun"), "refused-forget": lambda: refused_by_the_dead("forget"), "used-up": used_up,
+        "removed-while-run": lambda: removed_while_run("Brittle", LOST, "letters", 2),
+        "removed-while-run-alone": lambda: removed_while_run("Final", LOST_ALONE, "ks-dead-final", 1),
+        "other-jobs-failures": lambda: other_jobs("failures"),
+        "other-jobs-rerun": lambda: other_jobs("rerunAll"),
+        "other-jobs-forget": lambda: other_jobs("forgetAll"),
     }
     if only and only not in parts:
         raise SystemExit("The parts are " + ", ".join(parts))
