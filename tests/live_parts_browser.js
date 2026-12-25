@@ -195,16 +195,31 @@ module.exports = ({ origin, open, done, until, text, component, focused, LIVE })
     }
 
     // Playwright's WebKit does not tell of a file that a script leads to. Safari saves it.
-    const saves = (page, name) => name === "webkit"
-        ? page.waitForRequest(request => request.url().endsWith("/file") && request.isNavigationRequest())
-        : page.waitForEvent("download").then(file => assert.equal(file.suggestedFilename(), "sales.csv"));
+    const saves = (page, name) => {
+        page.led = 0;
+        page.on("request", request => { if (request.url().endsWith("/file") && request.isNavigationRequest()) page.led++; });
+        return name === "webkit" ? until(() => page.led > 0, "the way to the file")
+            : page.waitForEvent("download").then(file => assert.equal(file.suggestedFilename(), "sales.csv"));
+    };
+
+    // WebKit may still be on its way to that file, which stops the first try. The
+    // client leads there once: a second time would be its fault.
+    async function leave(page, name, at) {
+        for (let left = 3; name === "webkit" && left; left--) {
+            const stopped = await page.goto(origin + at).then(() => null, error => error);
+            if (!stopped) break;
+            if (left === 1 || !/interrupted by another navigation to .*\/file"/.test(stopped.message)) throw stopped;
+        }
+        await page.waitForTimeout(300);
+        assert.equal(page.led, 1);
+    }
 
     async function going(browser, name) {
         const page = await open(browser, "/going");
         const [given] = await Promise.all([page.waitForEvent("download"), button(page, "Give").click()]);
         assert.equal(fs.readFileSync(await given.path(), "utf8"), "tea,1\n");
         await Promise.all([saves(page, name), button(page, "Fetch").click()]);
-        if (name === "webkit") await page.goto(origin + "/going");
+        await leave(page, name, "/going");
         // A new input that asks for the focus has it, and what is kept stays.
         await button(page, "Edit").click();
         await is(page, "#count", "1");
@@ -236,7 +251,7 @@ module.exports = ({ origin, open, done, until, text, component, focused, LIVE })
         await button(page, "Row 1 is 2").waitFor();
         // A file is a download, a page of another layout a full load.
         await Promise.all([saves(page, name), page.getByRole("link", { name: "File" }).click()]);
-        if (name === "webkit") await page.goto(origin + "/one");
+        await leave(page, name, "/one");
         // So is one with a script of its own.
         await page.getByRole("link", { name: "Scripted" }).click();
         await is(page, "h1", "Scripted");
