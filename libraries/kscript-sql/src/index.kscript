@@ -21,15 +21,15 @@ fn decode(field: string): any {
     return field->slice(1)
 }
 
-// Only this file sets the SQL of a Statement and of a Loss, so data cannot
-// bring any: a map or parsed JSON in their place is KS_PRIVATE.
+// A `written` field takes only SQL that is written in the program, and data,
+// such as parsed JSON, cannot become a struct that has one.
 
 /// SQL text with its bind parameters. statement() makes one.
-export interface Statement { text: private set string, params: list }
+export interface Statement { text: written string, params: list }
 /// A versioned migration with up and down statements. migration() makes one.
-export interface Migration { version: Version, up: list<string>, down: list<string> }
+export interface Migration { version: Version, up: written list<string>, down: written list<string> }
 /// A query that finds a row when a change would lose something. loss() makes one.
-export interface Loss { version: int, sql: private set string }
+export interface Loss { version: int, sql: written string }
 
 /// Build a statement from SQL text and bind parameters. Values are sent apart from the text.
 export fn statement(text: written string, params: list? = null): Statement {
@@ -103,7 +103,7 @@ export fn execute(text: written string, params: list? = null): Mutation {
 
 /// All writes go to one connection in one request. No transaction can be
 /// abandoned between requests or committed by a different worker.
-export fn transaction(statements: list): Mutation => write("sql.transaction", statements)
+export fn transaction(statements: list<Statement>): Mutation => write("sql.transaction", statements)
 
 /// Define a migration with a version and its up and down statements.
 export fn migration(version: Version, up: written list<string>, down: written list<string>): Migration {
@@ -143,14 +143,14 @@ export fn dialect(): Dialect {
 }
 
 /// Apply the migrations through the SQL service. Returns the resulting schema version.
-export fn migrate(migrations: list): Schema => schema("sql.migrate", migrations)
+export fn migrate(migrations: list<Migration>): Schema => schema("sql.migrate", migrations)
 /// Check the migrations against the applied history without changing the schema.
 export fn verify(migrations: list): Schema => schema("sql.verify", migrations)
 /// Roll the schema back through the migrations down statements.
-export fn rollback(migrations: list): Schema => schema("sql.rollback", migrations)
+export fn rollback(migrations: list<Migration>): Schema => schema("sql.rollback", migrations)
 
 /// Which migrations ran, compared with this list. It changes nothing.
-export fn status(migrations: list): Status {
+export fn status(migrations: list<Migration>): Status {
     let fields = planned(["sql.status"], migrations)
     let reply = fields->isEmpty() ? null : service.call(fields)
     if reply?.ok != true { return {ok: false, code: reply?.code ?? "sql_limit", dialect: "sqlite", remote: false, state: "", tables: 0, ran: []} }
@@ -165,12 +165,9 @@ export fn status(migrations: list): Status {
 /// - from: The version that `status` showed and `losses` is for. When somebody undid a migration since then, nothing happens. `down` needs exactly this version.
 /// - action: `up` runs what is waiting and `down` undoes the last `take`. `fresh` drops every table first, and needs `take: 1` when one has rows. `baseline` records that the tables are there already, for SQLite.
 /// - dry: Do all of it and save nothing.
-export fn change(action: Action, migrations: list, from: int = 0, take: int = 0, losses: list? = null, dry: bool = false): Change {
+export fn change(action: Action, migrations: list<Migration>, from: int = 0, take: int = 0, losses: list<Loss>? = null, dry: bool = false): Change {
     var start = ["sql.change", "{action}", dry ? "1" : "0", "{from}", "{take}", "{(losses ?? []).length}"]
-    for item in losses ?? [] {
-        let found: Loss = item
-        start = start->push("{found.version}", found.sql)
-    }
+    for found in losses ?? [] { start = start->push("{found.version}", found.sql) }
     let fields = planned(start, migrations)
     if fields->isEmpty() { return {ok: false, code: "sql_limit", version: 0, refused: [], tables: []} }
     let reply = service.call(fields)

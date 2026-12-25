@@ -59,6 +59,10 @@ def check(cli, provider, work):
     save_manifest()
     command("lock")
     command("check")
+    # The steps of a block, and the plans that are refused.
+    shutil.copyfile(ROOT / "tests/migration-steps.test.kscript", work / "migration-steps.test.kscript")
+    steps = invoke(cli, "test", "migration-steps.test.kscript", "--json")
+    assert steps.returncode == 0 and json.loads(steps.stdout)["result"]["failed"] == 0, steps
     command("run", error="KS_GRANT")
     command("build", "--out", standalone)
     denied = invoke(standalone)

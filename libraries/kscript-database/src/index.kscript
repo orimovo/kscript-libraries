@@ -69,7 +69,7 @@ fn choose(waiting: list<orm.Table>, placed: list, names: list): int {
 
 /// Runs the migrations that did not run yet, in order, and gives the version the database now has. Without a list these are the files in `database/migrations`. All of them run, or none.
 /// - lose: What may be lost, by name, such as `books.note`. A migration that would lose anything else throws MigrationError.
-export fn migrate(migrations: list? = null, lose: list<string>? = null): int {
+export fn migrate(migrations: list<migration.Migration>? = null, lose: list<string>? = null): int {
     let list = migrations ?? blocks()
     if list->isEmpty() { return 0 }
     let now = inspected(list)

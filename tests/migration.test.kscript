@@ -13,8 +13,8 @@ assert(sql.migrate(plan).version == 2)
 assert(sql.migrate(plan).version == 2)
 assert(sql.verify(plan).ok and sql.verify(first).code == "stale_schema")
 
-// The steps of a plan, put together as a list.
-let list = [plan[0], plan[1]]
+// The list form with the same statements shares the checksums.
+let list = [sql.migration(1, plan[0].up, plan[0].down), sql.migration(2, plan[1].up, plan[1].down)]
 assert(sql.verify(list).ok)
 
 let saved = sql.execute('INSERT INTO "books" ("title", "pages") VALUES ($1, $2)', params: ["Dune", 412])

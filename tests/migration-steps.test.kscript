@@ -1,4 +1,4 @@
-import "./index.kscript" as migration
+import "kscript/migration" as migration
 
 fn books(): migration.Migration {
     migration createBooks {
@@ -74,7 +74,7 @@ fn testForeignKeys() {
     assert(migration.plan([loans], "sqlite")[0].up[0]->endsWith('"book_id" INTEGER NOT NULL REFERENCES "books" ("id"))'))
 }
 
-fn rejected(step: migration.Migration?): bool => step == null
+fn rejected(step: any): bool => step == null
 
 fn testRejectsInvalidInput() {
     let start = migration.block("bad")
@@ -101,8 +101,8 @@ fn testRejectsInvalidInput() {
     assert(rejected(wide->integer("c64") catch => null))
 }
 
-fn plans(items: list, dialect: string): list? => migration.plan(items, dialect)
-fn rejected2(steps: list?): bool => steps == null
+fn plans(items: list<migration.Migration>, dialect: migration.Dialect): list? => migration.plan(items, dialect)
+fn rejected2(steps: any): bool => steps == null
 
 fn testRejectsInvalidPlans() {
     migration dropOnly {
@@ -113,35 +113,4 @@ fn testRejectsInvalidPlans() {
     assert(rejected2(plans([dropOnly], "sqlite") catch => null))
     assert(rejected2(plans([open], "sqlite") catch => null))
     assert(rejected2(plans([migration.block("empty")], "sqlite") catch => null))
-}
-
-fn crafted(column: map): list? => migration.plan([{
-    name: "x", side: "up", inside: false, group: "", target: "", columns: [], down: [{kind: "drop", table: "books", exists: false}], explicit: true,
-    up: [{kind: "create", table: "books", columns: [column]}]
-}], "sqlite")
-
-fn column(patch: map): map {
-    let base = {name: "title", kind: "string", size: 10, references: "", nullable: false, unique: false, index: false, fallback: false, value: null}
-    return base->merge(patch)
-}
-
-fn testHandBuiltMigrationsAreRevalidated() {
-    assert(crafted(column({})) != null)
-    for patch in [
-        {size: "9); DROP TABLE x; --"}, {size: -5}, {size: 70000}, {size: 1.5},
-        {kind: "zzz); DROP"}, {kind: "drp"},
-        {name: "x; DROP TABLE y"}, {name: "Title"}, {references: "x--"},
-        {fallback: true, value: ["x'); DROP TABLE x; --"]}, {fallback: true, value: {}},
-        {fallback: true, value: "back\\slash"}, {fallback: true, value: "nul\u0000"},
-        {fallback: true, value: "a"->repeat(256)}, {fallback: true, value: 1e300}
-    ] {
-        assert(rejected2(crafted(column(patch)) catch => null))
-    }
-    let quote = crafted(column({fallback: true, value: "it's\nok"}))
-    assert(quote != null and quote[0].up[0]->contains("DEFAULT 'it''s\nok'"))
-    let unknownStep = migration.plan([{
-        name: "x", side: "up", inside: false, group: "", target: "", columns: [], down: [{kind: "drop", table: "books", exists: false}], explicit: true,
-        up: [{kind: "drp", table: "books"}]
-    }], "sqlite") catch => null
-    assert(unknownStep == null)
 }

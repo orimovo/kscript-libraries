@@ -6,9 +6,9 @@ export interface Migration {
     inside: bool
     group: string
     target: string
-    columns: list
-    up: list
-    down: list
+    columns: written list
+    up: written list
+    down: written list
     explicit: bool
 }
 
@@ -940,10 +940,13 @@ fn lost(ops: list, start: map, migration: string, version: int): list<Loss> {
     return result
 }
 
+/// One migration of a plan, as sql.migrate takes it.
+export interface Planned { version: int, up: written list<string>, down: written list<string> }
+
 /// Render the plan for one database. Versions follow the order of the list,
 /// starting from 1. Pass the result to sql.migrate, sql.verify or sql.rollback.
 /// Rendering never touches a database, so it also works as a dry run.
-export fn plan(migrations: list, dialect: Dialect): list {
+export fn plan(migrations: list<Migration>, dialect: Dialect): list<Planned> {
     if migrations.length == 0 or migrations.length > 256 => throw MigrationError "Expected 1 to 256 migrations"
     var result = []
     var version = 1
