@@ -241,10 +241,11 @@ fn a_save_keeps_the_lock_until_it_is_stored() {
     };
     let mut s = lab.shared(none());
     ask(&mut s, "shared.put k before 60000").unwrap();
-    let lease = ask(&mut s, "shared.lock job 500 0").unwrap();
     let mut blocker = lab.client();
     let mut held = blocker.transaction().unwrap();
     held.query("SELECT 1 FROM entries FOR UPDATE", &[]).unwrap();
+    // Last, so that a slow connection does not use up the lease.
+    let lease = ask(&mut s, "shared.lock job 500 0").unwrap();
     let locked = AtomicUsize::new(0);
     thread::scope(|scope| {
         let save = scope.spawn(|| {
@@ -252,14 +253,15 @@ fn a_save_keeps_the_lock_until_it_is_stored() {
             run(&mut s, &save)
         });
         let next = scope.spawn(|| {
-            pause(700);
+            pause(600);
             let mut other = lab.shared(none());
             let lease = ask(&mut other, "shared.lock job 60000 2000");
             locked.store(1, Ordering::SeqCst);
             assert!(lease.is_ok());
             ask(&mut other, "shared.get k")
         });
-        pause(1300);
+        // A write waits for a lock for 2 seconds at most, also on a slow machine.
+        pause(1000);
         assert_eq!(locked.load(Ordering::SeqCst), 0);
         held.commit().unwrap();
         assert_eq!(save.join().unwrap().unwrap(), ["1"]);

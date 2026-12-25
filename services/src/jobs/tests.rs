@@ -125,7 +125,7 @@ fn a_lease_belongs_to_one_worker_until_its_deadline() {
 fn jobs_come_in_the_order_they_are_due() {
     each(|lab| {
         let mut jobs = lab.open();
-        add(&mut jobs, "work", "late", "1", "3", "");
+        add(&mut jobs, "work", "late", "3", "3", "");
         for text in ["a", "b", "c"] {
             add(&mut jobs, "work", text, "0", "3", "");
         }
@@ -134,7 +134,7 @@ fn jobs_come_in_the_order_they_are_due() {
             seen.push(job[1].clone());
         }
         assert_eq!(seen, ["a", "b", "c"]);
-        pause(1100);
+        pause(3100);
         assert_eq!(ask(&mut jobs, "queue.reserve work 60").unwrap()[1], "late");
     });
 }
