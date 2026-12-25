@@ -77,8 +77,8 @@ import "kscript/mail" as mail
 import "kscript/pdf" as pdf
 
 let made = pdf.bytes(document.new(title: "Invoice 7"))
-let note = mail.compose("shop@books.test", "ann@books.test", "Your invoice", "Hi")->attach("Invoice 7.pdf", made)
-let files = note.attachments ?? []
+let note = mail.compose(to: "ann@books.test", subject: "Your invoice", text: "Hi")->attach("Invoice 7.pdf", made)
+let files = note.files
 echo files.length == 1 and files[0].data == made ? made->toBase64() : ""
 '''
 SAVE = '''import "kscript/document" as document

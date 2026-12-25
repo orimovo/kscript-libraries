@@ -1,15 +1,17 @@
 """Run scheduled jobs and functions on the VM and standalone, from many processes at once.
 
 Run with python3 -B tests/schedule.py /path/to/kscript /path/to/kscript-services [postgresql://...].
-The store is a private SQLite file, then the disposable PostgreSQL database.
+The stores are a private SQLite file, the disposable PostgreSQL database and the Redis of redis_server.py.
+They are tested side by side, because each waits for real minutes.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
-from itertools import product
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -47,6 +49,13 @@ TASKS = '''let tasks = [
 DUE = 'for line in schedule.runDue(tasks) { echo "{line.name} {line.reason} {line.id != null} {line.error}" }\n'
 LOOP = '''fn say(line: schedule.Line) { let id = queue.enqueue("said", "{line.name} {line.reason}") }
 echo schedule.work([schedule.job(Digest->prepare(n: 1), cron: minutely), schedule.call("clean", clean, cron: minutely)], say, pollMilliseconds: 50, maxTicks: 86400)
+'''
+WORDS = '''fn main(words?: list<string>): int => schedule.run(words, [
+    schedule.job(Digest->prepare(n: 1), cron: minutely),
+    schedule.job(Digest->prepare(n: 2), every: 1h, name: "hourly"),
+    schedule.call("clean", clean, cron: minutely),
+    schedule.call("breaks", breaks, cron: minutely, lease: 1s)
+], maxTicks: 2)
 '''
 SWITCH = '''if queue.stop(Digests.name) { echo "stopped" } else { echo queue.resume(Digests.name) }
 '''
@@ -86,7 +95,8 @@ while request := frame(sys.stdin.buffer):
 '''
 
 
-def exercise(cli, provider, root, addresses):
+def exercise(cli, provider, root, address):
+    root.mkdir()
     private = root / "provider"
     private.mkdir(mode=0o700)
     service = Path(shutil.copy2(provider, private))
@@ -108,7 +118,8 @@ def exercise(cli, provider, root, addresses):
             shutil.copytree(ROOT / "libraries" / f"kscript-{lib}", folder / f"kscript-{lib}")
         (folder / "kscript.json").write_text(json.dumps({"schemaVersion": 1, "dependencies": {
             f"kscript/{lib}": {"path": f"kscript-{lib}", **({"service": True} if lib in GRANTED else {})} for lib in NAMES}}), encoding="utf-8")
-        source = folder / "main.test.kscript"
+        # A test takes no words.
+        source = folder / ("schedule.kscript" if name == "words" else "main.test.kscript")
         source.write_text(text, encoding="utf-8")
         binary = folder / ("run.exe" if os.name == "nt" else "run")
         run([cli, "lock", source])
@@ -122,10 +133,19 @@ def exercise(cli, provider, root, addresses):
         text = run(command(name, native, using))
         return (text if native else json.loads(text)["result"]["output"]).strip().split("\n")
 
+    def words(native, *asked):
+        """The exit code, and the names that a line of the output begins with or has after its time."""
+        args = [*commands["words"][native], *asked, "--service", service, *([] if native else ["--locked"])]
+        done = subprocess.run(args, cwd=root, env=env, capture_output=True, timeout=60)
+        text = done.stdout.decode("utf-8")
+        assert native or "result" in json.loads(text), done
+        text = text if native else json.loads(text)["result"]["output"]
+        return done.returncode, [name for name in ("digest", "hourly", "clean", "breaks") if re.search(rf"(^| ){name}[: ]", text, re.M)]
+
     earlier = datetime.now(timezone.utc) - timedelta(hours=3)
     tasks = HEAD + TASKS.replace("EARLIER", f"{earlier.minute} {earlier.hour}")
     program("refusals", (ROOT / "tests/schedule.test.kscript").read_text(encoding="utf-8"))
-    for name, text in (("due", tasks + DUE), ("loop", HEAD + LOOP), ("stop", HEAD + STOP), ("resume", HEAD + RESUME),
+    for name, text in (("due", tasks + DUE), ("loop", HEAD + LOOP), ("words", HEAD + WORDS.replace("minutely", '"* * * * *"')), ("stop", HEAD + STOP), ("resume", HEAD + RESUME),
                        ("switch", HEAD + SWITCH), ("clear", HEAD + CLEAR), ("old", HEAD + OLD)):
         program(name, text)
     config.write_text("{}", encoding="utf-8")
@@ -138,7 +158,8 @@ def exercise(cli, provider, root, addresses):
         if left < seconds:
             time.sleep(left + 0.1)
 
-    for place, native in product(places(private, addresses), (False, True)):
+    place = address or private
+    for native in (False, True):
         # A loop runs through real minutes meanwhile, with a provider of its own.
         aside = Path(tempfile.mkdtemp(dir=root))
         other = Path(shutil.copy2(service, aside))
@@ -196,6 +217,31 @@ def exercise(cli, provider, root, addresses):
             assert [text for text in used("digests") if '"n":3' not in text] == [f'kjob1:Digest:{{"n":{n}}}' for n in (1, 2)]
             store.drop()
 
+            # What `kscript schedule` and a program from `kscript build` do with their words.
+            store = Store(place).write(config)
+            everything = ["digest", "hourly", "clean", "breaks"]
+            assert words(native, "list") == (0, everything)
+            assert store.rows("SELECT (SELECT count(*) FROM jobs), (SELECT count(*) FROM crons)") == [("0", "0")]
+            assert words(native, "run", "digest") == (0, ["digest"]) and used("digests") == ['kjob1:Digest:{"n":1}']
+            assert words(native, "run", "clean") == (0, ["clean"]) and used("cleaned") == ["x"]
+            assert words(native, "run", "breaks") == (1, ["breaks"])
+            assert store.rows("SELECT count(*) FROM crons") == [("0",)], "a task by hand leaves its times alone"
+            for wrong in (["run"], ["run", "nobody"], ["often"], ["once", "digest"], ["--", ""]):
+                assert words(native, *wrong)[0] == 2, wrong
+            assert len(used("digests")) == 1
+            quiet()
+            assert words(native, "once") == (0, ["hourly"])
+            store.rewind(3)
+            assert words(native, "once") == (1, ["digest", "clean", "breaks"])
+            time.sleep(1.1)
+            # The end of a round is no end: whoever started it starts the next.
+            code, seen = words(native)
+            assert code == 75 and "breaks" in seen, (code, seen)
+            assert ask("stop", native) == ["true false"]
+            assert words(native)[0] == 0
+            assert ask("resume", native) == ["true false"]
+            store.drop()
+
             # The loop has seen a minute begin, does each thing once and ends when it is told to.
             while time.time() < begun - begun % 60 + 63:
                 time.sleep(0.1)
@@ -210,18 +256,23 @@ def exercise(cli, provider, root, addresses):
             assert ask("resume", native, other) == ["true false"]
             looped.drop()
 
-    if os.name != "nt":
+    if os.name != "nt" and not address:
         relay = private / "older"
         relay.write_text(RELAY.replace("PYTHON", sys.executable).replace("SERVICE", repr(str(service))), encoding="utf-8")
         relay.chmod(0o700)
         subprocess.run([relay], stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
         store = Store(private).write(config)
         assert ask("old", True, relay) == ["ran", "ScheduleError 0.1.0-rc.17"] + ["QueueError 0.1.0-rc.17"] * 3 + ["true"]
-    print("Calendar times, intervals, functions, stops and the loop passed on the VM and standalone")
 
 
 if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("Run Python with assertions enabled")
     with tempfile.TemporaryDirectory() as directory:
-        exercise(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), Path(directory).resolve(), sys.argv[3:])
+        stores, root = places(None, sys.argv[3:]), Path(directory).resolve()
+        with ThreadPoolExecutor(len(stores)) as pool:
+            rounds = [pool.submit(exercise, Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), root / str(at), store)
+                      for at, store in enumerate(stores)]
+            for each in rounds:
+                each.result()
+    print(f"Calendar times, intervals, functions, stops and the loop passed in {len(stores)} stores on the VM and standalone")

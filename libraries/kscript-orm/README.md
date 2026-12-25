@@ -56,8 +56,8 @@ Nothing is saved unless every value passes its type and the rules of the model. 
 | `Type` | A field is missing, or a value breaks its type or a rule. `errors` lists each field | 422 when the handler reads the form as the model |
 | `Validation` | The stored data refuses the change. `errors[0].path` is the field and `.code` says why: `unique` for a value another row has, `reference` for an ID that leads to no row, `rule` when an `update` and the stored row break a rule together | 422 |
 | `NotFound` | `update` or `save` found no row | 404 |
-| `Conflict` | The key you chose is taken, or other rows still need the row you delete | 500, so catch it |
-| `Unavailable` | The database failed. `code` says how | 500 |
+| `Conflict` | The key you chose is taken, or other rows still need the row you delete | 409 without a body, unless you catch it |
+| `Unavailable` | The database failed. `code` says how | 503 without a body |
 
 ```kscript
 import "kscript/orm" as orm

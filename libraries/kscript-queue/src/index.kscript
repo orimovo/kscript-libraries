@@ -38,8 +38,20 @@ export fn block(name: string, driver: Driver = service, retries: Attempts = 3, b
     return {name: slugged, driver: driver, retries: retries, backoff: backoff, lease: lease, deadLetter: deadLetter?.name, labels: labels}
 }
 
+// What to do about a code of the service.
+fn trouble(code: string): string {
+    if code == "denied" => return "Set `jobs` in kscript-services.json"
+    if code == "conflict" => return "This key belongs to another job that is not done"
+    return "The queue did not do this: {code}. Run kscript-services check, which says what to change"
+}
+
+fn need(reply: service.Reply) {
+    if not reply.ok => throw QueueError(message: trouble(reply.code), code: reply.code)
+}
+
 fn receipt(reply: service.Reply): int {
-    if not reply.ok or reply.values.length != 1 => throw QueueError "Expected an enqueue receipt"
+    need(reply)
+    if reply.values.length != 1 => throw QueueError "Expected an enqueue receipt"
     let id = reply.values[0]->toInt(0)
     if id <= 0 => throw QueueError "Invalid enqueued job ID"
     return id
@@ -63,7 +75,8 @@ fn offer(name: slug, payload: string, maxAttempts: Attempts, key: string): int? 
 
 fn reservation(reply: service.Reply): Job? {
     if not reply.ok and reply.code == "empty" { return null }
-    if not reply.ok or reply.values.length != 5 => throw QueueError "Invalid reservation response"
+    need(reply)
+    if reply.values.length != 5 => throw QueueError "Invalid reservation response"
     let id = reply.values[0]->toInt(0)
     let attempts = reply.values[2]->toInt(0)
     let lease = reply.values[3]
@@ -79,7 +92,8 @@ export fn reserve(name: slug, leaseSeconds: LeaseSeconds = 60): Job? {
 
 fn changed(fields: list<string>): bool {
     let reply = service.call(fields)
-    if not reply.ok or reply.values.length != 1 or not (reply.values[0] in ["0", "1"]) => throw QueueError "Expected a job change indicator"
+    need(reply)
+    if reply.values.length != 1 or not (reply.values[0] in ["0", "1"]) => throw QueueError "Expected a job change indicator"
     return reply.values[0] == "1"
 }
 
@@ -93,7 +107,8 @@ export fn retry(self: Job, delaySeconds: DelaySeconds = 0): bool {
 
 fn counted(fields: list<string>): int {
     let reply = service.call(fields)
-    if not reply.ok or reply.values.length != 1 => throw QueueError "Expected a job count"
+    need(reply)
+    if reply.values.length != 1 => throw QueueError "Expected a job count"
     let count = reply.values[0]->toInt(-1)
     if count < 0 => throw QueueError "Invalid job count"
     return count
@@ -109,7 +124,8 @@ fn places(name: slug): list<slug> {
 
 fn idsIn(name: slug, after: Cursor, limit: PageSize): list<int> {
     let reply = service.call(["queue.failedIds", "{name}", "{after}", "{limit}"])
-    if not reply.ok or reply.values.length > limit => throw QueueError "Invalid failure page"
+    need(reply)
+    if reply.values.length > limit => throw QueueError "Invalid failure page"
     var ids = []
     var previous = after
     for field in reply.values {
@@ -124,7 +140,8 @@ fn idsIn(name: slug, after: Cursor, limit: PageSize): list<int> {
 fn peek(name: slug, id: JobId): Failure? {
     let reply = service.call(["queue.inspectFailed", "{name}", "{id}"])
     if not reply.ok and reply.code == "missing" { return null }
-    if not reply.ok or reply.values.length != 2 => throw QueueError "Invalid failed job response"
+    need(reply)
+    if reply.values.length != 2 => throw QueueError "Invalid failed job response"
     return {id: id, payload: reply.values[0], attempts: reply.values[1]->toInt(0)}
 }
 
@@ -567,7 +584,8 @@ fn asked(fields: list<string>): service.Reply {
 fn tally(name: slug): list<int> {
     let reply = asked(["queue.waiting", "{name}"])
     let counts = reply.values->map(fn(field) => field->toInt(-1))
-    if not reply.ok or counts.length != 3 or counts->count(fn(count) => count < 0) > 0 => throw QueueError "Invalid job counts"
+    need(reply)
+    if counts.length != 3 or counts->count(fn(count) => count < 0) > 0 => throw QueueError "Invalid job counts"
     return counts
 }
 
@@ -590,7 +608,8 @@ export fn size(self: Queue): int {
 export fn inspectWaiting(name: slug, id: JobId): Waiting? {
     let reply = asked(["queue.inspectWaiting", "{name}", "{id}"])
     if not reply.ok and reply.code == "missing" => return null
-    if not reply.ok or reply.values.length != 4 => throw QueueError "Invalid waiting job response"
+    need(reply)
+    if reply.values.length != 4 => throw QueueError "Invalid waiting job response"
     return {
         id: id, payload: reply.values[0], attempts: reply.values[1]->toInt(0), maxAttempts: reply.values[2]->toInt(0),
         dueIn: 1ms * reply.values[3]->toInt(0)
@@ -605,7 +624,8 @@ export fn waiting(self: Queue, after: Cursor = 0, limit: PageSize = 20): list<Wa
     // A worker can take one of them meanwhile. Fewer than `limit` means there are no more.
     while true {
         let reply = asked(["queue.waitingIds", "{self.name}", "{cursor}", "{limit}"])
-        if not reply.ok or reply.values.length > limit => throw QueueError "Invalid page of waiting jobs"
+        need(reply)
+        if reply.values.length > limit => throw QueueError "Invalid page of waiting jobs"
         for field in reply.values {
             let id = field->toInt(0)
             if id <= cursor => throw QueueError "Expected increasing job IDs"
@@ -627,7 +647,8 @@ export fn clear(self: Queue): int {
     var count = 0
     while true {
         let reply = asked(["queue.clear", "{self.name}"])
-        if not reply.ok or reply.values.length != 1 => throw QueueError "Expected a job count"
+        need(reply)
+        if reply.values.length != 1 => throw QueueError "Expected a job count"
         let gone = reply.values[0]->toInt(0)
         count += gone
         if gone < 1000 => return count
@@ -637,7 +658,8 @@ export fn clear(self: Queue): int {
 
 fn scheduledId(reply: service.Reply): int? {
     if not reply.ok and reply.code == "skipped" { return null }
-    if not reply.ok or reply.values.length != 1 => throw QueueError "Expected a schedule receipt"
+    need(reply)
+    if reply.values.length != 1 => throw QueueError "Expected a schedule receipt"
     let id = reply.values[0]->toInt(0)
     if id <= 0 => throw QueueError "Invalid scheduled job ID"
     return id
@@ -650,13 +672,15 @@ export fn schedule(name: slug, task: slug, payload: string, everySeconds: Interv
 
 fn generation(name: slug): Cursor {
     let reply = service.call(["queue.generation", "{name}"])
-    if not reply.ok or reply.values.length != 1 => throw QueueError "Expected a generation number"
+    need(reply)
+    if reply.values.length != 1 => throw QueueError "Expected a generation number"
     return reply.values[0]->toInt(-1)
 }
 
 fn wait(milliseconds: PollMilliseconds) {
     let reply = service.call(["queue.wait", "{milliseconds}"])
-    if not reply.ok or reply.values.length != 0 => throw QueueError "Queue wait failed"
+    need(reply)
+    if reply.values.length != 0 => throw QueueError "Queue wait failed"
 }
 
 /// Stops the named queue so workers receive no more jobs. Returns true if the state changed.

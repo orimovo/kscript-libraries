@@ -92,7 +92,7 @@ def build(editor, output, libraries=LIBRARIES, builds=None, tag=None, compiler=N
         return moved if name in MOVED and (libraries / moved).is_file() else name
 
     files = {name: source(starter(name), libraries) for name in WEB}
-    versions = {}
+    versions, needs, waiting = {}, {}, {}
     folders = packages(libraries)
     for slug, folder in list(folders.items()):
         manifest = f"{folder.name}/kscript.json"
@@ -102,8 +102,10 @@ def build(editor, output, libraries=LIBRARIES, builds=None, tag=None, compiler=N
             if slug == "ide":
                 raise ValueError("kscript/ide must support the bundled compiler")
             print(f"Excluded kscript/{slug}: needs kscript {data['kscript']}", file=sys.stderr)
+            waiting[f"kscript/{slug}"] = data["kscript"]
             del folders[slug]
             continue
+        needs[slug] = data.get("dependencies", {})
         files[manifest] = source(manifest, folder.parent)
         versions[slug] = package_version(slug, data)
         if data["schemaVersion"] != 1 or data["exports"] != {".": "src/index.kscript"}:
@@ -119,6 +121,12 @@ def build(editor, output, libraries=LIBRARIES, builds=None, tag=None, compiler=N
             if key in files:
                 raise ValueError(f"Duplicate contract in {manifest}")
             files[key] = source(key, folder.parent)
+
+    # `kscript lib add` could not install such a package.
+    for slug, names in needs.items():
+        for name in sorted(waiting.keys() & names):
+            raise ValueError(f"kscript/{slug} needs {name}, which waits for kscript {waiting[name]}. "
+                             "Give it that range too")
 
     # An older tree has no such example. A package this compiler cannot use
     # leaves the starter out too.

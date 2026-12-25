@@ -2,7 +2,7 @@
 that are killed at any moment.
 
 Run with python3 -B tests/queue_insight.py /path/to/kscript /path/to/kscript-services [postgresql://...].
-The queue is a private SQLite file, then the disposable PostgreSQL database.
+The queue is a private SQLite file, then the disposable PostgreSQL database, then the Redis of redis_server.py.
 """
 
 from collections import Counter
@@ -298,7 +298,7 @@ def exercise(cli, provider, root, place):
     assert reported == [("1",)]
     for each in used:
         each.drop()
-    print(f"Batches, waiting and failed jobs and reasons passed in {'PostgreSQL' if place else 'SQLite'} on the VM and standalone, with {kills['sender']} senders and {kills['worker']} workers killed")
+    print(f"Batches, waiting and failed jobs and reasons passed in {place.split(':')[0] if place else 'a file'} on the VM and standalone, with {kills['sender']} senders and {kills['worker']} workers killed")
 
 
 if __name__ == "__main__":
