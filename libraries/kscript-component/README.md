@@ -24,7 +24,9 @@ fn home() => ```html
 routes { get("/", home) }
 ````
 
-Put as many on a page as you like: `{Counter()}{Counter(count: 5)}`. Each keeps its own values.
+Put as many on a page as you like: `{Counter()}{Counter(count: 5)}`. Each keeps its own values. One that keeps nothing needs no field.
+
+The [task board](../../examples/board/README.md) uses most of this page: dragging, saving by itself, search, keys and an export.
 
 Add the packages with `kscript lib add`: `kscript/routes`, `kscript/component`, `kscript/view`, `kscript/html` and [the web dependencies](../kscript-web/README.md). Then add this once to `kscript.json`, so that the browser may load the script that `kscript/routes` serves:
 

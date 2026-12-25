@@ -5,10 +5,10 @@ import re
 
 
 def buttons(page):
-    """The text of each button, its component and its call."""
+    """The label or text of each button, its component and its call."""
     found = {}
-    for name, call, text in re.findall(r'<button form="live-([^"]+)-f" name="_call" value="([^"]+)"[^>]*>([^<]*)</button>', page):
-        found.setdefault(text, (name, html.unescape(call)))
+    for label, name, call, text in re.findall(r'<button *(?:aria-label="([^"]*)" )?form="live-([^"]+)-f" name="_call" value="([^"]+)"[^>]*>([^<]*)</button>', page):
+        found.setdefault(html.unescape(label) or text, (name, html.unescape(call)))
     return found
 
 
