@@ -9,6 +9,7 @@ mod jobs;
 #[cfg(test)]
 mod lab;
 mod oidc;
+mod redis;
 mod shared;
 mod storage;
 mod tables;
@@ -64,6 +65,10 @@ struct Config {
     jobs_name: Option<String>,
     #[serde(deserialize_with = "shared::config")]
     shared: Option<shared::Config>,
+    #[serde(deserialize_with = "redis::settings")]
+    redis: Option<redis::Settings>,
+    #[serde(rename = "privateNetwork")]
+    private_network: bool,
     crypto: bool,
     desktop: Option<desktop::Desktop>,
     oidc: Option<oidc::Settings>,
@@ -103,6 +108,7 @@ struct Services {
     identity: Option<identity::Identity>,
     jobs: Option<jobs::Jobs>,
     shared: Option<shared::Shared>,
+    redis: Option<redis::Keys>,
     crypto: bool,
     desktop: Option<desktop::Desktop>,
     client: Option<client::Client>,
@@ -210,10 +216,18 @@ impl Services {
                         url,
                         ca: c.jobs_ca,
                         name: c.jobs_name,
+                        private: c.private_network,
                     })
                 })
                 .transpose()?,
-            shared: c.shared.map(shared::Shared::open).transpose()?,
+            shared: c
+                .shared
+                .map(|config| shared::Shared::open_with(config, c.private_network))
+                .transpose()?,
+            redis: c
+                .redis
+                .map(|settings| redis::Keys::open(&settings, c.private_network))
+                .transpose()?,
             database: c
                 .database
                 .as_deref()
@@ -298,6 +312,7 @@ impl Services {
             "crypto" if self.crypto => identity::crypto(args),
             "queue" => self.jobs.as_mut().ok_or("denied")?.call(args),
             "shared" => self.shared.as_mut().ok_or("denied")?.call(args),
+            "redis" => self.redis.as_mut().ok_or("denied")?.call(args),
             "sql" => self.database.as_mut().ok_or("denied")?.run(args, flight),
             "http" => self.client.as_mut().ok_or("denied")?.run(args, flight),
             _ => Err("denied"),
@@ -389,14 +404,47 @@ fn serve(
     Ok(())
 }
 
-fn run() -> Result<(), &'static str> {
-    if std::env::args_os().len() != 1 {
-        return Err("arguments");
+/// The host shows neither what the provider prints nor more than a code, and
+/// the first call connects. So this says what is wrong with each store.
+fn check(services: &mut Services, mut output: impl Write) -> Result<(), &'static str> {
+    let mut found = Ok(());
+    let parts = [
+        ("jobs", services.jobs.is_some(), &["queue.now"][..]),
+        (
+            "shared",
+            services.shared.is_some(),
+            &["shared.get", "check"],
+        ),
+        ("redis", services.redis.is_some(), &["redis.ping"]),
+    ];
+    for (part, _, fields) in parts.into_iter().filter(|(_, there, _)| *there) {
+        let fields: Vec<String> = fields.iter().map(|field| field.to_string()).collect();
+        let line = match services.call(&fields, None) {
+            Ok(_) => format!("{part}: ok"),
+            Err(code) => {
+                found = Err(code);
+                format!("{part}: {code}. {}", redis::advice(code))
+            }
+        };
+        writeln!(output, "{line}").map_err(|_| "io")?;
     }
+    found
+}
+
+fn run() -> Result<(), &'static str> {
+    let mut args = std::env::args_os().skip(1);
+    let checks = match (args.next(), args.next()) {
+        (None, _) => false,
+        (Some(word), None) if word == "check" => true,
+        _ => return Err("arguments"),
+    };
     let path = std::env::current_exe()
         .map_err(|_| "configuration")?
         .with_file_name("kscript-services.json");
     let mut services = Services::open(config(&path)?)?;
+    if checks {
+        return check(&mut services, io::stdout().lock());
+    }
     serve(io::stdin(), io::stdout().lock(), &mut services)
 }
 

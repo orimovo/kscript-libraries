@@ -60,12 +60,6 @@ The [notebook walkthrough](examples/notebook/README.md) builds an API with a pri
 
 A package can keep its public contract in [src/types.kscript](libraries/kscript-web/src/types.kscript) and implementations in [src/index.kscript](libraries/kscript-web/src/index.kscript). The manifest lists declaration files under `parts`. Consumers import one namespace. The installer, pins and locks cover both files.
 
-## Planned
-
-| Item | Waits for |
-| --- | --- |
-| Redis list support for the queue driver (`queue Reading(driver: redis)`) | List commands (push, pop, move) in [redis](libraries/kscript-redis/README.md), which has string keys only. Today `driver` offers `service` alone |
-
 ## Run a server-rendered page
 
 Try the [multilingual HTTP app](examples/localized/README.md) for typed routes, translations, escaped HTML and tested error responses.
@@ -221,7 +215,7 @@ It does not change package versions. Bump them in a pull request. The compiler v
 | [kscript/math](libraries/kscript-math/README.md) | Angles, logarithms, roots, rounding to decimal places, divisors and factorials, with the same digits on every system | None |
 | [kscript/process](libraries/kscript-process/README.md) | `run` returns a `Result` with exit code and UTF-8 streams | One trusted executable with `--exec` |
 | [kscript/net](libraries/kscript-net/README.md) | `line` and `exchange` for bounded text over TCP | One private or loopback IP and port with `--connect` |
-| [kscript/redis](libraries/kscript-redis/README.md) | `get`, `set`, expiry, counters, delete and ping over plaintext RESP2 | Same endpoint grant, trusted network only |
+| [kscript/redis](libraries/kscript-redis/README.md) | Values, counters and lists in Redis or Valkey, with a password and TLS | `kscript-services` with a [`redis` address](libraries/kscript-redis/README.md#address) |
 | [kscript/providers](libraries/kscript-providers/README.md) | `Provider`, `Environment`, `Development` and `Deployment` plans | None |
 
 Save examples that call `assert()` as `.test.kscript` files, including the [Chrome escaping check](libraries/kscript-chrome/README.md#publish-a-sample-from-kscript). In application code, use a refined type to constrain an argument or throw a named error when a request cannot proceed.

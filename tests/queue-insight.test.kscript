@@ -177,7 +177,7 @@ assert(Mailing->failures().length == 2 and Mailing->forgetAll() == 2)
 let safe = queue.enqueue("mailing", "safe", maxAttempts: 1)
 assert(queue.reserve("mailing", 1) != null and queue.next(nothing) == null)
 assert(queue.enqueue("letters", liar->replace("{half}", "{safe}"), maxAttempts: 1) > 0)
-assert(Mailing->failures()->map(fn(item) => item.deadLettered) == [false, true] and Mailing->forgetAll() == 2)
+assert(Mailing->failures()->map(fn(item) => item.deadLettered) == [true, true] and queue.failed("mailing") == 0 and Mailing->forgetAll() == 2)
 
 // A payload that leaves no room for the letter stays failed in its own queue, with its reason.
 let wideId = queue.enqueue("huge", "p"->repeat(65536), maxAttempts: 1)

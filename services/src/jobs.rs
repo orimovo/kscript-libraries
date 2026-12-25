@@ -3,6 +3,7 @@
 //! operation in one step. README.md, "What a queue store promises", is the
 //! contract that jobs/tests.rs checks on every store.
 mod pg;
+mod redis;
 mod sqlite;
 #[cfg(test)]
 mod tests;
@@ -94,6 +95,8 @@ trait Store: Send {
         interval: i64,
         generation: Option<i64>,
     ) -> Result<i64>;
+    /// When the interval of a task is over. Nothing for one that never started.
+    fn interval_end(&mut self, name: &str, task: &str) -> Result<Option<i64>>;
     fn generation(&mut self, name: &str) -> Result<i64>;
     fn switch(&mut self, name: &str, stopped: bool) -> Result<bool>;
 
@@ -132,6 +135,8 @@ pub struct Place {
     pub url: String,
     pub ca: Option<String>,
     pub name: Option<String>,
+    /// `privateNetwork` of the configuration, for Redis without TLS.
+    pub private: bool,
 }
 
 fn queue(name: &str) -> Result<&str> {
@@ -213,6 +218,7 @@ impl Jobs {
             url: path.to_owned(),
             ca: None,
             name: None,
+            private: false,
         })
     }
 
@@ -221,6 +227,14 @@ impl Jobs {
         if place.url.starts_with("postgres://") || place.url.starts_with("postgresql://") {
             let store = pg::Postgres::open(&place.url, place.ca.as_deref(), name)?;
             return Ok(Self(Box::new(store)));
+        }
+        if crate::redis::named(&place.url) {
+            let place = crate::redis::Place {
+                url: &place.url,
+                ca: place.ca.as_deref(),
+                private: place.private,
+            };
+            return Ok(Self(Box::new(redis::Redis::open(place, name)?)));
         }
         if place.ca.is_some() || name.is_some() || place.url.contains("://") {
             return Err("configuration");
@@ -307,6 +321,10 @@ impl Jobs {
                 bound(interval, 1, MONTH)?,
                 Some(bound(rest, 0, i64::MAX)?),
             )?),
+            ("intervalEnd", [name, task]) => {
+                let end = store.interval_end(queue(name)?, queue(task)?)?;
+                one(end.ok_or("missing")?)
+            }
             ("generation", [name]) => one(store.generation(queue(name)?)?),
             ("stop", [name]) => flag(store.switch(queue(name)?, true)?),
             ("resume", [name]) => flag(store.switch(queue(name)?, false)?),

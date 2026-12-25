@@ -325,7 +325,14 @@ impl Store for Postgres {
         })
     }
 
-    fn acquire(&mut self, key: &str, lease: &str, ttl: i64, _: Duration) -> Result<Option<i64>> {
+    fn acquire(
+        &mut self,
+        key: &str,
+        lease: &str,
+        ttl: i64,
+        _: Duration,
+        _: Instant,
+    ) -> Result<Option<i64>> {
         // Waits for a holder that saves right now, which still counts.
         let ended = self.tables.single(|step| {
             step.row(
