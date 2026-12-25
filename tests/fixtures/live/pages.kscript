@@ -1,0 +1,103 @@
+import "acme/pages" as acme
+import "kscript/component" as component
+import "kscript/http" as http
+import "kscript/routes" as routes
+import "kscript/view" as view
+import "kscript/web" as web
+
+// Pages that hold a live component, and answers that only look like one.
+component Lamp {
+    on: bool = false
+    action press() => {on: not on}
+    ```html
+    <button on:click={press}>Lamp is {on}</button>
+    ```
+}
+
+component Fails {
+    ```html
+    <p>{dark()}</p>
+    ```
+}
+
+fn dark(): int { throw {type: "Odd", message: "no light"} }
+
+view Lit() {
+    ```html
+    <h1>Lit</h1>{Lamp()}
+    ```
+}
+view Dark() {
+    ```html
+    <h1>Dark</h1>{Lamp()}{Fails()}
+    ```
+}
+view Links() {
+    ```html
+    <a href="/">Home</a>{component.links()}
+    ```
+}
+view Theirs(live: bool) {
+    ```html
+    <h1>Theirs</h1><k:if live>{acme.Badge()}</k:if>{acme.words()}
+    ```
+}
+
+// The page of something that is not there, which shows what was asked for.
+component Missing {
+    asked: string
+    again: bool = false
+    action look() => {again: true}
+    ```html
+    <p>Nothing at {asked} <button on:click={look} disabled={again}>Look again</button></p>
+    ```
+}
+
+fn mine(status: http.StatusCode = http.ok): web.Response => routes.html("<p>Mine</p>", status)
+
+export fn maybe(show: bool = false) => ```html
+    <h1>Maybe</h1><k:if show>{Lamp()}</k:if>
+```
+export fn strict(): web.Response => routes.html(Lit())->withHeader("Content-Security-Policy", "default-src 'none'")
+export fn wide(): web.Response => mine()->withHeader("Content-Security-Policy", http.livePolicy)
+export fn lost(): web.Response => mine(http.notFound)
+export fn lostLit(): web.Response => routes.html(Lit(), http.notFound)
+export fn missing(rest: string): web.Response => routes.html(Missing(asked: rest), http.notFound)
+export fn down(): web.Response => routes.html(Lit(), http.serviceUnavailable)
+export fn thrown(): view.Html => Dark()
+export fn caught(): web.Response => routes.html(Dark()) catch => mine()
+export fn unused(): web.Response {
+    let page = "{Lit()}"
+    return page.length > 0 ? mine() : routes.html(page)
+}
+export fn quoted(): web.Response {
+    let page = "{Lit()}"
+    return routes.text(page)
+}
+export fn data(): map {
+    let page = "{Lit()}"
+    return {size: page.length > 0}
+}
+export fn onward(): routes.Redirect {
+    let page = "{Lit()}"
+    return page.length > 0 ? {location: "/", status: http.seeOther} : {location: "/order", status: http.seeOther}
+}
+export fn linked(): view.Html => Links()
+// An ID that anybody may choose, and it looks like that of a component.
+view Named(id: string) {
+    ```html
+    <section id="{id}"><h1>Named</h1></section>{component.links()}
+    ```
+}
+export fn named(id: string): view.Html => Named(id)
+export fn swapped(id: string): web.Response {
+    let page = "{Lit()}"
+    return routes.html(page.length > 0 ? "<section id=\"{id}\"></section>" : page)
+}
+export fn theirs(live: bool = false): view.Html => Theirs(live)
+export fn whole(): web.Response => routes.html(acme.Page())
+
+// What a visitor sent and named, as a download.
+export fn kept(name: string): web.Response => routes.file(http.file(name))
+export fn renamed(name: string): web.Response => routes.file(http.file("sent.txt"), name: name)
+export fn made(name: string): web.Response => routes.bytes("window.ran = true"->toBytes(), name)

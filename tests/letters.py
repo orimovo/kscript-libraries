@@ -22,7 +22,7 @@ SUFFIX = ".exe" if os.name == "nt" else ""
 MAIL = ("mail", "service", "terminal")
 QUEUE = (*MAIL, "queue")
 JOBS = (*QUEUE, "job", "worker", "convert", "json", "csv")
-WEB = (*MAIL, "routes", "policy", "router", "http", "middleware", "query", "web", "html", "json")
+WEB = (*MAIL, "routes", "policy", "router", "http", "middleware", "query", "web", "html", "json", "component", "view")
 CALLS = {"ai", "mail", "queue", "job", "worker"}
 
 

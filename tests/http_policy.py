@@ -26,7 +26,7 @@ POLICY = {
     "redirectOrigins": ["https://git.outcoded.test", "https://outcoded.test:8443"],
     "sessionSameSite": ["Strict"],
 }
-BAD_HEADERS = ("unknown", "cookie", "length", "encoding", "connection", "type", "frame", "location", "crlf", "lf",
+BAD_HEADERS = ("cors", "server", "refresh", "sniff", "letters", "empty", "cookie", "length", "encoding", "connection", "type", "frame", "location", "crlf", "lf",
                "nul", "name", "oversize", "csp", "cache", "referrer", "opener", "permissions", "wrong-key",
                "challenge-status", "challenge", "duplicate")
 BAD_COOKIES = ("name", "reserved", "reserved-case", "value", "crlf", "domain", "subdomain", "host-domain", "twice", "many")
@@ -78,7 +78,7 @@ def exercise(command, cwd):
         status, fields, _ = get(address, "/")
         assert status == 200
         assert one(fields, "cache-control") == "no-store"
-        assert one(fields, "referrer-policy") == "no-referrer"
+        assert one(fields, "referrer-policy") == "same-origin"
         assert one(fields, "cross-origin-opener-policy") == "same-origin"
         assert one(fields, "content-security-policy").startswith("default-src 'none'")
         none(fields, "set-cookie", "retry-after")
@@ -165,7 +165,7 @@ def exercise(command, cwd):
 def run(kscript, root):
     app = root / "app"
     deps = {}
-    for slug in ("routes", "http", "middleware", "policy", "router", "web", "query", "json"):
+    for slug in ("routes", "http", "middleware", "policy", "router", "web", "query", "json", "component", "view", "html"):
         shutil.copytree(SOURCE / ("kscript-" + slug), app / ("kscript-" + slug))
         deps["kscript/" + slug] = {"path": "kscript-" + slug}
     deps["kscript/routes"]["listen"] = True

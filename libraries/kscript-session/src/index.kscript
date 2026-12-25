@@ -1,0 +1,75 @@
+import "kscript/http" as http
+import "kscript/service" as service
+
+/// Name of a value: letters, digits, `.`, `_` and `-`, at most 64.
+export type Key with [string] { min: 1, max: 64, pattern: '[A-Za-z0-9._-]+' }
+
+/// A value is over 4096 bytes as JSON, or is one too many for this visitor.
+export error SessionLimit {}
+/// The answer was sent already, so its cookie cannot name the visitor.
+export error SessionLate {}
+/// The provider did not answer.
+export error SessionError {}
+
+// Safari sends no Secure cookie over plain http to this computer.
+fn cookieName(): string => http.isDeveloping() ? "visit" : "__Host-visit"
+
+// The first value names the visitor, and the rest of that request is theirs too.
+fn visitor(request: http.Request): string {
+    let id = http.addedCookie(cookieName()) ?? request->cookie(cookieName()) ?? ""
+    return id.length == 64 ? id : ""
+}
+
+// The provider decides when a visit ends. The cookie outlives the longest.
+fn name(id: string, maxAge: http.CookieAge = 2592000) {
+    http.addCookie({name: cookieName(), value: id, maxAge: maxAge, sameSite: http.SameSite.Lax, secure: not http.isDeveloping()})
+}
+
+fn ask(fields: list<string>): list<string> {
+    let reply = service.call(fields)
+    if reply.code == "limit" => throw SessionLimit "A visitor has at most 32 values, 4096 bytes each and 16 KiB together. Keep an ID here and the rest in your database"
+    if not reply.ok => throw SessionError "The provider did not answer. It needs kscript-services 0.1.0-rc.24 or later"
+    return reply.values
+}
+
+// JSON leaves a hidden field out. Here that would lose it without a word.
+fn refuseHidden(value: any) {
+    if value->type() == "hidden" { let _ = value->toJson() }
+    if value->type() == "list" { for item in value { refuseHidden(item) } }
+    if value->type() == "map" { for key, item in value { refuseHidden(item) } }
+}
+
+/// What was kept for this visitor, as the type you ask for. Null when there is
+/// nothing, when it ended, or when it no longer fits that type.
+export fn get<T>(request: http.Request, key: Key): T? {
+    let id = visitor(request)
+    if id == "" => return null
+    let values = ask(["visit.get", id, "{key}"])
+    if values[0] == "1" and http.isOpen() { name(id) }
+    return values.length < 2 ? null : values[1]->parseJson()
+}
+
+/// Keeps a value for this visitor, for as long as the visitor comes back within
+/// two weeks. `keep` gives it an end of its own, at most 30 days from now.
+export fn put(request: http.Request, key: Key, value: any, keep?: duration) {
+    let ms = keep == null ? 0 : keep.ms
+    if keep != null and (ms < 1 or ms > 2592000000) => throw SessionLimit "A value is kept for at most 30 days"
+    refuseHidden(value)
+    if not http.isOpen() => throw SessionLate "Keep a value before the answer is sent"
+    let values = ask(["visit.put", visitor(request), "{key}", value->toJson(), "{ms}"])
+    if values[1] == "1" { name(values[0]) }
+}
+
+/// Forgets one value.
+export fn forget(request: http.Request, key: Key) {
+    let id = visitor(request)
+    if id != "" { let _ = ask(["visit.forget", id, "{key}"]) }
+}
+
+/// Forgets everything about this visitor, such as at sign-out.
+export fn clear(request: http.Request) {
+    let id = visitor(request)
+    if id == "" => return
+    let _ = ask(["visit.clear", id])
+    if http.isOpen() { name("", 0) }
+}

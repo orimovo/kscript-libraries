@@ -17,6 +17,7 @@ Then change a model and do both again. `SERVICES` is the path of `kscript-servic
 | `kscript db rollback [--steps N]` | Undoes the last one, or the last N |
 | `kscript db check` | For CI: exit code 1 when a file waits or a model changed. `--models` looks at the models only, without a database |
 | `kscript db fresh` | Drops every table and runs everything again |
+| `kscript db seed [NAME]` | [Fills the database](#fill-the-database): every seeder, or one |
 | `kscript db adopt` | Starts with [a SQLite file that has tables already](#start-with-a-database-that-has-tables) |
 
 | Option | Means |
@@ -24,8 +25,9 @@ Then change a model and do both again. `SERVICES` is the path of `kscript-servic
 | `--plan` | Show the SQL and change nothing |
 | `--lose NAME` | Yes, delete this. Repeat it for more. `fresh` takes `--lose all` |
 | `--production` | Yes, change a database on another machine |
+| `--seed` | With `migrate` and `fresh`: run the seeders afterwards |
 
-`db` writes new files only and never changes one. It does not run your program, and it is refused when `KSCRIPT_ENV` is `prod`.
+`db` writes new files only and never changes one. It does not run your program, only your seeders, and it is refused when `KSCRIPT_ENV` is `prod`.
 
 ## What a file looks like
 
@@ -41,6 +43,33 @@ export migration addPages {
 ```
 
 Read it before you run it, and change it as you like: [all steps](../kscript-migration/README.md). After it ran it must stay as it is. `kscript db make NAME --empty` gives a file for SQL of your own.
+
+## Fill the database
+
+A file of `database/seeders` exports one `seeder` with `fn run()`. `kscript make seeder books` writes one.
+
+```kscript fragment
+import "kscript/database" as seeder
+import "kscript/orm" as orm
+import "../../models.kscript" { Book }
+
+export seeder books {
+    fn run() {
+        Book->create(title: "Dune")
+    }
+}
+```
+
+| | |
+| --- | --- |
+| Order | The order of the file names |
+| Twice | Runs twice. Look before you save what must be there once |
+| A failure | Stops the run and names the file. ⚠️ Rows saved before it stay |
+| Migrations wait | `seed` is refused |
+| Another machine | Needs `--production`. `--plan` only names the seeders |
+| A seeder that reads a file or a variable | Needs `"handlers": true` on `kscript/database` in your `kscript.json`, and the flag, such as `--read DIR` |
+| From a program | `database.seed()` or `database.seed("books")` give the names that ran |
+| What it prints | Is shown. ⚠️ A KScript without this ends the command with `KS_COMMAND_RESULT` |
 
 ## When make asks
 
@@ -101,7 +130,7 @@ echo database.migrate()
 | --- | --- |
 | `refused` | Something would be lost. The message names it |
 | `stale_schema` | A file changed after it ran, stands before one that ran, or somebody changed the tables. The message says which |
-| Another code | The database refused a step. The message names the file, the statement of it and the code, such as `sql_no_column`. The database's own text can quote a row, so it is not in the message: `kscript db` prints it as one line beside the result, only for a database on this machine, when the command's errors are a terminal and nothing says production or CI. A pipe or a log does not get it. The statement's number is its place in what `--plan` shows. Needs `kscript-services` 0.1.0-rc.30 |
+| Another code | The database refused a step. The message names the file, the statement of it and the code, such as `sql_no_column`. The database's own text can quote a row, so it is not in the message: `kscript db` prints it as one line beside the result, only for a database on this machine, when the command's errors are a terminal and nothing says production or CI. A pipe or a log does not get it. The statement's number is its place in what `--plan` shows. Needs `kscript-services` 0.1.0-rc.30, and rc.31 for the database's own text |
 
 ```kscript
 import "kscript/orm" as orm
