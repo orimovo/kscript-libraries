@@ -225,6 +225,16 @@ function signs() {
     }
 }
 
+// `<textarea data-grow>` is as tall as what is in it.
+function grow(area) {
+    const at = scrollY;
+    area.style.height = "";
+    // One that nobody sees yet has no size to take.
+    if (area.scrollHeight) area.style.height = `${area.scrollHeight + area.offsetHeight - area.clientHeight}px`;
+    if (scrollY !== at) scrollTo(scrollX, at);
+}
+listen("input focusin", event => event.target.matches?.("textarea[data-grow]") && grow(event.target));
+
 // ---- Sending ----------------------------------------------------------------
 
 let composing = false;
@@ -334,6 +344,7 @@ async function send(press) {
         for (const part of [node, press.button]) if (part) put(part, "aria-busy", "true");
         show(node, id, call, "busy");
     }
+    node?.dispatchEvent(new CustomEvent("live:send", { bubbles: true, detail: { id, call } }));
     let answer = null;
     try {
         answer = await ask(addressOf(id), bodyOf(press), press.files && (part => { for (const bar of bars) bar.value = part; }));
@@ -584,6 +595,7 @@ const placeOf = node => {
 // After each drawing: starts what runs by itself, and stops what is gone.
 function settle(drawn) {
     signs();
+    all("textarea[data-grow]").forEach(grow);
     widen();
     const now = new Set();
     for (const node of listening()) for (const on of heard(node)) {

@@ -318,6 +318,17 @@ routes { get("/cards", cards) }
 | ⚠️ By touch | Phones do not drag. Give each item buttons as well |
 | For your style sheet | `data-dragging` on the item, `data-over` on the place, `data-before` and `data-after` where it would land |
 
+## Over the page
+
+A `<dialog>`, and any element with `popover`, is drawn over the whole page wherever it stands, so it can stay in its component. It stays open when the component is drawn again.
+
+```text
+<button popovertarget="filters">Filters</button>
+<div id="filters" popover><button on:click={clear}>Clear</button></div>
+```
+
+For a tool bar or a side panel somewhere else, put a second component there that [hears](#components-in-components) the first with `on:done.NAME.ACTION.page`.
+
 ## Parts that load later
 
 `{Sales(year: year, later: "Loading sales")}` puts the text there first. The part, with its arguments, runs when the text comes into view. Without the script the text is a button.
@@ -358,10 +369,28 @@ The rule on `size` sets how much the server takes, for this form only. `data-dro
 | `data-progress` on `<progress>` | Counts the bytes of a file |
 | `aria-busy="true"` | On the component and the pressed button while a press is on its way |
 | `data-keep` | Nothing in this element is changed by an update |
+| `data-grow` on a `<textarea>` | It is as tall as what is in it, in every browser |
 | `autofocus` | An input that an action brings in gets the focus |
 | `data-error` on the text of `{error(name)}` | For your style sheet. The input gets `aria-invalid` and `aria-describedby` |
 
 The focus, the text in other inputs, scroll places and open `<details>` stay as they are. A second press waits for the first, and the script never sends one again by itself. When the page of a press is gone, such as that of a removed note, the browser loads the address again.
+
+## Your own scripts
+
+A script from `--public` can listen. Both events start at the component and reach `document`.
+
+| Event | When | `event.detail` |
+| --- | --- | --- |
+| `live:send` | A press is about to be sent | `id` of the component and `call`, such as `add` |
+| `live:drawn` | The answer is in place, or none came | `id`, `call` and `status`, which is `undefined` without an answer |
+
+```text
+document.addEventListener("live:drawn", event => {
+    if (event.detail.status !== 200) console.warn("not done", event.detail.call);
+});
+```
+
+To run an action from your script, give its button an `id` and call `click()` on it. Keep a widget that your script draws in an element with `data-keep`.
 
 ## What the server does
 
@@ -397,7 +426,7 @@ The key is made at each start. With more than one process, or to keep pages open
 
 Buttons and forms work as plain forms. Typing, dragging and the other events need the script, so give what matters a button too. A press loads the page again with the new values. The components around the pressed one keep theirs, and others on the page start again. On a site without TLS that is not `localhost`, a browser hides where a plain form comes from, so it is refused.
 
-The script is [one file](client/component.js) without dependencies, 25.2 kB as sent before compression. [Another](client/more.js) of 7.3 kB comes only on a page with `drag`, `data-drop` or `component.links()`. `kscript/routes` serves both under addresses that name their contents.
+The script is [one file](client/component.js) without dependencies, 25.7 kB as sent before compression. [Another](client/more.js) of 7.3 kB comes only on a page with `drag`, `data-drop` or `component.links()`. `kscript/routes` serves both under addresses that name their contents.
 
 ## Test a component
 
@@ -421,3 +450,32 @@ echo next.count
 ````
 
 A component can also say how it looks in a [terminal](../kscript-terminal/README.md) or a [window](../kscript-desktop/README.md).
+
+## Keep for this visitor
+
+A field stays for one page. To find a value again at the next visit, pass the request in and keep it with [kscript/session](../kscript-session/README.md), which needs its rights and the service provider.
+
+````kscript
+import "kscript/component" as component
+import "kscript/http" as http
+import "kscript/routes" as routes
+import "kscript/session" as session
+import "kscript/view" as view
+
+fn kept(request: http.Request): string => session.get(request, "filter") ?? "none"
+
+component Filter {
+    request: http.Request
+    action choose(filter: string) { session.put(request, "filter", filter) }
+    ```html
+    <form on:submit={choose}><label>Filter <input bind={filter}></label> <button>Keep</button></form>
+    <p>Kept: {kept(request)}</p>
+    ```
+}
+
+fn home(request: http.Request) => ```html
+    <h1>Books</h1>{Filter(request: request)}
+```
+
+routes { get("/", home) }
+````
