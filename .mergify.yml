@@ -1,26 +1,14 @@
 extends: mergify-config
 
-# The queue may test up to four pull requests together, for one CI run. A queue
-# rule with the name of a shared one takes its place, so this repeats the shared
-# rule of mergify-config: a change to it there does not reach this repository.
-queue_rules:
-  - name: default
-    # Both lists stay, and stay the same. queue_conditions asks ci-ok of each
-    # pull request on its own head. merge_conditions asks it of the draft pull
-    # request that holds a batch, which is the code that lands.
-    queue_conditions: &conditions
-      - base~=^(main|master)$
-      - -draft
-      - -conflict
-      - label!=do-not-merge
-      - check-success=ci-ok
-    merge_conditions: *conditions
-    merge_method: squash
-    # A red batch is split until the pull request that broke it is found.
-    batch_size: 4
-    batch_max_failure_resolution_attempts: null
-    # Must stay 0, as in mergify-config.
-    max_checks_retries: 0
+# Up to four pull requests are tested at once, each on a draft that holds main and
+# the pull requests ahead of it, and they merge in order. batch_size stays 1, from
+# mergify-config, so each commit that lands is one that was tested.
+merge_queue:
+  max_parallel_checks: 4
+  # Without this a pull request whose own check failed merges when the check of
+  # one behind it passes. Mergify removes the option on 2027-03-31 and replaces it
+  # with nothing: set max_parallel_checks back to 1 before then.
+  skip_intermediate_results: false
 
 # Stricter than the shared rule: a green pull request does not land by itself.
 # It lands once somebody has read it and set the label, or with `@mergifyio queue`.
