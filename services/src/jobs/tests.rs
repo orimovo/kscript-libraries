@@ -75,24 +75,35 @@ fn race<T: Send>(lab: &Lab, work: impl Fn(&mut Jobs, usize) -> T + Sync) -> Vec<
     lab::race(|| lab.open(), work)
 }
 
+/// One call of a store can take more than a second on a busy machine. What is
+/// asked about a held job is asked of a long lease, and a short one is only
+/// used where the test waits until it has ended.
 #[test]
 fn a_lease_belongs_to_one_worker_until_its_deadline() {
     each(|lab| {
         let mut jobs = lab.open();
+        let now = |jobs: &mut Jobs| ask(jobs, "queue.now").unwrap()[0].parse::<i64>().unwrap();
+        // While held, a job is nobody else's, also on its last attempt.
+        for max in ["2", "1"] {
+            add(&mut jobs, "held", "", "0", max, "");
+            ask(&mut jobs, "queue.reserve held 60").unwrap();
+            assert_eq!(ask(&mut jobs, "queue.reserve held 60"), Err("empty"));
+        }
+        assert_eq!(ask(&mut jobs, "queue.failed held").unwrap(), ["0"]);
+
         assert_eq!(ask(&mut jobs, "queue.reserve work 60"), Err("empty"));
         let text = "one\nline \"é\" 雪";
         let first = add(&mut jobs, "work", text, "0", "2", "");
         let second = add(&mut jobs, "work", "", "0", "2", "");
         assert!(first.parse::<i64>().unwrap() < second.parse().unwrap());
-        let before: i64 = ask(&mut jobs, "queue.now").unwrap()[0].parse().unwrap();
+        let before = now(&mut jobs);
         let held = ask(&mut jobs, "queue.reserve work 1").unwrap();
         assert_eq!(held[..3], [first.as_str(), text, "1"]);
         assert_eq!(held[3].len(), 64);
         let deadline: i64 = held[4].parse().unwrap();
-        assert!((before + 1000..before + 3000).contains(&deadline));
+        assert!((before + 1000..=now(&mut jobs) + 1001).contains(&deadline));
         let other = ask(&mut jobs, "queue.reserve work 60").unwrap();
         assert_eq!(other[0], second);
-        assert_eq!(ask(&mut jobs, "queue.reserve work 60"), Err("empty"));
         // Another queue has none, and nobody else's lease changes a job.
         assert_eq!(ask(&mut jobs, "queue.reserve elsewhere 60"), Err("empty"));
         let wrong = run(&mut jobs, &["queue.ack", &first, &other[3]]);
@@ -108,7 +119,6 @@ fn a_lease_belongs_to_one_worker_until_its_deadline() {
         let again = ask(&mut jobs, "queue.reserve work 1").unwrap();
         assert_eq!(again[..3], [first.as_str(), text, "2"]);
         assert_ne!(again[3], held[3]);
-        assert_eq!(ask(&mut jobs, "queue.failed work").unwrap(), ["0"]);
         pause(1100);
         // The last attempt ended without an answer, so the job has failed.
         assert_eq!(ask(&mut jobs, "queue.reserve work 1"), Err("empty"));
@@ -129,13 +139,14 @@ fn jobs_come_in_the_order_they_are_due() {
         for text in ["a", "b", "c"] {
             add(&mut jobs, "work", text, "0", "3", "");
         }
+        add(&mut jobs, "work", "far", "60", "3", "");
+        pause(3100);
+        // By when each is due, not by when it came. One that is not due stays.
         let mut seen = vec![];
         while let Ok(job) = ask(&mut jobs, "queue.reserve work 60") {
             seen.push(job[1].clone());
         }
-        assert_eq!(seen, ["a", "b", "c"]);
-        pause(3100);
-        assert_eq!(ask(&mut jobs, "queue.reserve work 60").unwrap()[1], "late");
+        assert_eq!(seen, ["a", "b", "c", "late"]);
     });
 }
 
@@ -237,19 +248,22 @@ fn waiting_jobs_are_counted_listed_and_cleared() {
         let last = add(&mut jobs, "work", "last try", "0", "1", "");
         let running = ask(&mut jobs, "queue.reserve work 60").unwrap();
         assert_eq!(running[0], last);
-        let expired = add(&mut jobs, "work", "expired", "0", "2", "");
-        ask(&mut jobs, "queue.reserve work 1").unwrap();
+        // One with an attempt left, held as long.
+        add(&mut jobs, "work", "tried", "0", "2", "");
+        ask(&mut jobs, "queue.reserve work 60").unwrap();
         assert_eq!(
             ask(&mut jobs, "queue.waiting work").unwrap(),
             ["0", "0", "2"]
         );
+        let expired = add(&mut jobs, "work", "expired", "0", "2", "");
+        ask(&mut jobs, "queue.reserve work 1").unwrap();
         pause(1100);
         let ready = add(&mut jobs, "work", "ready", "0", "3", "key");
         let later = add(&mut jobs, "work", "later", "100", "3", "");
         add(&mut jobs, "other", "other", "0", "3", "");
         assert_eq!(
             ask(&mut jobs, "queue.waiting work").unwrap(),
-            ["2", "1", "1"]
+            ["2", "1", "2"]
         );
         let ids = ask(&mut jobs, "queue.waitingIds work 0 100").unwrap();
         assert_eq!(ids, [expired.as_str(), &ready, &later]);
@@ -269,7 +283,7 @@ fn waiting_jobs_are_counted_listed_and_cleared() {
         assert_eq!(ask(&mut jobs, "queue.clear work").unwrap(), ["0"]);
         assert_eq!(
             ask(&mut jobs, "queue.waiting work").unwrap(),
-            ["0", "0", "1"]
+            ["0", "0", "2"]
         );
         assert_eq!(ask(&mut jobs, "queue.failed work").unwrap(), ["1"]);
         assert_eq!(
@@ -575,18 +589,22 @@ fn a_cron_tick_queues_one_job_for_all_servers() {
 fn a_held_tick_is_offered_again_when_its_holder_dies() {
     each(|lab| {
         let mut jobs = lab.open();
-        let (cursor, tick) = behind(&mut jobs, "task");
-        let line = format!("queue.cronHold work task {cursor} {tick} 1");
+        // A long hold: one of many gets it, and nobody passes it.
+        let (cursor, tick) = behind(&mut jobs, "long");
+        let line = format!("queue.cronHold work long {cursor} {tick} 60");
         let mut replies = race(lab, |jobs, _| ask(jobs, &line));
         replies.retain(|reply| *reply != Err("skipped"));
         assert_eq!(replies.len(), 1);
-        let first = replies.remove(0).unwrap().remove(0);
-        assert_eq!(first.len(), 64);
-        let state = ask(&mut jobs, "queue.cronState work task").unwrap();
+        assert_eq!(replies.remove(0).unwrap()[0].len(), 64);
+        let state = ask(&mut jobs, "queue.cronState work long").unwrap();
         assert_eq!(state[1], cursor);
-        assert!((1..=1000).contains(&state[2].parse::<i64>().unwrap()));
-        let fire = format!("queue.cronFire work task data 1 {cursor} {tick} 0");
+        assert!((30_000..=60_000).contains(&state[2].parse::<i64>().unwrap()));
+        let fire = format!("queue.cronFire work long data 1 {cursor} {tick} 0");
         assert_eq!(ask(&mut jobs, &fire), Err("skipped"));
+        // A short one ends by itself.
+        let (cursor, tick) = behind(&mut jobs, "task");
+        let line = format!("queue.cronHold work task {cursor} {tick} 1");
+        let first = ask(&mut jobs, &line).unwrap().remove(0);
         pause(1100);
         let second = ask(&mut jobs, &line).unwrap().remove(0);
         assert_ne!(first, second);
