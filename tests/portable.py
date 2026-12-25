@@ -118,7 +118,7 @@ def exercise(kscript, root):
         ('markdown.pictured("https://example.org/a.png")', "KS_PRIVATE"),
     ])
     # The first two fill the step budget of a run.
-    for name in ("markdown-lines", "markdown-limits", "markdown-blocks"):
+    for name in ("markdown-lines", "markdown-limits", "markdown-blocks", "markdown-a25"):
         load(name, ("markdown",))
         assert cli("run")["output"] == build(name)() == name
     validate("appdata", ("cache", "storage"), [

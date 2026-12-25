@@ -15,8 +15,8 @@ Save as `main.kscript`, run `kscript lock main.kscript`, review the graph and ru
 
 | Function | Gives |
 | --- | --- |
-| `md.html(text, headingIds, ownHosts, tableClass)` | `view.Html`, for a slot of a view. No `unsafeRaw` needed |
-| `md.sections(text)` | The top-level headings as `{level, id, text}`, with the anchors `headingIds: true` writes. `text` is plain |
+| `md.html(text, headingIds, ownHosts, tableClass, math)` | `view.Html`, for a slot of a view. No `unsafeRaw` needed |
+| `md.sections(text, math)` | The top-level headings as `{level, id, text}`, with the anchors `headingIds: true` writes. `text` is plain |
 | `md.render(text, headingIds)` | The same markup as a `string` |
 | `md.blocks(text, anyAddress, extras)` | The text as values, for a program that draws it itself: `list<Block>` |
 
@@ -25,10 +25,23 @@ Save as `main.kscript`, run `kscript lock main.kscript`, review the graph and ru
 | `headingIds: true` | Each top-level heading gets an `id` |
 | `ownHosts: ["example.org"]` | Links to any other host get `rel="noopener"` |
 | `tableClass: "wide"` | Each table sits in `<div class="wide">` |
+| `math: true` | Formulas are [marked up for a maths script](#maths) |
 
 A `Block` has a `kind` (`heading`, `text`, `bullets`, `numbers`, `item`, `quote`, `code`, `rule` or `table`) and a `depth`: what a list, item or quote holds comes right after it, one deeper. Its words are `spans`, each with a `text`, a `style` (`b`, `i`, `s`, `c`, or `p` for a picture) and a `url`. A table has `rows` of `cells`, and the side of each column in `label`. [kscript/document](../kscript-document/README.md) is made with it. `anyAddress: true` keeps every address, so check each `url` yourself then. `extras: true` reads formulas and footnotes too: `$x$` is a span with the style `$`, `$$x$$` one with `$$` or, on its own lines, a `code` block with that label, and `^[a note]` a span whose words are in `note`.
 
 Every tag is written in a typed view, so the compiler escapes each value and `kscript/view` checks each URL again.
+
+## Maths
+
+```kscript
+import "kscript/markdown" as md
+
+echo md.html('The area is $\pi r^2$, and a bill of $5 stays.', math: true)
+```
+
+It gives `<span class="math inline">\(\pi r^2\)</span>`, and `<div class="math display">\[…\]</div>` for `$$` on lines of its own. [KaTeX](https://katex.org/docs/autorender) and [MathJax](https://docs.mathjax.org) draw those: add their script to the page. Nothing in a formula is read as Markdown.
+
+For formulas without a script, `document.new()->markdown(text)->toHtml(fragment: true)` of [kscript/document](../kscript-document/README.md) writes MathML.
 
 ## What it reads
 
@@ -48,6 +61,7 @@ Every tag is written in a typed view, so the compiler escapes each value and `ks
 | `---` on its own | A line across the page |
 | `*a*` or `_a_`, `**a**` or `__a__`, `~~a~~` | Emphasis, bold, struck out |
 | `[a](/b "Title")`, `![a](/b.png "Title")` | A link, a picture |
+| `[a][b]`, `[a][]` or `[a]`, with `[b]: /c "Title"` on a line of its own | The same, with the address written once |
 | `https://example.org/a`, `me@example.org`, `<https://example.org/a>` | A link |
 | `\*` | The mark itself |
 
@@ -58,7 +72,7 @@ Items, quotes and lists hold blocks of any kind, each indented as far as the tex
 | Text | Result |
 | --- | --- |
 | HTML and entities such as `&copy;` | Shown as typed. Everything is escaped once |
-| `[a][b]` with `[b]: /c`, footnotes | Shown as typed |
+| Footnotes | Shown as typed |
 | Link with an address outside the rules below | Shown as typed |
 | Emphasis beside Chinese, Japanese or Korean text | Needs no space around it |
 | `kscript` code | Selected words sit in `span.keyword`, also in quoted text |
@@ -91,7 +105,9 @@ Items, quotes and lists hold blocks of any kind, each indented as far as the tex
 
 | Part | Limit |
 | --- | --- |
-| Whole text | 65,536 characters and 10,000 lines |
+| Whole text | 262,144 characters and 10,000 lines. `blocks` reads 65,536 |
+| A text over 65,536 characters | 20,000 of the marks of links, code and cells together: `[`, a backtick, `@`, `<`, `\|`, `https://` |
+| Link definitions | 1,000 |
 | One line | 9,999 characters |
 | Blocks | 10,000. Each list, item, quote and paragraph is one, so the longest list has 4,999 items |
 | The values of `blocks` | 1,040,000 bytes. A block takes about 90 on top of its words, and a change of the look or address about 30 |
