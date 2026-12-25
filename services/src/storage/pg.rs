@@ -130,20 +130,6 @@ fn patient(tx: &mut postgres::Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
-/// More time for a migration, if the server notices within a second that this
-/// process is gone. One that cannot (some systems) keeps the usual limit.
-fn patient(tx: &mut postgres::Transaction<'_>) -> Result<()> {
-    let mut look = tx.transaction().map_err(error)?;
-    let set = format!(
-        "SET LOCAL client_connection_check_interval = '1s'; SET LOCAL statement_timeout = {}",
-        LONG.as_millis()
-    );
-    if look.batch_execute(&set).is_ok() {
-        look.commit().map_err(error)?;
-    }
-    Ok(())
-}
-
 fn start(config: &Config, tls: Option<MakeRustlsConnect>, setup: &str) -> Result<Client> {
     let mut client = match tls {
         Some(tls) => config.connect(tls),
