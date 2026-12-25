@@ -41,7 +41,30 @@ pub(super) fn error(e: rusqlite::Error) -> &'static str {
         Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => "sql_busy",
         Some(ErrorCode::TooBig | ErrorCode::OperationInterrupted) => LIMIT,
         Some(ErrorCode::AuthorizationForStatementDenied) => INVALID,
-        _ => ERROR,
+        _ => match &e {
+            rusqlite::Error::SqliteFailure(_, Some(text)) => wrong(text),
+            rusqlite::Error::SqlInputError { msg, .. } => wrong(msg),
+            _ => ERROR,
+        },
+    }
+}
+
+/// SQLite has one code for a statement that is wrong. Only the fixed words of
+/// its text are read, at the start or the end, and none of the text leaves.
+fn wrong(text: &str) -> &'static str {
+    if text.starts_with("no such table: ") {
+        "sql_no_table"
+    } else if text.starts_with("no such column: ")
+        || (text.starts_with("table ") && text.contains(" has no column named "))
+    {
+        "sql_no_column"
+    } else if text.ends_with(": syntax error")
+        || text.starts_with("unrecognized token: ")
+        || text == "incomplete input"
+    {
+        "sql_syntax"
+    } else {
+        ERROR
     }
 }
 

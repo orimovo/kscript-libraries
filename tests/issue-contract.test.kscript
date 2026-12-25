@@ -15,14 +15,12 @@ struct Fake {
 
 fn row(editor: bool): store.Record => {issue: {id: 7, title: "Broken link", closed: false}, team: 4, revision: 12, editor: editor}
 
-fn attempt(fake: Fake, closes: bool): string {
-    let result = closing.closeIssue(fake, "ann", 7, 4, 12, fn(record) => closes) catch Wrote => return "wrote"
+fn attempt(fake: Fake): string {
+    let result = closing.closeIssue(fake, "ann", 7, 4, 12) catch Wrote => return "wrote"
     return "{result}"
 }
 
-assert(attempt(Fake(available: false, record: null), true) == "unavailable")
-assert(attempt(Fake(available: true, record: null), true) == "missing")
-assert(attempt(Fake(available: true, record: row(false)), true) == "denied")
-assert(attempt(Fake(available: true, record: row(false)), false) == "denied")
-assert(attempt(Fake(available: true, record: row(true)), false) == "refused")
-assert(attempt(Fake(available: true, record: row(true)), true) == "wrote")
+assert(attempt(Fake(available: false, record: null)) == "unavailable")
+assert(attempt(Fake(available: true, record: null)) == "missing")
+assert(attempt(Fake(available: true, record: row(false))) == "denied")
+assert(attempt(Fake(available: true, record: row(true))) == "wrote")
