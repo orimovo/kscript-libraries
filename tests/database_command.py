@@ -343,6 +343,54 @@ def careful(project):
     project.db("status")
 
 
+# A service that passes every frame on, and says that the database is on
+# another machine. A real one needs a second machine and TLS.
+ELSEWHERE = """#!{python}
+import struct, subprocess, sys
+real = subprocess.Popen([{service!r}], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+
+def frame(stream):
+    head = stream.read(4)
+    return head + stream.read(struct.unpack("<I", head)[0]) if len(head) == 4 else b""
+
+while asked := frame(sys.stdin.buffer):
+    real.stdin.write(asked)
+    real.stdin.flush()
+    got = frame(real.stdout)
+    if b"sql.status" in asked:
+        body = got[4:].replace(struct.pack("<I", 5) + b"local", struct.pack("<I", 6) + b"remote")
+        got = struct.pack("<I", len(body)) + body
+    sys.stdout.buffer.write(got)
+    sys.stdout.buffer.flush()
+"""
+
+
+def confirmed(project, count):
+    """Nothing fills or empties a database on another machine unless a person says so."""
+    if os.name == "nt":
+        return
+    local = project.service
+    folder = project.work / "elsewhere"
+    folder.mkdir(mode=0o700)
+    remote = folder / "kscript-services"
+    remote.write_text(ELSEWHERE.format(python=sys.executable, service=str(local)), encoding="utf-8")
+    remote.chmod(0o700)
+    for words in (("seed",), ("seed", "1_first"), ("migrate", "--seed"), ("fresh", "--seed", "--lose", "all")):
+        project.service = remote
+        project.db(*words, code=1)
+        project.service = local
+        assert project.run(count) == "0", words
+    project.service = remote
+    project.db("seed", "--plan")
+    project.service = local
+    assert project.run(count) == "0"
+    project.service = remote
+    project.db("seed", "1_first", "--production")
+    project.service = local
+    assert project.run(count) == "1"
+    project.db("fresh", "--lose", "all")
+
+
 def seeders(project):
     """The files of database/seeders fill the database, in the order of their names."""
     (project.work / "models.kscript").write_text('import "kscript/orm" as orm\nexport orm Book { id: orm.Id, title: string(unique) }\n', encoding="utf-8")
@@ -362,6 +410,7 @@ def seeders(project):
     # A PostgreSQL database holds what an earlier project left.
     project.db("fresh", "--lose", "all")
     assert project.run(count) == "0"
+    confirmed(project, count)
 
     said = project.db("seed", "--plan")["text"]
     assert said.index("1_first") < said.index("2_later") and project.run(count) == "0", said
@@ -372,8 +421,10 @@ def seeders(project):
     assert "1_first" in said and "2_later" not in said and project.run(count) == "2", said
 
     # Empty again and filled again, with one command.
+    extra = 'Book->create(title: "Persuasion")\n' + count
+    assert project.run(extra) == "3"
     assert "1_first" in project.db("fresh", "--plan", "--seed", "--lose", "all")["text"]
-    assert project.run(count) == "2"
+    assert project.run(count) == "3"
     project.db("fresh", "--seed", "--lose", "all")
     assert project.run(count) == "2"
 
@@ -398,12 +449,13 @@ def seeders(project):
     project.db("migrate", "--seed")
     assert project.run(count) == "2"
 
-    # Never in production.
-    project.env["KSCRIPT_ENV"] = "prod"
-    found, _, _ = project.finish("seed")
-    assert found != 0
-    del project.env["KSCRIPT_ENV"]
+    # Never in production, also with an empty database that a seed could fill.
     project.db("fresh", "--lose", "all")
+    project.env["KSCRIPT_ENV"] = "prod"
+    found, output, _ = project.finish("seed")
+    assert found != 0 and "KS_TOOL_ENVIRONMENT" in output, output
+    del project.env["KSCRIPT_ENV"]
+    assert project.run(count) == "0"
     project.db("rollback", "--steps", "2")
 
 
