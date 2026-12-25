@@ -1,12 +1,13 @@
 /// From the least to the most serious.
 export type Level with [string] { oneOf: ["debug", "info", "warn", "error"] }
 
-/// What `entries()` gives a test. A hidden value is `<hidden>`, as in the line.
+/// What `entries()` gives a test: the names and values of the line, where a
+/// hidden one is `<hidden>`.
 export struct Entry {
     level: string
     message: string
-    /// Of the logger, or null.
-    name: string?
+    /// The name of the logger, or null.
+    logger: string?
     fields: map
 }
 
@@ -23,6 +24,9 @@ export struct Logger {
     /// These fields as well, also in place of one with the same name.
     fn with(fields: map): Logger => Logger(name: this.name, fields: this.fields->merge(fields))
 }
+
+// A log line never stops the program: a field with a name of the logger, such as
+// `message`, is written with an underscore after it.
 
 /// For whoever looks for a fault. Written with `--log-level debug` only.
 ///

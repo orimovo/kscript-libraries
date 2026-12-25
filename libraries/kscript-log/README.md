@@ -21,7 +21,7 @@ At a terminal it is text:
 Everywhere else each line is one JSON object, for whatever collects it:
 
 ```json
-{"time":"2026-12-24T09:12:03.120Z","level":"info","message":"book saved","id":4,"took":"12ms"}
+{"time":"2026-12-24T09:12:03.121Z","level":"warn","message":"slow query","logger":"db","table":"books","took":"2s"}
 ```
 
 | Call | Does |
@@ -40,7 +40,7 @@ Everywhere else each line is one JSON object, for whatever collects it:
 | `--log-level` | `debug`, `info`, `warn`, `error`. `info` when left out |
 | `--log-format` | `text` or `json`. When left out: text at a terminal, JSON otherwise |
 
-A request that fails is logged by the server itself, as `request failed` with the name `http`.
+A request that fails is logged by the server itself, as `request failed` with the logger `http`, its error and the line where it failed.
 
 ## Rules
 
@@ -49,7 +49,8 @@ A request that fails is logged by the server itself, as `request failed` with th
 | Rights | None. A package that logs needs no `clock` for the time |
 | Hidden value | Written as `<hidden>`, also inside a list or a struct |
 | Line ends and control characters | Escaped, so no value can start a line of its own or move the cursor |
-| Fields `time`, `level`, `message`, `name`, `cut` | `KS_ARGUMENT`. They are the logger's own |
+| Fields `time`, `level`, `message`, `logger`, `cut` | They are the logger's own. Yours gets an underscore after its name: `{message: err.message}` is written as `message_` |
+| A log line | Never stops the program |
 | Length | At most 16 KiB. A longer line ends early with `"cut":true` |
 | Message | Keep it the same each time, and put what changes in the fields |
 
