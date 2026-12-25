@@ -77,6 +77,11 @@ routes {
     post("/beside", beside)
 }
 """
+MANY = """import "kscript/http" as http
+let request = http.receive(20000000)
+let kept = (request.parts ?? [])->filter(fn(part: http.Part) => part.file == null and part.text != null)
+http.respond(request, request.status, "{kept.length}")
+"""
 PNG = b"\x89PNG\r\n\x1a\n\x00\xff"
 JPG = b"\xff\xd8\xff\xe0\x00"
 # What a visitor calls a file, what is in it, and what the program sees.
@@ -337,6 +342,19 @@ def patient(address):
         assert stream.recv(65536).startswith(b"HTTP/1.1 200")
 
 
+def many(kscript, root):
+    """The texts of one form stay below a total, however large each one may be."""
+    app = project(root, MANY, listen="kscript/http")
+    manifest = json.loads((app / "kscript.json").read_text())
+    (app / "kscript.json").write_text(json.dumps({**manifest, "http": {"formLimit": "896KB"}}))
+    data = root / "many"
+    data.mkdir()
+    subprocess.run([kscript, "lock", "main.kscript"], cwd=app, check=True, capture_output=True)
+    sent = form(*[text(f"t{number}", "x" * 300_000) for number in range(10)], file("photo", "a.png", PNG))
+    with listening([kscript, "run", "main.kscript", "--listen", "127.0.0.1:0", "--write", str(data), "--locked"], app) as address:
+        assert post(address, "/", sent)[0::2] == (200, b"3")
+
+
 def main():
     kscript = str(Path(sys.argv[1]).resolve())
     with tempfile.TemporaryDirectory() as temp:
@@ -389,6 +407,7 @@ def main():
             with listening(command(), app, 1) as address:
                 assert post(address, "/albums", form(text("title", "t"), file("photo", "a", PNG)))[0] == 500
                 assert post(address, "/single", form(file("file", "x", b"\xff" * (1 << 20))))[0] == 413
+        many(kscript, root)
     print("file uploads: VM and standalone passed")
 
 
