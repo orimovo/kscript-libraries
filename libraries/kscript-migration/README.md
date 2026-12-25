@@ -1,6 +1,6 @@
 # kscript/migration
 
-Describe schema changes as blocks, one file per migration. The package renders SQL for SQLite or PostgreSQL and hands the plan to [kscript/sql](../kscript-sql/README.md).
+Describe schema changes as blocks, one file per migration. The package renders SQL for SQLite or PostgreSQL and hands the plan to [kscript/sql](../kscript-sql/README.md). With models, [`kscript db make`](../kscript-database/README.md) writes these files for you, and `kscript db migrate` runs them.
 
 ## Write a migration
 
@@ -40,9 +40,86 @@ The block name is free. Columns are `id`, `string(name, length: 255)`, `text`, `
 | `create(table) { … }` | migration | `CREATE TABLE`, plus an index for each `->index()` |
 | `table(table) { … }` | migration | `ADD COLUMN` for each column, `dropColumn(name)`, `renameColumn(from, to)` |
 | `drop(table)`, `dropIfExists(table)`, `rename(from, to)` | migration | One statement each |
+| `numberKey(table, key: "id")` | migration | PostgreSQL numbers the rows of a table that an older migration made. New rows go on after the highest key. SQLite does so already |
+| `addReference(table, column, to: table, onDelete: "restrict")` | migration | A foreign key and an index for a column that is there. It fails when a row points to nothing. |
+| `statement("UPDATE books SET …")` | migration | SQL of your own, one statement. Needs `down()` |
 | `up() { … }` and `down() { … }` | migration | Explicit directions. Required when `up` drops anything |
 
 Without `down()`, the plan reverses `create`, `table` additions, and renames in the opposite order. A migration that drops data must say how to go back. Dropped data cannot be restored.
+
+## Change a column that is there
+
+```kscript
+import "kscript/migration" as migration
+
+export migration createBooks {
+    create("books") {
+        numberedId()
+        string("title", length: 40)
+        integer("pages")->nullable()
+        text("code")->unique()
+    }
+}
+export migration tighter {
+    table("books") {
+        text("title")->change()
+        integer("pages")->fill(0)->check("pages >= 0")->change()
+        text("author")->fill("nobody")
+        dropUnique("code")
+        index(["author", "title"])
+    }
+}
+```
+
+| In `create` or `table` | Does |
+| --- | --- |
+| `text("title")->change()` | Makes the column that is there look like this. Say all of it: a default that you leave out goes away. Its key, index and reference stay |
+| `->fill(0)` | The value for rows that have none, in a new column or a changed one. It is no default |
+| `->check("pages >= 0")` | A rule in SQL. ⚠️ Never build it from data |
+| `->references("authors", key: "id", onDelete: "cascade")` | A reference from a column of any type. `reference(…)` is the short way for a numbered key |
+| `->ignoreCase()` | SQLite only: `A@x.test` equals `a@x.test`. PostgreSQL throws |
+| `primary(["book", "tag"])` | A key of several columns, in `create` only |
+| `index(["a", "b"])`, `unique(["a", "b"])` | One index of several columns. `name:` gives it another name |
+| `dropIndex(name)`, `dropUnique(column)`, `dropReference(column)` | Takes the rule away and keeps the values |
+
+SQLite cannot change a column in place. The library makes the table again and copies every row, in the same transaction, and then checks every reference. A number stays a number and a text stays a text: for anything else add a column, copy with `statement()` and drop the old one.
+
+| On SQLite | |
+| --- | --- |
+| An index or a view that a `statement()` made | Stays, with the table that is made again |
+| A column that a `statement()` made | The change stops, so no value is lost. Drop the column with a `statement()` first |
+| A trigger on the table | The change stops |
+| ⚠️ `statement("DELETE …")` in the same run as a change like this or a `drop` | Other tables do not follow by `cascade` or `setNull`. When a row would point to nothing, the run stops: delete or change those rows first |
+| `length: 40` | Not checked. PostgreSQL refuses a longer text |
+
+`drop("authors")` stops on both databases while rows of another table point to it. PostgreSQL also stops when that table is empty: drop its reference first.
+
+These steps need to know the table, so the list must hold the migration that made it. One made by `statement()` is not known.
+
+## Point to another table
+
+```kscript
+import "kscript/migration" as migration
+
+export migration createShop {
+    create("authors") {
+        numberedId()
+        string("name")
+    }
+    create("books") {
+        numberedId()
+        reference("author_id", to: "authors", onDelete: "cascade")
+        reference("editor_id", to: "authors", onDelete: "setNull")->nullable()
+    }
+}
+```
+
+| Column | Is |
+| --- | --- |
+| `numberedId(name: "id")` | The key of a model with an `orm.Id`. The database numbers it and never uses a number twice |
+| `reference(name, to: table, key: "id", onDelete: "restrict")` | The key of a row in another table, with an index. `restrict` stops a delete of that row, `cascade` deletes this one too, `setNull` empties the column |
+
+`id` and `foreignId` stay as they were, so migrations that already ran keep their checksums.
 
 ## Run the plan
 
@@ -75,4 +152,6 @@ In an application, import each file and call it, for example `import "./migratio
 
 Table and column names must be lowercase words of at most 63 letters, digits or `_`. `_kscript_` and `sqlite_` prefixes are refused, and every name is quoted. Defaults take only numbers, booleans and text, which are escaped. A bad name or a misplaced step throws before any SQL is sent. A migration built by hand as a map is checked again when the plan renders: unknown types, lengths outside 1–65535, and defaults that are not short text, numbers or booleans throw. Text defaults cannot contain a backslash or NUL. The package needs no host access. Only `sql.dialect()` and the run functions reach the database, with the grants of `kscript/sql`.
 
-Write raw SQL with `sql.migration(version, up, down)` when the builder cannot express a change. See the [migration tests](../../tests/migration.py).
+For a tool: `migration.replay(list)` gives the tables that a list makes, and `migration.losses(list, from, to)` what a run would delete, with a query for each that finds a row when there is something to lose.
+
+Write raw SQL with `statement()` when the builder cannot express a change. See the [migration tests](../../tests/migration.py).
