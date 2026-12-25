@@ -149,7 +149,7 @@ echo "Running {Exports->rerunAll()} again"
 | Call on a queue block | What it does |
 | --- | --- |
 | `Exports->failures(after: 0, limit: 20)` | Failed jobs, oldest first, up to 100 a page: `id`, `job`, `attempts`, `code`, `error`, `message`, `at`, `deadLettered`. No payload |
-| `Exports->rerun(id)`, `Exports->rerunAll()` | Queues one or all again with fresh attempts. When two processes do this at once, one of them queues the job and the other skips it |
+| `Exports->rerun(id)`, `Exports->rerunAll()` | Queues one or all again with fresh attempts. When two processes do this at once, one of them queues the job and the other skips it, also while a listing moves it |
 | `Exports->forget(id)`, `Exports->forgetAll()` | Deletes one or all for good |
 | `Exports->forgetAll(olderThan: 7d)` | Deletes those that failed at least that long ago |
 | `queue.fail(Exports, held, {job: "", code: "http"})` | Records a failed attempt of a job you reserved yourself |
@@ -160,7 +160,7 @@ They cover the jobs kept in the queue and those in its dead-letter queue. Letter
 | --- | --- |
 | Reason | `code`, the error's type and its message, cut to 32, 100 and 500 characters and without control characters. `at` is the store's time in milliseconds |
 | Hidden values | A `hidden` value cannot be put in a message. If your code reveals one that is also a field of the error, it is replaced by `[hidden]`. Text made from it, such as a part or its capitals, is not found |
-| No reason | `code` is empty when the worker died in its last attempt, or an older version wrote the job |
+| No reason | `code` is empty when the worker died in its last attempt, or an older version wrote the job. With a dead-letter queue, listing moves such a job there, so it gets a new `id` |
 | Dead-letter queue | ⚠️ Listing takes the letters out of reach of a worker on that queue. Use these calls or your own worker there, not both. Keep other jobs out of it, or the calls throw `QueueError` |
 | Safe to repeat | A process that dies halfway never loses a job. At worst it runs twice, so make the work idempotent. A `rerun` that died can be repeated after 30 seconds. When a worker died right after it wrote a letter, the job also counts as failed in its own queue, from the end of its lease until somebody lists the failed jobs. If somebody ran or removed the letter before that lease ended, the job is listed again, without a reason |
 

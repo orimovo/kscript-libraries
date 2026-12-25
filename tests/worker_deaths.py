@@ -54,7 +54,16 @@ job Last(queues: [Final]) {
 
 SINGLES = HEAD + f'for number in 0..{BATCHES} {{ let id = Single->dispatch(number: number) }}'
 LIST = HEAD + 'echo Brittle->failures(limit: 100).length'
+FIRST = HEAD + 'echo Brittle->failures(limit: 1).length'
 AGAIN = HEAD + 'echo Brittle->rerunAll()'
+# Two jobs whose workers died in the only attempt, the first after it wrote its letter.
+LOST = HEAD + '''for number in 0..2 {
+    let id = Single->dispatch(number: number)
+    let held = queue.reserve("brittle", 3600)
+    if held != null and number == 0 { assert(queue.bury(Brittle, held, {job: "Single", code: "failed"})) }
+}'''
+SAME = HEAD + '''let state = job.batch("same", [Part->prepare(batch: "same", good: true)], whenFinished: Last->prepare(batch: "same", forgets: false))'''
+FORGET = HEAD + 'echo job.forgetBatch("same")'
 
 
 def begin(kind):
@@ -167,7 +176,7 @@ def exercise(cli, provider, root, place):
         turns.write_text(str(turn))
         reached.unlink(missing_ok=True)
         go.unlink(missing_ok=True)
-        process = subprocess.Popen([command, "--service", relay], cwd=folder, env=env)
+        process = subprocess.Popen([command, "--service", relay], cwd=folder, env=env, stdout=subprocess.DEVNULL)
         try:
             limit = time.monotonic() + 60
             while process.poll() is None and not reached.exists():
@@ -237,11 +246,11 @@ def exercise(cli, provider, root, place):
         serve_all(queue)
         ran = ended(kind, ends)
         # The first of these workers died before they had a job, and left it to the next.
-        calls = calls[calls.index("queue.enqueue ran"):]
+        calls = calls[calls.index(f"queue.poll ks-lane-{queue.lower()}") + 1:]
         for number in range(BATCHES):
             order = [what for what, batch in ran if batch == f"{kind}-{number}"]
             # With one attempt, a worker that died before the job ran used it up.
-            assert "part" in order or (queue == "Brittle" and number == 0), (kind, number, order)
+            assert "part" in order or (queue == "Brittle" and number <= calls.index("queue.enqueue ran")), (kind, number, order)
             where = calls[number] if number < len(calls) else None
             assert "part" not in order[order.index("last"):], f"a job of the batch ran after the last job: {where}"
         places_seen += len(calls) + len(ends)
@@ -314,6 +323,41 @@ def exercise(cli, provider, root, place):
             # A job that ended while it was sent again can run once more, but not after the last.
             assert all(order[-1] == "last" and order.count("last") == 1 for order in found), found
             assert good == "false" or all(len(order) == 3 for order in found), found
+
+            # A first sender that is only slow, beside a second call that sends all. What the first
+            # one still sends has ended, so nobody runs it.
+            def second():
+                # Before the first one kept the plan, its batch is a new one.
+                if int(turns.read_text()) > plan:
+                    number(int(turns.read_text()) - 1)
+                    run(sends, "--service", service)
+                    serve_all(queue)
+
+            sent = stops(sends, second, number)
+            places_seen += len(sent)
+            assert all(order == ["part", "part", "last"] for order in orders())
+
+    # Two people forget a batch, and its ID is used again before the slower one ends. It removes
+    # nothing of the new batch, so that its last job runs too.
+    same, forget = program("same", SAME), program("forget", FORGET)
+
+    def again_same():
+        run(forget, "--service", service)
+        run(same, "--service", service)
+
+    for turn in range(1, 100):
+        db.rows("DELETE FROM jobs")
+        run(same, "--service", service)
+        serve_all("Tough")
+        call = stop(forget, turn, again_same)
+        if call is None:
+            break
+        serve_all("Tough")
+        ran = [text for (text,) in db.rows("SELECT payload FROM jobs WHERE name = 'ran' ORDER BY id")]
+        assert ran == ["part same", "last same"] * 2, (call, ran)
+        places_seen += 1
+    assert call is None
+    db.rows("DELETE FROM jobs")
     # A single job whose worker died between its letter and the end of the job is one failed job,
     # also when somebody looked while the dead worker still held it.
     look, again = program("look", LIST), program("again", AGAIN)
@@ -326,6 +370,30 @@ def exercise(cli, provider, root, place):
     assert run(again, "--service", service).split() == [str(BATCHES)]
     left = db.rows("SELECT name, payload FROM jobs WHERE name NOT LIKE 'ks-%'")
     assert len(left) == len(set(left)) == BATCHES and {name for name, _ in left} == {"brittle"}, left
+
+    # Two people run the failed jobs again at once, right after the leases of the dead are over.
+    # Each job is queued once, or still listed, and never both.
+    lose = program("lose", LOST)
+    for turn in range(1, 100):
+        db.rows("DELETE FROM jobs")
+        run(lose, "--service", service)
+        run(look, "--service", service)
+        db.release()
+        call = stop(again, turn, lambda: run(again, "--service", service))
+        if call is None:
+            break
+        listed = int(run(look, "--service", service))
+        queued = [payload for (payload,) in db.rows("SELECT payload FROM jobs WHERE name = 'brittle'")]
+        assert len(set(queued)) == len(queued) and len(queued) + listed == 2, (call, queued, listed)
+        places_seen += 1
+    assert call is None
+    # A job without a reason does not make the listing read every letter.
+    first = program("first", FIRST)
+    letter = json.dumps({"queue": "brittle", "job": "Single", "code": "failed", "attempts": 1, "error": "", "payload": "x"})
+    db.rows("DELETE FROM jobs")
+    db.add("brittle", "a job", 1, attempts=1)
+    db.add("letters", "kdead1:" + letter, 300, attempts=1)
+    assert stop(first, 100) is None, "a listing of one job makes 100 calls"
     db.drop()
     print(f"Batches and failed jobs passed in {'PostgreSQL' if place else 'SQLite'} with programs that stopped at {places_seen} places")
 

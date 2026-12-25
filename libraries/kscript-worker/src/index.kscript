@@ -100,24 +100,19 @@ interface Taken { queue: store.Queue, held: store.Job, item: kjob.Part?, counts:
 fn opened(queue: store.Queue, jobs: list<kjob.Spec>, held: store.Job): Taken {
     let item = kjob.part(held.payload)
     if item == null => return {queue: queue, held: held, item: null, counts: false, payload: held.payload, ended: null}
-    var counts = true
+    // A batch ends only when this job is counted, so a worker died before acknowledging it, or a
+    // sender sent it again after it ended.
+    let standing = kjob.standing(item)
+    // Without its batch it is still a job.
+    let counts = standing == kjob.Standing.open
     var ended: Outcome? = null
-    if held.attempts > 1 or item.resent {
-        // A batch ends only when this job is counted, so a worker died before acknowledging it, or
-        // the job ended while a repeated `batch` call sent it again.
-        let standing = kjob.standing(item)
-        if standing == kjob.Standing.ended => ended = settled(held)
-        // Without its batch it is still a job.
-        counts = standing == kjob.Standing.open
-    }
-    if ended == null and held.attempts > tries(queue) {
-        // The worker died after it counted the job as done: only the end of the batch may be missing.
-        if counts and kjob.counted(item) == true {
-            kjob.mark(item, true)
-            ended = settled(held)
-        } else {
-            ended = failedPart(queue, held, item, counts, {job: owner(jobs, item.payload), code: "lost"})
-        }
+    if standing == kjob.Standing.ended {
+        ended = settled(held)
+    } else if held.attempts > tries(queue) {
+        // The worker died after it counted the job. A failed one has its letter, which somebody may
+        // have run again by now.
+        let known = counts and kjob.counted(item) != null
+        ended = known ? settled(held) : failedPart(queue, held, item, counts, {job: owner(jobs, item.payload), code: "lost"})
     }
     return {queue: queue, held: held, item: item, counts: counts, payload: item.payload, ended: ended}
 }

@@ -84,13 +84,13 @@ echo job.forgetBatch("books-june")
 | --- | --- |
 | The last job | Is queued once, when the others have succeeded or failed for good. Read `job.progress` in it. To clean up, call `job.forgetBatch(item.batch)` in it and return `true` |
 | A worker dies | Its job runs again after the lease, unless the batch has finished: then the next worker only removes it. Until that, `Imports->counts().batch` can be higher than `waiting` |
-| Interrupted `batch` call | Call it again with the same ID and jobs from one place at a time: it goes on where it stopped. A job that ends during that second call can run once more while the batch is open, and counts once. Other jobs under that ID are a `JobError` |
+| Interrupted `batch` call | Call it again with the same ID and jobs: it goes on where it stopped. A job that ends while two calls send can run once more while the batch is open, and counts once. A worker looks before each job whether the batch is still open. Other jobs under that ID are a `JobError` |
 | Sender died, batch forgotten | ⚠️ The ID is free, so the same call starts a new batch and every job runs again. If your sender can repeat its call, do not forget the batch in its last job. Forget it later |
 | Finished batch | `batch` with its ID is a `JobError` until `forgetBatch`, so nothing is skipped in silence. Put a date in the ID, or check `job.progress(id)` first |
 | Size | At most 5,000 jobs, and about 1 MB for all of them together, which is the language's limit for one value |
 | Order | Batch jobs run when the queue has no other ready job |
 | Failed job | It goes to the dead-letter queue, or stays among the queue's [failed jobs](../kscript-queue/README.md#failed-jobs-and-why). Running it again does not change the batch's counts |
-| Retries | The queue's `retries`, at most 90. `lost` is the code when a worker died in the last attempt |
+| Retries | The queue's `retries`, at most 90. `lost` is the code when a worker died in the last attempt, also just before your code ran |
 | Upgrade | ⚠️ Only workers with `kscript/worker` 0.2.0-rc.2 or newer run batch jobs. Older ones leave them alone |
 
 ## See what the code queued

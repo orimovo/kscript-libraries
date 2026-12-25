@@ -371,13 +371,18 @@ export fn inspectFailed(name: slug, id: JobId): Failure? {
     return null
 }
 
+// Only one process at a time moves a failed job. The ticket runs out if it dies.
+fn ticket(id: JobId): Job? {
+    let desk: slug = "ks-move-{id}"
+    let waiting = enqueue(desk, "", maxAttempts: 100, key: "move")
+    return reserve(desk, 30)
+}
+
 // Queue a letter's payload again, then remove the letter. The key covers a crash in between:
 // the repeat finds the job that is already there. A fast worker can finish that job before the
 // letter is gone, so only the process that holds the letter's ticket may do this.
 fn resend(name: slug, from: slug, id: JobId, found: Letter, attempts: Attempts): bool {
-    let desk: slug = "ks-move-{id}"
-    let ticket = enqueue(desk, "", maxAttempts: 100, key: "move")
-    let held = reserve(desk, 30)
+    let held = ticket(id)
     if held == null => return false
     let moved = peek(from, id) != null and offer(name, found.payload, attempts, "again-{id}") != null
     if moved { let gone = changed(["queue.forgetFailed", "{from}", "{id}"]) }
@@ -385,26 +390,36 @@ fn resend(name: slug, from: slug, id: JobId, found: Letter, attempts: Attempts):
     return moved
 }
 
-/// Moves a failed job back onto the queue. Returns true if a job changed.
+// A listing in another process can be moving this job to the dead-letter queue. Then leave it alone.
+fn act(what: string, place: slug, id: JobId): bool {
+    let desk = internal(place) ? null : ticket(id)
+    if desk == null and not internal(place) => return false
+    let dropped = dropReason(id)
+    let done = changed([what, "{place}", "{id}"])
+    if desk != null { let free = ack(desk) }
+    return done
+}
+
+/// Moves a failed job back onto the queue. Returns true if a job changed. False also when another
+/// process is moving it right now.
 export fn retryFailed(name: slug, id: JobId): bool {
     for place in places(name) {
         let row = peek(place, id)
         if row != null {
             let own = place == name ? null : letterOf(row.payload)
             if own != null => return resend(name, place, id, own, own.retries ?? 3)
-            let dropped = dropReason(id)
-            return changed(["queue.retryFailed", "{place}", "{id}"])
+            return act("queue.retryFailed", place, id)
         }
     }
     return false
 }
 
-/// Discards a failed job. Returns true if a job was removed.
+/// Discards a failed job. Returns true if a job was removed. False also when another process is
+/// moving it right now.
 export fn forgetFailed(name: slug, id: JobId): bool {
     for place in places(name) {
         if peek(place, id) != null {
-            let dropped = dropReason(id)
-            return changed(["queue.forgetFailed", "{place}", "{id}"])
+            return act("queue.forgetFailed", place, id)
         }
     }
     return false
@@ -444,29 +459,27 @@ fn file(self: Queue) {
     let from = self.deadLetter
     if from == null => return
     // Each turn uses up an attempt, so this ends.
-    var more = true
-    while more {
-        let held = reserve(from, 1)
-        if held == null { more = false } else {
-            let released = retry(held, 0)
-            if not held.payload->startsWith(deadVersion + ":") => throw QueueError "The dead-letter queue also holds other jobs"
-            finishMove(held.payload)
-        }
-    }
-    // A worker that died after it wrote the letter held its job for the rest of the lease, and the
-    // letter may have been filed by then. Jobs rarely fail in a queue that has a dead-letter queue.
-    let stayed = idsIn(self.name, 0, 1)
-    if stayed.length == 0 => return
-    // A letter is younger than its job.
-    var after = stayed[0]
     while true {
-        let ids = idsIn(from, after, 100)
-        for id in ids {
-            finishMove(peek(from, id)?.payload ?? "")
-            after = id
-        }
-        if ids.length < 100 => return
+        let held = reserve(from, 1)
+        if held == null => return
+        let released = retry(held, 0)
+        if not held.payload->startsWith(deadVersion + ":") => throw QueueError "The dead-letter queue also holds other jobs"
+        finishMove(held.payload)
     }
+}
+
+// A failed job without a reason: its worker died in the last attempt, perhaps after it wrote the
+// letter. The store cannot find a letter by its job, but the letter's key tells: writing it again
+// changes nothing. So this ends what the worker began, whether there was a letter or not.
+fn settleLost(self: Queue, id: JobId): bool {
+    // A slow process could write it again after somebody ran the letter, which frees its key.
+    let desk = ticket(id)
+    if desk == null => return false
+    let row = peek(self.name, id)
+    let held = {id: id, payload: row?.payload ?? "", attempts: row?.attempts ?? 1, lease: "", expiresAt: 0}
+    let moved = row != null and bury(self, held, {job: "", code: ""}) and changed(["queue.forgetFailed", "{self.name}", "{id}"])
+    let done = ack(desk)
+    return moved
 }
 
 fn slugged(text: string): slug? {
@@ -494,6 +507,16 @@ fn ours(self: Queue, id: JobId): Letter? {
     return found == null or found.queue != "{self.name}" ? null : found
 }
 
+// The same letter, once its job is gone from the queue. Null when another process is moving that job.
+fn settledLetter(self: Queue, id: JobId): Letter? {
+    let found = ours(self, id)
+    if found == null => return null
+    let job = found.id ?? 0
+    let row = job == 0 ? null : peek(self.name, job)
+    if row != null and row.payload == found.payload and not forgetFailed(self.name, job) => return null
+    return found
+}
+
 fn shown(id: JobId, found: Letter, moved: bool): FailedJob {
     return {
         id: id, job: found.job, attempts: found.attempts, code: found.code, error: found.error,
@@ -502,8 +525,9 @@ fn shown(id: JobId, found: Letter, moved: bool): FailedJob {
 }
 
 // Fewer than `limit` means there are no more. Another process can take one of them meanwhile.
-fn listed(self: Queue, after: Cursor, limit: PageSize): list<FailedJob> {
+fn listed(self: Queue, after: Cursor, limit: PageSize, settled: bool = false): list<FailedJob> {
     var found = []
+    var lost = []
     var cursor = after
     var more = true
     while more and found.length < limit {
@@ -512,6 +536,7 @@ fn listed(self: Queue, after: Cursor, limit: PageSize): list<FailedJob> {
         for id in ids {
             let row: Failure? = found.length < limit ? inspectFailed(self.name, id) : null
             if row != null {
+                if row.code == null { lost = lost->push(id) }
                 found = found->push({
                     id: id, job: row.job ?? "", attempts: row.attempts, code: row.code ?? "", error: row.error ?? "",
                     message: row.message ?? "", at: row.at, deadLettered: false
@@ -519,6 +544,10 @@ fn listed(self: Queue, after: Cursor, limit: PageSize): list<FailedJob> {
             }
             cursor = id
         }
+    }
+    if self.deadLetter != null and not settled and lost->count(fn(id) => settleLost(self, id)) > 0 {
+        file(self)
+        return listed(self, after, limit, settled: true)
     }
     cursor = after
     var letters = 0
@@ -550,15 +579,16 @@ export fn failures(self: Queue, after: Cursor = 0, limit: PageSize = 20): list<F
 /// another process is running it again right now.
 export fn rerun(self: Queue, id: JobId): bool {
     if retryFailed(self.name, id) => return true
-    let found = ours(self, id)
+    let found = settledLetter(self, id)
     if found == null => return false
     return resend(self.name, self.deadLetter ?? self.name, id, found, self.retries)
 }
 
-/// Removes one failed job for good. False when it is no longer there.
+/// Removes one failed job for good. False when it is no longer there, or when another process is
+/// moving it right now.
 export fn forget(self: Queue, id: JobId): bool {
     if forgetFailed(self.name, id) => return true
-    if ours(self, id) == null => return false
+    if settledLetter(self, id) == null => return false
     return changed(["queue.forgetFailed", "{self.deadLetter ?? self.name}", "{id}"])
 }
 
