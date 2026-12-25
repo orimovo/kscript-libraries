@@ -201,3 +201,29 @@ fn testMappedCharacters() {
     assert(url.domain("ß.example")?.name == "xn--zca.example")
     assert(url.domain("λόγος.example")?.name == "xn--oxapnm1c.example")
 }
+
+// Some letters and marks are never seen, so a name that holds one looks like
+// the name without it.
+fn testUnseenCharacters() {
+    for code in ["\u115F", "\u1160", "\u17B4", "\u17B5", "\u3164", "\uFFA0"] {
+        assert(url.domain("paypal{code}.com") == null)
+        assert(url.read("https://paypal{code}.com/") == null)
+    }
+}
+
+fn testSigmaAndUnderscore() {
+    assert(url.domain("ΟΔΟΣ.example")?.name == url.domain("οδοσ.example")?.name)
+    assert(url.domain("ΟΔΟΣ.example")?.unicode == "οδοσ.example")
+    assert(url.domain("οδος.example")?.unicode == "οδος.example")
+    let found = url.domain("_é.example")
+    assert(found?.name == "xn--_-bga.example")
+    assert(url.domain("xn--_-bga.example")?.unicode == "_é.example")
+    assert(url.read("http://_é.example/")?.host == "xn--_-bga.example")
+}
+
+fn testLongFragment() {
+    let link = page("http://h.test/")
+    assert(tooLong(fn() => link->with(fragment: "%"->repeat(3400))))
+    assert(tooLong(fn() => link->with(fragment: "%"->repeat(8192))))
+    assert(link->with(fragment: "%"->repeat(2700)).href.length == 8115)
+}

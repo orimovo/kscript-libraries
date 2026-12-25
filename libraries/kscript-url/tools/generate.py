@@ -2,14 +2,19 @@
 python3 -B libraries/kscript-url/tools/generate.py
 
 It holds what a domain name needs: which code points are marks, their combining
-classes, the pairs that NFC puts together, and the code points that a browser
-would write another way."""
+classes, the pairs that NFC puts together, and the code points that are never
+seen or that a browser would write another way."""
 
 from pathlib import Path
 import unicodedata
 
-# Marks that IDNA does not allow in a name: they change nothing that is seen.
-INVISIBLE = [0x034F, *range(0x180B, 0x1810), *range(0xFE00, 0xFE10), *range(0xE0100, 0xE01F0)]
+# Default_Ignorable_Code_Point of Unicode's DerivedCoreProperties, which Python
+# does not have: these are never seen, so no name may hold them.
+UNSEEN = [point for first, last in [
+    (0x00AD, 0x00AD), (0x034F, 0x034F), (0x061C, 0x061C), (0x115F, 0x1160), (0x17B4, 0x17B5), (0x180B, 0x180F),
+    (0x200B, 0x200F), (0x202A, 0x202E), (0x2060, 0x206F), (0x3164, 0x3164), (0xFE00, 0xFE0F), (0xFEFF, 0xFEFF),
+    (0xFFA0, 0xFFA0), (0xFFF0, 0xFFF8), (0x1BCA0, 0x1BCA3), (0x1D173, 0x1D17A), (0xE0000, 0xE0FFF),
+] for point in range(first, last + 1)]
 
 
 def mapped(point):
@@ -53,9 +58,9 @@ def listed(rows, per):
 
 def main():
     every = [point for point in range(0x110000) if not 0xD800 <= point < 0xE000]
-    marks = [p for p in every if unicodedata.category(chr(p)) in ("Mn", "Mc") and p not in INVISIBLE]
+    marks = [p for p in every if unicodedata.category(chr(p)) in ("Mn", "Mc") and p not in UNSEEN]
     # Names are made small first, so only small forms are listed.
-    changed = [p for p in every if mapped(p)]
+    changed = sorted({*UNSEEN, *(p for p in every if mapped(p))})
     pairs = []
     for point in every:
         parts = unicodedata.decomposition(chr(point)).split()
@@ -76,7 +81,8 @@ export fn classes(): list<int> => [
 {listed(classes(every), 12)}
     ]
 
-/// The code points that a browser writes another way, as `first, last` pairs.
+/// The code points that are never seen or that a browser writes another way, as
+/// `first, last` pairs.
 export fn mapped(): list<int> => [
 {listed(ranges(changed), 12)}
     ]

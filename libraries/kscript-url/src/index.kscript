@@ -107,7 +107,9 @@ fn hostName(host: string): string? {
 /// A dot at the end is dropped.
 export fn domain(text: string): Domain? {
     if text.length > 253 => return null
-    var whole = text->lower()
+    // A browser makes every capital sigma the same small one, at the end of a
+    // word too.
+    var whole = text->replace("Σ", "σ")->lower()
     if whole->endsWith(".") { whole = whole->slice(0, whole.length - 1) }
     if whole == "" => return null
     var ascii: list<string> = []
@@ -141,8 +143,8 @@ fn goodLabel(label: string): bool {
     if label == "" or label.length > 63 or label->startsWith("-") or label->endsWith("-") => return false
     if label->matches(/^[a-z0-9_-]+$/) => return true
     let marks = tables.marks()
-    // A browser writes these another way, as full-width letters or `¹`, and
-    // would then read another name.
+    // These are never seen, or a browser writes them another way, as full-width
+    // letters or `¹`, and would then read another name.
     let mapped = tables.mapped()
     var at = 0
     for letter in label->chars() {
@@ -345,7 +347,7 @@ fn encodeLabel(label: string): string {
 }
 
 fn decodeLabel(text: string): string? {
-    if text == "" or text.length > 59 or not text->matches(/^[a-z0-9-]+$/) => return null
+    if text == "" or text.length > 59 or not text->matches(/^[a-z0-9_-]+$/) => return null
     var split = -1
     for at in 0..text.length {
         if text->slice(at, at + 1) == "-" { split = at }
@@ -558,7 +560,10 @@ export fn with(self: Url, query: map = {}, fragment: string? = null): Url {
     var anchor: string? = self.fragment
     if fragment != null {
         tooLong(fragment.length)
-        anchor = escaped(fragment->replace("%", "%25"))
+        // Each `%` becomes three characters, so the length is asked again.
+        let literal = fragment->replace("%", "%25")
+        tooLong(literal.length)
+        anchor = escaped(literal)
     }
     let text: string? = written.length == 0 ? null : written->join("&")
     let result = built(self.scheme, self.host, self.port, self.path, text, anchor)
