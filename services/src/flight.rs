@@ -147,11 +147,21 @@ impl Job {
                 if let Some(Err(code)) = fields.first().map(|op| services.outside(op)) {
                     return flight.finish(Err(code));
                 }
+                if fields.first().is_some_and(|op| op == "bucket.download") {
+                    let buckets = services.buckets.as_mut().ok_or("denied")?;
+                    return buckets.open_parts(&fields, flight);
+                }
                 let client = services.client.as_mut().ok_or("denied")?;
                 client.open_parts(&fields, flight)
             }
-            Self::Next(id) => services.client.as_mut().ok_or("denied")?.next_part(id),
+            Self::Next(id) => match &mut services.buckets {
+                Some(buckets) if buckets.streaming(id) => buckets.next_part(id),
+                _ => services.client.as_mut().ok_or("denied")?.next_part(id),
+            },
             Self::Stop(reply) => {
+                if let Some(buckets) = &mut services.buckets {
+                    buckets.stop_parts();
+                }
                 if let Some(client) = &mut services.client {
                     client.stop_parts();
                 }
