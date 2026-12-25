@@ -33,7 +33,7 @@ HOST = "shop.example"
 SITE = "https://" + HOST
 PASSWORD = "fixture passphrase only"
 POLICY = "default-src 'none'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
-SECRETS = """
+HIDDEN = """
 interface Card { pincode: hidden string }
 fn given(name: string): string => name == "name" ? "sesame"->hide() : name
 fn facts(name: string): map {
@@ -323,7 +323,7 @@ def kept_secret(cli, provider, root, work):
     main = (work / "main.kscript").read_text(encoding="utf-8")
     plain = 'input->get("name", ""))?.setCookie'
     assert main.count(plain) == 1
-    (work / "secret.kscript").write_text(main.replace(plain, 'given(input.name), facts: facts(input.name))?.setCookie') + SECRETS, encoding="utf-8")
+    (work / "secret.kscript").write_text(main.replace(plain, 'given(input.name), facts: facts(input.name))?.setCookie') + HIDDEN, encoding="utf-8")
     exe = work / ("secret" + SUFFIX)
     for args in (["lock", "secret.kscript"], ["build", "secret.kscript", "--out", exe, "--locked"]):
         result = subprocess.run([cli, *args], cwd=work, capture_output=True, timeout=120)

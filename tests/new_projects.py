@@ -621,13 +621,12 @@ def database(given, password):
         yield None
         return
     with tempfile.TemporaryDirectory() as tmp:
-        secret = Path(tmp) / "secret"
-        secret.write_text(password)
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
             port = probe.getsockname()[1]
-        tool = lambda name, *args: subprocess.run([Path(folder) / name, *args], check=True, capture_output=True, timeout=60)
-        tool("initdb", "-U", "app", "--auth=scram-sha-256", "--pwfile", secret, "-D", f"{tmp}/data")
+        tool = lambda name, *args, typed=None: subprocess.run([Path(folder) / name, *args], check=True, capture_output=True, timeout=60, input=typed)
+        # initdb reads it from its input, so that no file holds it.
+        tool("initdb", "-U", "app", "--auth=scram-sha-256", "--pwfile=/dev/stdin", "-D", f"{tmp}/data", typed=password.encode())
         tool("pg_ctl", "-D", f"{tmp}/data", "-o", f"-k {tmp} -h 127.0.0.1 -p {port}", "-l", f"{tmp}/log", "-w", "start")
         try:
             yield f"postgresql://app@127.0.0.1:{port}/postgres"

@@ -28,7 +28,7 @@ from browser_auth import configure
 ROOT = Path(__file__).resolve().parents[1]
 LIBRARIES = "auth service web query router http html middleware policy json routes component view"
 SITE, STAGING = "https://shop.example", "https://staging.shop.example"
-PASSWORD = "fixture passphrase only"
+PHRASE = "fixture passphrase only"
 FORM = "application/x-www-form-urlencoded"
 SESSION = "__Host-kscript"
 
@@ -122,7 +122,7 @@ class Client:
         view = json.loads(self.send("/"))
         assert view["state"] == "guest"
         self.keep()
-        self.send("/sign-in", method="POST", body=urlencode({"address": address, "password": PASSWORD}), X_CSRF_Token=view["csrf"])
+        self.send("/sign-in", method="POST", body=urlencode({"address": address, "password": PHRASE}), X_CSRF_Token=view["csrf"])
         self.keep()
         self.csrf = json.loads(self.send("/"))["csrf"]
         return self
@@ -528,8 +528,8 @@ def tokens(cli, root):
     deps["kscript/auth"]["service"] = True
     (work / "kscript.json").write_text(json.dumps({"schemaVersion": 1, "dependencies": deps}), encoding="utf-8")
     (work / "token.kscript").write_text(f'''import "kscript/auth" as auth
-auth.register("bot@example.test", "{PASSWORD}", "Bot")
-echo auth.login("bot@example.test", "{PASSWORD}")?.token ?? ""
+auth.register("bot@example.test", "{PHRASE}", "Bot")
+echo auth.login("bot@example.test", "{PHRASE}")?.token ?? ""
 ''', encoding="utf-8")
     subprocess.run([cli, "lock", "token.kscript"], cwd=work, check=True, capture_output=True, timeout=60)
     return work
