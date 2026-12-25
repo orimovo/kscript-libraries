@@ -31,3 +31,7 @@ Parity bunch A11. ⚠️ Security: a new provider operation that holds a secret,
 | Loose expiry | `Expires` is read as a date, `Max-Age` runs out, a `Max-Age` that is no number is ignored, a cookie without `Path` is for the folder of its address |
 
 Each has a case in `tests/client_web.py` that failed before the repair.
+
+| Found by CI | Repair |
+| --- | --- |
+| A window program that imports `kscript/client` needed `"service": true` for `kscript/desktop` | `postForm` and `upload` pass their pieces on as data. They passed a function that called the provider, and a window calls the functions of an application (`tests/window.py`) |

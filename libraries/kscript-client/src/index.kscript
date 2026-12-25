@@ -282,10 +282,17 @@ export fn jsonString(self: Response, pointer: string): string? {
 /// One part of a `multipart/form-data` body. Make it with `field`, `file` or `fileFrom`.
 export struct FormPart { name: string, filename: string, type: string, pieces: fn(int): bytes }
 
+// The pieces of bytes that are all there.
+fn whole(data: bytes): fn(int): bytes => fn(from: int) => data->slice(from)
+
+// A list cannot hold a bare function type.
+struct Source { pieces: fn(int): bytes }
+
+fn text(value: string): Source => Source(pieces: whole(value->toBytes()))
+
 /// A text of a form.
 export fn field(name: string, value: string): FormPart {
-    let data = value->toBytes()
-    return FormPart(name: name, filename: "", type: "", pieces: fn(from: int) => data->slice(from))
+    return FormPart(name: name, filename: "", type: "", pieces: whole(value->toBytes()))
 }
 
 /// A file of a form, of up to 1 MiB. For a larger one see fileFrom.
@@ -318,16 +325,20 @@ fn holdAll(pieces: fn(int): bytes): string {
     return ""
 }
 
-// Sends what `write` held. A script waits for it, a page has its five seconds.
-fn sendHeld(method: http.Method, url: string, write: fn(): string, headers: list<list<string>>?, timeout: duration?, maxBytes: int): Response {
+// Holds every piece and sends them. A script waits, a page has its five seconds.
+// ⚠️ No function value here may call the provider: a window calls the functions of
+// an application, and kscript/desktop would then need "service" too.
+fn sendHeld(method: http.Method, url: string, sources: list<Source>, headers: list<list<string>>?, timeout: duration?, maxBytes: int): Response {
     let wait = timeout ?? (service.inRequest() ? 4s : 2m)
     if slow(wait) { patient() }
     let ready = prepare("http.startHeld", method, url, "", headers, wait, maxBytes)
     if ready.code != "" { return failure(ready.code) }
     service.call(["http.drop"])
     try {
-        let code = write()
-        if code != "" { return failure(code) }
+        for source in sources {
+            let code = holdAll(source.pieces)
+            if code != "" { return failure(code) }
+        }
     } catch broken {
         service.call(["http.drop"])
         throw
@@ -340,27 +351,24 @@ export fn postForm(url: string, parts: list<FormPart>, headers: list<list<string
     let boundary = "kscript-{hostRandom(16)}"
     var sent = [["Content-Type", "multipart/form-data; boundary={boundary}"]]
     for pair in headers ?? [] { sent->push(pair) }
-    let write = fn() {
-        for part in parts {
-            var head = "--{boundary}\r\nContent-Disposition: form-data; name=\"{quoted(part.name)}\""
-            if part.type != "" {
-                if part.type->contains("\r") or part.type->contains("\n") { return "input" }
-                head = "{head}; filename=\"{quoted(part.filename)}\"\r\nContent-Type: {part.type}"
-            }
-            var code = hold("{head}\r\n\r\n"->toBytes())
-            if code == "" { code = holdAll(part.pieces) }
-            if code == "" { code = hold("\r\n"->toBytes()) }
-            if code != "" { return code }
+    var sources: list<Source> = []
+    for part in parts {
+        var head = "--{boundary}\r\nContent-Disposition: form-data; name=\"{quoted(part.name)}\""
+        if part.type != "" {
+            if part.type->contains("\r") or part.type->contains("\n") { return failure("input") }
+            head = "{head}; filename=\"{quoted(part.filename)}\"\r\nContent-Type: {part.type}"
         }
-        return hold("--{boundary}--\r\n"->toBytes())
+        sources->push(text("{head}\r\n\r\n"), Source(pieces: part.pieces))
+        sources->push(text("\r\n"))
     }
-    return sendHeld(http.Method.POST, url, write, sent, timeout, maxBytes)
+    sources->push(text("--{boundary}--\r\n"))
+    return sendHeld(http.Method.POST, url, sources, sent, timeout, maxBytes)
 }
 
 /// Sends a body of any size up to 64 MiB, such as a file: `pieces(from)` gives
 /// the bytes from that position, and none at the end.
 export fn upload(method: http.Method, url: string, pieces: fn(int): bytes, headers: list<list<string>>? = null, timeout: duration? = null, maxBytes: int = 524288): Response {
-    return sendHeld(method, url, fn() => holdAll(pieces), headers, timeout, maxBytes)
+    return sendHeld(method, url, [Source(pieces: pieces)], headers, timeout, maxBytes)
 }
 
 // A count from another server, or null when it is not one. `toInt` stops the
