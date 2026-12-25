@@ -96,10 +96,11 @@ jobs:
       - name: Check the packages, their versions and the workflows
         run: |
           test -z "$(git ls-files '*.vsix')"
-          for check in builds catalog compiler_range orm_sql releases cut_release; do
+          for check in builds catalog compiler_range orm_sql releases cut_release images; do
             python3 -B "tests/$check.py"
           done
           python3 -B tools/releases.py
+          python3 -B tools/images.py --check
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: libraries
