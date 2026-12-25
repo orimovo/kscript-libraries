@@ -21,7 +21,7 @@ kscript copy.kscript --read input --write output
 | `--write DIR` | Create files and folders in it. Nothing that is there changes |
 | `--edit DIR` | Create, and also replace, extend, move and delete in it |
 
-`--edit` does not include reading. Give the same folder to `--read` for that.
+`--edit` does not include reading. Give the same folder to `--read` for that. For settings and data of the program itself there are [folders of its own](#folders-of-your-program).
 
 ## Change files
 
@@ -129,6 +129,53 @@ echo io.delete("old", all)
 - A name can hold control characters. Print names that others chose with `terminal.text(file.name)` of [kscript/terminal](../kscript-terminal/README.md).
 - `copy` and `move` refuse a name that is taken. Delete it first.
 - `copy` of a folder throws `NotCopied` before it creates anything when the folder holds a link, or more than one listing. When it stops later, such as on a full disk, what it copied stays.
+
+## Folders of your program
+
+`io.app` gives a folder that the system keeps for your program, wherever it is started. The first call makes it.
+
+```kscript
+import "kscript/io" as io
+
+let settings = io.app("config")
+let theme = settings->readOrNull("theme.txt") ?? "light"
+settings->replace("theme.txt", theme)
+io.app("logs")->append("notes.log", "started with {theme}\n")
+echo settings.path
+```
+
+```sh
+kscript notes.kscript --app-data
+```
+
+| `io.app(..)` | For | macOS | Linux |
+| --- | --- | --- | --- |
+| `"config"` | Settings | `~/Library/Application Support/NAME` | `~/.config/NAME` |
+| `"data"` | What the person made | The same folder | `~/.local/share/NAME` |
+| `"state"` | Such as the last window | The same folder | `~/.local/state/NAME` |
+| `"cache"` | What can be made again | `~/Library/Caches/NAME` | `~/.cache/NAME` |
+| `"logs"` | Logs | `~/Library/Logs/NAME` | `~/.local/state/NAME/logs` |
+
+On Windows `config` is in `%APPDATA%\NAME` and the others are in `%LOCALAPPDATA%\NAME`.
+
+⚠️ On macOS `config`, `data` and `state` are one folder. Do not use one file name for two of them.
+
+| Call | Result |
+| --- | --- |
+| `.path` | Where the folder is, to show it |
+| `->read(name)`, `->readOrNull(name)` | The text of a file |
+| `->bytes(name, from = 0, length?)` | The bytes, or a part of them |
+| `->lines(name)` | The lines, for a `for` loop |
+| `->write(name, text)`, `->writeBytes(name, data)` | Creates a file. A name that is taken is refused |
+| `->replace(name, text)`, `->replaceBytes(name, data)` | Replaces or creates a file in one step |
+| `->append(name, text)` | Adds to a file or creates it |
+| `->exists`, `->info`, `->list`, `->createFolder`, `->move`, `->delete` | As the calls above |
+| `->copy(from, to)` | Copies one file |
+
+- NAME is the `name` in `kscript.json`, such as `acme/notes`. A script without a project has `kscript/` and its file name, so two scripts called `notes.kscript` share a folder. `main.kscript` and `index.kscript` need the name in `kscript.json`: `KS_APP_NAME`.
+- `KS_APP_FOLDER`: another program keeps files in a folder of this name. KScript never takes it over.
+- `KSCRIPT_APP_DATA=/absolute/folder` puts all five below that folder instead.
+- `kscript test --app-data` gives each test file empty ones and deletes them afterwards.
 
 ## When a call is refused
 

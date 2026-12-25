@@ -38,8 +38,8 @@ INVENTORY = {
     2: "ai convert crypto desktop docker html invoice job latex math openapi process providers redis release view word",
     3: "client database i18n server sql terminal web",
     4: "calendar graph http orm pdf",
-    5: "io mail migration",
-    6: "component document",
+    5: "mail migration",
+    6: "component document io",
     7: "queue",
     8: "auth",
     10: "routes",
@@ -247,6 +247,10 @@ def exercise(cli, version, ahead, service, root, case, code, first):
         folder.mkdir(parents=True)
         (folder / ("first.txt" if case == "storage:1" else "name.txt")).write_text("tea", encoding="utf-8")
         grants = ["--read", data, "--write", data]
+    if case == "io:6":
+        manifest = json.loads((app / "kscript.json").read_text(encoding="utf-8"))
+        (app / "kscript.json").write_text(json.dumps({**manifest, "name": "acme/notes"}), encoding="utf-8")
+        grants = ["--app-data"]
     if case in ("pdf:1", "pdf:4"):
         data = app / "data"
         (data / "fonts").mkdir(parents=True)
@@ -277,7 +281,8 @@ def exercise(cli, version, ahead, service, root, case, code, first):
     (app / entry).write_text(source, encoding="utf-8")
 
     def run(*args, denied=None):
-        proc = subprocess.run([cli, *args], cwd=app, input=TYPED.get(case, b""), capture_output=True, timeout=30)
+        proc = subprocess.run([cli, *args], cwd=app, input=TYPED.get(case, b""), capture_output=True, timeout=30,
+                              env={**os.environ, "KSCRIPT_APP_DATA": str(app / "kept")})
         if denied:
             assert proc.returncode and json.loads(proc.stdout)["diagnostics"][0]["code"] in denied, (case, proc)
         else:
@@ -442,6 +447,10 @@ def exercise(cli, version, ahead, service, root, case, code, first):
             assert (data / "count.txt").read_text(encoding="utf-8") == "1"
         if case == "io:4":
             assert (data / "copy.png").read_bytes() == PICTURE and (data / "backup.mp4").read_bytes() == PICTURE * 200000
+        if case == "io:6":
+            kept = app / "kept/acme/notes"
+            assert (kept / "config/theme.txt").read_text(encoding="utf-8") == "light"
+            assert (kept / "logs/notes.log").read_text(encoding="utf-8") == "started with light\n"
         if case == "io:5":
             assert not any(data.rglob("*.txt"))
     return True

@@ -29,6 +29,7 @@ fi
 "$runner" -B tests/window.py "$cli"
 "$runner" -B tests/terminal.py "$cli"
 "$runner" -B tests/io_files.py "$cli"
+"$runner" -B tests/app_folders.py "$cli"
 "$runner" -B tests/process_run.py "$cli"
 "$runner" -B tests/static_files.py "$cli"
 "$runner" -B tests/file_answers.py "$cli"
