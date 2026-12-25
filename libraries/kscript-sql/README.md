@@ -53,7 +53,7 @@ For example, `sql.executeReturning("INSERT INTO books (title) VALUES ($1) RETURN
 
 ## SQL is written in the program
 
-Every function here takes SQL only as it stands in your program: a text, a constant, texts joined or chosen with `? :` or `match`, or a function with only such results. Anything else is `KS_SQL` when the program compiles. Send what changes as `params`. A migration that is put together by hand, or parsed from JSON, is not checked. This needs a compiler with `written` parameters.
+Every function here takes SQL only as it stands in your program: a text, a constant, texts joined or chosen with `? :` or `match`, or a function with only such results. Anything else is `KS_SQL` when the program compiles. Send what changes as `params`. Where the check ends is said in KScript's `docs/security.md`. This needs a compiler with `written` parameters.
 
 ## Bound values and migrations
 
