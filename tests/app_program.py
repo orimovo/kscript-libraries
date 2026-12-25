@@ -20,6 +20,8 @@ ROOT = Path(__file__).resolve().parents[1]
 MAC, WINDOWS = sys.platform == "darwin", sys.platform == "win32"
 ID = "app.kscript.test-notes"
 LIBRARIES = ("desktop", "io", "process")
+# On Linux /bin is often a link, and no part of a granted path may be one.
+ECHO = {"macos": "/bin/echo", "linux": "/usr/bin/echo"}
 
 # What it leaves in its folder is the proof that it ran, wherever its output is.
 SOURCE = '''import "kscript/desktop" as ui
@@ -75,7 +77,7 @@ def project(folder, app):
 
 
 APP = {"name": "Test Notes", "version": "1.2.3", "id": ID, "files": ["start.txt", "more"],
-       "rights": {"read": "data", "edit": "data"} | ({} if WINDOWS else {"exec": "/bin/echo"})}
+       "rights": {"read": "data", "edit": "data"} | ({} if WINDOWS else {"exec": ECHO})}
 
 
 def look(path):
