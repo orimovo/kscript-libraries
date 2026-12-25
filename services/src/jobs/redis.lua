@@ -221,6 +221,17 @@ function run.inspectWaiting(id)
   return {'', call('HGET', payloads, id), job.attempts, job.most, math.floor((due - now) / 1000 + 0.5)}
 end
 
+function run.failWaiting(id)
+  if not call('ZSCORE', open, id) or running(openHeld, id) then return {'', 0} end
+  local job = find(id)
+  job.attempts, job.lease = job.most, '-'
+  keep(id, job)
+  for _, set in ipairs({open, openIds, openHeld}) do call('ZREM', set, id) end
+  call('ZADD', spent, whole(now), id)
+  call('ZADD', spentIds, id, id)
+  return {'', 1}
+end
+
 -- `passed` were running when an earlier step came by.
 function run.clear(limit, passed)
   local ids, free = call('ZRANGEBYSCORE', open, '-inf', '+inf', 'LIMIT', passed, limit), {}
@@ -239,6 +250,12 @@ function run.schedule(name, task, payload, most, interval, generation)
   local id = add(name, payload, tonumber(most), now, '')
   call('HSET', schedules, field, id .. ' ' .. whole(now + interval * 1000000))
   return {'', id}
+end
+
+function run.intervalEnd(field)
+  local due = string.match(call('HGET', schedules, field) or '', '^%d+ (%d+)$')
+  if not due then return {'missing'} end
+  return {'', whole(due / 1000)}
 end
 
 function run.generation(name) return {'', (control(name))} end

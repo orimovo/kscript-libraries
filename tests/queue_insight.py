@@ -2,10 +2,12 @@
 that are killed at any moment.
 
 Run with python3 -B tests/queue_insight.py /path/to/kscript /path/to/kscript-services [postgresql://...].
-The queue is a private SQLite file, then the disposable PostgreSQL database, then the Redis of redis_server.py.
+The queue is a private SQLite file, the disposable PostgreSQL database and the Redis of redis_server.py,
+beside each other, each with a process and a folder of its own.
 """
 
 from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -56,11 +58,16 @@ while true {
     let imported = worker(queue: Imports, jobs: [Import], pollMilliseconds: 50, maxIdlePolls: 1) { }
     let state = job.progress("crashes")
     if state != null and state.finished {
-        // Longer than the lease, so the jobs that killed workers still held are taken over.
-        let rest = worker(queue: Imports, jobs: [Import], pollMilliseconds: 250, maxIdlePolls: 12) { }
+        // Longer than the lease, so the report of a killed worker is taken over.
         let reported = worker(queue: Reports, jobs: [Report], pollMilliseconds: 250, maxIdlePolls: 12) { }
         if reported.status == worker.Status.idle => break
     }
+}
+'''
+TAKE = HEAD + '''
+while true {
+    let left = worker(queue: Imports, jobs: [Import], maxIdlePolls: 1) { }
+    if left.status == worker.Status.idle => break
 }
 '''
 CHECK = HEAD + f'''
@@ -82,6 +89,7 @@ STEP = ENDING + 'echo worker(queue: Single, jobs: [Refuse], maxIdlePolls: 1) { }
 HALT = ENDING + 'echo queue.stop(Single.name)'
 RESUME = ENDING + 'echo queue.resume(Single.name)'
 ASK = ENDING + 'let state = job.progress("ending")\necho "{state?.waiting} {state?.done} {state?.failed}"'
+DROP = ENDING + 'echo job.forgetBatch("ending")'
 CLOSING = ENDING + 'echo job.batch("closing", [Refuse->prepare(n: 1)], whenFinished: Refuse->prepare(n: 2)).waiting'
 CLOSED = ENDING + 'let state = job.progress("closing")\necho "{state?.finished} {state?.failed}"'
 MANY = HEAD + 'echo "{Imports->failures(limit: 1).length} {queue.failed("letters")}"'
@@ -207,6 +215,19 @@ def exercise(cli, provider, root, place):
         answer = meanwhile(ask, folder, "queue.failed ks-lost-", lambda: run([step, "--service", service], folder))
         assert answer == ["0", "0", "2"], answer
 
+        # The same, and somebody forgets the batch as well: then there is none.
+        db = store()
+        _, _, drop = program("drop", DROP)
+        assert run([begin, "--service", service], folder).strip() == "2"
+        assert run([step, "--service", service], folder).strip() == "failed"
+
+        def end():
+            run([step, "--service", service], folder)
+            assert run([drop, "--service", service], folder).strip() == "true"
+
+        answer = meanwhile(ask, folder, "queue.failed ks-lost-", end)
+        assert answer == ["null", "null", "null"], answer
+
         # A worker stops between the last mark and the last job of the batch. Whoever hears that the
         # batch has finished can count on that job, even when no worker comes back.
         db = store()
@@ -251,6 +272,7 @@ def exercise(cli, provider, root, place):
     db = store()
     folder, _, send = program("send", SEND)
     _, _, work = program("work", WORK)
+    _, _, take = program("take", TAKE)
     _, _, check = program("check", CHECK)
     chance = random.Random(7)
     kills = Counter()
@@ -279,6 +301,13 @@ def exercise(cli, provider, root, place):
             each.kill()
             each.wait()
     failed, letters = map(int, run([check, "--service", service], folder).split())
+    # A worker that was killed after it counted its job still holds it for the rest of the lease,
+    # and the others may have ended before that. The next worker removes it and runs nothing.
+    # worker_deaths.py does this on purpose, for every place where a worker can die.
+    done = db.rows("SELECT count(*) FROM jobs WHERE name = 'ran'")
+    db.release()
+    run([take, "--service", service], folder)
+    assert db.rows("SELECT count(*) FROM jobs WHERE name = 'ran'") == done, "a finished job ran again"
     assert failed == letters
     ran = Counter(text for (text,) in db.rows("SELECT payload FROM jobs WHERE name='ran'"))
     reasons = Counter()
@@ -301,9 +330,15 @@ def exercise(cli, provider, root, place):
     print(f"Batches, waiting and failed jobs and reasons passed in {place.split(':')[0] if place else 'a file'} on the VM and standalone, with {kills['sender']} senders and {kills['worker']} workers killed")
 
 
+def alone(cli, provider, place):
+    with tempfile.TemporaryDirectory() as directory:
+        exercise(cli, provider, Path(directory).resolve(), place)
+
+
 if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("Run Python with assertions enabled")
-    for place in places(None, sys.argv[3:]):
-        with tempfile.TemporaryDirectory() as directory:
-            exercise(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), Path(directory).resolve(), place)
+    stores = places(None, sys.argv[3:])
+    with ProcessPoolExecutor(len(stores)) as pool:
+        for done in [pool.submit(alone, Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), place) for place in stores]:
+            done.result()

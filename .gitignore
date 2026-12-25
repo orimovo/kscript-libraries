@@ -1,3 +1,4 @@
 /target/
 *.vsix
 __pycache__/
+desktop/target/
