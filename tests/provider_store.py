@@ -5,6 +5,7 @@ import csv
 import io
 import json
 import os
+from pathlib import Path
 import shutil
 import sqlite3
 import subprocess
@@ -24,7 +25,8 @@ class Store:
         self.kind = kind
         self.name = "t" + uuid.uuid4().hex[:12]
         self.url = place if isinstance(place, str) else None
-        self.path = None if self.url else place / f"{self.name}.db"
+        # CI keeps the files in memory, see tools/test_services.sh.
+        self.path = None if self.url else Path(os.environ.get("KSCRIPT_TEST_STORES") or place) / f"{self.name}.db"
         self.schema = f"kscript_{kind}_{self.name}"
 
     def write(self, config, **more):
