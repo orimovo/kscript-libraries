@@ -320,11 +320,30 @@ fn secret(value: &serde_json::Value) -> bool {
     }
 }
 
-/// What a project keeps for itself: `.env`, `.env.local` and `.env.NAME`.
+/// What a project keeps for itself: `.env`, `.env.NAME`, `NAME.env`, `.envrc`
+/// and the copies that editors and people make of them, such as `.env~`.
 fn private(path: &Path) -> bool {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let name = name.to_ascii_lowercase();
-    name == ".env" || name.starts_with(".env.") && name != ".env.example"
+    let name = name.trim_matches('#');
+    let more = name.strip_prefix(".env").unwrap_or("none");
+    let other = !more.starts_with(|c: char| c.is_alphanumeric());
+    name != ".env.example" && (other || more == "rc" || name.ends_with(".env"))
+}
+
+/// The same for a path that "files" names, with the folders on its way. A
+/// system can open a file under another name too, so the real one counts.
+fn kept(root: &Path, from: &Path) -> bool {
+    let (root, from) = (app::real(root), app::real(from));
+    let own = from.strip_prefix(&root).unwrap_or(&from);
+    own.ancestors().any(private)
+}
+
+fn withheld(path: &Path) -> String {
+    format!(
+        "{} holds settings that are not for other people. Everybody who gets the app can read its files, so leave it out of \"files\"",
+        path.display()
+    )
 }
 
 fn copy_all(from: &Path, to: &Path, left: &mut u64) -> Result<()> {
@@ -335,10 +354,7 @@ fn copy_all(from: &Path, to: &Path, left: &mut u64) -> Result<()> {
         )
     };
     if private(from) {
-        return Err(format!(
-            "{} holds settings that are not for other people. Everybody who gets the app can read its files, so leave it out of \"files\"",
-            from.display()
-        ));
+        return Err(withheld(from));
     }
     let meta = fs::symlink_metadata(from).map_err(|_| fault(from))?;
     if meta.is_dir() {
@@ -572,6 +588,9 @@ impl Parts<'_> {
                     "\"files\" names {given}, and the app is built in there. Name what it needs, or choose another folder with --out"
                 ));
             }
+            if kept(self.root, &from) {
+                return Err(withheld(&from));
+            }
             copy_all(&from, &inside.join("files").join(given), &mut left)?;
         }
         write(&inside.join("icon.png"), &self.image.png(256)?)?;
@@ -781,6 +800,30 @@ mod tests {
             fs::remove_file(project.0.join(name)).unwrap();
         }
         fs::write(project.0.join("more/.env.example"), "TOKEN=").unwrap();
+        assert!(project.pack(json!({"files": ["more"]})).is_ok());
+        // Nor is a copy of them, or one file out of a folder with such a name.
+        for name in [
+            ".env~",
+            ".env ",
+            ".env-live",
+            ".envrc",
+            "live.env",
+            ".#.env",
+            "#.env#",
+            ".env.d/live",
+        ] {
+            let path = project.0.join("more").join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, "TOKEN=made-up").unwrap();
+            for given in ["more".into(), format!("more/{name}")] {
+                let done = project.pack(json!({"files": [given]}));
+                assert!(done.is_err(), "{given}");
+            }
+            fs::remove_file(path).unwrap();
+        }
+        fs::remove_dir(project.0.join("more/.env.d")).unwrap();
+        fs::write(project.0.join("more/.environment"), "").unwrap();
+        fs::write(project.0.join("more/env"), "").unwrap();
         assert!(project.pack(json!({"files": ["more"]})).is_ok());
         // Nothing half done is left.
         assert_eq!(fs::read_dir(project.0.join("dist")).unwrap().count(), 1);
