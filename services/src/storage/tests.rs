@@ -202,6 +202,44 @@ fn postgres_migrations_binds_and_rollback() {
     exercise(&std::env::var("KSCRIPT_TEST_POSTGRES").unwrap());
 }
 
+// A wrong name and a statement that cannot be read each have a code. The
+// database's own text is in neither.
+fn mistakes(url: &str) {
+    let mut db = Storage::open(url).unwrap();
+    for (text, code) in [
+        ("SELECT 1 AS one FROM ksql_nowhere", "sql_no_table"),
+        ("SELECT absent FROM (SELECT 1 AS one) AS t", "sql_no_column"),
+        ("SELECT 1 AS one FROM FROM ksql_nowhere", "sql_syntax"),
+        ("SELECT (1", "sql_syntax"),
+        ("SELECT ksql_no_function(1) AS one", "sql_error"),
+    ] {
+        assert_eq!(
+            call(&mut db, &["sql.query", text, "0"]).unwrap_err(),
+            code,
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn sqlite_names_what_is_wrong() {
+    let scratch = Scratch::new("mistakes");
+    mistakes(&scratch.path());
+    let mut db = Storage::open(&scratch.path()).unwrap();
+    call(&mut db, FIRST).unwrap();
+    let put = "INSERT INTO ksql_books (absent) VALUES (1)";
+    assert_eq!(
+        call(&mut db, &["sql.execute", put, "0"]).unwrap_err(),
+        "sql_no_column"
+    );
+}
+
+#[test]
+#[ignore = "requires KSCRIPT_TEST_POSTGRES pointing at a disposable empty PostgreSQL database"]
+fn postgres_names_what_is_wrong() {
+    mistakes(&std::env::var("KSCRIPT_TEST_POSTGRES").unwrap());
+}
+
 #[test]
 fn malformed_or_unsafe_requests_are_rejected() {
     let scratch = Scratch::new("invalid");

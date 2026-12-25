@@ -138,6 +138,9 @@ fn problem(code: string): map {
         denied: "Name the program that opens the database: --service FILE",
         invalid_sql: "A statement does something that a migration may not do, such as a PRAGMA, a trigger or two statements in one text",
         sql_busy: "Somebody else is writing to the database. Try again",
+        sql_no_table: "A statement names a table that is not there",
+        sql_no_column: "A statement names a column that is not there",
+        sql_syntax: "The database cannot read a statement",
         sql_limit: "The migrations are too long for one run, or one took too long",
         stale_schema: "The migrations or the tables changed while this ran. Look with: kscript db status",
         sql_constraint: "A row that is there does not fit the new tables. Give it a value first, or use ->fill(..)",
@@ -158,6 +161,12 @@ fn changed(action: sql.Action, list: list, now: sql.Status, to: int, lose: list<
     if done.ok { return [] }
     if done.code != "refused" {
         let failed = problem(done.code)
+        // Never the database's own text, which can quote a row.
+        if done.at > 0 {
+            let files = migrationFiles()
+            let file = files.length == list.length ? nameOf(files, done.at - 1) : "Migration {done.at}"
+            throw failed->set("message", "{file}, statement {done.step}: {failed.message} ({done.code})")
+        }
         let name = action == "up" and not dry ? stopped(list, now, to) : ""
         throw failed->set("message", name == "" ? failed.message : "{name}: {failed.message}")
     }

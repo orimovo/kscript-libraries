@@ -8,6 +8,7 @@ Set KSCRIPT_TEST_POSTGRES to a disposable empty PostgreSQL database to include i
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -253,6 +254,39 @@ def migrations(project, postgres):
     project.db("rollback", "--steps", "5")
     project.db("unknown", code=2)
     project.db("migrate", "--unknown", code=2)
+
+    # A statement that is wrong: its file, its place in it and a code, going up
+    # and going back, and nothing of the database's own text. CI is as strict.
+    wrong = project.files / "0006_wrong.kscript"
+
+    def stopped(up, down, *words):
+        wrong.write_text('import "kscript/migration" as migration\nexport migration wrong {\n'
+                         f'    up() {{ create("extra") {{ numberedId() }}; statement("{up}") }}\n'
+                         f'    down() {{ drop("extra"); statement("{down}") }}\n}}\n', encoding="utf-8")
+        said = project.db(*words, code=1)["text"]
+        assert "0006_wrong" in said and "sql_no_table" in said and re.search(r"\b2\b", said), said
+        assert "elsewhere" not in said and "no such" not in said and "does not exist" not in said, said
+
+    fine, bad, nothing = "UPDATE extra SET id = id", "UPDATE elsewhere SET id = id", "UPDATE books SET id = id WHERE id < 0"
+    for environment in ({}, {"KSCRIPT_ENV": "ci"}):
+        project.env.update(environment)
+        stopped(bad, nothing, "migrate")
+    del project.env["KSCRIPT_ENV"]
+
+    def write(up, down):
+        text = wrong.read_text(encoding="utf-8")
+        start = text.index("    up() {")
+        wrong.write_text(text[:start] + f'    up() {{ create("extra") {{ numberedId() }}; statement("{up}") }}\n'
+                         f'    down() {{ drop("extra"); statement("{down}") }}\n}}\n', encoding="utf-8")
+
+    write(fine, bad)
+    project.db("migrate")
+    said = project.db("rollback", code=1)["text"]
+    assert "0006_wrong" in said and "sql_no_table" in said and re.search(r"\b2\b", said) and "elsewhere" not in said, said
+    # Leave the database empty: on PostgreSQL the next project has the same one.
+    write(fine, nothing)
+    project.db("fresh", "--lose", "all")
+    project.db("rollback", "--steps", "6")
 
 
 def careful(project):
