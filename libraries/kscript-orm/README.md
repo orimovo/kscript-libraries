@@ -218,10 +218,12 @@ It prints `Dune`, `[Ben]`, `[2, 0]`, `new: 1`, `old: 1`, `1`, `[Dune, Emma]` and
 
 | Call | Result |
 | --- | --- |
-| `Book->all()` | Every row that matches, in the order of `orderBy`. Fails past 10,000 |
+| `Book->all()` | Every row that matches, in the order of `orderBy`, as far as memory goes. ⚠️ One list still holds at most 10,000 items |
+| `Book->after(last)->rows(500)` | The rows after the record `last`, to go through any number of rows piece by piece |
 | `Book->where(…)->updateAll(shelf: "old")` | Changes every matching row in one statement and gives the number |
 | `->where(…)->deleteAll()` | Deletes them, or marks them with `orm.SoftDeletes` |
 | `->where(…)->forceDeleteAll()` | Removes them for good, deleted or not |
+| `Book->deleteAll(everyRow: true)` | Really every row. `updateAll` and `forceDeleteAll` take it too |
 | `Book->countBy(.shelf)` | `key` and `value` for each shelf, `null` last |
 | `->sumBy(.shelf, .pages)`, `averageBy`, `minBy`, `maxBy` | The same with a figure of another field |
 | `Author->counts(.books, authors)` | How many books each of these authors has, in their order. `from:` counts only some |
@@ -239,7 +241,7 @@ It prints `Dune`, `[Ben]`, `[2, 0]`, `new: 1`, `old: 1`, `1`, `[Dune, Emma]` and
 
 | Good to know | |
 | --- | --- |
-| ⚠️ No `where` | `updateAll`, `deleteAll` and `forceDeleteAll` refuse, so a forgotten one never changes every row. To mean every row: `where(.id > 0)` |
+| ⚠️ No `where` | `updateAll`, `deleteAll` and `forceDeleteAll` refuse, so a forgotten one never changes every row. To mean every row, write `everyRow: true` |
 | A rule between fields | `updateAll` must name every field that the rule reads |
 | Through another relation | `Note->having(.book, Book->where(author_id: ada.id))` reads the notes of an author. `with([.books], from: Book->where(…))` limits what is loaded |
 | A hidden field | `distinct` and grouping by it are refused, and `toSql` shows `[hidden]` |

@@ -161,6 +161,17 @@ assert(every.length == 2501 and every[0].text == "hello" and every[2500].text ==
 assert(Note->orderBy(.text)->where(author_id: cay.id)->all().length == 2500)
 assert(Author->with([.books])->all()->map(fn(author) => author.books->all().length) == [2, 1, 0])
 assert(Book->where(.pages > 9999)->all() == [])
+// Piece by piece, also while the rows that were read change.
+var piece = Note->where(author_id: cay.id)->rows(100)
+var seen = 0
+while not piece->isEmpty() {
+    seen = seen + piece.length
+    let last = piece[piece.length - 1]
+    Note->where(.id <= last.id and .author_id == cay.id)->updateAll(text: "read")
+    piece = Note->where(author_id: cay.id)->after(last)->rows(100)
+}
+assert(seen == 2500)
+assert(Book->orderBy(.pages)->after(sea)->pluck(.title) == ["Sea", "Dune", "Emma"])
 
 // One column, without the rest, and each value once.
 assert(Book->latest()->pluck(.title, limit: 2) == ["Sea", "Emma"])
@@ -196,6 +207,16 @@ assert(Book->dirty(held) == ["pages"])
 assert(Book->fresh(held)?.pages == 500)
 let copy = Book->create(held->set("title", "Copy"))
 assert(copy.id != held.id and copy.pages == held.pages and copy.title == "Copy")
+
+// Every row only when it is said.
+assert(Note->updateAll(text: "all", everyRow: true) == 2501)
+assert(Note->deleteAll(everyRow: true) == 2501 and Note->count() == 0)
+assert(Post->forceDeleteAll(everyRow: true) == 2 and Post->withDeleted()->count() == 0)
+fn both(): bool {
+    let done = Book->where(.id > 0)->deleteAll(everyRow: true) catch ModelError => return true
+    return false
+}
+assert(both())
 
 assert(sql.rollback(migration.plan(plan, sql.dialect())).ok)
 echo "storage passed"

@@ -674,15 +674,17 @@ fn marked(item: Model, id: any, values: map): bool {
 }
 
 // A verb that changes many rows needs a `where`, so a forgotten one can never
-// change every row. To mean every row, say so: `where(.id > 0)`.
-fn narrowed(item: Model): Model {
-    if (item.match ?? [])->isEmpty() => throw ModelError "This verb needs a where. To mean every row, write where(.id > 0)"
+// change every row. To mean every row, say so: `everyRow: true`.
+fn narrowed(item: Model, everyRow: bool): Model {
+    let all = (item.match ?? [])->isEmpty()
+    if all and not everyRow => throw ModelError "This verb needs a where. To mean every row, write everyRow: true"
+    if everyRow and not all => throw ModelError "Write where or everyRow: true, not both"
     return item
 }
 
-/// Changes the named fields of every row that matches, in one statement, and says how many there were: `Book->where(shelf: "new")->updateAll(shelf: "old")`. It needs a `where`. A change that reads only part of a `rule` of the model is refused, so name every field of the rule. A value that another row must not repeat, or an ID that leads to no row, throws Validation and changes nothing.
-export fn updateAll(self: Model, changes: Self.Partial): int {
-    let item = narrowed(checked(self))
+/// Changes the named fields of every row that matches, in one statement, and says how many there were: `Book->where(shelf: "new")->updateAll(shelf: "old")`. It needs a `where`, or `everyRow: true`. A change that reads only part of a `rule` of the model is refused, so name every field of the rule. A value that another row must not repeat, or an ID that leads to no row, throws Validation and changes nothing.
+export fn updateAll(self: Model, changes: Self.Partial, everyRow: bool = false): int {
+    let item = narrowed(checked(self), everyRow)
     for name in changes->keys() { if not item.fields->has(name) => throw ModelError "Not a stored field" }
     var given: map = changes
     for what in ["created", "updated", "deleted"] {
@@ -715,9 +717,9 @@ fn bulkRefused(item: Model, values: map): map {
     return {type: "Conflict", message: "A rule of the table refused this change", path: ""}
 }
 
-/// Deletes every row that matches, in one statement, and says how many there were: `Book->where(.pages < 10)->deleteAll()`. It needs a `where`. Rows that point to them are treated as by [delete]. A model with [orm.SoftDeletes] marks them.
-export fn deleteAll(self: Model): int {
-    let item = narrowed(checked(self))
+/// Deletes every row that matches, in one statement, and says how many there were: `Book->where(.pages < 10)->deleteAll()`. It needs a `where`, or `everyRow: true`. Rows that point to them are treated as by [delete]. A model with [orm.SoftDeletes] marks them.
+export fn deleteAll(self: Model, everyRow: bool = false): int {
+    let item = narrowed(checked(self), everyRow)
     if not (item.stamps ?? {})->has("deleted") { return erasedAll(item) }
     if item.trash == "only" => throw ModelError "These rows are deleted already. Use forceDeleteAll to remove them"
     let values = timed(item, {}, ["deleted", "updated"], moment())
@@ -730,9 +732,9 @@ export fn deleteAll(self: Model): int {
     return result.affected
 }
 
-/// Removes every row that matches for good, deleted or not, and says how many there were: `Post->onlyDeleted()->where(.deleted_at < "2026-01-01")->forceDeleteAll()`. It needs a `where`.
-export fn forceDeleteAll(self: Model): int {
-    let item = narrowed(checked(self))
+/// Removes every row that matches for good, deleted or not, and says how many there were: `Post->onlyDeleted()->where(.deleted_at < "2026-01-01")->forceDeleteAll()`. It needs a `where`, or `everyRow: true`.
+export fn forceDeleteAll(self: Model, everyRow: bool = false): int {
+    let item = narrowed(checked(self), everyRow)
     let deleted = (item.stamps ?? {})->has("deleted") and item.trash == null
     return erasedAll(deleted ? item->set("trash", "with") : item)
 }
@@ -745,7 +747,7 @@ fn erasedAll(item: Model): int {
     return result.affected
 }
 
-/// Every row that matches, however many: `for book in Book->orderBy(.title)->all()`. It reads in parts and fails past 10,000 rows, which is the limit of one list. Relations named by `with` are loaded.
+/// Every row that matches: `for book in Book->orderBy(.title)->all()`. It reads in parts. The program's memory budget is the limit, and until the language lifts its own, one list holds at most 10,000 items. To go through more, read piece by piece with [after]. Relations named by `with` are loaded.
 export fn all(self: Model): list<Self> {
     let item = checked(self)
     let order = terms(item)
@@ -763,7 +765,6 @@ export fn all(self: Model): list<Self> {
             continue
         }
         let part = taken(item, answered(result))
-        if found.length + part.length > mostRows() => throw ModelError "More than 10000 rows match. Narrow them with where, or read pages with paginate"
         found = [found, part]->flatten()
         if part.length < size { break }
         last = plain(item, part[part.length - 1])
@@ -771,12 +772,23 @@ export fn all(self: Model): list<Self> {
     return related(item, found)
 }
 
+/// The rows that come after this record in the order of `orderBy` and the key, so a table of any size is read piece by piece: `page = Book->after(page[page.length - 1])->rows(500)`. Unlike an offset it skips no row when rows change meanwhile.
+export fn after(self: Model, record: Self): Model {
+    let item = checked(self)
+    // A model can be printed, so no hidden value is kept.
+    var kept: map = {}
+    for name in item.fields->keys() {
+        if not (name in (item.hidden ?? [])) { kept = kept->set(name, record[name]) }
+    }
+    return item->set("after", kept)
+}
+
 // The values of a record that the order of rows reads, as the columns hold them.
 fn plain(item: Model, record: map): map {
     var found = {}
     for name, value in item.fields {
-        let held: any = record[name]
-        if isTarget(item, name) {
+        let held: any = record->get(name, null)
+        if isTarget(item, name) and held != null {
             found = found->set(name + "_type", held["type"])->set(name + "_id", held["id"])
         } else {
             found = found->set(name, opened(held))
@@ -1003,6 +1015,12 @@ fn matching(item: Model, text: string, params: list, prefix: string = ""): Claus
     var bound = params
     let hidden = hiding(item, prefix)
     if hidden != "" { parts = parts->push(hidden) }
+    let last = item.after
+    if last != null {
+        let later = following(terms(item, prefix: prefix), plain(item, last), bound)
+        parts = parts->push(later.text)
+        bound = later.params
+    }
     for node in tests {
         let found = tested(item, node, false, bound, prefix, dialect)
         parts = parts->push(found.text)
@@ -1030,7 +1048,7 @@ fn byKey(item: Model, id: any, params: list? = null): Clause {
 
 // A verb that makes a row, a link or a table has no row to compare.
 fn unfiltered(item: Model): Model {
-    if not (item.match ?? [])->isEmpty() => throw ModelError "This verb takes no where"
+    if not (item.match ?? [])->isEmpty() or item.after != null => throw ModelError "This verb takes no where"
     return checked(item)
 }
 
@@ -1106,6 +1124,7 @@ fn related_by(item: Model, relation: string, from: Model?): Link {
     let plain = partner(found)
     // A second model of the same table could show what this one hides.
     if from != null and shape(from) != shape(plain) => throw ModelError "These rows are not the relation's model"
+    if from?.after != null => throw ModelError "A relation condition takes no after"
     return {relation: found, target: checked(from ?? plain)}
 }
 
