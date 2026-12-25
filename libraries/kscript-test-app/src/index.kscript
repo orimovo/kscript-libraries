@@ -1,10 +1,22 @@
 import "kscript/query" as query
+import "./page.kscript" as page
 
 // The most redirects that `follow` goes along.
 fn most(): int => 10
 
 struct Cookie { name: string, value: string }
-struct Link { text: string, to: string }
+
+/// One element of a page: its tag, what a person reads in it and its classes.
+export struct Element {
+    name: string
+    text: string
+    classes: list<string>
+    source: string
+
+    /// The value of an attribute, or null. A bare one, such as `disabled`, is "".
+    fn attribute(name: string): string? => page.attributeOf(this.source, name)
+    fn hasClass(name: string): bool => name in this.classes
+}
 
 /// What the app answered. `path` is the address that was asked, and `location`
 /// the one that a redirect names. `body` is empty when the bytes are not text.
@@ -20,11 +32,21 @@ export struct Reply {
     cookies: list<Cookie>
 
     /// What a person reads of a page: no tags, no scripts, one space between words.
-    fn text(): string => (header(this, "content-type") ?? "")->contains("html") ? read(this.body).text : this.body
+    fn text(): string => (header(this, "content-type") ?? "")->contains("html") ? page.plain(page.read(this.body).words) : this.body
 
     /// Goes where a redirect leads, or a link of the page with this text. Each
     /// further redirect too, as a browser does.
     fn follow(link: string? = null): Reply => go(this, link)
+
+    /// Presses the button with this text and sends its form, as a browser does:
+    /// hidden inputs, what the page had filled in and then your `fields`, by the
+    /// name or the label of an input. `inside` picks one of several buttons.
+    fn press(button: string, fields: map? = null, inside: string = "", headers: map? = null): Reply => submit(this, button, fields ?? {}, inside, headers)
+
+    /// The first element that `selector` names, such as `#total`, `li.done` or `form input[name=title]`.
+    fn element(selector: string): Element => one(this, selector)
+    /// Every element that `selector` names, in the order of the page.
+    fn elements(selector: string): list<Element> => every(this, selector)
 
     /// Asks for a page as the same visitor, with the cookies of the answers until here.
     fn visit(path: string, headers: map? = null, accept: string = ""): Reply => ask("GET", path, headers: headers, accept: accept, before: this)
@@ -104,6 +126,10 @@ fn first(headers: list<list<string>>, name: string): string? {
 fn encoded(form: map): string {
     var pairs: list<list<string>> = []
     for name, value in form { pairs->push([name, "{value}"]) }
+    return pairsOf(pairs)
+}
+
+fn pairsOf(pairs: list<list<string>>): string {
     let result = query.encode(pairs, form: true)
     if result.error != null => invalid("form")
     return result.text
@@ -146,18 +172,65 @@ fn redirect(reply: Reply): string? {
     return reply.location
 }
 
-fn chosen(page: Reply, link: string): string {
-    let links = read(page.body).links
+fn chosen(from: Reply, link: string): string {
+    let links = page.read(from.body).links
     let wanted = link->squish()
-    let found = links->filter(fn(l: Link): bool => l.text == wanted)
+    let found = links->filter(fn(l: page.Link): bool => l.text == wanted)
     var to: list<string> = []
     for each in found {
         if not (each.to in to) { to->push(each.to) }
     }
     if to.length == 1 => return to[0]
-    let texts = links->map(fn(l: Link): string => l.text)
-    if to.length == 0 => throw TestFailure(message: "{page.path} has no link with this text", reason: "noLink", expected: link, actual: texts)
-    throw TestFailure(message: "{page.path} has {to.length} links with this text", reason: "links", expected: link, actual: to)
+    let texts = links->map(fn(l: page.Link): string => l.text)
+    if to.length == 0 => throw TestFailure(message: "{from.path} has no link with this text", reason: "noLink", expected: link, actual: texts)
+    throw TestFailure(message: "{from.path} has {to.length} links with this text", reason: "links", expected: link, actual: to)
+}
+
+// The form of a button, sent as a browser sends it, and on to where it leads.
+fn submit(from: Reply, button: string, fields: map, inside: string, headers: map?): Reply {
+    let sent = page.pressed(page.read(from.body), from.path, button, fields, inside)
+    let to = sent.to == "" ? from.path : resolve(from, sent.to)
+    var given: map = {Accept: "text/html"}
+    var body = ""
+    var path = to
+    if sent.method == "GET" {
+        path = to->before("?")
+        if sent.pairs.length > 0 { path += "?" + pairsOf(sent.pairs) }
+    } else {
+        // A browser says which page sent a form.
+        given = given->set("Origin", from.host == "localhost" ? "http://localhost" : "https://{from.host}")
+        if sent.multipart {
+            let edge = "kscript-test-app-form"
+            for pair in sent.pairs {
+                let name = pair[0]->replace("\r", "%0D")->replace("\n", "%0A")->replace("\"", "%22")
+                body += "--{edge}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{pair[1]}\r\n"
+            }
+            body += "--{edge}--\r\n"
+            given = given->set("Content-Type", "multipart/form-data; boundary={edge}")
+        } else {
+            body = pairsOf(sent.pairs)
+            given = given->set("Content-Type", "application/x-www-form-urlencoded")
+        }
+    }
+    for name, value in headers ?? {} { given = given->set(name, value) }
+    let answer = ask(sent.method, path, body, headers: given, before: from)
+    return redirect(answer) == null ? answer : go(answer, null)
+}
+
+fn one(from: Reply, selector: string): Element {
+    let found = every(from, selector)
+    if found.length == 0 => throw TestFailure(message: "{from.path} has no such element", reason: "noElement", expected: selector, actual: null)
+    return found[0]
+}
+
+fn every(from: Reply, selector: string): list<Element> {
+    let read = page.read(from.body)
+    var found: list<Element> = []
+    for at in page.select(read, selector) {
+        let node = read.nodes[at]
+        found->push(Element(name: node.name, text: page.textOf(read, at), classes: page.classesOf(node.source), source: node.source))
+    }
+    return found
 }
 
 // The path that an address of a page or a redirect means on this site.
@@ -206,133 +279,6 @@ fn ascii(text: string): string {
         }
     }
     return out
-}
-
-struct Page { text: string, links: list<Link> }
-
-// Tags that end no word.
-fn inline(): list<string> => ["a", "abbr", "b", "bdi", "bdo", "cite", "code", "data", "dfn", "em", "i", "kbd", "mark", "q", "s", "samp", "small", "span", "strong", "sub", "sup", "time", "u", "var", "wbr"]
-
-// Reads the page the way a person does. It is for pages of the app itself, not
-// for any page of the web.
-fn read(html: string): Page {
-    var text = ""
-    var links: list<Link> = []
-    var start = 0
-    var to: string? = null
-    var skipped = ""
-    var open = ""
-    let parts = html->split("<")
-    text = parts[0]
-    for part in parts->skip(1) {
-        let whole = open + part
-        if skipped != "" {
-            let end = skipped == "!--" ? "-->" : ">"
-            let ends = skipped == "!--" ? part->contains(end) : part->lower()->startsWith("/" + skipped)
-            if ends {
-                text += part->after(end)
-                skipped = ""
-            }
-        } else if whole->startsWith("!--") {
-            if whole->contains("-->") { text += whole->after("-->") } else { skipped = "!--" }
-        } else {
-            let size = tagEnd(whole)
-            if size < 0 {
-                // A quoted value holds a `<` or a `>`.
-                open = whole + "<"
-            } else {
-                open = ""
-                let tag = whole->slice(0, size)
-                let name = tag->replace("/", " ")->squish()->before(" ")->lower()
-                if not (name in inline()) { text += " " }
-                if name == "a" {
-                    if to != null => links->push(Link(text: plain(text->slice(start)), to: to))
-                    to = tag->startsWith("/") ? null : attribute(tag, "href")
-                    start = text.length
-                }
-                if name in ["script", "style", "template", "title"] and not tag->startsWith("/") {
-                    skipped = name
-                } else {
-                    text += whole->slice(size + 1)
-                }
-            }
-        }
-    }
-    if to != null => links->push(Link(text: plain(text->slice(start)), to: to))
-    return Page(text: plain(text), links: links)
-}
-
-// Where the tag ends, or -1 while a quoted value is open.
-fn tagEnd(text: string): int {
-    if not text->contains("\"") and not text->contains("'") => return text->indexOf(">")
-    var quote = ""
-    var at = 0
-    for char in text->chars() {
-        if quote != "" {
-            if char == quote { quote = "" }
-        } else if char == ">" {
-            return at
-        } else if char == "\"" or char == "'" {
-            quote = char
-        }
-        at += char.length
-    }
-    return -1
-}
-
-fn attribute(tag: string, name: string): string? {
-    var rest = tag->replace("\n", " ")->replace("\t", " ")->after(" ")->trim()
-    for turn in 0..64 {
-        if rest == "" => return null
-        let bare = rest->before(" ")
-        let key = bare->before("=")->trim()->lower()
-        var value = ""
-        if not bare->contains("=") {
-            rest = rest->contains(" ") ? rest->after(" ")->trim() : ""
-        } else {
-            rest = rest->after("=")->trim()
-            let quote = rest->slice(0, 1)
-            if quote == "\"" or quote == "'" {
-                rest = rest->slice(1)
-                value = rest->before(quote)
-                rest = rest->after(quote)->trim()
-            } else {
-                value = rest->before(" ")
-                rest = rest->contains(" ") ? rest->after(" ")->trim() : ""
-            }
-        }
-        if key == name => return entities(value)
-    }
-    return null
-}
-
-fn plain(text: string): string => entities(text)->squish()
-
-fn entities(text: string): string {
-    if not text->contains("&") => return text
-    let known = {amp: "&", lt: "<", gt: ">", quot: "\"", apos: "'", nbsp: " "}
-    let parts = text->split("&")
-    var out = parts[0]
-    for part in parts->skip(1) {
-        let name = part->contains(";") ? part->before(";") : ""
-        let char: string? = known->get(name, null) ?? numbered(name)
-        out += char == null ? "&" + part : char + part->after(";")
-    }
-    return out
-}
-
-// The letter that `#39` or `#x27` names.
-fn numbered(name: string): string? {
-    let digits = "0123456789abcdef"
-    let hex = name->lower()->startsWith("#x")
-    let text = name->slice(hex ? 2 : 1)->lower()
-    if not name->startsWith("#") or text == "" or text.length > 6 or not text->containsOnly(hex ? digits : digits->slice(0, 10)) => return null
-    var code = 0
-    for digit in text->chars() { code = code * (hex ? 16 : 10) + digits->indexOf(digit) }
-    if code < 32 or code > 65535 or (code >= 55296 and code <= 57343) => return null
-    var escaped = ""
-    for size in [4096, 256, 16, 1] { escaped += digits[code->divFloor(size) % 16] }
-    return "\"\\u{escaped}\""->parseJson()
 }
 
 /// Asks the app of the project, with any method. A map as `json` or `form` becomes the body.
