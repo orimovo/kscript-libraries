@@ -83,12 +83,13 @@ async function open(browser, at, options, again = true) {
     try {
         await page.goto(origin + at);
     } catch (error) {
-        // Playwright's Firefox now and then hears nothing of the first load of a
-        // new page: the document is there and complete, and page.url() still says
-        // about:blank. That page stays so, and another one does the case. Anything
-        // else, such as a page that the server did not answer, fails.
+        // Playwright's Firefox now and then misses the first load of a new page:
+        // the document is there and complete, and Playwright has not heard of
+        // the navigation, or of its load only. That page stays so, and another
+        // one does the case. A document is complete only after it has loaded, so
+        // a page that the server did not answer, or did not finish, still fails.
         const [href, state] = await itself(page);
-        if (!again || page.url() !== "about:blank" || href !== origin + at || state !== "complete") throw error;
+        if (!again || href !== origin + at || state !== "complete") throw error;
         console.log("Playwright missed a load, so the page is opened again", { at });
         await context.close();
         return open(browser, at, options, false);
