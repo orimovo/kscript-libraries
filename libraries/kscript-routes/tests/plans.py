@@ -231,7 +231,8 @@ def exercise(command, cwd, fixture):
             book = b'{"title":"T","pages":3}'
             for headers in (kind, b"Content-Type: Application/JSON; charset=UTF-8\r\n"):
                 body(303, book, headers=headers, expected=b"", location=b"/books/3")
-            body(303, b'{"title":"T","pages":"3"}', expected=b"", location=b"/books/3")
+            # JSON has its own types, so a text is not read as a number.
+            invalid(b'{"title":"T","pages":"3"}', b"pages", b"Pages")
             invalid(b'{"title":"T","pages":0}', b"pages", b"Pages")
             invalid(b'{"title":"T"}', b"pages", b"Pages")
             check(b"PUT /books/7", 200, b"7 T 3", headers=kind, payload=book)
@@ -273,9 +274,17 @@ def exercise(command, cwd, fixture):
             # A name sent more than once is a list, on any route.
             assert chosen(b"/plain", b"title=T&tags=a+b&tags=c%26d&colors=red&colors=blue") == {
                 "title": "T", "tags": ["a b", "c&d"], "colors": ["red", "blue"]}
-            # Named lists take one value or none too. An unknown field is still dropped.
-            assert chosen(b"/choices", b"title=T&tags=a&role=admin&role=owner") == {"title": "T", "tags": ["a"], "colors": [], "ids": []}
-            assert chosen(b"/choices", b"title=T") == {"title": "T", "tags": [], "colors": [], "ids": []}
+            # A field declared as a list takes one value or none too. An unknown field is still dropped.
+            assert chosen(b"/choices", b"title=T&tags=a&role=admin&role=owner") == {"title": "T", "tags": ["a"]}
+            assert chosen(b"/choices", b"title=T") == {"title": "T", "tags": []}
+            assert chosen(b"/boxes", b"title=T&tags=a&ids=7") == {"title": "T", "tags": ["a"], "colors": [], "ids": [7], "gift": False}
+            assert chosen(b"/boxes", b"title=T&gift=on&by=5&colors=red&mail=a%40example.test") == {
+                "title": "T", "tags": [], "colors": ["red"], "ids": [], "gift": True, "by": 5, "mail": "a@example.test"}
+            # A field that may be left out and was left blank was not sent.
+            assert chosen(b"/boxes", b"title=T&by=&mail=+&gift=off") == {"title": "T", "tags": [], "colors": [], "ids": [], "gift": False}
+            assert refusal(address, b"/boxes", b"title=T&gift=maybe&by=05&mail=a", FORM) == {"gift": "bool", "by": "int", "mail": "email"}
+            assert refusal(address, b"/boxes", b'{"title":"T","tags":"a","colors":[],"ids":["1"],"gift":"on"}', JSON) == {
+                "gift": "bool", "ids[0]": "int", "tags": "list<string>"}
             assert chosen(b"/choices", b"title=T&ids=7&ids=-3&tags=7")["ids"] == [7, -3]
             assert chosen(b"/choices", b"title=T&tags=7&tags=8")["tags"] == ["7", "8"]
             # A field that is not a list takes one value, and each bad item is named.
@@ -284,15 +293,13 @@ def exercise(command, cwd, fixture):
                 "colors[1]": "Color", "ids[1]": "int", "ids[2]": "int"}
             # A repeated control field is never a list. JSON says what is a list itself.
             refusal(address, b"/choices", b"title=T&_token=a&_token=b", FORM, error="unreadable")
-            # The next compiler calls the type `list<string>`, which this kscript/web leaves blank.
-            assert refusal(address, b"/choices", b'{"title":"T"}', JSON) in ({"tags": "string[]"}, {"tags": ""})
+            assert refusal(address, b"/choices", b'{"title":"T"}', JSON) == {"tags": "list<string>"}
             # A query value that does not convert is not reported as a missing one.
             missing = json.loads(post(address, b"/choices", b"{}", JSON)[2])
             wrong = json.loads(send(address, b"GET /paged?page=x HTTP/1.1\r\n" + HOST + b"\r\n").partition(b"\r\n\r\n")[2])
             assert wrong["path"] == "page" and wrong["message"] not in {problem["message"] for problem in missing["problems"]}, wrong
             for path in (b"POST /closed", b"POST /closed/small"):
                 check(path, 403, headers=FORM, payload=b"title=T")
-            # A guard after the modifier keeps the named lists.
             check(b"POST /required", 404, headers=FORM, payload=b"title=T")
             assert chosen(b"/required", b"title=T", headers=FORM + b"X-Tagged: 1\r\n")["tags"] == []
             refusal(address, b"/choices", b"title=T%zz", FORM, error="unreadable")
@@ -307,8 +314,8 @@ def exercise(command, cwd, fixture):
             assert refusal(address, b"/small/raw", b"a" * 21, b"", status=413, error="too_large")["limit"] == 20
             check(b"POST /small/raw", 200, b"raw", payload=b"a" * 20)
 
-            def page(payload, status, headers=FORM + BROWSER):
-                found, mime, body = post(address, b"/book", payload, headers)
+            def page(payload, status, headers=FORM + BROWSER, path=b"/book"):
+                found, mime, body = post(address, path, payload, headers)
                 assert (found, mime) == (status, b"text/html; charset=utf-8"), (found, mime, body)
                 text = body.decode()
                 shown = {name: "".join(re.findall('<p class="%s">(.*?)</p>' % name, text)) for name in ("all", "title", "seats", "from", "password")}
@@ -317,32 +324,53 @@ def exercise(command, cwd, fixture):
                 assert 'type="password" name="password" value=""' in text and 'name="_token" value=""' in text, text
                 return values, ticked, shown, text
 
-            # A browser gets the form back, with what was typed and a message at each field.
-            secret = b"&password=hunter2&_token=" + b"a" * 64
-            values, ticked, shown, text = page(b"title=%22%3E%3Cscript%3E&seats=nine&tags=late&from=5&to=2" + secret, 422)
-            assert values == {"title": "&quot;&gt;&lt;script&gt;", "seats": "nine", "from": "5", "to": "2"}, values
-            assert ticked == ["late"] and shown["seats"] == "One to eight seats", (ticked, shown)
-            assert shown["from"] and not shown["title"] and not shown["password"], shown
-            assert "hunter2" not in text and "a" * 64 not in text and "<script>" not in text
-            values, ticked, shown, _ = page(b"title=&seats=9", 422)
-            assert (values["title"], values["seats"], ticked) == ("", "9", []), (values, ticked)
-            assert shown["title"] and shown["seats"] and shown["password"], shown
-            # The application's own check uses the same page.
-            values, _, shown, text = page(b"title=Taken&seats=2&from=1&to=2" + secret, 422)
-            assert values["title"] == "Taken" and shown["title"] == "Pick another title" and "hunter2" not in text
-            # A form that could not be read keeps its status and says so once.
-            values, _, shown, _ = page(b"title=" + b"a" * 8200, 413)
-            assert shown["all"] and not values["title"], shown
-            check(b"POST /book", 201, b"booked 2 late", headers=FORM + BROWSER, payload=b"title=T&seats=2&tags=late&from=1&to=2" + secret)
-            # Anything else gets JSON, a form sent without a browser included.
+            # A browser gets the form back, with what was typed and a message at each
+            # field. A handler that reads the form and a typed one answer the same.
+            secret = b"&password=hunter2&card=4111&_token=" + b"a" * 64
             wrong = b"title=&seats=nine&from=5&to=2&password=hunter2"
-            for payload, headers in ((wrong, FORM), (wrong, FORM + b"Accept: application/json\r\n"),
-                                     (b'{"title":"","seats":"nine","from":5,"to":2,"password":"hunter2","tags":[]}', JSON + BROWSER)):
-                assert refusal(address, b"/book", payload, headers) == {"seats": "Seats", "title": "Title", "": "Booking"}
-                assert b"hunter2" not in post(address, b"/book", payload, headers)[2]
-            refusal(address, b"/book", b"[1]", JSON, error="unreadable")
-            refusal(address, b"/book", b"{", JSON, status=400, error="unreadable")
+            for path in (b"/book", b"/reserve", b"/reserve/later"):
+                values, ticked, shown, text = page(b"title=%22%3E%3Cscript%3E&seats=nine&tags=late&from=5&to=2" + secret, 422, path=path)
+                assert values == {"title": "&quot;&gt;&lt;script&gt;", "seats": "nine", "from": "5", "to": "2", "card": ""}, values
+                assert ticked == ["late"] and shown["seats"] == "One to eight seats", (ticked, shown)
+                assert shown["from"] and not shown["title"] and not shown["password"], shown
+                assert not any(kept in text for kept in ("hunter2", "4111", "a" * 64, "<script>")), text
+                values, ticked, shown, _ = page(b"title=&seats=9", 422, path=path)
+                assert (values["title"], values["seats"], ticked) == ("", "9", []), (values, ticked)
+                assert shown["title"] and shown["seats"] and shown["password"], shown
+                # The application's own check uses the same page.
+                values, _, shown, text = page(b"title=Taken&seats=2&from=1&to=2" + secret, 422, path=path)
+                assert values["title"] == "Taken" and values["card"] == "" and shown["title"] == "Pick another title", (values, shown)
+                assert "hunter2" not in text and "4111" not in text, text
+                # A form that could not be read keeps its status and says so once.
+                values, _, shown, _ = page(b"title=" + b"a" * 8200, 413, path=path)
+                assert shown["all"] and not values["title"], shown
+                page(b"title=%zz", 400, path=path)
+                check(b"POST " + path, 201, b"booked 2 late", headers=FORM + BROWSER, payload=b"title=T&seats=2&tags=late&from=1&to=2" + secret)
+                # Anything else gets JSON, a form sent without a browser included.
+                for headers in (FORM, FORM + b"Accept: application/json\r\n"):
+                    assert refusal(address, path, wrong, headers) == {"seats": "Seats", "title": "Title", "": "Booking"}
+                    assert b"hunter2" not in post(address, path, wrong, headers)[2]
+                    assert refusal(address, path, b"title=Taken&seats=2&from=1&to=2&password=hunter2", headers) == {"title": ""}
+            # JSON has its own types. A page that reads a form reads nothing else.
+            sent = b'{"title":"","seats":"nine","from":5,"to":2,"password":"hunter2","tags":[]}'
+            for path in (b"/reserve", b"/reserve/plain/json"):
+                assert refusal(address, path, sent, JSON + BROWSER) == {"seats": "Seats", "title": "Title", "": "Booking"}
+                assert b"hunter2" not in post(address, path, sent, JSON + BROWSER)[2]
+                refusal(address, path, b"[1]", JSON, error="unreadable")
+                refusal(address, path, b"{", JSON, status=400, error="unreadable")
+            refusal(address, b"/book", sent, JSON, status=415, error="unreadable")
             refusal(address, b"/book", b"title=T", b"Content-Type: text/plain\r\n", status=415, error="unreadable")
+            # Without a page, `web.refuse` answers the same JSON, for a browser too.
+            assert refusal(address, b"/reserve/plain/json", b"title=Taken&seats=2&from=1&to=2&password=p", FORM + BROWSER) == {"title": ""}
+            # The page keeps the headers it chose. A page that fails on purpose keeps its status.
+            head = send(address, b"POST /reserve/later HTTP/1.1\r\n" + HOST + FORM + BROWSER + b"Content-Length: %d\r\n\r\n" % len(wrong) + wrong)
+            assert head.startswith(b"HTTP/1.1 422 ") and b"Retry-After: 30" in head, head
+            assert post(address, b"/reserve/busy", wrong, FORM + BROWSER)[0] == 503
+            # A guard answers before the body is read, and no other failure shows the page.
+            check(b"POST /reserve/closed", 403, headers=FORM + BROWSER, payload=wrong)
+            good = b"&seats=2&from=1&to=2&password=p"
+            check(b"POST /reserve", 500, headers=FORM + BROWSER, payload=b"title=Typed" + good)
+            check(b"POST /reserve", 422, headers=FORM + BROWSER, payload=b"title=Bare" + good)
             # The first visit is filled from the application, never with a password.
             raw = send(address, b"GET /book HTTP/1.1\r\n" + HOST + b"\r\n").decode()
             assert 'name="title" value="New"' in raw and 'name="seats" value="2"' in raw and "never" not in raw, raw

@@ -43,53 +43,44 @@ fn logout(request: http.Request): web.Response {
     return auth.signOut(request->header("Authorization")) ? reply(http.noContent) : reply(http.forbidden)
 }
 
-fn result(saved: orm.Mutation): web.Response {
-    if saved.code == "sql_constraint" => return reply(http.conflict)
-    if not saved.ok => return reply(http.serviceUnavailable)
-    if saved.affected == 0 => return reply(http.notFound)
-    return reply(http.noContent)
-}
-
-fn save(owner: string, input: web.Validation, create: bool): web.Response {
-    if not input.ok => return reply(input.status)
-    let note: notes.Note = {owner: owner, body: input.values.body}
-    let model = notes.model()
-    return create ? result(model->create(note)) : result(model->update(owner, {body: note.body}))
-}
-
 fn form(request: http.Request): web.Validation {
     let data = web.read(request)
     return data.ok ? web.check(data.values, notes.fields()) : data
 }
 
-fn show(user: auth.User): web.Response {
-    let record = notes.model()->find(user.subject)
-    if not record.ok => return reply(http.serviceUnavailable)
-    if record.row?.owner !== user.subject => return reply(http.notFound)
-    let note: notes.Note = record.row ?? {}
-    return routes.text(note.body)
+fn note(user: auth.User): notes.Note => notes.Note()->find(user.subject) ?? throw NotFound "No note yet"
+
+fn change(user: auth.User, input: web.Validation): web.Response {
+    if not input.ok => return reply(input.status)
+    // Without a note, update throws NotFound and routes answers 404.
+    let changed = notes.Note()->update(user.subject, body: input.values.body)
+    return reply(http.noContent)
 }
 
-fn create(user: auth.User, request: http.Request): web.Response => save(user.subject, form(request), true)
+fn show(user: auth.User): web.Response => routes.text(note(user).body)
 
-fn update(user: auth.User, request: http.Request): web.Response => save(user.subject, form(request), false)
+fn create(user: auth.User, request: http.Request): web.Response {
+    let input = form(request)
+    if not input.ok => return reply(input.status)
+    let created = notes.Note()->create(owner: user.subject, body: input.values.body) catch Conflict => return reply(http.conflict)
+    return reply(http.noContent)
+}
+
+fn update(user: auth.User, request: http.Request): web.Response => change(user, form(request))
 
 fn remove(user: auth.User, request: http.Request): web.Response {
     if request.body != "" => return reply(http.badRequest)
-    return result(notes.model()->delete(user.subject))
+    return notes.Note()->delete(user.subject) ? reply(http.noContent) : reply(http.notFound)
 }
 
 fn editor(user: auth.User, request: http.Request): web.Response {
-    let record = notes.model()->find(user.subject)
-    if not record.ok => return reply(http.serviceUnavailable)
-    if record.row?.owner !== user.subject => return reply(http.notFound)
-    let note: notes.Note = record.row ?? {}
+    let current = note(user)
     // Bind the form to this session without exposing the bearer or its stored digest.
     let csrf = crypto.sha256("notebook.edit.v1\n" + (request->header("Authorization") ?? "")->lower())
     if request.method == http.Method.POST {
-        return save(user.subject, component.submit(request, "edit", csrf, notes.fields()), false)
+        return change(user, component.submit(request, "edit", csrf, notes.fields()))
     }
-    let field = component.input("body", "Private note", note.body)
+    let field = component.input("body", "Private note", current.body)
     return routes.html(component.inputForm("edit", csrf, [field], "Save"))
 }
 

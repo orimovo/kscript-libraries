@@ -1,11 +1,9 @@
 import "kscript/orm" as orm
 import "kscript/web" as web
 
-export interface Note { owner: string, body: string }
+type Body with [string] { max: 4096 }
 
-// The ORM binds the owner as the key in every query. Only the body is editable.
-export fn model(): orm.Model {
-    return {table: "notes", key: "owner", fields: {owner: orm.Field.text, body: orm.Field.text}, nullable: []}
-}
+// The owner is the key, so an account has one note.
+export orm Note(key: "owner") { owner: string, body: Body }
 
 export fn fields(): list => [web.rule("body", maxLength: 4096)]

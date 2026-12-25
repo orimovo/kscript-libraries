@@ -183,7 +183,7 @@ routes {
 
 ## Read a request body
 
-A handler parameter typed by an interface, such as `input: NewBook`, takes a form or a JSON object. Both are checked against the interface before the handler runs, and text converts to the declared type in both.
+A handler parameter typed by an interface, such as `input: NewBook`, takes a form or a JSON object. Both are checked against the interface before the handler runs. A form sends only text, so each field is [read as its declared type](#forms). JSON has its own types: `{"pages":"412"}` is refused for an `int`.
 
 ```text
 POST /store  Content-Type: application/json  {"title":"Dune","pages":412}
@@ -198,35 +198,143 @@ POST /store  Content-Type: application/json  {"title":"Dune","pages":412}
 | JSON that is not an object, a malformed form, or another media type or charset | 422 with a message |
 | Over 917,504 bytes, or a form with [more than its files may hold](#files-in-a-form) | 413 |
 
-### Lists in a form
+### Forms
 
-A name that a form sends more than once is a list. A field declared as one value refuses it.
+The declared type says how each field is read. Nothing is named twice.
 
 ```kscript
 import "kscript/routes" as routes
 
-struct NewNote { title: string, tags: list<string>, related?: list<int> }
+struct NewNote { title: string, tags: list<string>, related: list<int>, pinned: bool, remind?: int }
 fn store(input: NewNote): NewNote => input
 
 routes {
-    post("/notes", store)->form(lists: ["tags", "related"], numbers: ["related"])->bodyLimit(4096)
+    post("/notes", store)->bodyLimit(4096)
 }
 ```
 
-| Form | `tags` |
-| --- | --- |
-| `title=Tea&tags=hot&tags=green` | `["hot", "green"]`, with or without `->form` |
-| `title=Tea&tags=hot` | `["hot"]` |
-| `title=Tea` | `[]` |
+| Declared | Sent | Read as |
+| --- | --- | --- |
+| `tags: list<string>` | `tags=hot&tags=green`, `tags=hot`, nothing | `["hot", "green"]`, `["hot"]`, `[]` |
+| `related: list<int>` | `related=7` | `[7]` |
+| `remind?: int` | `remind=5`, `remind=`, nothing | `5`, not sent, not sent |
+| `pinned: bool` | `pinned=on`, nothing | `true`, `false` |
+| Any field that is not a list | The name twice | Refused |
 
-| Modifier | Use |
-| --- | --- |
-| `->form(lists: ["tags"])` | One value or none is a list too. A form cannot say so itself |
-| `->form(numbers: ["related"])` | The values of a list are numbers. A field with one value needs a name here only when it may be left blank, such as `age?: int` |
-| `->form(flags: ["gift"])` | An unchecked box is `false` |
-| `->bodyLimit(4096)` | 413 for a body over that many bytes, form, JSON or other. It can only lower what the server reads |
+The [full rules](https://github.com/orimovo/kscript-lang/blob/main/docs/language.md#read-a-form) are in the language reference. `->bodyLimit(4096)` answers 413 for a body over that many bytes, form, JSON or other. It can only lower what the server reads.
 
-A typed handler always answers JSON. To show the form again with its messages, use [`web.form`](../kscript-web/README.md#show-a-form-again).
+### Show a refused form again
+
+`->refused(page)` calls a page of your application when the form is refused. A browser gets the page with what was typed and a message at each field. Any other caller gets the JSON above.
+
+````kscript
+import "kscript/routes" as routes
+import "kscript/view" as view
+import "kscript/web" as web
+
+type Title with [string] { min: 1, max: 40 }
+struct NewBook { title: Title, pages: int, tags: list<string>, lent: bool, code: hidden string }
+
+view BookPage(form: web.Form) {
+    ```html
+    <form method="post" action="/books">
+      <p>{form->message()}</p>
+      <label>Title <input name="title" value="{form->old("title")}"></label> <p>{form->message("title")}</p>
+      <label>Pages <input name="pages" value="{form->old("pages")}"></label> <p>{form->message("pages")}</p>
+      <label><input type="checkbox" name="tags" value="old" checked={form->chosen("tags", "old")}> Old</label>
+      <label><input type="checkbox" name="lent" checked={form->chosen("lent", "true")}> Lent out</label>
+      <label>Code <input type="password" name="code"></label> <p>{form->message("code")}</p>
+      <button>Save</button>
+    </form>
+    ```
+}
+
+fn create(): view.Html => BookPage(web.fill({pages: 100}))
+
+fn store(input: NewBook): string {
+    if input.title == "Dune" => web.refuse("title", "That title is taken")
+    return "Saved {input.title}"
+}
+
+routes {
+    get("/books/new", create)
+    post("/books", store)->refused(BookPage)
+}
+````
+
+| Case | Answer |
+| --- | --- |
+| A field is missing or wrong | The page, 422. Without a browser JSON, 422 |
+| The handler calls `web.refuse("title", "…")`, or `Book->create(…)` of [kscript/orm](../kscript-orm/README.md#save) is refused | The same |
+| The form could not be read | The page with the message for the whole form, and the status 400, 413 or 415 |
+| A guard or `->bodyLimit` refuses | Its own answer, without the page |
+| Any other failure, `throw Validation "…"` included | Its bare status, as without a page |
+
+| Rule | Detail |
+| --- | --- |
+| The page | Takes one `web.Form`, and may take path segments, `request: http.Request` and values of a provider. It cannot take the body |
+| It returns | Markup of a view, or a `web.Response` for headers of its own. Its status 200 becomes that of the form. Any other status stays |
+| Shown again | Every declared field except `hidden` and `private` ones, uploads and names that read like a secret, [listed here](../kscript-web/README.md#show-a-form-again) |
+| ⚠️ A signed-in form | Call `auth.browserPost` first in the handler, as on any route. Refused input never gets that far, and another site can post it, so the page knows nothing of who asks. Before it shows an account or its next proof, let it take `request: http.Request` and call `auth.browserPost` too, with the proof in `web.body(request).values`. It also sends the [Referrer-Policy](../kscript-auth/README.md#referrer-policy): return `routes.html(…)->withHeader("Referrer-Policy", auth.referrerPolicy)` |
+
+Needs a compiler with `->refused` (after 0.16.0). To read the form yourself, use [`web.form`](../kscript-web/README.md#show-a-form-again).
+
+### Ask the database
+
+An `ask` line of the declared type says what the database must confirm: that a value is free, or that a record exists. The answer is in the same reply as every other problem.
+
+```kscript
+import "kscript/http" as http
+import "kscript/orm" as orm
+import "kscript/routes" as routes
+import "kscript/shared" as shared
+
+orm Team(table: "teams") { id: orm.Id, name: string }
+orm User(table: "users") { id: orm.Id, email: email(unique), team: Team.Id }
+
+struct Signup {
+    email: email
+    team: Team.Id
+    ask email free in User.email
+    ask team exists in Team
+}
+
+// Who may ask, and how often. The proxy in front of the app sets this header.
+fn budget(request: http.Request): bool {
+    let who = request->header("X-Real-IP") ?? "unknown"
+    // One address first, then everyone together.
+    return shared.take("asks:{who}", limit: 20, per: 1m).allowed and shared.take("asks", limit: 600, per: 1m).allowed
+}
+
+fn signup(input: Signup): string {
+    User->create(input)
+    return "Saved {input.email}"
+}
+
+routes {
+    post("/users", signup)->asks(budget)
+}
+```
+
+| Case | Answer |
+| --- | --- |
+| The email is taken and team 99 is missing | 422 with both problems, or the page of `->refused(page)` |
+| The email is not an email | 422. Only the team is asked about |
+| `budget` answers `false` | 429 with one problem for the whole form, and no question. With another problem in the form, 422 with that one |
+| The database does not answer | 500 without a body |
+| Someone takes the email in between | The index refuses the write, and `create` answers 422 at `email` |
+
+| Rule | Detail |
+| --- | --- |
+| `->asks(budget)` | ⚠️ Required, because guests reach these questions before any sign-in. `group("/admin", asks: budget)` covers a group, and the nearest one counts. It takes a declared function that returns `bool`, with the parameters of a guard |
+| When it is called | Once for a request, just before the first question. A form in which no field passed spends no try |
+| Who else may ask | Nobody. Guards and the policy of the handler come first |
+| Editing | With `fn update(user: User, input: Profile)` on `/users/:user`, `free` leaves out that user. Put a guard on the route: a caller could otherwise learn whether a value belongs to the record in the path |
+| Give each budget its own key | Two routes that share `"asks:{who}"` share the tries |
+| ⚠️ Count everyone too | A guest can have many addresses, and an IPv6 customer has a whole /64. The second `take` stops them together. Set it well above a busy minute: while it is spent, nobody can send the form. Count the address first, so that one without tries takes none from the others |
+| ⚠️ Count what the client cannot choose | Without a proxy that sets `X-Real-IP`, the client writes it. If the proxy does not send it, all guests are `unknown` and share 20 tries |
+
+The lines are in the [language reference](https://github.com/orimovo/kscript-lang/blob/main/docs/language.md#ask-a-model-about-a-field). `routes` gets no access to the database: the application asks. Needs a compiler with `ask` lines (after 0.16.0). Check: `python3 -B tests/form_asks.py KSCRIPT SERVICES`.
 
 ### Files in a form
 
@@ -250,7 +358,7 @@ fn store(album: NewAlbum): web.Response {
 fn show(name: string): web.Response => routes.file(http.file(name), show: true)
 
 routes {
-    post("/albums", store)->form(lists: ["more"])
+    post("/albums", store)
     get("/photos/:name", show)
 }
 ```
@@ -271,6 +379,7 @@ kscript serve main.kscript --write photos --read photos --locked
 - At most 8 large forms are there at a time, from their first byte until their request ends, and at most 4 of them from one address. That second limit is off on a loopback listener and with `--socket-per-ip`, since a proxy sends all visitors from one address. One more answers 503 with `Retry-After`. A visitor who sends nothing for 5 seconds, or less than 16 KiB a second, is dropped.
 - In one-shot mode, without `--serve`, a form has the 5 seconds of its request.
 - `->save(name)` copies the file, and a request has 5 seconds. A form near 1 GiB needs a disk that writes that fast.
+- One file for `more` is a list of one, and none leaves it out.
 - `web.form` reads such forms too, and puts a message beside the field of a file. It never sends a file back: the visitor chooses it again.
 
 ⚠️ `routes` checks no origin for a form with files either. See the note on `auth.browserPost` below.

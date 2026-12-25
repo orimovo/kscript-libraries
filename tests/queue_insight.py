@@ -56,7 +56,8 @@ while true {
     let imported = worker(queue: Imports, jobs: [Import], pollMilliseconds: 50, maxIdlePolls: 1) { }
     let state = job.progress("crashes")
     if state != null and state.finished {
-        // Longer than the lease, so the last job of a killed worker is taken over.
+        // Longer than the lease, so the jobs that killed workers still held are taken over.
+        let rest = worker(queue: Imports, jobs: [Import], pollMilliseconds: 250, maxIdlePolls: 12) { }
         let reported = worker(queue: Reports, jobs: [Report], pollMilliseconds: 250, maxIdlePolls: 12) { }
         if reported.status == worker.Status.idle => break
     }

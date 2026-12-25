@@ -1,68 +1,141 @@
 import "kscript/sql" as sql
 import "kscript/orm" as orm
+import "kscript/migration" as migration
+import "kscript/database" as database
 
-orm User(table: "users") {
+orm User {
     id: orm.Id,
     name: string,
-    posts: orm.HasMany<Post>,
+    posts: orm.HasMany<Post>(by: .author_id),
+    edited: orm.HasMany<Post>(by: .editor_id),
     profile: orm.HasOne<Profile>
 }
-orm Post(table: "posts") { id: orm.Id, author: User.Id, title: string, editor: orm.HasOne<Desk> }
-orm Profile(table: "profiles") { id: orm.Id, user: User.Id(unique), bio: string, token: hidden string }
-orm Desk(table: "desks") { id: orm.Id, post: Post.Id, label: string }
+orm Post {
+    id: orm.Id,
+    author_id: User.Id,
+    editor_id: User.Id?,
+    title: string,
+    rank: int? = null,
+    author: orm.BelongsTo<User>(by: .author_id),
+    editor: orm.BelongsTo<User>(by: .editor_id),
+    desk: orm.HasOne<Desk>,
+    notes: orm.HasMany<Note>
+}
+orm Profile(table: "profiles") { id: orm.Id, user_id: User.Id(unique), bio: string, token: hidden string, user: orm.BelongsTo<User> }
+orm Desk { id: orm.Id, post_id: Post.Id, label: string }
+orm Note { id: orm.Id, post_id: Post.Id, text: string, post: orm.BelongsTo<Post> }
+// The same table as Profile with `token` in the open.
+orm Leak(table: "profiles") { id: orm.Id, user_id: User.Id, token: string }
 
-let dialect = sql.dialect()
-let plan = [sql.migration(1, [User->schema(dialect), Post->schema(dialect), Profile->schema(dialect), Desk->schema(dialect)], ["DROP TABLE desks", "DROP TABLE profiles", "DROP TABLE posts", "DROP TABLE users"])]
-assert(sql.migrate(plan).ok)
-assert(not User->schema(dialect)->contains("posts"))
-for id in 1..4 { assert(User->create({id: id, name: "u{id}"}).affected == 1) }
-for id in 1..6 { assert(Post->create({id: id, author: id < 4 ? 1 : 2, title: "p{id}"}).affected == 1) }
-assert(Profile->create({id: 9, user: 1, bio: "b", token: "private"}).affected == 1)
+let plan = [database.tables([User, Post, Profile, Desk, Note])]
+assert(database.migrate(plan) == 1)
+for id in 1..4 { User->create(name: "u{id}") }
+for id in 1..6 { Post->create(author_id: id < 4 ? 1 : 2, editor_id: id == 1 ? 3 : (id == 2 ? 1 : null), title: "p{id}", rank: id == 2 ? null : 10 - id) }
+let profile = Profile->create(user_id: 1, bio: "b", token: "private")
+for id in 1..5 { Note->create(post_id: id < 4 ? 1 : 4, text: "n{id}") }
+fn ids(rows: list): list => rows->map(fn(row) => row.id)
 
 // Nothing is fetched by reading a property.
-let bare: User = User->find(1).row ?? {}
-assert(not bare.posts.loaded and not bare.profile.loaded)
-fn unread(user: User): bool {
+fn unread(id: int): bool {
+    let user = User->find(id) ?? throw NotFound "No user"
     let rows = user.posts->all() catch NotLoaded => return true
     return false
 }
-assert(unread(bare))
+fn unknown(id: int): bool {
+    let post = Post->find(id) ?? throw NotFound "No post"
+    let row = post.author->one() catch NotLoaded => return true
+    return false
+}
+assert(unread(1) and unknown(1))
 
-let user: User = User->with([.posts, .profile])->find(1).row ?? {}
-assert(user.posts->all()->map(fn(post) => post.id) == [1, 2, 3])
-assert(user.profile->one()?.bio == "b")
-let quiet: User = User->with([.profile])->find(2).row ?? {}
+let user = User->with([.posts, .profile])->find(1) ?? throw NotFound "No user"
+assert(ids(user.posts->all()) == [1, 2, 3] and user.profile->one()?.bio == "b")
+let quiet = User->with([.profile])->find(2) ?? throw NotFound "No user"
 assert(quiet.profile->one() == null and not quiet.posts.loaded)
+
+// The record a field points to, for a whole list at once.
+let posts = Post->with([.author, .editor])->rows(10)
+assert(posts->map(fn(post) => post.author->one()?.name) == ["u1", "u1", "u1", "u2", "u2"])
+assert(posts->map(fn(post) => post.editor->one()?.name) == ["u3", "u1", null, null, null])
 
 // JSON leaves out a relation that was not loaded, on a related row too, and
 // writes a loaded one as its rows. Hidden columns stay out.
 fn json(value: any): any => value->toJson()->parseJson()
-assert(json(bare) == {id: 1, name: "u1"})
-let posts = [1, 2, 3]->map(fn(id) => {id: id, author: 1, title: "p{id}"})
-assert(json(user) == {id: 1, name: "u1", posts: posts, profile: {id: 9, user: 1, bio: "b"}})
+fn post(id: int): map => {id: id, author_id: 1, editor_id: id == 1 ? 3 : (id == 2 ? 1 : null), title: "p{id}", rank: id == 2 ? null : 10 - id}
+assert(json(User->find(1)) == {id: 1, name: "u1"})
+assert(json(user) == {id: 1, name: "u1", posts: [post(1), post(2), post(3)], profile: {id: profile.id, user_id: 1, bio: "b"}})
 assert(json(quiet) == {id: 2, name: "u2", profile: null})
-let lonely: User = User->with([.posts])->find(3).row ?? {}
-assert(json(lonely) == {id: 3, name: "u3", posts: []})
-// An unchecked row is written the same way.
-assert(json(User->find(1).row) == {id: 1, name: "u1"})
-assert(json(User->with([.posts])->find(3).row) == {id: 3, name: "u3", posts: []})
+assert(json(User->with([.posts])->find(3)) == {id: 3, name: "u3", posts: []})
+assert(json(posts[2]) == post(3)->merge({author: {id: 1, name: "u1"}, editor: null}))
 
-// A page groups each user's own rows.
-let page = User->with([.posts])->page(10)
-assert(page.ok)
-let users: list<User> = page.rows
-assert(users->map(fn(u) => u.posts.items.length) == [3, 2, 0])
-assert(User->with([.posts])->page(10, offset: 50).rows == [])
+// Relations of relations, in both directions.
+let deep = User->with([.posts, .posts.notes, .posts.editor.profile])->rows(10)
+let one: User = deep[0]
+let first: list<Post> = one.posts->all()
+assert(first->map(fn(post) => ids(post.notes->all())) == [[1, 2, 3], [], []])
+assert(first->map(fn(post) => post.editor->one()?.name) == ["u3", "u1", null])
+let second: Post = first[1]
+let editor = second.editor->one() ?? throw NotFound "No editor"
+assert(editor.profile->one()?.bio == "b" and not first[0].author.loaded)
+let note = Note->with([.post.author.posts])->find(4) ?? throw NotFound "No note"
+let about = note.post->one() ?? throw NotFound "No post"
+let author = about.author->one() ?? throw NotFound "No author"
+assert(ids(author.posts->all()) == [4, 5])
 
-fn refused(): bool {
-    let model = User->with([.name]) catch ModelError => return true
+// `from` says how the last relation of a path is read.
+let ranked = User->with([.posts], from: Post->orderBy(.rank))->with([.posts.notes], from: Note->where(.text != "n1")->latest())
+let ordered = ranked->find(1) ?? throw NotFound "No user"
+let sorted = ordered.posts->all()
+let p1: Post = sorted[1]
+assert(ids(sorted) == [3, 1, 2] and ids(p1.notes->all()) == [3, 2])
+// A query with relations of its own keeps them.
+let both = User->with([.posts], from: Post->with([.notes]))->with([.posts.author])->find(1) ?? throw NotFound "No user"
+for post in both.posts->all() { assert(post.notes.loaded and post.author->one()?.id == 1) }
+// A row the condition leaves out is not there.
+let picky = Post->with([.author], from: User->where(name: "u2"))->rows(10)
+assert(picky->map(fn(post) => post.author->one()?.id) == [null, null, null, 2, 2])
+// Naming a relation again replaces how it is read.
+let again = User->with([.posts], from: Post->where(id: 1))->with([.posts])->find(1) ?? throw NotFound "No user"
+assert(ids(again.posts->all()) == [1, 2, 3])
+assert(User->with([.posts])->rows(10, offset: 50) == [])
+
+fn refused(what: string): bool {
+    if what == "another model" { let model = User->with([.posts], from: Note->latest()) catch ModelError => return true }
+    if what == "open hidden" { let model = User->with([.profile], from: Leak->latest()) catch ModelError => return true }
+    // Two rows for a HasOne are reported, not chosen between.
+    if what == "two rows" { let rows = Post->with([.desk])->find(1) catch Unavailable => return err.code == "schema_mismatch" }
     return false
 }
-assert(refused())
-// Two rows for a HasOne are reported, not chosen between.
-assert(Desk->create({id: 1, post: 1, label: "a"}).affected == 1)
-assert(Desk->create({id: 2, post: 1, label: "b"}).affected == 1)
-assert(Post->with([.editor])->find(1).code == "schema_mismatch")
-assert(Post->with([.editor])->find(2).ok)
-assert(sql.rollback(plan).ok)
+for label in ["a", "b"] { Desk->create(post_id: 1, label: label) }
+for what in ["another model", "open hidden", "two rows"] { assert(refused(what)) }
+assert(Post->with([.desk])->find(2) != null)
+
+// However many rows there are, none is left out and the order holds, over
+// more owners than one statement can bind and more rows than one answer holds.
+fn fill(columns: string, ids: list, row: fn(int): string, size: int = 400): bool {
+    for part in ids->chunk(size) { assert(sql.execute("INSERT INTO " + columns + " VALUES " + part->map(fn(id: int) => row(id))->join(", ")).ok) }
+    return true
+}
+assert(fill("posts (id, author_id, title, rank)", 1001..1701, fn(id: int): string => "({id}, 3, 't', " + (id->modFloor(3) == 0 ? "NULL" : "{id->modFloor(7)}") + ")"))
+assert(fill("notes (id, post_id, text)", 1001..5701, fn(id: int): string => "({id}, {id < 5001 ? 1001 : id - 4000}, 'n')"))
+let many = User->with([.posts], from: Post->orderBy(.rank, desc)->orderBy(.title))->with([.posts.notes])->find(3) ?? throw NotFound "No user"
+let rows = many.posts->all()
+assert(rows.length == 700 and ids(rows)->unique().length == 700)
+let ranks = rows->map(fn(row) => row.rank)->filter(fn(rank) => rank != null)
+assert(ranks == ranks->sortBy(fn(rank) => 0 - (rank ?? 0)) and rows[699].rank == null and rows[ranks.length].rank == null)
+assert(rows->map(fn(row) => row.notes->all().length)->sum() == 4700)
+for row in rows { if row.id == 1001 { assert(ids(row.notes->all()) == [1001..5001, [5001]]->flatten()) } }
+// Up to 1 MiB. Past it the read fails instead of leaving rows out.
+let wide = "x"->repeat(4000)
+assert(fill("notes (id, post_id, text)", 7001..7201, fn(id: int): string => "({id}, 5, '{wide}')", size: 15))
+let heavy = Post->with([.notes])->find(5) ?? throw NotFound "No post"
+assert(heavy.notes->all().length == 200)
+assert(Note->with([.post])->where(post_id: 5)->rows(100)->filter(fn(note) => note.post->one()?.id != 5) == [])
+assert(fill("notes (id, post_id, text)", 7201..7301, fn(id: int): string => "({id}, 5, '{wide}')", size: 15))
+fn tooMuch(): bool {
+    let post = Post->with([.notes])->find(5) catch Unavailable => return err.code == "sql_limit"
+    return false
+}
+assert(tooMuch())
+assert(sql.rollback(migration.plan(plan, sql.dialect())).ok)
 echo "storage passed"

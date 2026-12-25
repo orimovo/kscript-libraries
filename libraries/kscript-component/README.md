@@ -138,7 +138,17 @@ fn counter(request: http.Request, load: fn(): Row, save: fn(Row, CounterCard): c
 | An older revision | 409, even when the action is no longer allowed |
 | Input the action does not accept | 422 once you call `refused` |
 
-An `int` input accepts the text a form sends: whole decimals such as `12` or `-3`, never `012`, `+3`, `3.0` or a space.
+An action reads its inputs like [any form](https://github.com/orimovo/kscript-lang/blob/main/docs/language.md#read-a-form), by the declared type.
+
+| Input | Read as |
+| --- | --- |
+| `by: int` | Whole decimals such as `12` or `-3`, never `012`, `+3`, `3.0` or a space |
+| `price: float` | `12` or `12.5` |
+| `live: bool` | `on`, `true` or `1`, and `off`, `false` or `0`. Not sent is `false` |
+| `tags: list<string>` | One value or none is a list too. A refused item is named, as in `tags[1]` |
+| `by?: int` left blank | ⚠️ Refused, unlike in a form of a route. Use a second action, or a text input |
+
+`float`, `bool` and list inputs need a compiler after 0.16.0. `bind` does not know a checkbox yet, and it names all inputs of a form or none, so write `name` on each input of such a form.
 
 - A component without a `<form>` gets one around all of it. Pressing a button then sends every input, and `Name.apply` refuses inputs its action does not declare. Give each action its own form when they take different inputs.
 - ⚠️ The revision check here only refuses a page that is already old. Two requests can pass it together, so `save` must update only where the stored revision still matches, and return `affected: 0` otherwise.

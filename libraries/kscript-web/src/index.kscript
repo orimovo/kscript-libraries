@@ -134,23 +134,35 @@ fn declared(raw: any): string {
     return name.length <= 256 and name->containsOnly(names) ? name : ""
 }
 
-// A hidden field reads as its type. A list of a declared type has only an
-// internal name so far, such as `#0[]`.
+// A type is a declared name, or a list of one such as `list<Title>`.
+fn typeName(kind: string): string {
+    let optional = kind->endsWith("?")
+    let bare = optional ? kind->slice(0, kind.length - 1) : kind
+    if kind.length > 256 or not bare->startsWith("list<") or not bare->endsWith(">") => return declared(kind)
+    let item = typeName(bare->slice(5, bare.length - 1))
+    return item == "" ? "list" : "list<{item}>{optional ? "?" : ""}"
+}
+
+// A hidden field reads as its type.
 fn expectedType(raw: map): string {
     let expected: string = raw->get("expected", "") catch => return ""
-    let kind = expected->startsWith("hidden ") ? expected->slice(7) : expected
-    return kind->startsWith("#") and kind->endsWith("[]") ? "list" : declared(kind)
+    return typeName(expected->startsWith("hidden ") ? expected->slice(7) : expected)
 }
 
 fn sentence(code: string, expected: string, fields: list<string>): string {
     if code == "KS_FIELD" => return "Fill in this field."
     if code == "KS_PRIVATE" => return "This field cannot be set."
     if fields.length > 0 => return "Check these fields together: {fields->join(", ")}."
+    // The `ask` lines of a form, and what a database refused for its field.
+    if code in ["free", "unique"] => return "This value is already taken."
+    if code == "exists" => return "There is no such entry."
+    if code == "limit" => return "Too many tries. Wait a moment."
+    if code == "check" => return "This value is not allowed here."
     if code == "KS_ENUM" => return "Choose one of the listed values."
     // The right type, such as 0 for `int with { min: 1 }`, but not an allowed value.
     if code == "KS_REFINEMENT" => return "This value is too short, too long, out of range or not in the right form."
     let kind = expected->endsWith("?") ? expected->slice(0, expected.length - 1) : expected
-    if kind == "list" or kind->endsWith("[]") => return "Send a list of values."
+    if kind == "list" or kind->startsWith("list<") or kind->endsWith("[]") => return "Send a list of values."
     let natives = {
         int: "Enter a whole number.", float: "Enter a number.", decimal: "Enter a number.", bool: "Answer true or false.",
         string: "Enter one text value.", email: "Enter an email address, such as name@example.com.",
@@ -162,6 +174,14 @@ fn sentence(code: string, expected: string, fields: list<string>): string {
     return "This value is not in the right form."
 }
 
+// Words the application gave with `refuse`. A failure of the language has a
+// code, and its words come from here.
+fn given(raw: map): string {
+    if raw->get("code", null) != "" => return ""
+    let message: string = raw->get("message", "") catch => return ""
+    return message
+}
+
 fn toProblem(raw: map): Problem {
     let path = declared(raw->get("path", ""))
     let code = declared(raw->get("code", ""))
@@ -169,7 +189,8 @@ fn toProblem(raw: map): Problem {
     let expected = code == "KS_PRIVATE" ? "" : expectedType(raw)
     let named: list = raw->get("fields", []) catch => []
     let fields: list<string> = named->map(fn(name) => declared(name))->filter(fn(name) => name != "")->take(64)
-    let found: Problem = {path: path, expected: expected, message: sentence(code, expected, fields), code: code}
+    let words = given(raw)
+    let found: Problem = {path: path, expected: expected, message: words == "" ? sentence(code, expected, fields) : words, code: code}
     return fields.length == 0 ? found : {path: path, expected: expected, message: found.message, code: code, fields: fields}
 }
 
@@ -365,47 +386,36 @@ export fn validate(self: Context, rules: list): Validation {
 
 fn unread(status: http.StatusCode, message: string): Body => {status: status, values: null, message: message}
 
-// Text a form sent for a listed number. Anything else stays text, so the
-// declared type refuses it and names the field.
-fn number(raw: string): any {
-    let whole = integer(raw)
-    if whole != null => return whole
-    let digits = raw->startsWith("-") ? raw->slice(1) : raw
-    if digits->countOf(".") != 1 => return raw
-    let left = digits->before(".")
-    let right = digits->after(".")
-    if left == "" or right == "" or left.length > 15 or right.length > 15 or not (left + right)->containsOnly("0123456789") => return raw
-    if left->startsWith("0") and left != "0" => return raw
-    return raw->toNumber()
-}
+fn media(request: http.Request): string => request.headers->get("content-type", "")->lower()->before(";")->trim()
 
-/// Decodes one request body, a form or a JSON object in UTF-8, for a typed
-/// binding. JSON may be as large as the server reads. A form holds at most
-/// 8192 characters and 128 fields, and files beside them when it is sent as
-/// `multipart/form-data`. Each file is an `http.Upload`.
+/// Decodes one request body, a form or a JSON object in UTF-8. JSON may be as
+/// large as the server reads. A form holds at most 8192 characters and 128
+/// fields, and files beside them when it is sent as `multipart/form-data`. Each
+/// file is an `http.Upload`.
 ///
-/// A form sends only text and says nothing about types. A name it sent more
-/// than once is a list. Name the rest: `lists` is always a list, of one value
-/// or none too, `numbers` is read as numbers, a blank one as not sent, and
-/// `flags` is a checkbox, false when it was not sent. JSON has its own types,
-/// so the names do not touch it.
+/// A form sends only text and says nothing about types: a name it sent once is
+/// one text, and a name it sent more than once is a list of them. Give the
+/// values of a form to `fromForm` of the declared type, and JSON to a typed
+/// binding.
 @example {
     import "kscript/http" as http
 
+    struct Note { tag: list<string>, size: int, gift: bool }
     let request = {status: 200, method: "POST", path: "/", query: "", headers: {"content-type": "application/x-www-form-urlencoded"}, body: "tag=a&size=3"}
-    let read = web.body(request, lists: ["tag", "color"], numbers: ["size"], flags: ["gift"])
+    let read = web.body(request)
     assert(read.status == http.ok)
-    assert(read.values == {tag: ["a"], color: [], size: 3, gift: false})
+    assert(read.values == {tag: "a", size: "3"})
+    let note = Note.fromForm(read.values)
+    assert(note.tag == ["a"] and note.size == 3 and not note.gift)
 }
-export fn body(request: http.Request, lists?: list<string>, numbers?: list<string>, flags?: list<string>): Body {
+export fn body(request: http.Request): Body {
     if request.status != http.ok => return unread(request.status, "The request could not be read.")
     let mime = request.headers->get("content-type", "")->lower()
-    let media = mime->before(";")->trim()
     let charset = mime->contains(";") ? mime->after(";")->trim() : "charset=utf-8"
-    let mixed = media == "multipart/form-data"
-    let known = mixed or (media in ["application/json", "application/x-www-form-urlencoded"] and charset == "charset=utf-8")
+    let mixed = media(request) == "multipart/form-data"
+    let known = mixed or (media(request) in ["application/json", "application/x-www-form-urlencoded"] and charset == "charset=utf-8")
     if not known or request.method in [http.Method.GET, http.Method.HEAD] => return unread(http.unsupportedMediaType, "Send application/json, application/x-www-form-urlencoded in UTF-8 or multipart/form-data.")
-    if media == "application/json" {
+    if media(request) == "application/json" {
         let value = request.body->parseJson() catch Type => return unread(http.badRequest, "This is not valid JSON, has a name twice or a number out of range, or holds too much: at most 10000 items in one list or object, 100000 values and 48 levels.")
         if value->type() != "map" => return unread(http.unprocessableContent, "Send one JSON object.")
         return {status: http.ok, values: value, message: ""}
@@ -432,25 +442,8 @@ export fn body(request: http.Request, lists?: list<string>, numbers?: list<strin
         if values.length > 0 and key->startsWith("_") => return unread(http.badRequest, "A control field was sent more than once.")
         sent = sent->set(key, values->push(pair[1]))
     }
-    let many = lists ?? []
-    let numeric = numbers ?? []
     var taken = {}
-    for key, values in sent {
-        let single = values.length == 1 and not (key in many)
-        let typed = key in numeric ? values->map(fn(raw) => filed(raw) ? raw : number(raw)) : values
-        // A browser sends an empty text for a number nobody filled in.
-        let blank = single and key in numeric and not filed(values[0]) and values[0]->isBlank()
-        if not blank => taken = taken->set(key, single ? typed[0] : typed)
-    }
-    for key in many { if not taken->has(key) => taken = taken->set(key, []) }
-    for key in flags ?? [] {
-        let raw = taken->get(key, "off")
-        if raw in ["on", "true", "1"] {
-            taken = taken->set(key, true)
-        } else if raw in ["off", "false", "0"] {
-            taken = taken->set(key, false)
-        }
-    }
+    for key, values in sent { taken = taken->set(key, values.length == 1 ? values[0] : values) }
     return {status: http.ok, values: taken, message: ""}
 }
 
@@ -484,19 +477,28 @@ fn showable(name: string): bool {
     return not name->startsWith("_") and not (plain in ["pass", "pin", "otp"]) and secrets->count(fn(word) => plain->contains(word)) == 0
 }
 
+// A list of a hidden type is not hidden itself, but its items are.
+fn covered(value: any): bool {
+    if value->type() != "list" => return value->isHidden()
+    let items: list = value
+    return items->count(fn(item) => covered(item)) > 0
+}
+
 fn showing(values: map, names: list<string>): map {
     var shown = {}
     for name in names {
         // A value the application marked `hidden` stays out as well.
-        if showable(name) and values->has(name) and not values[name]->isHidden() and not filed(values[name]) => shown = shown->set(name, values[name])
+        if showable(name) and values->has(name) and not covered(values[name]) and not filed(values[name]) => shown = shown->set(name, values[name])
     }
     return shown
 }
 
-/// Reads a posted form that the application can show again. `keep` lists the
-/// fields a page may send back. Leave out every password and hidden field: a
-/// name that starts with `_` or reads like a secret is never kept. The other
-/// names are as in `body`.
+/// Reads a posted form that the application can show again. `values` is what
+/// was sent, for `fromForm` of the declared type. `keep` lists the fields a
+/// page may send back. A field that the type declares `hidden` or `private` is
+/// never kept, and neither is a name that starts with `_` or reads like a
+/// secret. A route that takes the type as a parameter needs none of this: it
+/// uses `->refused(page)` of kscript/routes.
 @example {
     import "kscript/http" as http
 
@@ -504,9 +506,9 @@ fn showing(values: map, names: list<string>): map {
     struct Note { title: Title, stars: int }
     fn page(form: web.Form): web.Response => form->again("<input name=title><p>{form->message("title")}</p>")
     fn store(request: http.Request): web.Response {
-        let form = web.form(request, keep: ["title", "stars"], numbers: ["stars"])
-        let note: Note = form.values catch Type => return page(form->refused(err))
-        if note.title == "Dune" => return page(form->problem("title", "There is one already"))
+        let form = web.form(request, keep: ["title", "stars"])
+        let note: Note = Note.fromForm(form.values) catch Type => return page(form->refused(err))
+        if note.title == "Dune" => return page(form->problem("title", "There is one already", note))
         return {status: http.created, body: note.title, contentType: "text/plain", allow: ""}
     }
 
@@ -516,19 +518,16 @@ fn showing(values: map, names: list<string>): map {
     assert(refused.status == http.unprocessableContent and refused.contentType == "text/html")
     assert(store(posted("title=Dune&stars=5")).body->contains("There is one already"))
 }
-export fn form(request: http.Request, keep?: list<string>, lists?: list<string>, numbers?: list<string>, flags?: list<string>): Form {
-    let read = body(request, lists: lists, numbers: numbers, flags: flags)
-    let headers = request.headers
-    let posted = headers->get("content-type", "")->lower()->before(";")->trim() in ["application/x-www-form-urlencoded", "multipart/form-data"]
-    let browser = posted and headers->get("accept", "")->lower()->contains("text/html")
+export fn form(request: http.Request, keep?: list<string>): Form {
+    let posted = media(request) in ["application/x-www-form-urlencoded", "multipart/form-data"]
+    let browser = posted and request.headers->get("accept", "")->lower()->contains("text/html")
+    // JSON has its own types, so its text is never read as a form's.
+    let read = posted or request.status != http.ok ? body(request) : unread(http.unsupportedMediaType, "Send application/x-www-form-urlencoded in UTF-8 or multipart/form-data.")
     if read.values == null {
         let reason: Problem = {path: "", expected: "", message: read.message, code: "unreadable"}
         return {browser: browser, status: read.status, values: null, shown: {}, problems: [reason]}
     }
-    let values: map = read.values
-    // A number is shown as it was typed: 1.50 does not become 1.5.
-    let typed: map = posted and numbers != null ? body(request, lists: lists, flags: flags).values ?? {} : values
-    return {browser: browser, status: http.ok, values: values, shown: showing(typed, keep ?? []), problems: []}
+    return {browser: browser, status: http.ok, values: read.values, keep: keep ?? [], shown: {}, problems: []}
 }
 
 /// A form filled by the application, for the first visit or an edit page. A
@@ -538,31 +537,55 @@ export fn fill(values?: map): Form {
     return {browser: true, status: http.ok, values: null, shown: showing(given, given->keys()), problems: []}
 }
 
-fn failed(self: Form, found: list<Problem>): Form {
+fn wasRead(form: Form): bool => form.problems->count(fn(item) => item.code == "unreadable") == 0
+
+// What was typed, for the names a page may show. After this the form holds
+// nothing else of what was sent.
+fn failed(self: Form, found: list<Problem>, names: list<string>): Form {
     // A body that was never read keeps its own status and reason.
-    if self.status != http.ok and self.values == null => return self
-    return {browser: self.browser, status: http.unprocessableContent, values: null, shown: self.shown, problems: found}
+    if not wasRead(self) => return self
+    let values = self.values
+    let shown = values == null ? self.shown : showing(values, names)
+    return {browser: self.browser, status: http.unprocessableContent, values: null, shown: shown, problems: found}
 }
 
-/// The form with the problems of a caught `Type` failure.
+/// The form with the problems of a caught failure of `fromForm`, which also
+/// says which fields a page may show again. Any other failure shows none.
 export fn refused(self: Form, err: map): Form {
-    let values: map = self.values ?? {}
-    var found: list<Problem> = []
-    for raw in failures(err) {
-        let item = toProblem(raw)
-        // An empty text field reads as missing, not as too short.
-        let sent = values->get(item.path, null)
-        let blank = sent->type() == "string" and sent->isBlank()
-        let message = blank ? sentence("KS_FIELD", item.expected, []) : item.message
-        found = found->push(item->set("message", message))
-    }
-    return failed(self, found)
+    let open: list = err->get("showable", []) catch => []
+    let keep: list<string> = self.keep ?? []
+    return failed(self, problems(err), keep->filter(fn(name) => name in open))
 }
 
-/// The form with a problem the application found, such as a title that is taken. An empty name is for the form as a whole.
-export fn problem(self: Form, name: string, message: string): Form {
+/// The form with a problem the application found, such as a title that is
+/// taken. An empty name is for the form as a whole. `input` is the checked
+/// value: it says which fields of `keep` are `hidden`, and without it the page
+/// shows nothing that was typed.
+export fn problem(self: Form, name: string, message: string, input?: map): Form {
+    let checked: map = input ?? {}
     let found: Problem = {path: name, expected: "", message: message, code: ""}
-    return failed(self, self.problems->push(found))
+    let keep: list<string> = self.keep ?? []
+    return failed(self, self.problems->push(found), keep->filter(fn(key) => checked->has(key) and not covered(checked[key])))
+}
+
+/// Refuses the input from inside a handler, for a rule that no type says:
+/// `if taken => web.refuse("title", "That title is taken")`. A route with
+/// `->refused(page)` shows the page again. Any other answers 422 with JSON. An
+/// empty name is for the input as a whole.
+@example {
+    fn save(title: string) { if title == "Dune" => web.refuse("title", "That title is taken") }
+
+    fn told(title: string): list<web.Problem> {
+        save(title)
+        return []
+    }
+    catch Validation => web.problems(err)
+    assert(told("Emma") == [])
+    assert(told("Dune")->map(.path) == ["title"])
+}
+export fn refuse(name: string, message: string) {
+    if declared(name) != name or message == "" => throw WebContract "Name a declared field and give a message"
+    throw {type: "Validation", message: "The input was refused", errors: [{code: "", path: name, expected: "", message: message}]}
 }
 
 /// The text to show again in a field, or an empty text. A template must escape it, as a `kscript/view` slot does.
@@ -571,11 +594,15 @@ export fn old(self: Form, name: string): string {
     return value == null or value->type() in ["list", "map"] ? "" : "{value}"
 }
 
-/// True when a checkbox or an option with this value was chosen.
+// A browser sends `on` for a checkbox without a value.
+fn mark(value: string): string => value == "on" ? "true" : value
+
+/// True when a checkbox or an option with this value was chosen. A checkbox
+/// without a value is `"true"`.
 export fn chosen(self: Form, name: string, value: string): bool {
     let sent = self.shown->get(name, null)
     if sent == null => return false
-    return sent->type() == "list" ? sent->count(fn(item) => "{item}" == value) > 0 : "{sent}" == value
+    return sent->type() == "list" ? sent->count(fn(item) => mark("{item}") == mark(value)) > 0 : mark("{sent}") == mark(value)
 }
 
 // A problem belongs to its field, to a part of it such as `tags[1]`, or to the
@@ -599,10 +626,9 @@ export fn message(self: Form, name: string = "", text: string = ""): string {
 /// Answers a refused form: the page for a browser that posted a form, JSON with
 /// every problem for anything else.
 export fn again(self: Form, page: string): Response {
-    let read = self.problems->count(fn(item) => item.code == "unreadable") == 0
     let status = self.status == http.ok ? http.unprocessableContent : self.status
     if self.browser => return {status: status, body: page, contentType: "text/html", allow: ""}
     let nothing: Problem = {path: "", expected: "", message: "The request was refused.", code: ""}
     let found = self.problems.length == 0 ? [nothing] : self.problems
-    return {status: status, body: read ? refusal(found) : unreadable(found[0].message), contentType: "application/json", allow: ""}
+    return {status: status, body: wasRead(self) ? refusal(found) : unreadable(found[0].message), contentType: "application/json", allow: ""}
 }

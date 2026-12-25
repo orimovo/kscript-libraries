@@ -1,8 +1,6 @@
-// Data only. Each executable delegates SQL directly.
-export fn plan(): list {
-    return [{
-        version: 1,
-        up: ["CREATE TABLE notes (owner TEXT PRIMARY KEY, body TEXT NOT NULL)"],
-        down: ["DROP TABLE notes"]
-    }]
-}
+import "kscript/database" as database
+import "./note.kscript" as notes
+
+// A migration that ran must not change. See kscript/database before you change
+// the model of a database that you keep.
+export fn migrations(): list => [database.tables([notes.Note()])]
