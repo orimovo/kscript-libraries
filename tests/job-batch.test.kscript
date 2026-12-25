@@ -290,7 +290,8 @@ let long = queue.enqueue("ks-lane-imports", "kbatch1:nobody:2:0:" + '"'->repeat(
 for turn in 0..2 { assert(worker(queue: Imports, jobs: [Import], maxIdlePolls: 1) { }.code == "unclaimed") }
 assert(Imports->failures()->map(fn(item) => item.id) == [long] and Imports->forget(long))
 // What a slow worker left of an earlier batch neither ends the new one nor blocks its ID.
-for text in ["end:1:0", "sent:1", "end:99999999999999999999:0", "sent"] { assert(queue.enqueue("ks-batch-stray", text, maxAttempts: 1) > 0) }
+let earlier = queue.kept("ks-past")[0].payload->before(":")
+for text in ["end:{earlier}:0", "sent:{earlier}", "end:99999999999999999999:0", "sent"] { assert(queue.enqueue("ks-batch-stray", text, maxAttempts: 1) > 0) }
 assert(job.progress("stray") == null and job.batch("stray", [Import->prepare(file: 14, outcome: "ok")]).waiting == 1)
 assert(worker(queue: Imports, jobs: [Import], maxIdlePolls: 1) { }.status == worker.Status.done)
 assert(job.progress("stray")?.finished == true and job.forgetBatch("stray") and drained("ran") == ["14"])
