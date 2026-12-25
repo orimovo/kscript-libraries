@@ -460,7 +460,7 @@ Every store keeps the same promises. [One set of tests](src/jobs/tests.rs) check
 | Versions | Rule |
 | --- | --- |
 | Upgrade | The first new program adds what is missing. Older ones go on with the same store, so upgrade one server after the other |
-| An older provider with new libraries | Counting, listing and clearing waiting jobs and calendar times need 0.1.0-rc.17. They fail with an error whose `needs` says so. A worker may still take one job of a batch just after `stop`. All else works |
+| An older provider with new libraries | Counting, listing and clearing waiting jobs and calendar times need 0.1.0-rc.17. Listing failed jobs, running them again and removing them needs 0.1.0-rc.27 for a queue with a dead-letter queue. They fail with an error whose `needs` says so. A worker may still take one job of a batch just after `stop`. All else works |
 | ⚠️ Text | From 0.1.0-rc.17 a payload or key with the character U+0000 is refused with `input`, in every store, as PostgreSQL cannot hold it |
 
 There is no tool to move jobs from one store to another. Let the workers finish the old store first.

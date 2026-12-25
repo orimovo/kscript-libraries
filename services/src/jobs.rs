@@ -85,6 +85,7 @@ trait Store: Send {
     fn waiting(&mut self, name: &str) -> Result<[i64; 3]>;
     fn waiting_ids(&mut self, name: &str, after: i64, limit: i64) -> Result<Vec<i64>>;
     fn inspect_waiting(&mut self, name: &str, id: i64) -> Result<Option<Waiting>>;
+    fn fail_waiting(&mut self, name: &str, id: i64) -> Result<bool>;
     fn clear(&mut self, name: &str, limit: i64) -> Result<i64>;
 
     /// `skipped` before the interval is over or while the last job is there.
@@ -95,6 +96,8 @@ trait Store: Send {
         interval: i64,
         generation: Option<i64>,
     ) -> Result<i64>;
+    /// When the interval of a task is over. Nothing for one that never started.
+    fn interval_end(&mut self, name: &str, task: &str) -> Result<Option<i64>>;
     fn generation(&mut self, name: &str) -> Result<i64>;
     fn switch(&mut self, name: &str, stopped: bool) -> Result<bool>;
 
@@ -305,6 +308,8 @@ impl Jobs {
                     .chain(rest.map(|v| v.to_string()))
                     .collect())
             }
+            // `reserve` takes whatever job is first. This one changes no other job.
+            ("failWaiting", [name, job]) => flag(store.fail_waiting(queue(name)?, id(job)?)?),
             ("clear", [name]) => one(store.clear(queue(name)?, CLEAR)?),
 
             ("schedule", [name, task, data, interval, max]) => one(store.schedule(
@@ -319,6 +324,10 @@ impl Jobs {
                 bound(interval, 1, MONTH)?,
                 Some(bound(rest, 0, i64::MAX)?),
             )?),
+            ("intervalEnd", [name, task]) => {
+                let end = store.interval_end(queue(name)?, queue(task)?)?;
+                one(end.ok_or("missing")?)
+            }
             ("generation", [name]) => one(store.generation(queue(name)?)?),
             ("stop", [name]) => flag(store.switch(queue(name)?, true)?),
             ("resume", [name]) => flag(store.switch(queue(name)?, false)?),
