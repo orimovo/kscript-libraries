@@ -160,6 +160,40 @@ for cell in route.nodes { echo "{cell.row}, {cell.column}" }
 
 `fromGrid` takes lines of text or lists of values. `open` is the value to stand on, or a list of them. Pass `diagonal` to join corners, and `by: fn(from, to) => ...` for what a move costs.
 
+## Drawings
+
+```kscript
+import "kscript/graph" as graph
+
+let office = graph.fromDrawing(```text
+Hall --- Kitchen
+ |          |
+Study ---- 'Back door'
+```)
+echo graph.edges(office).length // 4
+```
+
+Names are joined by straight lines of `-`, `|`, `/` and `\`, which may cross at a `+`. An arrow head, `>`, `<`, `^` or `v`, makes the graph one-way, and then every line needs one. A name ends at a space or a line character, so write `'New-York'` in quotes. A name written twice is one node. Each character is one column, so use spaces and not tabs.
+
+## Places and patterns
+
+`layout(g)` gives each node of a grid-shaped graph a cell, `{node, x, y}`, so that each edge joins two cells side by side. Fix some of them with `pins`. For a graph of any shape, `layout(g, drawing: text)` takes the places from a drawing.
+
+`matches(g, pattern)` finds every group of nodes joined as the pattern is, as `{patternNode: node}`:
+
+```kscript
+import "kscript/graph" as graph
+
+let friends = graph.fromEdges([["Ada", "Bo"], ["Bo", "Cy"], ["Cy", "Ada"], ["Cy", "Di"]])
+echo graph.matches(friends, graph.fromEdges([["x", "y"], ["y", "z"], ["z", "x"]])) // [{x: Ada, y: Bo, z: Cy}]
+```
+
+A group of nodes comes once. The graph may have more edges than the pattern. `limit` is 100 unless you say otherwise, and at most 1,000.
+
+## Pictures
+
+`svg(g)` draws the graph as SVG text in the colour of the text around it. Names are escaped. On a page write `view.unsafeRaw(graph.svg(g))`, and for a file `io.writeText("plan.svg", graph.svg(g))`. Pass `at: graph.layout(g)` to place the nodes yourself.
+
 ## Errors
 
 Bad input and questions with no answer throw `graph.GraphError`.
@@ -181,6 +215,10 @@ The library sets no limit of its own. KScript limits one list to 10,000 items, o
 | Edges with two named values between them | 20,000 one-way or 15,000 two-way |
 | Records with four fields | 10,000 |
 | Open grid | 100 by 100, or 90 by 90 with corners and costs |
+| `fromDrawing` | 20,000 characters, 200 lines, 200 names, 2,000 lines between them |
+| `layout` without a drawing | 500 nodes |
+| `svg` | 200 nodes and 1,000 edges |
+| `matches` | 5,000 nodes, a pattern of 20, and 100,000 tries |
 
 | With 10,000 nodes and 40,000 weighted edges | Steps |
 | --- | --- |

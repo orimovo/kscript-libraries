@@ -1774,3 +1774,654 @@ fn edgeText<N, E>(self: Graph<N, E>, a: int, at: int, arrow: string): string {
     let parts = carried(costAt(self, a, at), extraAt(self, a, at)[0], false)
     return written(self.nodes[a]) + arrow + written(self.nodes[b]) + (parts[0] == "" ? "" : " ({parts[0]})") + (parts[1] == "" ? "" : ": {parts[1]}") + "\n"
 }
+
+// Places, drawings, patterns and pictures
+
+/// Where a node stands on a grid. `x` counts to the right and `y` down.
+export struct Place<Node> { node: Node, x: int, y: int }
+
+// What a drawing holds: its names in reading order, the column and row of each,
+// and the lines between them. `back` has an arrow to `a` and `ahead` one to `b`.
+struct Stroke { a: int, b: int, back: bool, ahead: bool }
+struct Drawing { names: list<string>, columns: list<int>, rows: list<int>, strokes: list<Stroke> }
+
+fn lineChar(char: string): bool => "-|/\\+><^"->contains(char) and char != ""
+
+// The rank of each value among the others, where values one apart are one.
+fn ranks(values: list<int>): list<int> {
+    var rank = 0
+    var last: int? = null
+    var found: map = {}
+    for value in values->sortBy(fn(v) => v) {
+        if last != null and value - last > 1 { rank += 1 }
+        found["{value}"] = rank
+        last = value
+    }
+    return values->map(fn(v) => found["{v}"])
+}
+
+// Reads names and straight lines from a drawing. A name is a run of characters
+// that are neither spaces nor parts of a line, or any text in quotes.
+fn drawn(text: string): Drawing {
+    if text.length > 20000 { refuse("A drawing has at most 20,000 characters") }
+    let lines = text->replace("\r\n", "\n")->split("\n")
+    if lines.length > 200 { refuse("A drawing has at most 200 lines") }
+    var cells: list<list<string>> = []
+    var width = 1
+    for number in 0..lines.length {
+        let line = lines[number]
+        if line.length > 500 { refuse("A line of a drawing has at most 500 characters", line: number + 1) }
+        if line->contains("\t") { refuse("A tab has no width in a drawing. Use spaces", line: number + 1) }
+        if line.length >= width { width = line.length + 1 }
+    }
+    for line in lines { cells->push((line + " "->repeat(width - line.length))->chars()) }
+    let height = cells.length
+    // Which name each cell belongs to, or -1.
+    var owner: list<list<int>> = []
+    var names: list<string> = []
+    var places: map = {}
+    var tokens: list<list<int>> = []
+    var centres: list<int> = []
+    var levels: list<int> = []
+    for row in 0..height {
+        var held = (0..width)->map(fn(i) => -1)
+        var column = 0
+        while column < width {
+            let char = cells[row][column]
+            // A `v` alone below a line is an arrow head.
+            let arrow = char == "v" and row > 0 and (cells[row - 1][column] == "|" or column > 0 and cells[row - 1][column - 1] == "\\" or column + 1 < width and cells[row - 1][column + 1] == "/") and (column + 1 >= width or cells[row][column + 1] == " ") and (column == 0 or cells[row][column - 1] == " ")
+            if char == " " or lineChar(char) or arrow {
+                column += 1
+                continue
+            }
+            let start = column
+            var name = ""
+            if char == "'" or char == '"' {
+                column += 1
+                while column < width and cells[row][column] != char {
+                    name += cells[row][column]
+                    column += 1
+                }
+                if column == width { refuse("A name in quotes does not end on line {row + 1}", line: row + 1) }
+                column += 1
+            } else {
+                while column < width and cells[row][column] != " " and not lineChar(cells[row][column]) {
+                    name += cells[row][column]
+                    column += 1
+                }
+            }
+            if name == "" { refuse("A name in quotes is empty on line {row + 1}", line: row + 1) }
+            var at: int? = places->get(name)
+            if at == null {
+                if names.length == 200 { refuse("A drawing has at most 200 names") }
+                at = names.length
+                places[name] = names.length
+                names->push(name)
+                centres->push(start + (column - start - 1)->divFloor(2))
+                levels->push(row)
+            }
+            for i in start..column { held[i] = at }
+            tokens->push([at, row, start, column])
+        }
+        owner->push(held)
+    }
+
+    var used: map = {}
+    var strokes: list<Stroke> = []
+    // One walk from a name, to the right or down. It ends at another name.
+    for token in tokens {
+        let from: int = token[0]
+        let row: int = token[1]
+        let first: int = token[2]
+        let after: int = token[3]
+        var starts: list<list<int>> = [[row, after, 0, 1]]
+        for column in first..after {
+            starts->push([row + 1, column - 1, 1, -1])
+            starts->push([row + 1, column, 1, 0])
+            starts->push([row + 1, column + 1, 1, 1])
+        }
+        for start in starts {
+            var r: int = start[0]
+            var c: int = start[1]
+            let down: int = start[2]
+            let along: int = start[3]
+            let allowed = down == 0 ? "-+><" : along == 0 ? "|+^v" : along == 1 ? "\\+^v" : "/+^v"
+            if down == 0 and c < width and cells[r][c] == " " { c += 1 }
+            var back = false
+            var ahead = false
+            var length = 0
+            while r >= 0 and r < height and c >= 0 and c < width and allowed->contains(cells[r][c]) and owner[r][c] < 0 {
+                let char = cells[r][c]
+                if char == "<" or char == "^" { back = true }
+                if char == ">" or char == "v" { ahead = true }
+                used["{r},{c}"] = true
+                length += 1
+                r += down
+                c += along
+            }
+            if length == 0 { continue }
+            if down == 0 and c < width and cells[r][c] == " " { c += 1 }
+            if r >= height or c < 0 or c >= width or owner[r][c] < 0 { refuse("A line leads to no name on line {start[0] + 1}", line: start[0] + 1) }
+            if strokes.length == 2000 { refuse("A drawing has at most 2,000 lines between names") }
+            strokes->push(Stroke(a: from, b: owner[r][c], back: back, ahead: ahead))
+        }
+    }
+    for r in 0..height {
+        for c in 0..width {
+            let char = cells[r][c]
+            if owner[r][c] < 0 and char != " " and not used->has("{r},{c}") { refuse("A line on line {r + 1}, column {c + 1}, joins no two names. Lines are straight", line: r + 1) }
+        }
+    }
+    return Drawing(names: names, columns: ranks(centres), rows: ranks(levels), strokes: strokes)
+}
+
+/// Reads a drawing of names joined by straight lines of `-`, `|`, `/` and `\`, which may cross at a `+`.
+/// An arrow head, `>`, `<`, `^` or `v`, makes the graph one-way, and then each line needs one. Every node is text.
+@example {
+    let g = graph.fromDrawing(```text
+A --- B
+|
+C
+```)
+    assert(g.nodes == ["A", "B", "C"] and graph.edges(g).length == 2)
+}
+export fn fromDrawing(drawing: string): Graph<any, map> {
+    let read = drawn(drawing)
+    let directed = read.strokes->filter(fn(stroke) => stroke.back or stroke.ahead).length > 0
+    var rows: list = read.names->map(fn(name) => [name])
+    for stroke in read.strokes {
+        if not directed {
+            rows->push([read.names[stroke.a], read.names[stroke.b]])
+        } else if not stroke.back and not stroke.ahead {
+            refuse("The line from {named(read.names[stroke.a])} to {named(read.names[stroke.b])} has no arrow, and others have one")
+        }
+        if directed and stroke.ahead { rows->push([read.names[stroke.a], read.names[stroke.b]]) }
+        if stroke.back { rows->push([read.names[stroke.b], read.names[stroke.a]]) }
+    }
+    return fromEdges(rows, directed: directed)
+}
+
+// The slots each node is joined to, whichever way the edge goes.
+fn joinedTo<N, E>(self: Graph<N, E>): list<list<int>> {
+    var found: list<list<int>> = (0..self.nodes.length)->map(fn(i): list<int> => [])
+    for a in 0..self.nodes.length {
+        for b in peersOf(self, a) {
+            if b not in found[a] { found[a]->push(b) }
+            if self.directed and a not in found[b] { found[b]->push(a) }
+        }
+    }
+    return found
+}
+
+// The nodes, each after one it is joined to where there is one, from `first` on.
+fn byNeighbour(joined: list<list<int>>, first: list<int>): list<int> {
+    var order: list<int> = []
+    var seen: map = {}
+    var starts = first
+    for a in 0..joined.length { starts->push(a) }
+    for start in starts {
+        if seen->has("{start}") { continue }
+        seen["{start}"] = true
+        order->push(start)
+        var at = order.length - 1
+        while at < order.length {
+            for b in joined[order[at]] {
+                if not seen->has("{b}") {
+                    seen["{b}"] = true
+                    order->push(b)
+                }
+            }
+            at += 1
+        }
+    }
+    return order
+}
+
+// The cells that are next to every node in `placed`, around the first of them.
+fn around(placed: list<int>, xs: list<int>, ys: list<int>): list<list<int>> {
+    var found: list<list<int>> = []
+    let first = placed[0]
+    for step in [[1, 0], [0, 1], [-1, 0], [0, -1]] {
+        let x = xs[first] + step[0]
+        let y = ys[first] + step[1]
+        if placed->filter(fn(other) => (xs[other] - x)->abs() + (ys[other] - y)->abs() != 1).length == 0 { found->push([x, y]) }
+    }
+    return found
+}
+
+/// Where each node of a grid-shaped graph goes, so that each edge joins two cells side by side. `pins` holds nodes that
+/// stand where you say. With `drawing`, the places are those of the names in a drawing, for a graph of any shape.
+/// Throws GraphError when the graph has no grid shape, and for more than 500 nodes.
+@example {
+    let g = graph.fromEdges([["a", "b"], ["b", "c"], ["c", "d"], ["d", "a"]])
+    let square = graph.layout(g, pins: [{node: "a", x: 0, y: 0}, {node: "b", x: 1, y: 0}])
+    assert(square->map(fn(p) => [p.x, p.y]) == [[0, 0], [1, 0], [1, 1], [0, 1]])
+}
+export fn layout<N, E>(self: Graph<N, E>, pins: list<Place<N>>? = null, drawing: string? = null): list<Place<N>> {
+    let count = self.nodes.length
+    if drawing != null {
+        if pins != null { refuse("A drawing already says where each node stands. Give pins or a drawing") }
+        let read = drawn(drawing)
+        var held: map = {}
+        for i in 0..read.names.length { held[keyOf(read.names[i])] = i }
+        return self.nodes->map(fn(node) {
+            let at = held->get(keyOf(node))
+            if at == null { refuse("The drawing has no " + named(node), node: node) }
+            return Place(node: node, x: read.columns[at], y: read.rows[at])
+        })
+    }
+    if count > 500 { refuse("A layout takes at most 500 nodes") }
+    var xs: list<int> = (0..count)->map(fn(i) => 0)
+    var ys: list<int> = (0..count)->map(fn(i) => 0)
+    var fixed: map = {}
+    var taken: map = {}
+    for pin in pins ?? [] {
+        let at = slotOf(self, pin.node)
+        if fixed->has("{at}") { refuse("Two pins name " + named(pin.node), node: pin.node) }
+        if taken->has("{pin.x},{pin.y}") { refuse("Two pins stand on {pin.x}, {pin.y}", node: pin.node) }
+        fixed["{at}"] = [pin.x, pin.y]
+        taken["{pin.x},{pin.y}"] = true
+        xs[at] = pin.x
+        ys[at] = pin.y
+    }
+    let joined = joinedTo(self)
+    for a in 0..count {
+        if a in joined[a] { refuse("A loop from a node to itself has no grid shape", node: self.nodes[a]) }
+        if joined[a].length > 4 { refuse(named(self.nodes[a]) + " has more than four neighbours, so there is no grid shape", node: self.nodes[a]) }
+    }
+    let pinned = (0..count)->filter(fn(a) => fixed->has("{a}"))
+    for a in pinned {
+        for b in joined[a] {
+            if fixed->has("{b}") and (xs[a] - xs[b])->abs() + (ys[a] - ys[b])->abs() != 1 { refuse("The pins of " + named(self.nodes[a]) + " and " + named(self.nodes[b]) + " are not side by side", node: self.nodes[a]) }
+        }
+    }
+    let order = byNeighbour(joined, pinned)->filter(fn(a) => not fixed->has("{a}"))
+    var done: map = {}
+    for a in pinned { done["{a}"] = true }
+    // For each node in turn the cells it can take, and which one it has.
+    var choices: list<list<list<int>>> = []
+    var chosen: list<int> = []
+    var at = 0
+    var tries = 0
+    var right = -2
+    for a in pinned { right = right->max(xs[a]) }
+    while at < order.length {
+        let node = order[at]
+        if choices.length == at {
+            let placed = joined[node]->filter(fn(b) => done->has("{b}"))
+            var cells: list<list<int>> = []
+            if placed.length > 0 {
+                cells = around(placed, xs, ys)->filter(fn(cell) => not taken->has("{cell[0]},{cell[1]}"))
+            } else {
+                // A part of its own starts to the right of everything.
+                var edge = right
+                for i in 0..at { edge = edge->max(xs[order[i]]) }
+                cells = [[edge + 2, 0]]
+            }
+            choices->push(cells)
+            chosen->push(0)
+        } else {
+            done = done->remove("{node}")
+            taken = taken->remove("{xs[node]},{ys[node]}")
+            chosen[at] += 1
+        }
+        if chosen[at] >= choices[at].length {
+            choices->pop()
+            chosen->pop()
+            at -= 1
+            if at < 0 { break }
+            continue
+        }
+        tries += 1
+        if tries > 20000 { break }
+        let cell = choices[at][chosen[at]]
+        xs[node] = cell[0]
+        ys[node] = cell[1]
+        done["{node}"] = true
+        taken["{cell[0]},{cell[1]}"] = true
+        at += 1
+    }
+    if at < order.length { refuse("Found no grid shape where every edge joins two cells side by side") }
+    var left = 0
+    var top = 0
+    if pins == null {
+        for x in xs { left = left->min(x) }
+        for y in ys { top = top->min(y) }
+    }
+    return (0..count)->map(fn(a) => Place(node: self.nodes[a], x: xs[a] - left, y: ys[a] - top))
+}
+
+/// Every group of nodes that fits `pattern`, each as `{patternNode: node}`. Each edge of the pattern is an edge of the
+/// graph between the two, with its direction when both are one-way. The graph may have more edges. A group of nodes
+/// comes once, however many ways it fits. `limit` stops after that many. Throws GraphError when the search is too large.
+@example {
+    let g = graph.fromEdges([["a", "b"], ["b", "c"], ["c", "a"], ["c", "d"]])
+    let triangles = graph.matches(g, graph.fromEdges([["x", "y"], ["y", "z"], ["z", "x"]]))
+    assert(triangles == [{x: "a", y: "b", z: "c"}])
+}
+export fn matches<N, E>(self: Graph<N, E>, pattern: Graph<any, map>, limit: int = 100): list<map> {
+    let count = self.nodes.length
+    let size = pattern.nodes.length
+    if limit < 1 or limit > 1000 { refuse("Give a limit from 1 to 1000") }
+    if size < 1 or size > 20 { refuse("A pattern has from 1 to 20 nodes") }
+    if count > 5000 { refuse("A pattern is searched in at most 5,000 nodes. Take a part of the graph with only") }
+    if pattern.directed and not self.directed { refuse("A one-way pattern needs a one-way graph") }
+    let order = byNeighbour(joinedTo(pattern), [])
+    // The edges of the pattern to the nodes placed before each: the place in
+    // `order` of the other node, and whether the edge leaves it.
+    var links: list<list<list>> = []
+    for i in 0..size {
+        var held: list<list> = []
+        for j in 0..=i {
+            if order[j] in peersOf(pattern, order[i]) { held->push([j, false]) }
+            if pattern.directed and order[i] in peersOf(pattern, order[j]) { held->push([j, true]) }
+        }
+        links->push(held)
+    }
+    let out: list<list<int>> = (0..count)->map(fn(a): list<int> => peersOf(self, a))
+    var reach = out
+    if self.directed { reach = joinedTo(self) }
+    let everyone = (0..count)->map(fn(a) => a)
+    var found: list<map> = []
+    var groups: map = {}
+    var choices: list<list<int>> = []
+    var chosen: list<int> = []
+    var images: list<int> = []
+    var taken: map = {}
+    var at = 0
+    var tries = 0
+    while at >= 0 {
+        if choices.length == at {
+            var near: list<int> = everyone
+            for link in links[at] {
+                if link[0] < at { near = reach[images[link[0]]] }
+            }
+            choices->push(near)
+            chosen->push(0)
+        } else {
+            taken = taken->remove("{images->pop()}")
+            chosen[at] += 1
+        }
+        if chosen[at] >= choices[at].length {
+            choices->pop()
+            chosen->pop()
+            at -= 1
+            continue
+        }
+        tries += 1
+        if tries > 100000 { refuse("The search is too large. Give a smaller graph or pattern, or a lower limit") }
+        let node = choices[at][chosen[at]]
+        // A node stands once in a match. A choice that is taken holds no node.
+        if taken->has("{node}") {
+            images->push(-1)
+            continue
+        }
+        var fits = true
+        for link in links[at] {
+            if not fits { break }
+            let other: int = link[0] == at ? node : images[link[0]]
+            if pattern.directed {
+                fits = link[1] ? node in out[other] : other in out[node]
+            } else {
+                fits = other in reach[node]
+            }
+        }
+        images->push(node)
+        taken["{node}"] = true
+        if not fits {
+            continue
+        }
+        if at + 1 < size {
+            at += 1
+            continue
+        }
+        let group = images->sortBy(fn(a) => a)->join(",")
+        if groups->has(group) { continue }
+        groups[group] = true
+        var names: map = {}
+        for i in 0..size { names["{pattern.nodes[order[i]]}"] = self.nodes[images[i]] }
+        found->push(names)
+        if found.length == limit { break }
+    }
+    return found
+}
+
+// Text as it may stand in SVG, without the characters XML cannot hold.
+fn drawable(text: string): string {
+    var clean = ""
+    for char in (text.length > 40 ? text->slice(0, 39) + "…" : text)->chars() {
+        if char >= " " and char != "\ufffe" and char != "\uffff" {
+            clean += char
+        } else if char == "\n" or char == "\t" {
+            clean += " "
+        }
+    }
+    return clean->replace("&", "&amp;")->replace("<", "&lt;")->replace(">", "&gt;")->replace('"', "&quot;")->replace("'", "&#39;")
+}
+
+fn root(value: int): int {
+    if value < 2 { return value }
+    var guess = value
+    var next = (guess + 1)->divFloor(2)
+    while next < guess {
+        guess = next
+        next = (guess + value->divFloor(guess))->divFloor(2)
+    }
+    return guess
+}
+
+// Where the line from the middle of a box towards `(dx, dy)` leaves it.
+fn rim(dx: int, dy: int, half: int): list<int> {
+    if dx->abs() * 16 >= dy->abs() * half { return [dx < 0 ? -half : half, (dy * half)->divFloor(dx->abs()->max(1))] }
+    return [(dx * 16)->divFloor(dy->abs()), dy < 0 ? -16 : 16]
+}
+
+// An arrow head with its point on `(x, y)`, pointing towards `(dx, dy)`.
+fn arrow(x: int, y: int, dx: int, dy: int): string {
+    let long = root(dx * dx + dy * dy)->max(1)
+    let ux = (dx * 9)->divFloor(long)
+    let uy = (dy * 9)->divFloor(long)
+    return "<path fill='currentColor' d='M{x} {y}L{x - ux - uy->divFloor(2)} {y - uy + ux->divFloor(2)}L{x - ux + uy->divFloor(2)} {y - uy - ux->divFloor(2)}Z'/>"
+}
+
+// The column and row of each node. In a one-way graph a node stands one row below
+// the lowest node that leads to it, leaving out an edge that closes a loop. In a
+// two-way graph it stands one row below its nearest neighbour towards the first node.
+fn layered<N, E>(self: Graph<N, E>): list<list<int>> {
+    let count = self.nodes.length
+    var levels: list<int> = (0..count)->map(fn(i) => 0)
+    var seen: map = {}
+    if self.directed {
+        // A depth-first walk. An edge to a node that is still open closes a loop.
+        var loops: map = {}
+        var finished: list<int> = []
+        for start in 0..count {
+            if seen->has("{start}") { continue }
+            seen["{start}"] = true
+            var path: list<int> = [start]
+            var next: list<int> = [0]
+            while path.length > 0 {
+                let a = path[path.length - 1]
+                let at = next[next.length - 1]
+                let peers = peersOf(self, a)
+                if at == peers.length {
+                    path->pop()
+                    next->pop()
+                    seen["{a}"] = false
+                    finished->push(a)
+                    continue
+                }
+                next[next.length - 1] = at + 1
+                let b: int = peers[at]
+                if seen->has("{b}") {
+                    if seen["{b}"] { loops["{a},{b}"] = true }
+                    continue
+                }
+                seen["{b}"] = true
+                path->push(b)
+                next->push(0)
+            }
+        }
+        for i in 0..finished.length {
+            let a = finished[finished.length - 1 - i]
+            for b in peersOf(self, a) {
+                if not loops->has("{a},{b}") { levels[b] = levels[b]->max(levels[a] + 1) }
+            }
+        }
+    } else {
+        var order: list<int> = []
+        var at = 0
+        for start in 0..count {
+            if seen->has("{start}") { continue }
+            seen["{start}"] = true
+            order->push(start)
+            while at < order.length {
+                let a = order[at]
+                for b in peersOf(self, a) {
+                    if not seen->has("{b}") {
+                        seen["{b}"] = true
+                        levels[b] = levels[a] + 1
+                        order->push(b)
+                    }
+                }
+                at += 1
+            }
+        }
+    }
+    var wide: map = {}
+    var places: list<list<int>> = []
+    for level in levels {
+        let column: int = wide->get("{level}", 0)
+        wide["{level}"] = column + 1
+        places->push([column, level])
+    }
+    return places
+}
+
+/// A picture of the graph as SVG text, in the colour of the text around it. Without `at`, the nodes stand in rows below
+/// the nodes that lead to them. `at` takes the places of `layout`. On a page: `view.unsafeRaw(graph.svg(g))`.
+/// For a file: `io.writeText("g.svg", graph.svg(g))`. Throws GraphError for more than 200 nodes or 1,000 edges.
+@example {
+    let picture = graph.svg(graph.fromEdges([["a", "<b>", 3]], directed), title: "One step")
+    assert(picture->startsWith("<svg ") and picture->contains("&lt;b&gt;") and not picture->contains("<b>"))
+}
+export fn svg<N, E>(self: Graph<N, E>, at: list<Place<N>>? = null, title: string = "Graph"): string {
+    let count = self.nodes.length
+    if count > 200 { refuse("A picture has at most 200 nodes. Draw a part of the graph with only") }
+    var places: list<list<int>> = []
+    if at == null {
+        places = layered(self)
+    } else {
+        var held: map = {}
+        for place in at { held["{slotOf(self, place.node)}"] = [place.x, place.y] }
+        for a in 0..count {
+            if not held->has("{a}") { refuse("`at` has no place for " + named(self.nodes[a]), node: self.nodes[a]) }
+            places->push(held["{a}"])
+        }
+    }
+    var left = 0
+    var top = 0
+    var taken: map = {}
+    for a in 0..count {
+        let x = places[a][0]
+        let y = places[a][1]
+        if x->abs() > 1000 or y->abs() > 1000 { refuse("A node of a picture stands at most 1,000 places from 0", node: self.nodes[a]) }
+        if taken->has("{x},{y}") { refuse("Two nodes stand on {x}, {y}", node: self.nodes[a]) }
+        taken["{x},{y}"] = true
+        left = a == 0 ? x : left->min(x)
+        top = a == 0 ? y : top->min(y)
+    }
+    var labels: list<string> = []
+    var halves: list<int> = []
+    var widest = 40
+    for node in self.nodes {
+        let text = node->toString()
+        let half = (text.length->min(40) * 4 + 12)->max(20)
+        labels->push(drawable(text))
+        halves->push(half)
+        widest = widest->max(half * 2)
+    }
+    let across = widest + 50
+    var right = 0
+    var bottom = 0
+    var xs: list<int> = []
+    var ys: list<int> = []
+    // Room above the first row for a loop from a node to itself, and at the
+    // sides for an edge that goes round the boxes of its column.
+    var head = 36
+    var margin = 20
+    for a in 0..count {
+        for b in peersOf(self, a) {
+            if a == b { head = 52 }
+            if places[a][0] == places[b][0] and (places[a][1] - places[b][1])->abs() > 1 { margin = 44 }
+        }
+    }
+    for a in 0..count {
+        let x = (places[a][0] - left) * across + widest->divFloor(2) + margin
+        let y = (places[a][1] - top) * 80 + head
+        xs->push(x)
+        ys->push(y)
+        right = right->max(x)
+        bottom = bottom->max(y)
+    }
+    let width = right + widest->divFloor(2) + margin
+    let height = bottom + 36
+
+    var lines: list<string> = []
+    var marks: list<string> = []
+    for a in 0..count {
+        let peers = peersOf(self, a)
+        for index in 0..peers.length {
+            let b: int = peers[index]
+            if not self.directed and b < a { continue }
+            if lines.length == 1000 { refuse("A picture has at most 1,000 edges. Draw a part of the graph with only") }
+            var label = ""
+            if self.index.plain {
+                let cost = costAt(self, a, index)
+                if cost !== 1 { label = cost->toString() }
+            }
+            let x = xs[a]
+            let y = ys[a]
+            if a == b {
+                lines->push("<path d='M{x - 8} {y - 16}C{x - 30} {y - 46} {x + 30} {y - 46} {x + 8} {y - 16}'/>")
+                if label != "" { marks->push("<text x='{x}' y='{y - 42}'>{label}</text>") }
+                continue
+            }
+            let dx = xs[b] - x
+            let dy = ys[b] - y
+            if dx == 0 and dy->abs() > 80 {
+                // It would cross the boxes between, so it goes round beside them.
+                let side = dy > 0 ? 1 : -1
+                let middle = y + dy->divFloor(2)
+                let out = x + side * (halves[a]->max(halves[b]) + 44)
+                let end = x + side * halves[b]
+                lines->push("<path d='M{x + side * halves[a]} {y}Q{out} {middle} {end} {ys[b]}'/>")
+                if self.directed { marks->push(arrow(end, ys[b], end - out, ys[b] - middle)) }
+                if label != "" { marks->push("<text x='{x + side * (halves[a] + 32)}' y='{middle}'>{label}</text>") }
+                continue
+            }
+            let long = root(dx * dx + dy * dy)->max(1)
+            // Two one-way edges between the same two nodes run side by side.
+            let both = self.directed and a in peersOf(self, b)
+            let sx = both ? (-dy * 6)->divFloor(long) : 0
+            let sy = both ? (dx * 6)->divFloor(long) : 0
+            let start = rim(dx, dy, halves[a])
+            let end = rim(-dx, -dy, halves[b])
+            let x1 = x + start[0] + sx
+            let y1 = y + start[1] + sy
+            let x2 = xs[b] + end[0] + sx
+            let y2 = ys[b] + end[1] + sy
+            lines->push("<line x1='{x1}' y1='{y1}' x2='{x2}' y2='{y2}'/>")
+            if self.directed { marks->push(arrow(x2, y2, dx, dy)) }
+            if label != "" { marks->push("<text x='{(x1 + x2)->divFloor(2) + sx}' y='{(y1 + y2)->divFloor(2) + sy - 4}'>{label}</text>") }
+        }
+    }
+    var boxes: list<string> = []
+    for a in 0..count {
+        boxes->push("<rect x='{xs[a] - halves[a]}' y='{ys[a] - 16}' width='{halves[a] * 2}' height='32' rx='8'/><text x='{xs[a]}' y='{ys[a] + 5}'>{labels[a]}</text>")
+    }
+    let open = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 {width} {height}' width='{width}' height='{height}' role='img' font-family='sans-serif' font-size='14' fill='none' stroke='currentColor'>"
+    let centred = "fill='currentColor' stroke='none' text-anchor='middle'"
+    let named = boxes->join("")->replace("<text ", "<text {centred} ")
+    return "{open}<title>{drawable(title)}</title>{lines->join("")}<g {centred}>{marks->join("")}</g>{named}</svg>"
+}
