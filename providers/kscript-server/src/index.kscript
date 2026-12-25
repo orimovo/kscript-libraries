@@ -629,8 +629,8 @@ fn dockerfile(build: Build, spec: Container, reads: list<string>): string {
     var lines = ["FROM " + build.base + " AS files", "USER 0:0", 'RUN ["mkdir", "-p", "/stage/app"]']
     for to, from in pairs(build.copy) { lines = lines->push("COPY " + [from, "/stage" + to]->toJson()) }
     for folder in folders { lines = lines->push("RUN " + ["mkdir", "-p", "/stage" + folder]->toJson()) }
-    // Settings and history that lie in a copied folder never reach the image.
-    lines = lines->push('RUN find /stage -depth ( -name ".env*" -o -name .secrets -o -name .git ) -exec rm -rf {} + && chmod -R a+rX,go-w /stage'->replace("( ", "\\( ")->replace(" )", " \\)"))
+    // Settings, history and local data that lie in a copied folder never reach the image.
+    lines = lines->push('RUN find /stage -depth ( -name ".env*" -o -name .secrets -o -name .git -o -name .kscript ) -exec rm -rf {} + && chmod -R a+rX,go-w /stage'->replace("( ", "\\( ")->replace(" )", " \\)"))
     if compiled and compiler != null {
         let cpu = build.platform == "linux/amd64" ? "x64" : "arm64"
         let archive = "https://github.com/orimovo/kscript-lang/releases/download/v" + compiler.version + "/kscript-linux-" + cpu + "-dev.zip"
