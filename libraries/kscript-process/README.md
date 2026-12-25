@@ -40,7 +40,7 @@ kscript changes.kscript --read . --exec git=/usr/bin/git --exec sort=/usr/bin/so
 | `folder` | Where it starts, below `--read`, or below `--write` or `--edit` when there is no `--read`. `""` is that folder itself. Left out: beside the program |
 | `env` | Its variables. It gets no others |
 | `keep` | Names of variables that it gets from yours. Each needs `--read-env NAME`, and the script never sees the value. One that is not set is left out |
-| `input` | Text for its standard input, up to 1 MiB. Left out: nothing to read |
+| `input` | Text for its standard input. Together with `env` it holds a little less than 1 MiB. Left out: nothing to read |
 | `show = false` | It writes to your terminal while it runs, and `output` and `errors` are empty |
 
 The result has `code`, `output` and `errors`. A code other than 0 is a result and no failure. A program that a signal ended has `-1`.
@@ -71,7 +71,7 @@ These stop the script.
 | `KS_PROGRAM` | Several programs and no `program:`, or a name that was not granted |
 | `KS_FILE_MISSING` | `folder` is not there |
 | `KS_ARGUMENT` | A variable of the system's loader (`LD_`, `DYLD_`, `__XPC_`, `GCONV_PATH`) or of KScript (`KSCRIPT_`), a name twice, or a zero character |
-| `KS_VALUE_LIMIT` | More than 64 arguments or 16 KiB of them, more than 64 variables or 16 KiB of them, more than 1 MiB from one stream, or a ninth program at once |
+| `KS_VALUE_LIMIT` | More than 64 arguments or 16 KiB of them, more than 64 variables or 16 KiB of them, `input` and `env` of 1 MiB together, more than 1 MiB from one stream, or a ninth program at once |
 | `KS_UTF8` | The program printed something that is not UTF-8 text |
 
 ## What a grant means
@@ -79,7 +79,7 @@ These stop the script.
 ⚠️ A granted program can do whatever its arguments, variables and folder make it do, with your own rights: KScript does not hold it to `--read` or `--edit`. Grant only a program that is safe for every call that the script can make. A shell, an interpreter or a tool with plugins can do anything.
 
 - Keep the program and its folders where only you can change them. The host checks the path and cannot prevent that somebody swaps the file at that moment.
-- With `show` the program writes to the terminal itself, control characters included. Where the terminal is not the script's own, as in the debugger, in a service or with a result as JSON, the text comes when the program has ended.
+- With `show` the program writes to the terminal itself, control characters included. Where the terminal is not the script's own, as in the debugger, in a service or with a result as JSON, the text comes when the program has ended. The limits of 1 MiB for each stream and of UTF-8 text hold there too.
 - At the time limit the host ends the program, not those that it started. Such a one can keep a place of the eight until it closes its output.
 - On Windows a program gets no `SYSTEMROOT`. Some need it: `keep: ["SYSTEMROOT"]` with `--read-env SYSTEMROOT`.
 

@@ -25,7 +25,7 @@ CASES = [
     ('let found = io.info("old/a.txt")\necho "{found?.name} {found?.folder} {found?.size} {(found?.changed ?? 0) > 1}"\necho io.info("none")',
      EDIT, "old/a.txt false 9 true\nnull", None),
     ("echo io.readText('none')", EDIT, "KS_FILE_MISSING", None),
-    # LINES also makes old/log, of 2.8 MB, and old/empty.
+    # LINES also makes old/log, of 2.8 MB, and old/empty. LONG makes one with a long line.
     ("// LINES\nvar lines = 0\nvar found = 0\nfor line in io.lines('old/log') {\n    lines += 1\n    if line->endsWith('99') { found += 1 }\n}\n"
      "echo \"{lines} {found}\"\nfor line in io.lines('old/empty') { echo 'never' }",
      [*EDIT, "--steps", "50000000", "--deadline", "60"], "60000 600", [*NAMES, "old/log", "old/empty"]),
@@ -36,6 +36,9 @@ CASES = [
      EDIT, "1\na.txt\na.txt", NAMES),
     ("// LINES\nfor line in io.lines('old/log') { io.replaceText('old/log', 'x') }", EDIT, "KS_FILE_CHANGED", [*NAMES, "old/log", "old/empty"]),
     ("// LINES\nfor line in io.lines('old/log') { io.delete('old/log') }", EDIT, "KS_FILE_CHANGED", [*NAMES, "old/empty"]),
+    # The longest line has room for the name of its file beside it.
+    ("// LONG 1048000\nfor line in io.lines('old/long') { echo line.length }", EDIT, "3\n1048000", [*NAMES, "old/long"]),
+    ("// LONG 1048577\nfor line in io.lines('old/long') { echo line.length }", EDIT, "KS_VALUE_LIMIT", [*NAMES, "old/long"]),
     ("// BYTES\nfor line in io.lines('old/raw') { echo line }", EDIT, "KS_UTF8", [*NAMES, "old/raw"]),
     ("for line in io.lines('none') { echo line }", EDIT, "KS_FILE_MISSING", None),
     ("for line in io.lines('../data/a.txt') { echo line }", EDIT, "KS_GRANT", None),
@@ -105,6 +108,8 @@ def fill(app, source):
         (data / "old/link").symlink_to(app / "kscript.json")
     if "// BYTES" in source:
         (data / "old/raw").write_bytes(b"\x89PNG\x00\xff")
+    if "// LONG" in source:
+        (data / "old/long").write_text("abc\n" + "x" * int(source.split()[2]), encoding="utf-8")
     if "// LINES" in source:
         (data / "old/log").write_text("".join(f"{'request ' * 5}{n}\n" for n in range(60_000)), encoding="utf-8")
         (data / "old/empty").touch()
