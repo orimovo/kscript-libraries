@@ -35,8 +35,8 @@ INVENTORY = {
        "lets-encrypt mailpit mariadb markdown mask meilisearch mysql nginx postgres redis-provider run "
        "rustfs service-plan socket systemd valkey "
        "middleware net policy query router search shared storage style test website xml docs-site static-site timezone zip",
-    2: "convert crypto desktop docker html invoice latex math openapi process providers redis release schedule settings test-app view word",
-    3: "client database i18n job server sql terminal web",
+    2: "convert crypto docker html invoice latex math openapi process providers redis release schedule settings test-app view word",
+    3: "client database desktop i18n job server sql terminal web",
     4: "calendar graph http orm pdf",
     5: "ai io migration",
     6: "component document mail",
@@ -63,6 +63,7 @@ NEEDS_HOST = {
     "client:3": "external HTTPS origin",
     "desktop:1": "interactive display",
     "desktop:2": "interactive display",
+    "desktop:3": "interactive display",
     "net:1": "TCP echo service",
     "openapi:2": "client origin",
     "process:1": "trusted executable",
@@ -71,7 +72,7 @@ NEEDS_HOST = {
     "release:2": "deployed health endpoint",
     "socket:1": "upgraded WebSocket connection",
 }
-DELEGATED = set("ai auth client crypto database desktop job mail migration oidc orm queue redis schedule shared sql worker".split())
+DELEGATED = set("ai auth client crypto database job mail migration oidc orm queue redis schedule shared sql worker".split())
 
 
 def inventory():
@@ -308,7 +309,8 @@ def exercise(cli, version, ahead, service, root, case, code, first):
     run("lock", entry)
     run("check", entry, "--locked")
     if case in NEEDS_HOST:
-        run("run", entry, "--locked", denied=("KS_GRANT",))
+        # The catalogue under test names no window program, and nobody gave one.
+        run("run", entry, "--locked", denied=("KS_WINDOW" if case.startswith("desktop:") else "KS_GRANT",))
         print(f"Checked {case} and verified grant denial ({NEEDS_HOST[case]})")
     elif case in {"test:1", "chrome:1"}:
         run("test", entry)

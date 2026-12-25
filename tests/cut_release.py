@@ -101,7 +101,7 @@ class Workflow(unittest.TestCase):
         # out other systems, costs and the release itself. Add a new
         # job to branch.yml or, when it does not belong there, to this list.
         self.assertEqual(jobs["required"] - jobs["branch"], {
-            "discover", "build", "catalog", "versions", "companions", "relay", "cost",
+            "discover", "build", "catalog", "programs", "versions", "companions", "relay", "cost",
             "ci-ok", "tag", "publish"})
         for job in ("libraries", "desktop"):
             section = re.search(rf"(?ms)^  {job}:$(.*?)(?=^  [\w-]+:$|\Z)", re.sub(r"(?m)^ *#.*$", "", required))

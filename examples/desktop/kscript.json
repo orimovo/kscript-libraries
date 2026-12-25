@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "main": "life.kscript",
+  "dependencies": {
+    "kscript/component": { "path": "kscript-component" },
+    "kscript/desktop": { "path": "kscript-desktop" },
+    "kscript/html": { "path": "kscript-html" },
+    "kscript/http": { "path": "kscript-http" },
+    "kscript/query": { "path": "kscript-query" },
+    "kscript/router": { "path": "kscript-router" },
+    "kscript/view": { "path": "kscript-view" },
+    "kscript/web": { "path": "kscript-web" }
+  },
+  "app": {
+    "name": "Life Lab",
+    "version": "1.0.0",
+    "id": "app.kscript.life-lab"
+  }
+}
