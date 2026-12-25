@@ -560,8 +560,9 @@ export fn external(target: string, status: http.StatusCode = http.seeOther): Red
     return {location: target, status: status}
 }
 
-/// A deliberate 500 or 503 whose JSON body the client should see. Never build
-/// it from a caught error. An unexpected failure stays a bare status.
+/// A deliberate server error whose JSON body the client should see. Never build
+/// it from a caught error: declare `error Down(status: 503, exposed)` for one
+/// that a client may read. An unexpected failure stays a bare status.
 export fn failure(encoded: string, status: http.StatusCode = http.serviceUnavailable, retryAfter?: int): web.Response {
     let response: web.Response = {status: status, body: encoded, contentType: "application/json", allow: "", expose: true}
     if retryAfter == null => return response
@@ -645,8 +646,47 @@ export fn finish(self: Scope): bool {
     return http.respond(request, http.notFound)
 }
 
-/// A catchable failure thrown by a selected handler. The body never echoes
-/// err.message, and fatal codes never reach this hook.
+// Errors of the language and the libraries by their names. Their messages can
+// hold anything, so a visitor gets the status alone.
+fn known(kind: string): http.StatusCode {
+    let answers = {
+        BadRequest: 400, Unauthorized: 401, Forbidden: 403, NotFound: 404,
+        Conflict: 409, Validation: 422, TooManyRequests: 429, Unavailable: 503
+    }
+    return answers->get(kind, http.internalServerError)
+}
+
+// `retryAfter` of an error in whole seconds, or empty when it is something else.
+fn wait(err: map): string {
+    let given: any = err->get("retryAfter", null)
+    let time: duration? = given->type() == "duration" ? given : null
+    let whole: int? = given->type() == "int" ? given : null
+    let seconds = time == null ? whole ?? -1 : time.ms < 0 ? -1 : (time.ms + 999)->divFloor(1000)
+    return seconds < 0 or seconds > 999999999 ? "" : "{seconds}"
+}
+
+// What `exposed` sends: the message and the declared fields. `toJson` leaves
+// out hidden ones.
+fn shown(self: Scope, err: map, status: http.StatusCode, headers: map): bool {
+    let message: string = err.message
+    let expose = status >= http.internalServerError
+    if self.request.headers->get("accept", "")->lower()->contains("text/html") {
+        return http.respond(self.request, status, message, headers: headers, expose: expose and message != "")
+    }
+    var fields = {}
+    for key, value in err {
+        if not (key in ["type", "message", "cause", "#answer"]) { fields = fields->set(key, value) }
+    }
+    let data = fields->toJson()
+    let rest = data == "\{\}" ? "" : ",\"data\":" + data
+    let body = "\{\"error\":{err.type->toJson()},\"message\":{message->toJson()}{rest}\}"
+    return http.respond(self.request, status, body, contentType: "application/json", headers: headers, expose: expose)
+}
+
+/// A catchable failure thrown by a selected handler or a guard. Fatal codes
+/// never reach this hook. The compiler puts `#answer` in `err`: what a declared
+/// `error Name(status: 409, exposed)` allows, or null. Only `exposed` sends the
+/// message and the fields. Any other error sends its status alone.
 @internal
 export fn fail(self: Scope, err: map): bool {
     let next = onward(self.request)
@@ -655,13 +695,14 @@ export fn fail(self: Scope, err: map): bool {
     // `web.refuse` and a refused write name the fields they mean.
     let named: list = err->get("errors", []) catch => []
     if kind == "Validation" and named.length > 0 => return invalid(self, err)
+    let answer: map = err->get("#answer", null) ?? {}
     // A Type failure inside a handler is the server's own bug: 500 with no
     // body. Request input is rejected earlier through `invalid` (422).
-    let status = kind == "NotFound" ? http.notFound
-        : kind == "Validation" ? http.unprocessableContent
-        : kind == "Forbidden" ? http.forbidden
-        : http.internalServerError
-    return http.respond(self.request, status)
+    let status: http.StatusCode = answer->get("status", known("{kind}"))
+    let seconds = status == http.internalServerError ? "" : wait(err)
+    let headers = seconds == "" ? {} : {"Retry-After": seconds}
+    if answer->get("exposed", false) == true => return shown(self, err, status, headers)
+    return http.respond(self.request, status, headers: headers)
 }
 
 /// A handler parameter that is missing or does not convert. A path parameter

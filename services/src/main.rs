@@ -1,6 +1,7 @@
 //! Optional, application-specific provider process. One private stdio channel
 //! per worker. No listener, environment credentials or script-selected paths.
 #![forbid(unsafe_code)]
+mod ai;
 mod client;
 mod desktop;
 mod flight;
@@ -8,10 +9,15 @@ mod identity;
 mod jobs;
 #[cfg(test)]
 mod lab;
+mod mail;
 mod oidc;
+mod private;
+mod redis;
 mod shared;
+mod state;
 mod storage;
 mod tables;
+mod tasks;
 mod wire;
 
 use serde::Deserialize;
@@ -51,8 +57,14 @@ struct Config {
     recovery_outbox: Option<String>,
     #[serde(deserialize_with = "object")]
     accounts: Option<identity::Access>,
+    #[serde(rename = "accountMail", deserialize_with = "object")]
+    account_mail: Option<identity::MailSettings>,
     #[serde(deserialize_with = "object")]
-    mail: Option<identity::MailSettings>,
+    mail: Option<mail::Settings>,
+    #[serde(deserialize_with = "object")]
+    ai: Option<ai::Settings>,
+    /// Without it `kscript-services-state.sqlite` beside the program.
+    state: Option<String>,
     #[serde(deserialize_with = "object")]
     codes: Option<identity::Lifetimes>,
     #[serde(deserialize_with = "object")]
@@ -64,6 +76,10 @@ struct Config {
     jobs_name: Option<String>,
     #[serde(deserialize_with = "shared::config")]
     shared: Option<shared::Config>,
+    #[serde(deserialize_with = "redis::settings")]
+    redis: Option<redis::Settings>,
+    #[serde(rename = "privateNetwork")]
+    private_network: bool,
     crypto: bool,
     desktop: Option<desktop::Desktop>,
     oidc: Option<oidc::Settings>,
@@ -103,10 +119,14 @@ struct Services {
     identity: Option<identity::Identity>,
     jobs: Option<jobs::Jobs>,
     shared: Option<shared::Shared>,
+    redis: Option<redis::Keys>,
     crypto: bool,
     desktop: Option<desktop::Desktop>,
     client: Option<client::Client>,
     oidc: Option<oidc::Oidc>,
+    mail: mail::Mail,
+    ai: ai::Ai,
+    tasks: tasks::Tasks,
 }
 
 fn config(path: &Path) -> Result<Config, &'static str> {
@@ -143,7 +163,7 @@ impl Services {
         let accounts = c.recovery_outbox.is_some()
             || c.auth_throttle.is_some()
             || c.accounts.is_some()
-            || c.mail.is_some()
+            || c.account_mail.is_some()
             || c.codes.is_some()
             || c.tokens.is_some();
         if accounts && c.identity.is_none() {
@@ -169,6 +189,7 @@ impl Services {
         // Never share a session or worker database with application SQL.
         let mut paths = std::collections::HashSet::new();
         for file in [
+            c.state.as_ref(),
             c.identity.as_ref(),
             c.jobs.as_ref(),
             c.database.as_ref(),
@@ -184,13 +205,24 @@ impl Services {
         if c.oidc.is_some() && c.identity.is_none() {
             return Err("configuration");
         }
+        let state = state::State::new(c.state.unwrap_or_default().into());
+        let ai = ai::Ai::open(c.ai, state.clone())?;
+        let mail = mail::Mail::open(c.mail, state)?;
+        let account_mail = match c.account_mail {
+            None => None,
+            Some(settings) => {
+                let name = settings.mailer.as_deref();
+                let mailer = name.map(|name| mail.sender(name)).transpose()?.flatten();
+                Some((settings, mailer))
+            }
+        };
         let identity = c
             .identity
             .as_deref()
             .map(|path| {
                 identity::Identity::open(path, c.auth_throttle.unwrap_or_default())?
                     .with_recovery_outbox(c.recovery_outbox.as_deref())?
-                    .with_accounts(c.accounts, c.mail, c.codes)?
+                    .with_accounts(c.accounts, account_mail, c.codes)?
                     .with_tokens(c.tokens)
             })
             .transpose()?;
@@ -203,6 +235,9 @@ impl Services {
         Ok(Self {
             identity,
             oidc,
+            mail,
+            ai,
+            tasks: tasks::Tasks::default(),
             jobs: c
                 .jobs
                 .map(|url| {
@@ -210,10 +245,18 @@ impl Services {
                         url,
                         ca: c.jobs_ca,
                         name: c.jobs_name,
+                        private: c.private_network,
                     })
                 })
                 .transpose()?,
-            shared: c.shared.map(shared::Shared::open).transpose()?,
+            shared: c
+                .shared
+                .map(|config| shared::Shared::open_with(config, c.private_network))
+                .transpose()?,
+            redis: c
+                .redis
+                .map(|settings| redis::Keys::open(&settings, c.private_network))
+                .transpose()?,
             database: c
                 .database
                 .as_deref()
@@ -298,8 +341,12 @@ impl Services {
             "crypto" if self.crypto => identity::crypto(args),
             "queue" => self.jobs.as_mut().ok_or("denied")?.call(args),
             "shared" => self.shared.as_mut().ok_or("denied")?.call(args),
+            "redis" => self.redis.as_mut().ok_or("denied")?.call(args),
             "sql" => self.database.as_mut().ok_or("denied")?.run(args, flight),
             "http" => self.client.as_mut().ok_or("denied")?.run(args, flight),
+            "mail" => self.mail.call(args, &mut self.tasks, self.jobs.as_mut()),
+            "ai" => self.ai.call(args),
+            "task" => self.tasks.call(args),
             _ => Err("denied"),
         }
     }
@@ -389,14 +436,50 @@ fn serve(
     Ok(())
 }
 
-fn run() -> Result<(), &'static str> {
-    if std::env::args_os().len() != 1 {
-        return Err("arguments");
+/// The host shows neither what the provider prints nor more than a code, and
+/// the first call connects. So this says what is wrong with each store.
+fn check(services: &mut Services, mut output: impl Write) -> Result<(), &'static str> {
+    let mut found = Ok(());
+    let parts = [
+        ("jobs", services.jobs.is_some(), &["queue.now"][..]),
+        (
+            "shared",
+            services.shared.is_some(),
+            &["shared.get", "check"],
+        ),
+        ("redis", services.redis.is_some(), &["redis.ping"]),
+    ];
+    for (part, _, fields) in parts.into_iter().filter(|(_, there, _)| *there) {
+        let fields: Vec<String> = fields.iter().map(|field| field.to_string()).collect();
+        let line = match services.call(&fields, None) {
+            Ok(_) => format!("{part}: ok"),
+            Err(code) => {
+                found = Err(code);
+                format!("{part}: {code}. {}", redis::advice(code))
+            }
+        };
+        writeln!(output, "{line}").map_err(|_| "io")?;
     }
+    found
+}
+
+fn run() -> Result<(), &'static str> {
+    let mut args = std::env::args_os().skip(1);
+    let checks = match (args.next(), args.next()) {
+        (None, _) => false,
+        (Some(word), None) if word == "check" => true,
+        _ => return Err("arguments"),
+    };
     let path = std::env::current_exe()
         .map_err(|_| "configuration")?
         .with_file_name("kscript-services.json");
-    let mut services = Services::open(config(&path)?)?;
+    let mut settings = config(&path)?;
+    let beside = || path.with_file_name("kscript-services-state.sqlite").display().to_string();
+    settings.state.get_or_insert_with(beside);
+    let mut services = Services::open(settings)?;
+    if checks {
+        return check(&mut services, io::stdout().lock());
+    }
     serve(io::stdin(), io::stdout().lock(), &mut services)
 }
 

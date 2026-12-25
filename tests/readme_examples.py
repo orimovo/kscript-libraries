@@ -35,15 +35,22 @@ INVENTORY = {
     1: "backups cache caddy chrome collections csv fly json kubernetes "
        "lets-encrypt mailpit mariadb markdown mask meilisearch mysql nginx postgres redis-provider run "
        "rustfs service-plan socket systemd valkey "
-       "middleware net policy query router search shared storage style test xml docs-site static-site schedule timezone zip",
-    2: "ai convert crypto desktop docker html invoice job latex math openapi process providers redis release view word",
+       "middleware net policy query router search shared storage style test website xml docs-site static-site timezone zip",
+    2: "convert crypto desktop docker html invoice job latex math openapi process providers redis release schedule settings test-app view word",
     3: "client database i18n server sql terminal web",
     4: "calendar graph http orm pdf",
-    5: "io mail migration",
-    6: "document",
+    5: "ai io migration",
+    6: "document mail",
     7: "queue",
     8: "auth component",
-    10: "routes",
+    11: "routes",
+}
+# What the model says to each example of kscript/ai.
+SAID = {
+    "ai:1": '"The Loire"',
+    "ai:2": '{category: "bug", urgency: 4, summary: "Blank", order: null}',
+    "ai:3": '"never", ai.says("Sent", when: "order 42")',
+    "ai:4": 'ai.says("Tea is", stop: length)',
 }
 # The files that an example saves, and how they start.
 SAVES = {"word:1": {"birds.docx": b"PK"}, "zip:1": {"may.zip": b"PK"}, "invoice:1": {"invoice.pdf": b"%P", "invoice.docx": b"PK"}}
@@ -52,13 +59,11 @@ PICTURE = b"\x89PNG\r\n\x1a\n\x00\xff"
 # What a person types.
 TYPED = {"terminal:1": b"Joan\n2\nyes\n", "terminal:2": b"7\n42\n"}
 NEEDS_HOST = {
-    "ai:2": "user's Ollama server",
     "client:1": "external HTTPS origin",
     "client:2": "external HTTPS origin",
     "client:3": "external HTTPS origin",
     "desktop:1": "interactive display",
     "desktop:2": "interactive display",
-    "mail:3": "mail submission",
     "net:1": "TCP echo service",
     "openapi:2": "client origin",
     "process:1": "trusted executable",
@@ -67,7 +72,7 @@ NEEDS_HOST = {
     "release:2": "deployed health endpoint",
     "socket:1": "upgraded WebSocket connection",
 }
-DELEGATED = set("ai auth client crypto database desktop job mail migration oidc orm queue schedule shared sql worker".split())
+DELEGATED = set("ai auth client crypto database desktop job mail migration oidc orm queue redis schedule shared sql worker".split())
 
 
 def inventory():
@@ -129,11 +134,7 @@ def project(app, sources, ahead):
 
 def context(case, code, first):
     # Supply the surrounding declarations documented for excerpts. Keep the
-    # example text intact, including the replacement line in the AI guide.
-    if case == "ai:2":
-        return first.split("let reply =")[0] + code
-    if case == "mail:3":
-        return first + 'let apiKey = "fixture"\nlet origin = "https://api.sendgrid.com"\n' + code
+    # example text intact.
     if case == "openapi:2":
         return 'import "kscript/client" as client\n' + first + 'let origin = "https://example.test"\n' + code
     if case in ("sql:2", "view:2"):
@@ -156,6 +157,8 @@ def prepare(case):
     # examples at their documented limits, exercising the immediate stop path.
     if case in ("queue:2", "queue:3"):
         return 'import "kscript/queue" as queue\nassert(queue.stop("reports"))\n'
+    if case in SAID:
+        return f'import "kscript/ai" as ai\nai.fake([{SAID[case]}])\n'
     if case == "routes:8":
         return '''import "kscript/sql" as sql
 assert(sql.migrate([sql.migration(1, [
@@ -208,6 +211,8 @@ def exercise(cli, version, ahead, service, root, case, code, first):
     entry = "main.kscript"
     if case in {"test:1", "chrome:1"}:
         entry = "math.test.kscript" if case == "test:1" else "chrome.test.kscript"
+    elif case in ("ai:5", "mail:5"):
+        entry = "asserts.test.kscript"
     elif case in {"auth:1", "html:1", "release:1", "web:2"}:
         # Compile the original excerpt as application code first. Only the
         # generated probe is allowed to include test assertions.
@@ -215,23 +220,24 @@ def exercise(cli, version, ahead, service, root, case, code, first):
         entry = "probe.test.kscript"
     grants = []
     # A file of kscript db is no program: it asks for nothing.
-    if case.startswith(("crypto:", "queue:", "schedule:", "shared:", "sql:", "orm:", "database:2", "database:3")) or case in ("job:1", "mail:5", "migration:5", "routes:8"):
+    if case.startswith(("ai:", "crypto:", "queue:", "schedule:", "shared:", "sql:", "orm:", "mail:", "database:2", "database:3")) or case in ("job:1", "migration:5", "routes:8"):
         db = app / "data.sqlite"
         config = {"database": str(db)}
+        if case.startswith("ai:"):
+            config = {}
         if case.startswith("crypto:"):
             config = {"crypto": True}
         if case.startswith(("queue:", "job:", "mail:", "schedule:")):
             config = {"jobs": str(db)}
+        if case.startswith("mail:"):
+            config["mail"] = {"from": {"email": "shop@shop.test"}, "allowFrom": ["billing@shop.test"],
+                              "mailers": {"bulk": {"transport": "smtp", "host": "127.0.0.1", "encryption": "none"}}}
         if case.startswith("shared:"):
             config = {"shared": {"path": str(db)}}
         if case == "routes:8":
             config["shared"] = {"path": str(app / "shared.sqlite")}
         (root / "kscript-services.json").write_text(json.dumps(config), encoding="utf-8")
         grants = ["--service", service]
-    if case == "mail:4":
-        (app / "data").mkdir()
-        (app / "data/invoice.pdf").write_bytes(b"%PDF-1.7\n\xff")
-        grants = ["--read", app / "data"]
     if case in ("io:1", "storage:1"):
         data = app / "data"
         folder = data / "notes" if case == "storage:1" else data
@@ -296,13 +302,13 @@ def exercise(cli, version, ahead, service, root, case, code, first):
         run("test", entry)
     elif case == "web:2":
         run("test", entry)
-    elif case.startswith(("http:", "web:", "routes:")) or case in ("auth:3", "component:1", "component:2", "component:3", "component:4", "component:5", "component:6", "component:7", "pdf:2", "word:2"):
+    elif case.startswith(("http:", "web:", "website:", "routes:")) or case in ("auth:3", "component:1", "component:2", "component:3", "component:4", "component:5", "component:6", "component:7", "pdf:2", "word:2"):
         public = []
         if case == "http:2":
             (app / "public").mkdir()
             (app / "public" / "site.css").write_bytes(b"body {}")
             public = ["--public", "public"]
-        if case in ("http:4", "routes:9", "routes:10"):
+        if case in ("http:4", "routes:9", "routes:11"):
             data = app / "data"
             (data / "reports").mkdir(parents=True)
             (data / "film.mp4").write_bytes(PICTURE * 200000)
@@ -414,6 +420,11 @@ def exercise(cli, version, ahead, service, root, case, code, first):
                 photo = send(address, b"GET /photos/cat.png HTTP/1.1\r\n" + HOST + b"\r\n")
                 assert photo.endswith(b"\r\n\r\n" + PICTURE) and b"Content-Type: image/png" in photo, photo
             elif case == "routes:10":
+                assert submit(address, b"/seats/3", b"") == (200, b"Booked")
+                status, reply = submit(address, b"/seats/7", b"")
+                assert status == 409 and json.loads(reply)["data"] == {"seat": 7}, reply
+                assert b"41" not in submit(address, b"/seats/41", b"")[1]
+            elif case == "routes:11":
                 for target, name in ((b"/sums.csv", b"sums.csv"), (b"/film", b"film.mp4"), (b"/reports/may", b"Report-may.pdf")):
                     reply = send(address, b"GET " + target + b" HTTP/1.1\r\n" + HOST + b"\r\n")
                     assert reply.startswith(b"HTTP/1.1 200 ") and b'filename="%s"' % name in reply, reply[:900]
@@ -428,6 +439,11 @@ def exercise(cli, version, ahead, service, root, case, code, first):
                 request = b"POST /message HTTP/1.1\r\n" + HOST + b"Content-Length: 3\r\n\r\ntea"
                 verify(send(address, request), 201, b"tea")
                 verify(send(address, b"POST /message HTTP/1.1\r\n" + HOST + b"\r\n"), 422, b"A message is required")
+            elif case == "website:1":
+                page = send(address, b"GET / HTTP/1.1\r\n" + HOST + b"\r\n")
+                assert page.startswith(b"HTTP/1.1 200 ") and b"<h1>Hello, world!</h1>" in page, page
+                verify(send(address, b"GET /health HTTP/1.1\r\n" + HOST + b"\r\n"), 200, b'{"ok":true}',
+                       mime=b"application/json")
             elif case == "web:1":
                 for query, status, body in [(b"", 200, b"Note 7, page 1"), (b"?page=2", 200, b"Note 7, page 2"),
                                             (b"?page=0", 422, None)]:
@@ -436,7 +452,9 @@ def exercise(cli, version, ahead, service, root, case, code, first):
             else:
                 verify(send(address, b"GET /status HTTP/1.1\r\n" + HOST + b"\r\n"), 200, b"ready")
     else:
-        done = run("run", entry, *grants, "--locked")
+        # The loop of this one would go on for 15 minutes.
+        words = ["list"] if case == "schedule:2" else []
+        done = run("run", entry, *words, *grants, "--locked")
         if case == "process:2":
             lines = json.loads(done.stdout)["result"]["output"].splitlines()
             assert lines[:2] == ["tea", "water"] and len(lines) > 2, lines
@@ -469,6 +487,10 @@ if __name__ == "__main__":
         service = shutil.copy2(args.provider, root)
         (root / "kscript-services.json").touch(mode=0o600)
         cases = list(inventory())
+        # The app and its test belong together.
+        left = [case for case, _, _ in cases if case.startswith("test-app:")]
+        print(f"Left {', '.join(left)} to tests/test_app.py")
+        cases = [found for found in cases if found[0] not in left]
         cli = args.kscript.resolve(strict=True)
         version = json.loads(subprocess.check_output([cli, "context", "--json"]))["result"]["version"]
         ahead = newer.understands(cli)

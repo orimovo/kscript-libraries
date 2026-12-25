@@ -10,7 +10,6 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 import hashlib
 import http.client
-from http.server import HTTPServer
 import json
 import os
 from pathlib import Path
@@ -26,7 +25,7 @@ import threading
 import time
 from urllib.parse import urlencode
 
-from mail import Receiver
+from letters import interface
 from web import listening, send, verify
 
 
@@ -96,17 +95,14 @@ def sender(cli, provider, root, receiver):
     # Use the tested mail protocol against a private loopback fake. The web
     # app has neither this --read grant nor the mail-only provider.
     work = root / "sender"
-    origin = f"http://127.0.0.1:{receiver.server_port}"
     source = (EXAMPLE / "deliver.kscript").read_text(encoding="utf-8")
-    assert source.count("https://api.sendgrid.com") == 1
-    source = source.replace("https://api.sendgrid.com", origin)
-    commands = programs(cli, work, "deliver", source, "mail service http client csv json io", "mail client")
-    service = configure(provider, root / "sender-provider", {"origins": [origin]})
+    commands = programs(cli, work, "deliver", source, "mail service terminal io", "mail")
+    origin = f"http://127.0.0.1:{receiver.server_port}"
+    service = configure(provider, root / "sender-provider", {"mail": {
+        "default": "accounts", "from": {"email": "accounts@example.test"},
+        "mailers": {"accounts": {"transport": "sendgrid", "origin": origin, "key": receiver.key}}}})
     private = root / "claimed"
     private.mkdir(mode=0o700)
-    key = private / "mail.key"
-    key.touch(mode=0o600)
-    key.write_text(receiver.key, encoding="utf-8")
 
     def deliver(index, path):
         message = json.loads(path.read_text(encoding="utf-8"))
@@ -556,14 +552,6 @@ if __name__ == "__main__":
     parser.add_argument("service", type=Path)
     parser.add_argument("--browser", action="store_true")
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Receiver) as receiver:
-        receiver.key = secrets.token_urlsafe(32)
-        receiver.received = []
-        thread = threading.Thread(target=receiver.serve_forever, daemon=True)
-        thread.start()
-        try:
-            exercise(args.kscript.resolve(strict=True), args.service.resolve(strict=True), Path(tmp).resolve(), receiver, args.browser)
-        finally:
-            receiver.shutdown()
-            thread.join()
+    with tempfile.TemporaryDirectory() as tmp, interface(secrets.token_urlsafe(32)) as receiver:
+        exercise(args.kscript.resolve(strict=True), args.service.resolve(strict=True), Path(tmp).resolve(), receiver, args.browser)
     print("Locked VM and standalone browser sign-up, throttle, CSRF, rotation, expiry, revocation and recovery passed")

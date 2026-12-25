@@ -1,0 +1,20 @@
+import "kscript/ai" as ai
+
+fn failure(work: fn(): any): string {
+    try {
+        let value = work()
+    } catch ai.AiError as err { return "{err.code} {err.partial}" }
+    return ""
+}
+
+let table = {length: "length", context: "tooLarge", refused: "refused", schema: "schema", other: "stop"}
+let stops = [ai.Stop.length, ai.Stop.context, ai.Stop.refused, ai.Stop.schema, ai.Stop.other]
+for stop in stops {
+    ai.fake([ai.says("Half an ans", stop: stop), ai.says("Half an ans", stop: stop)])
+    assert(failure(fn() => ai.ask("Tell me everything")) == "{table["{stop}"]} Half an ans")
+    let reply = ai.ask("Tell me everything", partial)
+    assert(reply.stop == stop and reply.text == "Half an ans")
+}
+ai.fake(["Everything"])
+assert(ai.ask("Tell me everything").stop == ai.Stop.end)
+echo "stop"

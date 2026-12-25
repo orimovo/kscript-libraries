@@ -69,5 +69,13 @@ if [[ "$PLATFORM" == linux-x64 ]]; then
   KSCRIPT_TEST_POSTGRES="postgresql://kscript:disposable@localhost:54329/jobs?sslmode=require" \
     KSCRIPT_TEST_POSTGRES_CA="$pg/ca.pem" \
     cargo test --locked --release --manifest-path services/Cargo.toml -- jobs:: shared::
+  # Ubuntu's own package. The tests start a server of their own beside it.
+  command -v redis-server || { sudo apt-get update -q; sudo apt-get install -y --no-install-recommends redis-server; }
+  redis=(python3 -B tests/redis_server.py)
+  stores=(cargo test --locked --release --manifest-path services/Cargo.toml --)
+  "${stores[@]}" --ignored --exact redis::tests::redis_certificate_validation | tee target/redis-tls-test.log
+  grep -F "test result: ok. 1 passed" target/redis-tls-test.log
+  "${redis[@]}" "${stores[@]}" redis:: jobs:: shared::
+  "${redis[@]}" --tls "${stores[@]}" redis:: jobs:: shared::
   python3 -B tests/registry.py target/native/release/kscript-registry
 fi

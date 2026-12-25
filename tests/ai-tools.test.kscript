@@ -1,0 +1,64 @@
+import "kscript/ai" as ai
+
+error Missing { id: int }
+
+ai OrderStatus(about: "Looks up one order") {
+    id: int
+    fn run(input: OrderStatus): string {
+        assert(input.id->type() == "int")
+        if input.id > 9 => throw Missing "No such order" { id: input.id }
+        return {id: input.id, status: "sent"}->toJson()
+    }
+}
+ai Weather(about: "The weather of a town") {
+    town: string
+    fn run(input: Weather): string => "Rain in {input.town}"
+}
+ai Silent { id: int }
+ai Report { orders: int }
+
+fn failure(work: fn(): any): string {
+    try {
+        let value = work()
+    } catch ai.AiError as err { return err.code }
+    return ""
+}
+fn results(): list<string> => ai.asked()->filter(fn(one) => one.messages->last()?.role == "tool")->map(fn(one) => one.messages->last()?.content ?? "")
+
+ai.fake([ai.calls(OrderStatus, {id: 3}), ai.calls(Weather, {town: "York"}), "Sent, and it rains"])
+let reply = ai.ask("Where is order 3?", tools: [OrderStatus, Weather])
+assert(reply.text == "Sent, and it rains")
+assert(results()[0]->contains("sent") and results()[1] == "Rain in York")
+assert(ai.asked()[0].tools == ["OrderStatus", "Weather"])
+// Only ever added to.
+let steps = ai.asked()->map(fn(one) => one.messages.length)
+assert(steps == [1, 3, 5])
+
+// What goes wrong in a tool is for the model. Its body never sees a wrong input.
+ai.fake([ai.calls(OrderStatus, {id: 30}), ai.calls(OrderStatus, {id: "x"}), ai.calls(OrderStatus, {id: 1, all: true}), ai.calls(Weather, {town: "York"}), "I do not know"])
+assert(ai.ask("And 30?", tools: [OrderStatus]).text == "I do not know")
+assert(results()[0]->startsWith("Missing") and results()[1]->startsWith("Type") and results()[1]->contains("id"))
+assert(results().length == 4 and not results()[3]->contains("Rain"))
+
+// It ends.
+ai.fake([ai.calls(OrderStatus, {id: 1}), ai.calls(OrderStatus, {id: 1}), ai.calls(OrderStatus, {id: 1}), "never"])
+assert(failure(fn() => ai.ask("Again", tools: [OrderStatus], maxSteps: 2)) == "steps")
+assert(ai.asked().length == 3)
+for most in [0, 33] {
+    ai.fake(["never"])
+    assert(failure(fn() => ai.ask("Again", tools: [OrderStatus], maxSteps: most)) == "input")
+}
+ai.fake([ai.calls(Silent, {id: 1}), "never"])
+assert(failure(fn() => ai.ask("A form is no tool", tools: [Silent])) == "input")
+
+// Tools, and then an answer with fields.
+ai.fake([ai.calls(OrderStatus, {id: 1}), {orders: 1}])
+assert(Report->answer("How many?", tools: [OrderStatus]).orders == 1)
+
+// In steps, as a page does it.
+ai.fake([ai.calls(OrderStatus, {id: 1}), "Done"])
+let task = ai.start("Later", tools: [OrderStatus])
+var later = ai.result(task, tools: [OrderStatus])
+while later == null { later = ai.result(task, tools: [OrderStatus]) }
+assert(later?.text == "Done" and results().length == 1)
+echo "tools"

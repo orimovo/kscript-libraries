@@ -111,7 +111,7 @@ A handler that declares `ctx: routes.Context` is a `KS_RENAMED` error with a qui
 
 ## Check abilities and bind models
 
-`->can(ability)` is a lazy guard that answers 403. An ability is an ordinary function, so a typo is a compile error. Its typed parameters after the context come from **path segments only**. `policy.authorize(allowed)` throws `Forbidden` inside a handler, which answers a bare 403. Needs a compiler with guard parameters ([F16](https://github.com/orimovo/kscript-lang/blob/main/docs/elegant-blocks.md#f16--guards-and-policies)).
+`->can(ability)` is a lazy guard that answers 403. An ability is an ordinary function, so a typo is a compile error. Its typed parameters after the context come from **path segments only**. `policy.authorize(allowed)` throws `Forbidden` inside a handler, which answers a bare 403. An ability can throw as well, and is [answered the same way](#errors). Needs a compiler with guard parameters ([F16](https://github.com/orimovo/kscript-lang/blob/main/docs/elegant-blocks.md#f16--guards-and-policies)).
 
 ```kscript
 import "kscript/http" as http
@@ -193,6 +193,7 @@ POST /store  Content-Type: application/json  {"title":"Dune","pages":412}
 | --- | --- |
 | Fits the interface | The handler runs |
 | Wrong or missing fields | 422 with [every problem](../kscript-web/README.md#typed-input): path, expected type and a message |
+| Another shape, read with `post("/repos", save)->reads(RepoApi)` | The [JSON mapping](https://github.com/orimovo/kscript-lang/blob/main/docs/language.md#json-mappings) reads it. A problem has the path that the client sent, such as `owner.login` |
 | JSON that does not parse, repeats a key, has a number out of range, or holds over 48 levels, 10,000 items in one list or 100,000 values | 400 with a message |
 | A form over 8,192 characters or 128 fields | 413 with a message |
 | JSON that is not an object, a malformed form, or another media type or charset | 422 with a message |
@@ -268,7 +269,7 @@ routes {
 | The handler calls `web.refuse("title", "…")`, or `Book->create(…)` of [kscript/orm](../kscript-orm/README.md#save) is refused | The same |
 | The form could not be read | The page with the message for the whole form, and the status 400, 413 or 415 |
 | A guard or `->bodyLimit` refuses | Its own answer, without the page |
-| Any other failure, `throw Validation "…"` included | Its bare status, as without a page |
+| Any other failure, `throw Validation "…"` included | [Its status](#errors), as without a page |
 
 | Rule | Detail |
 | --- | --- |
@@ -321,7 +322,7 @@ routes {
 | The email is taken and team 99 is missing | 422 with both problems, or the page of `->refused(page)` |
 | The email is not an email | 422. Only the team is asked about |
 | `budget` answers `false` | 429 with one problem for the whole form, and no question. With another problem in the form, 422 with that one |
-| The database does not answer | 500 without a body |
+| The database does not answer | 503 without a body |
 | Someone takes the email in between | The index refuses the write, and `create` answers 422 at `email` |
 
 | Rule | Detail |
@@ -390,6 +391,50 @@ Only `application/json` with no charset or `charset=utf-8` is read as JSON. A gu
 
 JSON bodies need a compiler with `text->parseJson()`, newer than 0.5.0.
 
+## Errors
+
+A handler or a guard that throws ends the request. The type of the error decides what the visitor gets.
+
+```kscript
+import "kscript/http" as http
+import "kscript/routes" as routes
+
+error SeatTaken(status: http.conflict, exposed) { seat: int }
+
+fn book(seat: int): string {
+    if seat == 7 => throw SeatTaken "That seat is taken" { seat: seat }
+    if seat > 40 => throw NotFound "No seat {seat}"
+    return "Booked"
+}
+
+routes { post("/seats/:seat", book) }
+```
+
+| Thrown | A browser gets | Any other client gets |
+| --- | --- | --- |
+| `SeatTaken` | 409, `That seat is taken` | 409, `{"error":"SeatTaken","message":"That seat is taken","data":{"seat":7}}` |
+| The same without `exposed` | 409, `409 Conflict` | The same |
+| `NotFound` | 404, `404 Not Found` | The same |
+| Any error without a status, and a bug of your own | 500, `500 Internal Server Error` | The same |
+
+| Name | Status |
+| --- | --- |
+| `BadRequest` | 400 |
+| `Unauthorized` | 401 |
+| `Forbidden` | 403 |
+| `NotFound` | 404 |
+| `Conflict` | 409 |
+| `Validation` | 422 |
+| `TooManyRequests` | 429 |
+| `Unavailable` | 503 |
+
+* `exposed` is a promise to visitors. Without it the message and the fields never leave the server. A `hidden` field and the `cause` never do.
+* A browser is a client that accepts `text/html`. It gets the message as plain text.
+* `retryAfter: 30s` on any error above with a status sends `Retry-After: 30`. It is a duration, rounded up to seconds, or whole seconds. One below zero is left out.
+* The status belongs to the thrown value. A copy with a changed field, or JSON that says it is a `SeatTaken`, has none.
+* A guard that throws is answered the same way, and the handler does not run.
+* The [error chapter](https://github.com/orimovo/kscript-lang/blob/main/docs/errors.md) has the rules of the declaration.
+
 ## Serve static files
 
 `get("/static/:rest*", routes.files)` serves the `--public` folder, for example `kscript serve --public public`. The files get the types and cache rules of [`http.serveFile`](../kscript-http/README.md). Guards and prefixes work as on any route.
@@ -454,7 +499,7 @@ routes {
 
 Take the cookie from `kscript/auth`. The form is checked, not the id: a handler that builds the id from request text can fix a session. A cookie that `kscript/http` refuses ends the connection with no reply.
 
-A handler that returns text replies 200 with `text/plain`. A handler that returns a `web.Response` chooses the status and content type. The compiler binds each handler by its static result, so both can sit in one block. Build one with `routes.text(body, status)`, `routes.html(markup)`, `routes.json(encoded)`, `routes.bytes` or `routes.file`. A record or interface result answers JSON 200, and `routes.Redirect` answers 303. A handler must return text or responses on every path, not both. A server error never sends the handler's body, except one built with `routes.failure`. This needs a compiler with `handleText` selection hooks and kscript/routes 0.3.0-rc.1. Use 0.2.0 with older compilers.
+A handler that returns text replies 200 with `text/plain`. A handler that returns a `web.Response` chooses the status and content type. The compiler binds each handler by its static result, so both can sit in one block. Build one with `routes.text(body, status)`, `routes.html(markup)`, `routes.json(encoded)`, `routes.bytes` or `routes.file`. A record or interface result answers JSON 200, and `routes.Redirect` answers 303. A handler must return text or responses on every path, not both. A server error never sends the handler's body, except one built with `routes.failure` or an [exposed error](#errors). This needs a compiler with `handleText` selection hooks and kscript/routes 0.3.0-rc.1. Use 0.2.0 with older compilers.
 
 ## Live components
 

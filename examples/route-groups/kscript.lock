@@ -39,7 +39,7 @@
         "sha256": "e2d01a846294bcd824edb847b43b66b1c75a7b5ad879def92765d2a74d894b1f",
         "version": "0.3.0-rc.11"
       },
-      "sha256": "5521da72f72497996f021e1a47dd0a697739ef570342d9af16024febcdef1c47"
+      "sha256": "f8fd2824dd6a2a7845e58818281151739a7732718273e8ac7d449b76ed1ca9af"
     },
     "kscript-middleware/src/index.kscript": {
       "imports": {
@@ -103,7 +103,7 @@
         "sha256": "8b13ad2d3859308611a59ff0a6ccdca7b4bb22b18d2f03dd2765ba20cb392c30",
         "version": "0.6.0-rc.19"
       },
-      "sha256": "b36e3a2fb22a779e595d67512c1ff9b928a11ab2a5314abc5aebd745edf9a4de"
+      "sha256": "7d2ba30283306952727693764821af34d512cd007d19a73e21304ef60579fce6"
     },
     "kscript-view/src/index.kscript": {
       "imports": {
@@ -127,10 +127,10 @@
         "parts": {
           "types.kscript": "04ac6cbf8141ab6b2b66c425d74709863a1d534ce37468b9f9edf7d1ee238197"
         },
-        "sha256": "b4ea0d6c8dca8e79a45a3192f77cb2b0c4d3d2456d3407d3800a6155f4f7fdfe",
-        "version": "0.1.0-rc.21"
+        "sha256": "a77acd0445219273a357809c9b1b1e1d38eb1878597c814610f55b483c66e3fa",
+        "version": "0.1.0-rc.24"
       },
-      "sha256": "220df1eaf6a89495a7d70b14a058cc115e82a622e535cb5e5de0de7f2e498657"
+      "sha256": "5b5f246228b18099f2556d0ca7b2e3d48fe5b5ba177fb2e2118d5a0d5bf96589"
     },
     "main.kscript": {
       "imports": {

@@ -1,17 +1,17 @@
 /// Test helpers report a specific failure without relying on the test-only builtin.
 export fn expect(condition: bool) { if not condition => throw TestFailure "Expected true" }
 /// Fail the test unless the values are equal.
-export fn equal(actual: any, expected: any) { if actual != expected => throw TestFailure "Expected equal values" }
+export fn equal(actual: any, expected: any) { if actual != expected => throw TestFailure(message: "Expected equal values", expected: expected, actual: actual) }
 /// Fail the test when the values are equal.
 export fn different(actual: any, expected: any) { if actual == expected => throw TestFailure "Expected distinct values" }
 /// Fail the test unless the text contains the part.
-export fn contains(actual: string, part: string) { if not actual->contains(part) => throw TestFailure "Expected substring" }
+export fn contains(actual: string, part: string) { if not actual->contains(part) => throw TestFailure(message: "Expected substring", expected: part, actual: actual) }
 /// Fail the test unless the text starts with the prefix.
-export fn startsWith(actual: string, prefix: string) { if not actual->startsWith(prefix) => throw TestFailure "Expected prefix" }
+export fn startsWith(actual: string, prefix: string) { if not actual->startsWith(prefix) => throw TestFailure(message: "Expected prefix", expected: prefix, actual: actual) }
 /// Fail the test unless the text ends with the suffix.
-export fn endsWith(actual: string, suffix: string) { if not actual->endsWith(suffix) => throw TestFailure "Expected suffix" }
+export fn endsWith(actual: string, suffix: string) { if not actual->endsWith(suffix) => throw TestFailure(message: "Expected suffix", expected: suffix, actual: actual) }
 /// Fail the test unless the value is within the tolerance. A negative tolerance fails.
 export fn near(actual: float, expected: float, tolerance: float) {
     if tolerance < 0.0 => throw TestFailure "Tolerance cannot be negative"
-    if actual < expected - tolerance or actual > expected + tolerance => throw TestFailure "Value outside tolerance"
+    if actual < expected - tolerance or actual > expected + tolerance => throw TestFailure(message: "Value outside tolerance", expected: expected, actual: actual)
 }

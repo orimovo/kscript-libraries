@@ -55,10 +55,22 @@ Grant the deployment account only noninteractive `/usr/bin/sudo` access to `/usr
 
 `sitePort` is the optional worker port, independent of the SSH port. Set `health` to an absolute HTTP path for a site check. Omit it to check only that the service runs. `wait` is the health budget in seconds (1–90, default 60). `keep` retains 1–32 successful identifiers in `.releases.history`, newest first (default 3). The administrator manages release directories separately. Keep every retained identifier approved and available. Set `action: "rollback"` and omit `release` to activate the second entry with the same policy. This requires at least two entries.
 
-The receiver serializes changes and attempts to restore the previous release if activation or health checks fail. On a first failure it attempts to stop the service. Inspect remote state after a timeout or failed recovery. `secrets` lists up to 64 approved variable names, generated once as random hex values in a private `.secret` file. Keep that list stable across releases. The receiver rejects unexpected names in the existing file. Values stay on the server.
+The receiver serializes changes and attempts to restore the previous release if activation or health checks fail. On a first failure it attempts to stop the service. Inspect remote state after a timeout or failed recovery. `secrets` lists approved variable names, generated once as random hex values in a private `.secret` file. Keep that list stable across releases. The receiver rejects unexpected names in the existing file. Values stay on the server.
+
+## Variables with a value of their own
+
+`variables: ["DATABASE_URL"]` names what you give the server yourself. Add the same list to the policy, and write the values as root in `/etc/kscript/systemd/staging.env`, with mode 0600:
+
+```text
+DATABASE_URL=postgres://...
+```
+
+The generated unit reads that file and starts the worker with `--read-env` for each name in `secrets` and `variables`, at most 16 together. Print, install and reload the unit again when a list changes. The receiver cannot read the file. A worker that misses a required setting does not start. With `health` set, the release before then comes back.
 
 Build and stage the release separately. This adapter assumes a prepared host, account and unit. It leaves package installation, source transfers and runtime installation to the operator. No local shell, arbitrary remote scripts or upload hooks run. Only grant the trusted absolute SSH executable after reviewing the project, lock, plan, receiver and policy. Test from the repository root with `python3 -B providers/kscript-systemd/tests/check.py /path/to/kscript --native`. The VM and standalone checks run offline. Linux receiver tests use disposable files and mocked processes.
 
 ## Deploy from a run environment
 
 Inside a [`kscript/run`](../../libraries/kscript-run/README.md) environment, `deploy(to: systemd(host: "stage.example.org", folder: "/srv/shop", release: "0123456789ab"))` lowers to `systemd.destination(setup: ...)` on a compiler with [F13](https://github.com/orimovo/kscript-lang/blob/main/docs/elegant-blocks.md#f13--deploy-inside-the-environment-block). It takes the same settings as the registration without `name`. The setup supplies the name, and `sitePort` defaults to the site port. The plan matches a registration with the same settings. A child environment must repeat `deploy`.
+
+This target sends no values. A block with `env(set:)`, or with an `env(require:)` name that is in neither `variables` nor `secrets`, is refused and the name is given. Put values that are no secret in `config({..})`, and build the worker with `--env staging`.
