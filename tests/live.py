@@ -22,6 +22,7 @@ from urllib.parse import urlencode
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from live_client import small, written
+from live_parts import parts
 from web import listening
 from webstack import FORM, ROOT, SUFFIX, run
 
@@ -117,7 +118,10 @@ def own_state(site):
     path = re.search(r'src="(/_live/[^"]+)"', page)[1]
     status, headers, text = site.ask(path)
     assert status == 200 and headers["Content-Type"].startswith("text/javascript") and headers["Cache-Control"] == CACHE
-    assert text == small((PACKAGE / "client/component.js").read_text(encoding="utf-8"))
+    source = small((PACKAGE / "client/component.js").read_text(encoding="utf-8"))
+    more = re.search(r'import\("(/_live/more\.[0-9a-f]{16}\.js)"\)', text)[1]
+    assert text == source.replace("MORE", more)
+    assert site.ask(more)[2] == small((PACKAGE / "client/more.js").read_text(encoding="utf-8"))
     assert site.ask("/_live/component.0.js")[0] == 404 and site.ask("/text")[2] == "plain"
     return page
 
@@ -177,7 +181,10 @@ def records(site):
 
     assert "4711" not in page
 
-    def press(call, status, page=page, name="record-1", ids="1-2-3", likes=0, code="4711"):
+    names = ids(page)
+    assert len(set(names)) == 3 and all(re.fullmatch("record-[0-9a-f]{12}", name) for name in names)
+
+    def press(call, status, page=page, name=names[0], ids="1-2-3", likes=0, code="4711"):
         got, _, answer = site.press(page, name, call, path=f"/records?ids={ids}&likes={likes}&code={code}")
         assert got == status, (call, ids, got)
         return answer
@@ -185,15 +192,21 @@ def records(site):
     assert "erased 1" in press("erase", 200)
     # What no action reads may change in between.
     assert "erased 1" in press("erase", 200, likes=5)
-    for ids in ("7-1-2-3", "2-3"):
-        assert "erased" not in press("erase", 409, ids=ids)
+    # The ID names it, so it is the same one in another place, and gone when
+    # its record is.
+    moved = press("erase", 200, ids="7-1-2-3")
+    assert re.findall(r"erased \d", moved) == ["erased 1"] and ids(moved)[1] == names[0]
+    assert "erased" not in press("erase", 409, ids="2-3")
+    # One record twice is two components.
+    twice = ids(site.ask("/records?ids=1-1")[2])
+    assert twice == [names[0], names[0] + "-2"]
     # A hidden value is signed too, and nobody can read it in the page.
     assert "Inside" not in press("unlock", 409, code="4712")
     inside = press("unlock", 200)
-    assert state(inside, "record-1") == {"open": True} and inside.count("4711") == inside.count("&amp;code=4711")
+    assert state(inside, names[0]) == {"open": True} and inside.count("4711") == inside.count("&amp;code=4711")
     assert re.findall(r"Inside \d", inside) == ["Inside 1"]
-    for name in ("record-1", "record-2"):
-        assert "Inside" not in press("erase", 409 if name == "record-1" else 200, page=inside, name=name, ids="4-2-3")
+    for name in names[:2]:
+        assert "Inside" not in press("erase", 409 if name == names[0] else 200, page=inside, name=name, ids="4-2-3")
     assert json.loads(site.ask("/moved")[2]) == json.loads(site.ask("/moved?whole")[2]) == {}
     assert json.loads(site.ask("/moved?same")[2]) == {"open": True}
 
@@ -364,8 +377,7 @@ def main():
     options.add_argument("--browser", action="store_true")
     options = options.parse_args()
     cli = options.kscript.resolve()
-    assert (PACKAGE / "src/client.kscript").read_text(encoding="utf-8") == written(
-        (PACKAGE / "client/component.js").read_text(encoding="utf-8")), "Run python3 -B tools/live_client.py"
+    assert (PACKAGE / "src/client.kscript").read_text(encoding="utf-8") == written()[0], "Run python3 -B tools/live_client.py"
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder).resolve()
         app = project(root, "app")
@@ -386,6 +398,7 @@ def main():
                 typing(site)
                 fields(site)
                 files(site, kept)
+                parts(site)
                 if options.browser:
                     browser(address, kept)
             print(kind, "passed")

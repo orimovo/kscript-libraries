@@ -31,4 +31,4 @@ export interface Live {
 
 /// The answer to a request that drew a live page.
 @internal
-export interface Reply { status: http.StatusCode, body: string, live: bool }
+export interface Reply { status: http.StatusCode, body: string, live: bool, location: string, file: map? }

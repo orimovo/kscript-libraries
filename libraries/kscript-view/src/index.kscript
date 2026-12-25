@@ -272,7 +272,7 @@ export fn attributes(values: map): string {
     var written = ""
     for name, value in values {
         if value == null or value == false => continue
-        let known = name in ["action", "checked", "enctype", "form", "id", "method", "name", "selected", "value"]
+        let known = name in ["action", "checked", "draggable", "enctype", "form", "id", "method", "name", "selected", "tabindex", "value"]
         if not known and not ((name->startsWith("aria-") or name->startsWith("data-")) and name->containsOnly(lower() + "-")) => throw ViewError "A component cannot write this attribute"
         written += " " + name
         if value != true { written += '="' + (name == "action" ? escapeUrl(value, "action", "") : escapeValue(value)) + '"' }

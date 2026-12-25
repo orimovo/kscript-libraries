@@ -3,6 +3,7 @@ import "kscript/http" as http
 import "kscript/routes" as routes
 import "kscript/view" as view
 import "kscript/web" as web
+import "./parts.kscript" as parts
 
 // Own state, twice on one page.
 component Counter {
@@ -147,11 +148,11 @@ fn records(ids: string = "1-2-3", likes: int = 0, code: string = "4711") => ```h
 fn moved(request: http.Request): string {
     let press = component.arrive({status: http.ok, method: http.Method.POST, path: request.path, query: "_live=other-1", headers: request.headers, body: "_call=erase"})
     let whole = request.query == "whole"
-    let one = component.begin("Record", "1", whole ? {row: {id: 1}} : {id: 1, likes: 0})
+    let one = component.begin("Record", "1", whole ? {row: {id: 1}} : {id: 1, likes: 0}, [])
     component.done(one, {}, {open: "true"})
     let again = component.again()
     let next = request.query == "same" ? 1 : 2
-    let two = component.begin("Record", "1", whole ? {row: {id: next}} : {id: next, likes: 9})
+    let two = component.begin("Record", "1", whole ? {row: {id: next}} : {id: next, likes: 9}, [])
     return two.kept->toJson()
 }
 
@@ -167,6 +168,19 @@ routes {
     get("/text", counted)
     get("/records", records)
     get("/moved", moved)
+    get("/nested", parts.nested)
+    get("/keys", parts.keys)
+    get("/clock", parts.clock)
+    get("/endless", parts.endless)
+    get("/lazy", parts.lazy)
+    get("/board", parts.board)
+    get("/note", parts.note)
+    get("/going", parts.going)
+    get("/file", parts.file)
+    get("/one", parts.one)
+    get("/two", parts.two)
+    get("/wrong/:kind", parts.wrong)
+    get("/many/:size", parts.many)
 }
 
 fn counted(): string => "plain"

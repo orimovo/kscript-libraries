@@ -407,6 +407,10 @@ export fn redraws(self: Scope): bool {
 // Null when the application's `kscript.json` does not list that policy: the
 // page then goes out as any other, and works with plain form posts.
 fn live(request: http.Request, status: http.StatusCode, page: component.Reply, headers: map, cookies: list<http.Cookie>, setCookie: string): bool? {
+    // Where an action leads, for a browser that runs no script.
+    if page.location != "" => return http.respond(request, http.seeOther, location: page.location, cookies: cookies, setCookie: setCookie)
+    let file = page.file
+    if file != null => return http.respondBytes(request, file.data, file.name, cookies: cookies, setCookie: setCookie)
     if not page.live or headers->has("Content-Security-Policy") => return null
     return http.respond(request, status, page.body, contentType: "text/html", headers: headers->set("Content-Security-Policy", component.policy), cookies: cookies, setCookie: setCookie) catch HttpResponse => null
 }

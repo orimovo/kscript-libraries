@@ -41,9 +41,11 @@ async function done(page) {
 const text = (page, selector) => page.locator(selector).textContent();
 const counts = page => page.getByRole("button", { name: /Count is/ }).allTextContents();
 
+const parts = require("./live_parts_browser.js")({ origin, open, done, until, text, component, focused, LIVE });
+
 async function presses(browser) {
     const page = await open(browser, "/");
-    await page.evaluate(() => { window.same = document.querySelector("#live-counter-1 button[data-on]"); });
+    await page.evaluate(() => { window.same = document.querySelector("#live-counter-1 button[value=add]"); });
     const first = component(page, "counter-1").getByRole("button");
     // Three quick clicks count three, each from the answer of the last.
     await page.route(LIVE, async route => { await new Promise(done => setTimeout(done, 150)); await route.fallback(); });
@@ -58,7 +60,7 @@ async function presses(browser) {
     await page.keyboard.press("Space");
     await until(async () => (await counts(page))[0] === "Count is 5", "the keyboard");
     assert.ok(await focused(first));
-    assert.ok(await page.evaluate(() => window.same === document.querySelector("#live-counter-1 button[data-on]")));
+    assert.ok(await page.evaluate(() => window.same === document.querySelector("#live-counter-1 button[value=add]")));
     // The other component keeps its own state through all of it.
     await component(page, "counter-2").getByRole("button").click();
     await until(async () => (await counts(page)).join() === "Count is 5,Count is 6", "both components");
@@ -265,10 +267,11 @@ async function plain(browser, options) {
     for (const name of (process.env.BROWSERS ?? "chromium").split(",")) {
         const browser = await playwright[name].launch({ executablePath: process.env[name.toUpperCase() + "_EXECUTABLE_PATH"] });
         try {
-            const cases = refused ? {} : { presses, lists, typing, forms, files };
+            const cases = refused ? {} : { presses, lists, typing, forms, files, ...parts };
             cases.plain = () => plain(browser, { javaScriptEnabled: refused === true });
             // One run says everything that fails.
             for (const [what, run] of Object.entries(cases)) {
+                if (process.env.CASES && !process.env.CASES.split(",").includes(what)) continue;
                 await run(browser, name).catch(error => { failed = true; console.error(`${name}, ${what}:`, error); });
             }
         } finally {
