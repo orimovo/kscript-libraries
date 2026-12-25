@@ -300,7 +300,7 @@ def exercise(cli, version, service, root, case, code, first):
         run("test", entry)
     elif case == "web:2":
         run("test", entry)
-    elif case.startswith(("http:", "web:", "routes:")) or case in ("auth:3", "pdf:2", "word:2"):
+    elif case.startswith(("http:", "web:", "routes:")) or case in ("auth:3", "component:1", "component:2", "component:3", "component:4", "pdf:2", "word:2"):
         public = []
         if case == "http:2":
             (app / "public").mkdir()
