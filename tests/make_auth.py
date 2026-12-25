@@ -146,7 +146,10 @@ def ready(cli, work, *flags):
     project = Project(cli, work)
     planned = project.tool("make", "auth", *flags, "--dry-run")
     assert set(project.files()) == {"kscript.json"} and planned["dryRun"]
-    made = project.tool("make", "auth", *flags)
+    # Without a yes it adds no package and gives no right.
+    project.tool("make", "auth", *flags, code="KS_MAKE")
+    assert set(project.files()) == {"kscript.json"}
+    made = project.tool("make", "auth", *flags, "--add")
     assert planned | {"dryRun": False} == made and made["connect"] is None and not made["change"]
     assert set(made["files"]) <= set(project.files())
     text = "".join((work / name).read_text(encoding="utf-8") for name in made["files"])
@@ -526,7 +529,7 @@ def refusals(cli, root):
     project.write("kscript.json", '{"schemaVersion": 1, "dependencies": {"kscript/view": {"path": "view"}}}\n')
     stale.rename(project.work / "view")
     before = project.files()
-    result = subprocess.run([cli, "make", "auth"], cwd=project.work, capture_output=True, timeout=60)
+    result = subprocess.run([cli, "make", "auth", "--add"], cwd=project.work, capture_output=True, timeout=60)
     assert result.returncode and "kscript/view" in json.loads(result.stdout)["diagnostics"][0]["help"]
     assert project.files() == before
 
@@ -536,7 +539,7 @@ def with_a_project(cli, root):
     project = Project(cli, root / "mine", {
         "schemaVersion": 1, "main": "site.kscript", "http": {"referrerPolicy": ["origin"], "origin": SITE},
         "environments": {"dev": {"default": True}}}, site='echo "Hello"\n')
-    made = project.tool("make", "auth")
+    made = project.tool("make", "auth", "--add")
     manifest = project.manifest()
     assert made["connect"]["file"] == "site.kscript" and "main.kscript" not in project.files() and made["origin"]
     assert manifest["http"] == {"referrerPolicy": ["origin"], "origin": SITE} and len(made["change"]) == 1
@@ -548,7 +551,7 @@ def with_a_project(cli, root):
     known = Project(cli, root / "known", {"schemaVersion": 1, "http": {"referrerPolicy": ["origin", "same-origin"]}}, main='echo "Hello"\n')
     known.tool("lib", "add", "kscript/auth@preview")
     before = known.manifest()["dependencies"]["kscript/auth"]
-    made = known.tool("make", "auth")
+    made = known.tool("make", "auth", "--add")
     assert "kscript/auth" in made["kept"] and not made["change"] and not made["origin"]
     assert known.manifest()["dependencies"]["kscript/auth"] == before | {"service": True}
 
@@ -561,6 +564,8 @@ def on_this_computer(cli, provider, root):
     readme = (ROOT / "libraries/kscript-auth/README.md").read_text(encoding="utf-8")
     (block,) = re.findall(r"```sh\n(kscript make app.*?)```", readme, re.S)
     *steps, serve = block.splitlines()
+    # A person is asked before packages and rights are added. A script says so.
+    steps = [step + " --add" if step == "kscript make auth" else step for step in steps]
     env = {**os.environ, "PATH": f"{root / 'path'}{os.pathsep}{os.environ['PATH']}"}
     done = subprocess.run(["sh", "-ec", "\n".join(steps)], cwd=root, env=env, capture_output=True, timeout=180)
     assert done.returncode == 0, done.stdout + done.stderr
