@@ -3,6 +3,7 @@
     python3 -B tests/atomic.py KSCRIPT SERVICES
 
 Set KSCRIPT_TEST_POSTGRES to a disposable empty PostgreSQL database to include it.
+Under redis_server.py it also holds what Redis keeps out of an open transaction.
 """
 
 import json
@@ -56,28 +57,60 @@ PROGRAMS = {
     "show": "echo shared.show()",
     "undo": "echo shared.undo()",
 }
+# No rollback takes back what Redis has. The second word hides the refusal.
+OUTSIDE = """import "./shared.kscript" as own
+import "kscript/sql" as sql { atomic }
+import "kscript/orm" as orm
+import "kscript/redis" as redis
+import "kscript/queue" as queue
+import "kscript/shared" as state
+fn send(name: string): bool {
+    if name == "redis" => return redis.set("atomic", "x")
+    if name == "queue" => return queue.enqueue("atomic", "x") != ""
+    return state.put("atomic", "x", ttl: 1m) != ""
+}
+fn both(name: string, hide: bool): bool->atomic() {
+    own.Tally->update(1, count: 7)
+    if not hide => return send(name)
+    try { return send(name) } catch failure { return true }
+}
+own.setup()
+for name in ["redis", "queue", "shared"] {
+    for hide in [false, true] {
+        var found = "saved"
+        try { both(name, hide) } catch failure { found = failure.type }
+        echo "{name} {found} {own.show()}"
+    }
+}
+echo own.undo()
+for name in ["redis", "queue", "shared"] { echo "{name} {send(name)}" }
+"""
 
 
-def check(cli, provider, work, database):
+def check(cli, provider, work, database, redis=None):
     dependencies = {}
-    for slug in ("service", "sql", "orm", "migration", "database"):
+    stores = ("redis", "queue", "shared") if redis else ()
+    for slug in ("service", "sql", "orm", "migration", "database", *stores):
         folder = f"kscript-{slug}"
         shutil.copytree(ROOT / "libraries" / folder, work / folder)
         newer.loosen(work / folder)
-        dependencies[f"kscript/{slug}"] = {"path": folder, "service": slug in ("sql", "orm", "database")}
+        dependencies[f"kscript/{slug}"] = {"path": folder, "service": slug in ("sql", "orm", "database", *stores)}
         if not dependencies[f"kscript/{slug}"]["service"]:
             del dependencies[f"kscript/{slug}"]["service"]
     (work / "kscript.json").write_text(json.dumps({"schemaVersion": 1, "dependencies": dependencies}))
     (work / "shared.kscript").write_text(SHARED)
     for name, source in PROGRAMS.items():
         (work / f"{name}.kscript").write_text(f'import "./shared.kscript" as shared\n{source}\n')
+    if redis:
+        (work / "outside.kscript").write_text(OUTSIDE)
     service = Path(shutil.copy2(provider, work))
     config = work / "kscript-services.json"
     config.touch(mode=0o600)
-    config.write_text(json.dumps({"database": database or str(work / "app.db")}))
+    given = {"redis": {"url": redis, "name": "atomic"}, "jobs": redis, "shared": {"url": redis}} if redis else {}
+    config.write_text(json.dumps({"database": database or str(work / "app.db"), **given}))
     env = dict(os.environ, KSCRIPT_HOME=str(work / "home"))
     env.pop("KSCRIPT_TEST_POSTGRES", None)
-    for name in PROGRAMS:
+    for name in [*PROGRAMS, *(["outside"] if redis else [])]:
         locked = subprocess.run([cli, "lock", f"{name}.kscript"], cwd=work, env=env, capture_output=True, text=True)
         assert locked.returncode == 0, locked.stdout
 
@@ -91,6 +124,9 @@ def check(cli, provider, work, database):
         assert process.returncode == 0, problems
         return output.strip()
 
+    if redis:
+        refused = [f"{name} InTransaction 0" for name in stores for _ in range(2)]
+        assert run("outside").splitlines() == [*refused, "true", *(f"{name} true" for name in stores)]
     run("setup")
     # Not one change is lost, whoever came first.
     together = [start("add") for _ in range(3)]
@@ -119,5 +155,5 @@ if __name__ == "__main__":
     for kind, url in (("SQLite", None), ("PostgreSQL", os.environ.get("KSCRIPT_TEST_POSTGRES"))):
         if kind == "SQLite" or url:
             with tempfile.TemporaryDirectory() as folder:
-                check(binary, services, Path(folder).resolve(), url)
+                check(binary, services, Path(folder).resolve(), url, os.environ.get("KSCRIPT_TEST_REDIS_ADMIN"))
             print(f"{kind}: no change was lost and none of a stopped program stayed")

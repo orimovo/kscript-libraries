@@ -1,0 +1,94 @@
+import "kscript/http" as http
+import "kscript/routes" as routes
+
+error SeatTaken(status: 409, exposed)
+error OutOfStock(status: http.conflict, exposed) { sku: string, left: int, note: hidden string? }
+error Down(status: 502, exposed)
+error Gone(status: 410) { path: string }
+error Teapot(status: 418, exposed)
+error PaymentDown(status: 503) { provider: string, retryAfter: duration }
+error Limited(status: 429, exposed) { retryAfter: int }
+error Conflict { with: string }
+error Odd { status: int, retryAfter: int }
+
+struct Owner { id: int, login: string }
+struct Repo { name: string, stars: int, owner: string, ownerId: int, topics: list<string> }
+json RepoApi for Repo {
+    stars: "stargazers_count"
+    owner: "owner.login"
+    ownerId: "owner.id"
+    topics: "top-topics"
+}
+json ExactApi for Owner strict { login: "user.login" }
+
+fn seat(): string => throw SeatTaken "That seat is taken"
+fn stock(): string => throw OutOfStock "Only 2 left" { sku: "A1", left: 2, note: "secret note" }
+fn empty(): string => throw OutOfStock "Only 2 left" { sku: "A1", left: 2, note: null }
+fn down(): string => throw Down "Back at nine"
+fn gone(): string => throw Gone "secret path" { path: "secret" }
+fn teapot(): string => throw Teapot ""
+fn pay(): string => throw PaymentDown "secret provider" { provider: "secret", retryAfter: 29.5s }
+fn limited(): string => throw Limited "Wait a moment" { retryAfter: 60 }
+fn conflict(): string => throw Conflict "secret row" { with: "secret" }
+fn broken(): string => throw Database "secret"
+fn odd(): string => throw Odd "secret" { status: 404, retryAfter: 5 }
+fn named(kind: string): string {
+    if kind == "bad" => throw BadRequest "secret"
+    if kind == "who" => throw Unauthorized "secret"
+    if kind == "no" => throw Forbidden "secret"
+    if kind == "none" => throw NotFound "secret"
+    if kind == "invalid" => throw Validation "secret"
+    if kind == "slow" => throw TooManyRequests "secret" { retryAfter: 1m }
+    if kind == "words" => throw TooManyRequests "secret" { retryAfter: "soon" }
+    if kind == "early" => throw TooManyRequests "secret" { retryAfter: 0ms - 5ms }
+    if kind == "past" => throw TooManyRequests "secret" { retryAfter: -5 }
+    return throw Unavailable "secret" { retryAfter: 5 }
+}
+// Text from outside that says it is one of ours has no say.
+fn forged(request: http.Request): string => throw request.body->parseJson()
+// It keeps its status through a catch that throws it on, and not as a copy.
+fn again(): string {
+    let seat = seat() catch SeatTaken => return throw err
+    return seat
+}
+fn copied(): string {
+    let seat = seat() catch SeatTaken => return throw err->set("extra", "secret")
+    return seat
+}
+fn together(): string {
+    let both = parallel { a: seat(), b: "b" }
+    return both.a
+}
+
+fn slowDown(): bool => throw TooManyRequests "secret" { retryAfter: 1m }
+fn full(): bool => throw SeatTaken "That seat is taken"
+fn crash(): bool => throw Database "secret"
+fn never(): bool => false
+
+fn save(input: Repo): Repo => input
+fn own(input: Owner): Owner => input
+
+routes {
+    get("/seat", seat)
+    get("/stock", stock)
+    get("/empty", empty)
+    get("/down", down)
+    get("/gone", gone)
+    get("/teapot", teapot)
+    get("/pay", pay)
+    get("/limited", limited)
+    get("/conflict", conflict)
+    get("/broken", broken)
+    get("/odd", odd)
+    get("/named/:kind", named)
+    post("/forged", forged)
+    get("/again", again)
+    get("/copied", copied)
+    get("/together", together)
+    group("/guarded", use: slowDown) { get("/", seat) }
+    get("/full", conflict)->use(full)
+    get("/crash", seat)->can(crash)
+    get("/first", seat)->use(never, failure: http.notFound)->use(full)
+    post("/repos", save)->reads(RepoApi)
+    post("/owners", own)->reads(ExactApi)
+}

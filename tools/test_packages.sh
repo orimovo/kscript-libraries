@@ -11,6 +11,7 @@ if [[ "$RUNNER_OS" == Windows ]]; then
 fi
 "$runner" -B tests/web.py "$cli"
 "$runner" -B tests/http_policy.py "$cli"
+"$runner" -B tests/error_answers.py "$cli"
 "$runner" -B tests/socket_server.py "$cli"
 "$runner" -B tests/middleware.py "$cli"
 "$runner" -B tests/typed_input.py "$cli"
@@ -30,6 +31,7 @@ fi
 "$runner" -B tests/xml.py "$cli"
 "$runner" -B tests/window.py "$cli"
 "$runner" -B tests/terminal.py "$cli"
+"$runner" -B tests/settings.py "$cli"
 "$runner" -B tests/io_files.py "$cli"
 "$runner" -B tests/process_run.py "$cli"
 "$runner" -B tests/static_files.py "$cli"

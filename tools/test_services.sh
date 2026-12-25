@@ -19,6 +19,7 @@ for package in server systemd; do
 done
 python3 -B providers/kscript-server/tests/stack.py "$cli"
 python3 -B tests/deploy_steps.py "$cli"
+python3 -B tests/destinations.py "$cli"
 python3 -B providers/kscript-docs-site/tests/check.py "$cli"
 python3 -B providers/kscript-static-site/tests/check.py "$cli"
 for package in fly kubernetes backups; do
@@ -41,29 +42,36 @@ python3 -B tests/storage.py "$cli" "$service"
 python3 -B tests/service_reads.py "$cli" "$service"
 # Ubuntu's own package. The tests start a server of their own beside it.
 command -v redis-server || { sudo apt-get update -q; sudo apt-get install -y --no-install-recommends redis-server; }
+# With a Redis server of its own beside the file and PostgreSQL.
+redis=(python3 -B tests/redis_server.py python3 -B)
 python3 -B tests/redis.py "$cli" "$service"
 for entry in relations many where targets everyday model tables plans atomic changes; do
   python3 -B tests/storage.py "$cli" "$service" --entry "storage-$entry.test.kscript"
 done
-python3 -B tests/atomic.py "$cli" "$service"
+"${redis[@]}" tests/atomic.py "$cli" "$service"
 python3 -B tests/orm_queries.py "$cli" "$service"
 python3 -B tests/form_asks.py "$cli" "$service"
 python3 -B tests/migration.py "$cli" "$service"
 python3 -B tests/database_command.py "$cli" "$service"
 postgres=$KSCRIPT_TEST_POSTGRES
 unset KSCRIPT_TEST_POSTGRES
-# With a Redis server of its own beside the file and PostgreSQL.
-redis=(python3 -B tests/redis_server.py python3 -B)
 python3 -B tests/identity.py "$cli" "$service"
 python3 -B tests/browser_auth.py "$cli" "$service"
 python3 -B tests/accounts.py "$cli" "$service"
+python3 -B tests/test_app.py "$cli" "$service"
 python3 -B tests/sessions.py "$cli" "$service"
 python3 -B tests/oidc.py "$cli" "$service"
 python3 -B tests/portable.py "$cli"
 python3 -B tests/openapi.py "$cli" "$service"
 python3 -B tests/client_files.py "$cli" "$service"
 python3 -B tests/mail.py "$cli" "$service"
+python3 -B tests/mail_modes.py "$cli" "$service"
+python3 -B tests/mail_smtp.py "$cli" "$service"
 python3 -B tests/ai.py "$cli" "$service"
+python3 -B tests/library_examples.py "$cli" "$service"
+python3 -B tests/ai_slow.py "$cli" "$service"
+python3 -B tests/ai_errors.py "$cli" "$service"
+python3 -B tests/ai_config.py "$cli" "$service"
 python3 -B tests/queue_ops.py "$cli" "$service"
 "${redis[@]}" tests/queue_insight.py "$cli" "$service" "$postgres"
 "${redis[@]}" tests/worker_deaths.py "$cli" "$service" "$postgres"
