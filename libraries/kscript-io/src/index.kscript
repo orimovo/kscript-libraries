@@ -21,6 +21,32 @@ export struct Listing {
     skipped: int
 }
 
+/// Some lines of a file, and the rest of it.
+export struct Part {
+    items: list<string>
+    rest: Lines
+}
+
+/// The lines of a file. A `for` over it reads the next part when it needs one.
+export struct Lines {
+    name: private set string
+    from: private set int = 0
+    // The size of the file at the first part, and which file it was.
+    until?: private set int
+    seen?: private set string
+
+    /// The next lines, or null after the last one. A loop asks for it by itself.
+    fn part(): Part? {
+        let found = hostReadLines(this.name, this.from, this.until, this.seen)
+        if found == null => return null
+        let next: Next = found
+        let rest = Lines(name: this.name, from: next.next, until: next.until, seen: next.seen)
+        return Part(items: next.items, rest: rest)
+    }
+}
+
+struct Next { items: list<string>, next: int, until: int, seen: string }
+
 /// A folder was not copied, and nothing was created.
 export error NotCopied { name: string }
 
@@ -29,6 +55,10 @@ export fn readText(name: string): string => hostRead(name)
 
 /// The text of a file, or null when nothing has that name.
 export fn readTextOrNull(name: string): string? => exists(name) ? hostRead(name) : null
+
+/// The lines of a file that can be longer than one text, for a `for` loop. The
+/// loop ends where the file ended when it began.
+export fn lines(name: string): Lines => Lines(name: name)
 
 /// Creates a file. One that is there stays as it is.
 export fn writeText(name: string, text: string): bool => hostWrite(name, text)

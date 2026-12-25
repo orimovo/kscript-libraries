@@ -36,8 +36,8 @@ INVENTORY = {
        "middleware net policy process query router search shared storage style test xml docs-site static-site schedule timezone zip",
     2: "ai crypto desktop docker html invoice latex openapi providers redis release sql view convert job math word",
     3: "web client i18n migration server terminal",
-    4: "io http calendar graph orm pdf",
-    5: "mail",
+    4: "http calendar graph orm pdf",
+    5: "io mail",
     6: "component document",
     7: "queue",
     8: "auth routes",
@@ -270,12 +270,13 @@ def exercise(cli, version, service, root, case, code, first):
         data = app / "data"
         data.mkdir()
         grants = ["--edit", data]
-    if case in ("io:2", "io:3", "io:4"):
+    if case in ("io:2", "io:3", "io:4", "io:5"):
         data = app / "data"
         (data / "sub").mkdir(parents=True)
         (data / "sub/name.txt").write_text("tea", encoding="utf-8")
         (data / "cat.png").write_bytes(PICTURE)
         (data / "film.mp4").write_bytes(PICTURE * 200000)
+        (data / "server.log").write_text("GET /\nGET /tea failed\n" * 60000, encoding="utf-8")
         grants = ["--read", data, "--edit", data]
     (app / entry).write_text(source, encoding="utf-8")
 
@@ -419,9 +420,9 @@ def exercise(cli, version, service, root, case, code, first):
             assert {path.name: path.read_bytes()[:2] for path in data.iterdir()} == SAVES[case]
         if case == "io:2":
             assert (data / "count.txt").read_text(encoding="utf-8") == "1"
-        if case == "io:3":
-            assert (data / "copy.png").read_bytes() == PICTURE and (data / "backup.mp4").read_bytes() == PICTURE * 200000
         if case == "io:4":
+            assert (data / "copy.png").read_bytes() == PICTURE and (data / "backup.mp4").read_bytes() == PICTURE * 200000
+        if case == "io:5":
             assert not any(data.rglob("*.txt"))
     return True
 
