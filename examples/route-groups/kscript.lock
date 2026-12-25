@@ -14,10 +14,10 @@
           "client.kscript": "a18936e690cf3c42f6ba700d625e21c9eb11b44f3f92dd12221937f3d7974b17",
           "types.kscript": "a9109f9b38f575f562f4fe9205a5aba616028480cfaa8482425b60419f3b043f"
         },
-        "sha256": "6feca2ec5af7c728a99166099277cfb5142691117658c2805c8a011598a606ad",
-        "version": "0.1.0-rc.14"
+        "sha256": "35178167ad1ffb3aada4ee7ff310a2dbfe8459cffeaf6ab33a9c44e13960e39b",
+        "version": "0.1.0-rc.15"
       },
-      "sha256": "780a68d293212304e27b1a4ffdeeb8d75f060ae35e39f2804aa458a96fc9948e"
+      "sha256": "0f22bca80af909e68a3bcfb0fa70fbba6c4695426a2410cb648bc373e8c78a5f"
     },
     "kscript-html/src/index.kscript": {
       "imports": {},
@@ -34,12 +34,12 @@
         "name": "kscript/http",
         "parts": {
           "status.kscript": "09e4717632283a2e2f97f2fbc7f0084c3bdb376261d394c4592e02844121a837",
-          "types.kscript": "2ce598d22a617d3a41592e5ff47e94583409807e112b1454a044ab2bb21d7b1b"
+          "types.kscript": "2bab27276311c39863de24ccef568a9c55a00fc93b4cf535b11d14fa478793b9"
         },
-        "sha256": "0ad9aea5aff8a943bd3ae80791ad9401142d9a3c942d9a1c143769d573626524",
-        "version": "0.3.0-rc.13"
+        "sha256": "daea37c5eb19dfb799c6f582d0a89c88830319e6e1d49721dc7be3ace5f9136e",
+        "version": "0.3.0-rc.14"
       },
-      "sha256": "0b3bab2f7083a35352c605c46a51eb90305135f6b61e5d7c3731474608311978"
+      "sha256": "0af0613f68c24d35e7ea93788f07c392bab9c94faea705b458f533f3a6fa5c89"
     },
     "kscript-middleware/src/index.kscript": {
       "imports": {
@@ -100,8 +100,8 @@
       "manifest": {
         "listenDelegated": true,
         "name": "kscript/routes",
-        "sha256": "4bc4747e7d560a6140cc928cd8d4dfad4dec973dfcc90edae161c0085150704a",
-        "version": "0.6.0-rc.21"
+        "sha256": "7d5f0674d3433e907e67e35d4a0cf29ab17b6d1185ad3f408ea93212510fe9f2",
+        "version": "0.6.0-rc.22"
       },
       "sha256": "d5b13d8ec646939034d4914476e09e3ac8b0728cf719558a5199dcd7e8842af2"
     },

@@ -9,9 +9,6 @@ import "./books.kscript" as books
 import "./policies.kscript" as policies
 import "./page.kscript" as page
 
-// The public TLS endpoint is configuration. Never infer it from a request.
-export const origin: string = "https://books.example.test"
-
 fn reply(status: http.StatusCode): web.Response => routes.text("", status)
 
 // A cookie leaves only as the string kscript/auth issued, never from request text.
@@ -36,7 +33,7 @@ fn preview(request: http.Request): web.Response => routes.html(page.preview(lang
 
 fn shelf(request: http.Request): web.Response {
     let lang = language(request)
-    let view = auth.browser(request, origin)
+    let view = auth.browser(request)
     if view.identity->isGuest() {
         return cookied(formPage(page.account(lang, view.csrf, auth.minimumPasswordLength)), view.setCookie)
     }
@@ -58,7 +55,7 @@ fn plan(identity: auth.Identity, id: int): web.Response {
 }
 
 fn show(request: http.Request, id: string): web.Response {
-    let view = auth.browser(request, origin)
+    let view = auth.browser(request)
     if not view.identity->isSignedIn() => return cookied(reply(http.forbidden), view.setCookie)
     let valid = id->containsOnly("0123456789") and not id->startsWith("0") and id.length <= 18
     if not valid => return reply(http.notFound)
@@ -69,8 +66,8 @@ fn register(request: http.Request): web.Response {
     let input = form(request, credentialRules())
     if not input.ok => return reply(input.status)
     let csrf: string = input.values.csrf
-    if not auth.browserPost(request, origin, csrf)->isGuest() => return reply(http.forbidden)
-    if not auth.browserRegister(request, origin, csrf, input.values.address, input.values.password) => return reply(http.forbidden)
+    if not auth.browserPost(request, csrf)->isGuest() => return reply(http.forbidden)
+    if not auth.browserRegister(request, csrf, input.values.address, input.values.password) => return reply(http.forbidden)
     return routes.html(page.back(), http.accepted)
 }
 
@@ -78,8 +75,8 @@ fn login(request: http.Request): web.Response {
     let input = form(request, credentialRules())
     if not input.ok => return reply(input.status)
     let csrf: string = input.values.csrf
-    if not auth.browserPost(request, origin, csrf)->isGuest() => return reply(http.forbidden)
-    let cookie = auth.browserLogin(request, origin, csrf, input.values.address, input.values.password)
+    if not auth.browserPost(request, csrf)->isGuest() => return reply(http.forbidden)
+    let cookie = auth.browserLogin(request, csrf, input.values.address, input.values.password)
     if cookie == null => return reply(http.forbidden)
     return routes.html(page.back())->withSession(cookie)
 }
@@ -88,8 +85,8 @@ fn logout(request: http.Request): web.Response {
     let input = form(request, [proofRule()])
     if not input.ok => return reply(input.status)
     let csrf: string = input.values.csrf
-    if not auth.browserPost(request, origin, csrf)->isSignedIn() => return reply(http.forbidden)
-    let cookie = auth.browserLogout(request, origin, csrf)
+    if not auth.browserPost(request, csrf)->isSignedIn() => return reply(http.forbidden)
+    let cookie = auth.browserLogout(request, csrf)
     if cookie == null => return reply(http.forbidden)
     return routes.html(page.back())->withSession(cookie)
 }
@@ -98,7 +95,7 @@ fn create(request: http.Request): web.Response {
     let input = form(request, [proofRule(), web.rule("title", maxLength: 128), web.rule("pages", web.Kind.positive)])
     if not input.ok => return reply(input.status)
     let csrf: string = input.values.csrf
-    let identity = auth.browserPost(request, origin, csrf)
+    let identity = auth.browserPost(request, csrf)
     if not identity->isSignedIn() => return reply(http.forbidden)
     if input.values.pages > books.maxPages => return reply(http.unprocessableContent)
     let saved = books.Book()->create(owner: owner(identity), title: input.values.title, pages: input.values.pages)
@@ -109,7 +106,7 @@ fn schedule(request: http.Request): web.Response {
     let input = form(request, [proofRule(), web.rule("id", web.Kind.positive)])
     if not input.ok => return reply(input.status)
     let csrf: string = input.values.csrf
-    let identity = auth.browserPost(request, origin, csrf)
+    let identity = auth.browserPost(request, csrf)
     if not identity->isSignedIn() => return reply(http.forbidden)
     return plan(identity, input.values.id)
 }

@@ -43,7 +43,8 @@ INVENTORY = {
     5: "ai client migration server",
     6: "document io mail",
     7: "queue",
-    8: "auth component",
+    8: "component",
+    10: "auth",
     12: "routes",
 }
 # What the model says to each example of kscript/ai.
@@ -306,7 +307,7 @@ def exercise(cli, version, ahead, service, root, case, code, first):
         run("test", entry)
     elif case == "web:2":
         run("test", entry)
-    elif case.startswith(("http:", "web:", "website:", "routes:", "session:")) or case in ("auth:3", "component:1", "component:2", "component:3", "component:4", "component:5", "component:6", "component:7", "pdf:2", "word:2"):
+    elif case.startswith(("http:", "web:", "website:", "routes:", "session:")) or case in ("auth:3", "auth:4", "component:1", "component:2", "component:3", "component:4", "component:5", "component:6", "component:7", "pdf:2", "word:2"):
         public = []
         if case == "http:2":
             (app / "public").mkdir()
@@ -340,6 +341,10 @@ def exercise(cli, version, ahead, service, root, case, code, first):
                     else:
                         verify(reply, status, body)
             elif case == "auth:3":
+                # Nobody is signed in, so the handler never runs.
+                verify(send(address, b"GET /me HTTP/1.1\r\n" + HOST + b"\r\n"), 401)
+                verify(send(address, b"POST /me HTTP/1.1\r\n" + HOST + b"Content-Length: 0\r\n\r\n"), 401)
+            elif case == "auth:4":
                 # Nobody is signed in, so no session service is needed.
                 verify(send(address, b"GET /sign-in HTTP/1.1\r\n" + HOST + b"\r\n"), 200, b"Sign in")
                 verify(send(address, b"GET /account HTTP/1.1\r\n" + HOST + b"\r\n"), 401)

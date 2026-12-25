@@ -38,9 +38,9 @@ The [notebook walkthrough](examples/notebook/README.md) builds an API with a pri
 
 | Application need | Packages |
 | --- | --- |
-| One import for a normal page: views, components, routes, requests and responses | [website](libraries/kscript-website/README.md) |
+| One import for a normal page: views, components, routes, requests and responses | [website](libraries/kscript-website/README.md), from KScript 0.17.0 |
 | Database transactions, migrations and typed models | [sql](libraries/kscript-sql/README.md), [migration](libraries/kscript-migration/README.md), [orm](libraries/kscript-orm/README.md), [database](libraries/kscript-database/README.md) for the tables of your models |
-| Browser sessions with values, tokens for programs, mailed sign-in links, account recovery and administration, random tokens and password hashing | [auth](libraries/kscript-auth/README.md), [crypto](libraries/kscript-crypto/README.md), [account forms and separate mail sender](examples/browser-auth/README.md), [sign-in links and account settings](examples/accounts/README.md), [a guest's basket and tokens for programs](examples/basket/README.md) |
+| Browser sessions with values, tokens for programs, mailed sign-in links, account recovery and administration, random tokens and password hashing | [auth](libraries/kscript-auth/README.md), [crypto](libraries/kscript-crypto/README.md), [account forms and separate mail sender](examples/browser-auth/README.md), [sign-in links and account settings](examples/accounts/README.md), [passkeys](examples/passkeys/README.md), [a guest's basket and tokens for programs](examples/basket/README.md) |
 | Values for a visitor before any sign-in | [session](libraries/kscript-session/README.md) |
 | API contracts, route listings and JSON strings | [openapi](libraries/kscript-openapi/README.md), [json](libraries/kscript-json/README.md) |
 | Invoices, reports and letters as PDF, Word, HTML, Markdown or plain text | [document](libraries/kscript-document/README.md), [pdf](libraries/kscript-pdf/README.md), [word](libraries/kscript-word/README.md), [invoice](libraries/kscript-invoice/README.md), from KScript 0.17.0. See [an invoice to download and to save](examples/invoice/README.md) |

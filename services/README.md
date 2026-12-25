@@ -49,6 +49,7 @@ Create `kscript-services.json` alongside that executable. Use a private director
 | `state` | File for what the provider keeps itself, such as mail for a worker and questions to a model. Default: `kscript-services-state.sqlite` beside the executable, made on first use |
 | `visits` | File for what [`kscript/session`](../libraries/kscript-session/README.md) keeps for visitors. Default: `kscript-services-visits.sqlite` beside the executable, made on the first value |
 | `codes` | How long each mailed code works, in seconds |
+| `passkeys` | [Sign-in with a passkey](#passkeys). Requires `identity` |
 | `tokens` | The [longest life of a named token](#limit-how-long-tokens-last). Requires `identity` |
 | `accounts` | [Powers over every account](#give-an-application-powers-over-accounts) for one application. Requires `identity` |
 | `oidc` | [Sign-in with an OpenID Connect provider](#sign-in-with-openid-connect). Requires `identity` |
@@ -279,10 +280,11 @@ From 0.1.0-rc.18 the provider writes and sends the messages of [kscript/auth](..
 
 | Property | Rule |
 | --- | --- |
-| `site` | The public HTTPS origin of the application, with no trailing slash |
+| `site` | The public HTTPS origin of the application, with no trailing slash. Without `mailer` it can be `http://localhost:8000`, `http://127.0.0.1:8000` or `http://[::1]:8000`, with any port, to develop on one computer |
 | `from` | The sender's address |
-| `paths` | The page of each link: `reset`, `signIn`, `verify`, `address`. Defaults: `/reset-password`, `/sign-in`, `/verify-address`, `/change-address` |
+| `paths` | The page of each link: `reset`, `signIn`, `verify`, `address`, `recover`, `stopRecovery`. Defaults: `/reset-password`, `/sign-in`, `/verify-address`, `/change-address`, `/recover-account`, `/stop-recovery` |
 | `texts` | Your own words: `reset`, `signIn`, `verify`, `address`, `notice`, each with `subject` and `text`. `{site}`, `{minutes}` and `{link}` are filled in. `{link}` must be in each text except `notice` |
+| `texts` for [passkeys](#passkeys) | `recover` with `{link}`, `{stop}` and `{hours}`, `passkeyHint` with `{link}`, and the notices `passkeyAdded`, `passkeyRemoved` and `passkeyRecovered` |
 | `mailer` | One of the [mailers](#send-mail). Without it, or while `mail.default` is `log` or `fake`, the finished messages stay in the outbox for a sender of your own |
 
 `"codes": {"reset": 900, "signIn": 900, "verify": 3600, "address": 3600}` shows the default times. Each takes 300 to 3600 seconds.
@@ -296,8 +298,39 @@ From 0.1.0-rc.18 the provider writes and sends the messages of [kscript/auth](..
 | File in the outbox | Holds |
 | --- | --- |
 | `ks-{reset,sign-in,verify,address}-<digest of the code>.json` | `kind`, `address`, `code`, `expiresAt`, and with `accountMail` also `link`, `from`, `subject`, `text` |
+| `ks-{recover-account,passkey-hint}-….json` | The links for a lost passkey, with `code` and `stop`, or a hint without a code |
+| `ks-passkey-{added,removed,recovered}-….json` | A notice, without a code |
 | `ks-notice-<digest>.json` | The notice to the old address. No code |
 | `ks-….<seconds>.claim` | A message that is being sent, or waits for its next try |
+
+## Passkeys
+
+From 0.1.0-rc.26, for the [passkeys of kscript/auth](../libraries/kscript-auth/README.md#passkeys). With `accountMail`, `"passkeys": {}` is enough. Without `passkeys` every operation for them is denied.
+
+```json
+{
+  "identity": "/srv/notebook/data/accounts.sqlite",
+  "passkeys": { "site": "https://notebook.example", "name": "Notebook" }
+}
+```
+
+| Property | Rule |
+| --- | --- |
+| `site` | The public HTTPS origin of the application, the same as `http.origin` in its `kscript.json`. Default: the site of `accountMail`. Two different ones are refused. `http://localhost` is for one computer, with any port, and never with a mail service |
+| `name` | What the device shows. Default: the host of the site |
+| `domain` | A parent of the host, such as `notebook.example` for `https://app.notebook.example`. ⚠️ Every site under it can ask for these passkeys, and a change of it makes all of them useless. Never a name such as `com`, which is refused, or `co.uk`, which the provider takes and every browser refuses |
+| `recoveryHours` | How long the link for a lost passkey waits, 1 to 168. Default 24. The address gets a mail at the start, and its owner has this long to say no |
+
+| Case | What the provider does |
+| --- | --- |
+| Checks | The origin, the site, one challenge of its own that is five minutes old at most and used once, the signature, and that the person unlocked the device |
+| Keys | ES256 and RS256. It stores the public key, a counter and a name. No picture of a finger or face, and no private key, ever leaves the device |
+| A counter that goes back | It refuses the answer, because somebody may have copied the key |
+| The make of a device | It asks for no certificate and does not look at one |
+| Accounts without a password | With a confirmed address, closed to every mailed code. Only the [slow way back](../libraries/kscript-auth/README.md#a-lost-passkey) opens them |
+| The same with an unconfirmed address | The first mailed link or reset opens it, removes every passkey, session, token and waiting code, and confirms the address |
+
+⚠️ Do not go back to an older provider once accounts have passkeys. It does not know them, so a mailed link would open an account that has only passkeys. Update all workers together. Tests: `cargo test --locked --manifest-path services/Cargo.toml passkeys` and `python3 -B tests/passkeys.py KSCRIPT SERVICE`.
 
 ## Give an application powers over accounts
 

@@ -481,7 +481,7 @@ def check_sign_in(kscript, root, service):
     application(root, ["auth", "http", "html", "routes", "web", "test", "test-app"], example)
     path = root / "kscript.json"
     data = json.loads(path.read_text(encoding="utf-8"))
-    data["http"] = {"referrerPolicy": ["same-origin"]}
+    data["http"] = {"origin": "https://accounts.example.test", "referrerPolicy": ["same-origin"]}
     data["dependencies"]["kscript/auth"]["service"] = True
     path.write_text(json.dumps(data), encoding="utf-8")
     provider = root.parent / "provider"
