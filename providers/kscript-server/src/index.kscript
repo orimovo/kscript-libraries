@@ -18,8 +18,13 @@ export interface Access {
 export interface Compiler { version: string, sha256: string }
 /// The `kscript-services` program for what the application saves. `release` is the tag of a library catalogue, and `sha256`
 /// belongs to its `kscript-services-linux-*` file. Each of `stores` is a SQLite file in `folder`, which has to be a volume.
-/// Without stores the program reads a configuration that lies on the server, mounted at `servicesConfig`.
-export interface Services { release: string, sha256: string, stores: list<string>? = null, folder: string = "/data" }
+/// `database` and `redis` are addresses without a password, such as `postgresql://app@database:5432/shop`. The password is
+/// the secret file DATABASE_PASSWORD or REDIS_PASSWORD. Without any of these the program reads a configuration that lies on
+/// the server, mounted at `servicesConfig`.
+export interface Services {
+    release: string, sha256: string, stores: list<string>? = null, folder: string = "/data",
+    database: string = "", redis: string = ""
+}
 /// Where the image holds the configuration of `kscript-services`. Only the server knows one with a password.
 export const servicesConfig: string = "/app/service/kscript-services.json"
 /// An image to build and push before the deployment. `base` is pinned by digest. `migrate` names the program of `programs`
@@ -31,11 +36,15 @@ export interface Build {
     compiler: Compiler? = null, services: Services? = null, migrate: string = "", platform: string = "linux/amd64",
     rootVar: string = "DEPLOY_ROOT", releaseVar: string = "DEPLOY_RELEASE", environment: string = ""
 }
-/// One container. The application itself is the container `worker`.
+/// One container. The application itself is the container `worker`. `variables` are open values, and `secretFiles` puts
+/// the path of a secret file of the server in a variable: `{POSTGRES_PASSWORD_FILE: "DATABASE_PASSWORD"}`. `ready` is a
+/// command in the container, and the application starts when it succeeds. `temp` names folders in memory.
 export interface Container {
     image: string = "", build: Build? = null, container: string = "", user: string = "65532:65532",
     networks: list<string>? = null, volumes: map? = null, mounts: map? = null, memory: string = "",
-    port: SitePort = 0, health: string = "", publish: bool = false, restart: string = "unless-stopped"
+    port: SitePort = 0, health: string = "", publish: bool = false, restart: string = "unless-stopped",
+    variables: map? = null, secretFiles: map? = null, command: list<string>? = null, ready: list<string>? = null,
+    temp: list<string>? = null
 }
 /// A registry login by variable names. With `pull` the server uses it for this deployment too.
 export interface Registry { userVar: string = "GHCR_USER", tokenVar: string = "GHCR_TOKEN", pull: bool = false }
@@ -49,8 +58,10 @@ export interface Task { command: list<string>, container: string = "worker", wri
 
 export interface Stack {
     containers: map, registry: Registry?, access: Access?, upload: Upload?, task: string,
-    tasks: map, variables: list<string>, values: map, setAside: list<string>
+    tasks: map, variables: list<string>, values: map, setAside: list<string>, secretFiles: list<string>
 }
+
+fn secret(name: string): string => "/run/secrets/" + name
 
 fn pairs(value: map?): map => value ?? {}
 fn texts(value: list<string>?): list<string> => value ?? []
@@ -147,6 +158,32 @@ fn words(items: list<string>) {
     }
 }
 
+// A command of a container. It can hold a dollar sign, which the receiver hands on as it is.
+fn program(items: list<string>, what: string) {
+    if items.length > 64 => throw Deployment "A command has at most 64 arguments"
+    for item in items {
+        literal(what, item)
+        if item.length > 1024 or item->contains("\n") or item->contains("\r") => throw Deployment "Command arguments hold 1 to 1024 characters on one line"
+    }
+}
+
+fn checkValues(open: map, files: map) {
+    if open.length > 32 or files.length > 32 => throw Deployment "A container takes at most 32 variables and 32 secret files"
+    for key, value in open {
+        checkName(key)
+        for end in ["PASSWORD", "SECRET", "TOKEN", "KEY"] {
+            if key->endsWith(end) => throw Deployment "{key} would stand in the plan and on the server for everybody to read. Name it in secretFiles:"
+        }
+        literal(key, value)
+        if value->contains("\n") or value->contains("\r") => throw Deployment "{key} must be one line"
+    }
+    for key, name in files {
+        checkName(key)
+        if open->has(key) => throw Deployment "{key} has a value and is also in secretFiles:"
+        checkName(name)
+    }
+}
+
 fn checkMemory(memory: string) {
     if memory == "" { return }
     if not (memory.length >= 2 and memory.length <= 7 and not memory->startsWith("0")) => throw Deployment "Invalid memory size"
@@ -208,8 +245,31 @@ fn checkServices(services: Services) {
     if not (services.sha256.length == 64 and services.sha256->containsOnly("0123456789abcdef")) => throw Deployment "Pin kscript-services by SHA-256"
     path(services.folder)
     let stores = texts(services.stores)
+    checkAddress(services.database, "database", ["postgres://", "postgresql://"])
+    checkAddress(services.redis, "redis", ["redis://", "rediss://", "valkey://", "valkeys://"])
+    if services.database != "" and "database" in stores => throw Deployment "The database is a file of stores: or a server, not both"
     // Names only. An address can hold a password, and everybody who can pull an image can read it.
     if stores->unique() != stores or stores->filter(fn(name) => not (name in ["database", "jobs", "shared"])).length > 0 => throw Deployment "Expected the stores database, jobs or shared"
+}
+
+fn checkAddress(address: string, name: string, schemes: list<string>) {
+    if address == "" { return }
+    let known = schemes->filter(fn(scheme) => address->startsWith(scheme))
+    if known.length == 0 or address.length > 512 => throw Deployment "{name}: takes an address such as {schemes[0]}{name}"
+    // It goes into a shell line of the image, too.
+    if not address->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~:/?=&@%") => throw Deployment "Invalid character in the address of {name}:"
+    let place = address->after("://")->split("/")[0]
+    if place->contains("@") and place->before("@")->contains(":") => throw Deployment "Everybody who can pull the image could read this password. Leave it out of {name}: and write it to its secret file"
+}
+
+fn addressed(services: Services): bool => services.database != "" or services.redis != ""
+
+// The secret files that kscript-services reads for its addresses.
+fn needed(services: Services?): list<string> {
+    var names = []
+    if services != null and services.database != "" { names = names->push("DATABASE_PASSWORD") }
+    if services != null and services.redis != "" { names = names->push("REDIS_PASSWORD") }
+    return names
 }
 
 // Without a volume each deployment starts with nothing.
@@ -247,10 +307,16 @@ fn checkContainer(name: string, spec: Container) {
     let services = build?.services
     if services != null {
         if texts(services.stores).length > 0 { kept(services, pairs(spec.volumes)->values()) } else {
-            if not pairs(spec.mounts)->has(servicesConfig) => throw Deployment "Name stores for kscript-services, or mount its configuration at servicesConfig"
+            if not addressed(services) and not pairs(spec.mounts)->has(servicesConfig) => throw Deployment "Name stores: or database: for kscript-services, or mount its configuration at servicesConfig"
         }
     }
     checkMemory(spec.memory)
+    checkValues(pairs(spec.variables), pairs(spec.secretFiles))
+    program(texts(spec.command), "command")
+    program(texts(spec.ready), "ready")
+    if texts(spec.ready).length > 0 and spec.health != "" => throw Deployment "Give a container health: or ready:, not both"
+    if texts(spec.temp).length > 16 => throw Deployment "At most 16 temporary folders"
+    for at in texts(spec.temp) { inside(at) }
     if not (spec.restart in ["no", "on-failure", "always", "unless-stopped"]) => throw Deployment "Unsupported restart policy"
     if (spec.health != "" or spec.publish) and spec.port <= 0 => throw Deployment "A health check or a published port requires a port"
     if spec.health != "" and spec.health != "/" { path(spec.health) }
@@ -282,6 +348,10 @@ fn checkedStack(target: Environment, stack: Stack): Environment {
         if (named(key) in target.secrets) => throw Deployment "A variable is either supplied or generated on the server"
     }
     for key, value in stack.values { literal(key, value) }
+    for key in stack.secretFiles {
+        if key in target.secrets or key in stack.variables => throw Deployment "{key} is a secret file, so leave it out of secrets: and variables:"
+        if (key + "_FILE") in stack.variables or (key + "_FILE") in target.secrets => throw Deployment "{key}_FILE holds the path of the secret file {key}"
+    }
     if stack.setAside.length > 8 => throw Deployment "At most 8 containers can be set aside"
     for name in stack.setAside { label(name) }
     let upload = stack.upload
@@ -360,10 +430,11 @@ export fn block(
     access: Access? = null, build: Build? = null, registry: Registry? = null, container: string? = null,
     publish: bool? = null, networks: list<string>? = null, volumes: map? = null, mounts: map? = null,
     memory: string? = null, services: map? = null, variables: list<string>? = null, tasks: map? = null,
-    upload: Upload? = null, task: string? = null, setAside: list<string>? = null, values: map? = null
+    upload: Upload? = null, task: string? = null, setAside: list<string>? = null, values: map? = null,
+    secretFiles: list<string>? = null
 ): Environment {
     let extra = [access, build, registry, container, publish, networks, volumes, mounts, memory,
-        services, variables, tasks, upload, task, setAside, values]->filter(fn(setting) => setting != null)
+        services, variables, tasks, upload, task, setAside, values, secretFiles]->filter(fn(setting) => setting != null)
     var stack: Stack? = null
     if extra.length > 0 {
         var described = {}
@@ -372,11 +443,18 @@ export fn block(
             let companion: Container = spec
             described = described->set(key, companion)
         }
+        var files = {}
+        for key in secretFiles ?? [] {
+            checkName(key)
+            if files->has(key + "_FILE") => throw Deployment "Name each secret file once"
+            files = files->set(key + "_FILE", key)
+        }
+        for key in needed(build?.services) { files = files->set(key + "_FILE", key) }
         if image != "" or build != null {
             let worker: Container = Container(
                 image: image, build: build, container: container ?? "", networks: networks ?? [],
                 volumes: volumes ?? {}, mounts: mounts ?? {}, memory: memory ?? "", port: sitePort ?? 0,
-                health: health, publish: publish ?? false, restart: restart
+                health: health, publish: publish ?? false, restart: restart, secretFiles: files
             )
             described = described->set("worker", worker)
         }
@@ -391,7 +469,7 @@ export fn block(
         stack = Stack(
             containers: described, registry: registry, access: access, upload: upload, task: task ?? "",
             tasks: commands, variables: joined(variables ?? [], pairs(values)->keys()), values: pairs(values),
-            setAside: setAside ?? []
+            setAside: setAside ?? [], secretFiles: secretNames(described)
         )
     }
     return checked({
@@ -401,15 +479,33 @@ export fn block(
     })
 }
 
+// The secrets of all containers. The server makes each one once, and keeps it.
+fn secretNames(containers: map): list<string> {
+    var names = []
+    for _, spec in containers {
+        for key, name in pairs(spec.secretFiles) {
+            if name->type() != "string" => throw Deployment "Give {key} the name of a secret"
+            names = names->push(name)
+        }
+    }
+    return names->unique()
+}
+
 // What the server must agree with. The image is apart, as it changes with each deployment.
 fn settings(stack: Stack): map {
     var result = {}
     for name, spec in stack.containers {
-        result = result->set(name, {
+        // A receiver from before these settings still takes a container without them.
+        var more = {variables: pairs(spec.variables), secretFiles: pairs(spec.secretFiles)}
+        more = more->merge({command: texts(spec.command), ready: texts(spec.ready), temp: texts(spec.temp)})
+        for key, value in more {
+            if value.length == 0 { more = more->remove(key) }
+        }
+        result = result->set(name, more->merge({
             container: spec.container, user: spec.user, networks: texts(spec.networks), volumes: pairs(spec.volumes),
             mounts: pairs(spec.mounts), memory: spec.memory, port: spec.port, health: spec.health,
             publish: spec.publish, restart: spec.restart
-        })
+        }))
     }
     return result
 }
@@ -422,9 +518,10 @@ fn source(spec: Container): string {
     return spec.image
 }
 
-// One login serves one registry, so every image is there.
+// One login serves one registry: that of the application, and of every image that is built.
 fn registryHost(stack: Stack): string {
-    let hosts = stack.containers->values()->map(fn(spec) => source(spec)->split("/")[0])->unique()
+    let own = stack.containers->keys()->filter(fn(name) => name == "worker" or stack.containers[name].build != null)
+    let hosts = own->map(fn(name) => source(stack.containers[name])->split("/")[0])->unique()
     if hosts.length != 1 => throw Deployment "A registry login serves containers from one registry"
     return hosts[0]
 }
@@ -452,11 +549,15 @@ fn stackRequest(target: Environment, stack: Stack): string {
             host: registryHost(stack), user: '${env:' + registry.userVar + '}', token: '${env:' + registry.tokenVar + '}'
         }
     }
-    return {
+    return withFiles(stack, {
         version: 2, name: target.name, action: "deploy", folder: target.folder, keep: target.keep, wait: target.wait,
         secrets: target.secrets, variables: stack.variables, containers: settings(stack), tasks: stack.tasks,
         images: pinned, values: values, registry: login
-    }->toJson()
+    })->toJson()
+}
+
+fn withFiles(stack: Stack, request: map): map {
+    return stack.secretFiles.length == 0 ? request : request->set("secretFiles", stack.secretFiles)
 }
 
 /// The server's policy for a deployment, to review and install as root in `/etc/kscript/server/NAME.json`.
@@ -470,12 +571,12 @@ export fn policy(target: Environment): string {
         if spec.build == null { approved = approved->push(spec.image) } else { repositories = repositories->push(source(spec)) }
     }
     let registry = stack.registry
-    return {
+    return withFiles(stack, {
         version: 2, name: plan.name, folder: plan.folder, keep: plan.keep, wait: plan.wait,
         secrets: plan.secrets, variables: stack.variables, containers: settings(stack), tasks: stack.tasks,
         repositories: repositories->unique(), approved: approved->unique(), setAside: stack.setAside,
         registryLogin: registry != null and registry.pull, prune: true
-    }->toJson()
+    })->toJson()
 }
 
 // The configuration of the stores. Its alphabet needs no quoting in a shell.
@@ -485,6 +586,9 @@ fn stored(services: Services): string {
         let file = services.folder + "/" + name + ".sqlite"
         settings = settings->set(name, name == "shared" ? {path: file} : file)
     }
+    if services.database != "" { settings = settings->merge({database: services.database, databasePasswordFile: secret("DATABASE_PASSWORD")}) }
+    if services.redis != "" { settings = settings->merge({redis: services.redis, redisPasswordFile: secret("REDIS_PASSWORD")}) }
+    if addressed(services) { settings = settings->set("privateNetwork", true) }
     return settings->toJson()
 }
 
@@ -493,7 +597,7 @@ fn provider(build: Build, services: Services, user: string): list<string> {
     let file = "https://github.com/orimovo/kscript-libraries/releases/download/" + services.release->replace("/", "%2F") + "/kscript-services-linux-" + cpu
     var lines = ["FROM " + build.base + " AS services", "USER 0:0"]
     lines = lines->push("ADD --checksum=sha256:" + services.sha256 + " " + file + " /app/service/kscript-services")
-    if texts(services.stores).length > 0 {
+    if texts(services.stores).length > 0 or addressed(services) {
         lines = lines->push("RUN echo '" + stored(services) + "' > " + servicesConfig + " && chmod 600 " + servicesConfig)
     }
     return lines->push("RUN chmod 700 /app/service /app/service/kscript-services && chown -R " + user + " /app/service")
@@ -526,7 +630,7 @@ fn dockerfile(build: Build, spec: Container, reads: list<string>): string {
     for to, from in pairs(build.copy) { lines = lines->push("COPY " + [from, "/stage" + to]->toJson()) }
     for folder in folders { lines = lines->push("RUN " + ["mkdir", "-p", "/stage" + folder]->toJson()) }
     // Settings and history that lie in a copied folder never reach the image.
-    lines = lines->push('RUN find /stage -depth ( -name ".env*" -o -name .git ) -exec rm -rf {} + && chmod -R a+rX,go-w /stage'->replace("( ", "\\( ")->replace(" )", " \\)"))
+    lines = lines->push('RUN find /stage -depth ( -name ".env*" -o -name .secrets -o -name .git ) -exec rm -rf {} + && chmod -R a+rX,go-w /stage'->replace("( ", "\\( ")->replace(" )", " \\)"))
     if compiled and compiler != null {
         let cpu = build.platform == "linux/amd64" ? "x64" : "arm64"
         let archive = "https://github.com/orimovo/kscript-lang/releases/download/v" + compiler.version + "/kscript-linux-" + cpu + "-dev.zip"
@@ -534,7 +638,7 @@ fn dockerfile(build: Build, spec: Container, reads: list<string>): string {
         lines = lines->push("ADD --checksum=sha256:" + compiler.sha256 + " " + archive + " /tmp/kscript.zip")
         lines = lines->push('RUN ["unzip", "-q", "/tmp/kscript.zip", "kscript", "-d", "/opt/kscript"]', "WORKDIR /src")
         lines = lines->push("COPY " + [build.project, "."]->toJson(), 'RUN ["mkdir", "-p", "/app/bin"]')
-        lines = lines->push('RUN ["find", ".", "-name", ".env*", "-prune", "-exec", "rm", "-rf", "{}", "+"]')
+        lines = lines->push('RUN ["find", ".", "(", "-name", ".env*", "-o", "-name", ".secrets", ")", "-prune", "-exec", "rm", "-rf", "{}", "+"]')
         let names = knowsEnvironments(compiler)
         let compile = fn(entry: string, out: string): string {
             let environment = build.environment == "" or not names and entry->contains("/") ? "prod" : build.environment
@@ -714,6 +818,33 @@ export interface Source {
     name: string, kind: string, port: int, health?: map, services?: map, required?: list, variables?: map
 }
 
+// What `provide(..)` and `service(..)` of a run environment start, as containers of the server. No port is opened.
+fn companions(services: map): map {
+    var result = {}
+    for name, spec in services {
+        if not spec->has("user") => throw Deployment "{name} needs user: as UID:GID here, because no container runs as root"
+        var volumes = {}
+        if spec->has("data") { volumes = volumes->set(name + "-data", spec.data) }
+        result = result->set(name, Container(
+            image: spec.image, user: spec.user, volumes: volumes, memory: spec->get("memory") ?? "",
+            variables: spec->get("variables") ?? {}, secretFiles: spec->get("secretFiles") ?? {},
+            command: spec->get("command") ?? [], ready: spec->get("ready") ?? [], temp: spec->get("temp") ?? []
+        ))
+    }
+    return result
+}
+
+// The addresses of what runs beside the application, for a kscript-services that names none.
+fn found(services: Services, beside: map, name: string): Services {
+    var result = services
+    if beside->has("postgres") and services.database == "" and not ("database" in texts(services.stores)) {
+        let values = pairs(beside.postgres.variables)
+        result = result->set("database", "postgresql://" + values.POSTGRES_USER + "@" + name + "-postgres:5432/" + values.POSTGRES_DB)
+    }
+    if beside->has("redis") and services.redis == "" { result = result->set("redis", "redis://" + name + "-redis:6379") }
+    return result
+}
+
 export fn destination(
     setup: Source, host: string = "", folder: string = "", image: string = "",
     user: string = "ubuntu", port: port = 22, sitePort: port? = null,
@@ -723,30 +854,39 @@ export fn destination(
     publish: bool? = null, networks: list<string>? = null, volumes: map? = null, mounts: map? = null,
     memory: string? = null, services: map? = null, variables: list<string>? = null, tasks: map? = null,
     upload: Upload? = null, task: string? = null, setAside: list<string>? = null,
-    project: string? = null
+    project: string? = null, secretFiles: list<string>? = null
 ): map {
-    // Leaving one of these out would start an application without what it needs.
-    if pairs(setup.services).length > 0 => throw Deployment "Declare companion containers in server(services:)"
+    let name = project ?? setup.name
+    // A rollback starts what ran before, and an upload starts nothing.
+    let beside = action == "deploy" ? companions(pairs(setup.services)) : {}
+    for key, _ in beside {
+        if pairs(services)->has(key) => throw Deployment "{key} runs beside the application already. Write provide({key}, external: true) or leave it out of services:"
+    }
+    // The programs of the image hold the values of the environment that deploys them.
+    var built: Build? = build != null and build.environment == "" ? build->set("environment", setup.name) : build
+    let provider = built?.services
+    if built != null and provider != null { built = built->set("services", found(provider, beside, name)) }
+    let files = joined(secretNames(beside), needed(built?.services))
+    // The application gets a secret that it asks for, and never one that is only for the database.
+    let own = joined(secretFiles ?? [], (setup.required ?? [])->filter(fn(key) => key in files))->unique()
     let given = pairs(setup.variables)
     let containers = [access, build, registry, container, publish, networks, volumes, mounts, memory,
-        services, variables, tasks, upload, task, setAside]->filter(fn(setting) => setting != null)
+        services, variables, tasks, upload, task, setAside, secretFiles]->filter(fn(setting) => setting != null)
     for key in given->keys() {
         if containers.length == 0 => throw Deployment "{key} has a value in env(set:), which only a container deployment takes. Give access: or build:"
     }
     // A rollback starts what ran before, with what it had.
     for key in action == "deploy" ? setup.required ?? [] : [] {
-        if not (key in (variables ?? []) or key in (secrets ?? []) or given->has(key)) => throw Deployment "The app requires {key}. Name it in variables:, or in secrets: if a random key will do"
+        if not (key in (variables ?? []) or key in (secrets ?? []) or key in own or given->has(key)) => throw Deployment "The app requires {key}. Name it in variables:, or in secrets: or secretFiles: if a random key will do"
     }
-    // The programs of the image hold the values of the environment that deploys them.
-    let built: Build? = build != null and build.environment == "" ? build->set("environment", setup.name) : build
     let listen: port? = sitePort ?? (setup.kind == "site" ? setup.port : null)
-    let name = project ?? setup.name
     return deploy(name, block(
         name: name, host: host, folder: folder, image: image, user: user, port: port,
         sitePort: listen, health: health ?? (pairs(setup.health)->get("path") ?? ""), restart: restart, secrets: secrets,
         keep: keep, wait: wait, action: action, access: access, build: built, registry: registry,
         container: container, publish: publish, networks: networks, volumes: volumes, mounts: mounts,
-        memory: memory, services: services, variables: variables, tasks: tasks, upload: upload, task: task,
-        setAside: setAside, values: given.length > 0 ? given : null
+        memory: memory, services: beside.length == 0 ? services : pairs(services)->merge(beside), variables: variables,
+        tasks: tasks, upload: upload, task: task, setAside: setAside, values: given.length > 0 ? given : null,
+        secretFiles: own.length > 0 ? own : null
     ))
 }
