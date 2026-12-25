@@ -36,7 +36,7 @@ One line in `kscript.json` is worth adding. It lets a browser keep the script, w
 { "http": { "cacheControl": ["public, max-age=31536000, immutable"] } }
 ```
 
-`kscript/routes` sends a page with a live component under a policy that also allows the scripts and requests of the same site. Inline scripts and other sites stay refused. A page without one keeps the [strict policy](../kscript-http/README.md).
+`kscript/routes` sends a page with a live component under a policy that also allows the scripts and requests of the same site. Inline scripts and other sites stay refused. A page without one keeps the [strict policy](../kscript-http/README.md). ⚠️ A `Content-Security-Policy` in [`headers`](../kscript-http/README.md#for-every-answer) of `kscript.json` replaces both. Give it `script-src 'self'` and `connect-src 'self'`, or the components work without their script.
 
 On such a page the browser runs the scripts of your site, which are the `.js` files of `--public`. A file that you send with `routes.file` or `routes.bytes` is never one of them, whatever a visitor called it. ⚠️ So do not copy files of visitors into `--public`.
 

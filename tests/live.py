@@ -426,6 +426,29 @@ def sent(site, folder):
             (folder / name).unlink(missing_ok=True)
 
 
+def everywhere(cli, root):
+    """One line in `http.headers` is the policy of every page, live or not. Without it each has its own."""
+    line = "default-src 'none'; style-src 'self'"
+    text = "default-src 'none'"
+    for name, given, live, plain in (("site-line", dict(headers={"Content-Security-Policy": line}), line, line), ("no-line", {}, POLICY, STRICT)):
+        app = project(root, name, **given)
+        run([cli, "lock", "main.kscript"], app)
+        with listening([cli, "serve", "main.kscript", "--port", "0", "--locked"], app) as (_, address):
+            site = Site(address)
+            for path, status, policy, holds in (
+                    ("/", 200, live, True), ("/basket", 200, live, True), ("/pages/maybe?show=true", 200, live, True), ("/pages/lostLit", 404, live, True),
+                    ("/pages/maybe", 200, plain, False), ("/pages/unused", 200, plain, False), ("/pages/lost", 404, plain, False), ("/pages/linked", 200, plain, False),
+                    # The answer itself comes first. An error and a text have no page to widen.
+                    ("/pages/strict", 200, text, True), ("/pages/down", 503, text, False), ("/pages/quoted", 200, text, True)):
+                for method in ("GET", "HEAD"):
+                    got, headers, page = site.ask(path, method=method)
+                    assert (got, headers.get_all("Content-Security-Policy")) == (status, [policy]), (name, method, path, got, headers["Content-Security-Policy"])
+                    assert method == "HEAD" or bool(ids(page)) == holds, (name, path)
+            # A button still works as a form that loads the page again.
+            status, headers, page = site.press(site.ask("/pages/maybe?show=true")[2], "lamp-1", "press", path="/pages/maybe?show=true")
+            assert (status, headers["Content-Security-Policy"]) == (200, live) and "Lamp is true" in page, (name, status)
+
+
 def chosen(cli, root):
     """No handler and no other package sends a page under the wider policy, or a script."""
     app = project(root, "chosen")
@@ -502,6 +525,7 @@ def main():
         # One worker answers all of them, one after the other.
         with listening([cli, "serve", "main.kscript", "--port", "0", "--workers", "1", "--locked"], line) as (_, address):
             policies(Site(address), linked=POLICY)
+        everywhere(cli, root)
         chosen(cli, root)
     print("live components passed")
 

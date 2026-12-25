@@ -189,7 +189,7 @@ http.respond(request, http.ok, "ok", cookies: [{name: "theme", value: "dark", ma
 
 | `headers:` name | Accepted value |
 | --- | --- |
-| `Content-Security-Policy` | `default-src 'none'` or a manifest `contentSecurityPolicy` entry. `kscript/routes` sends a page with a [live component](../kscript-component/README.md) under `livePolicy`, which needs no entry and which nobody else can choose |
+| `Content-Security-Policy` | `default-src 'none'` or a manifest `contentSecurityPolicy` entry. `kscript/routes` sends a page with a [live component](../kscript-component/README.md) under `livePolicy`, which needs no entry. A handler that names `livePolicy` for another page needs an entry. A [line for every answer](#for-every-answer) replaces it |
 | `Cache-Control` | `no-store` or a `cacheControl` entry |
 | `Referrer-Policy` | `same-origin`, `no-referrer` or a `referrerPolicy` entry. ⚠️ With `no-referrer` the forms of the page answer 403 |
 | `Cross-Origin-Opener-Policy` | `same-origin` or an `openerPolicy` entry |
@@ -219,7 +219,11 @@ The `http` object in the `kscript.json` of the application holds for every answe
 }
 ```
 
-The [HTTP guide](https://github.com/orimovo/kscript-lang/blob/main/docs/http.md#the-same-headers-on-every-answer) explains each key. They need a compiler after 0.16.0. Check: `python3 -B tests/http_answers.py /path/to/kscript`.
+The [HTTP guide](https://github.com/orimovo/kscript-lang/blob/main/docs/http.md#the-same-headers-on-every-answer) explains each key. They need a compiler after 0.16.0.
+
+⚠️ A `Content-Security-Policy` here replaces both built-in policies: the strict one of a page and `livePolicy` of a page with a [live component](../kscript-component/README.md). Without `script-src 'self'` and `connect-src 'self'` the browser client of live components does not run, and their buttons load the page again. A policy that an answer names itself comes first, and a server error keeps the strict one.
+
+Check: `python3 -B tests/http_answers.py /path/to/kscript`.
 
 ### Cookies and redirects
 
