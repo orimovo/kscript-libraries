@@ -65,7 +65,7 @@ environment shop {
 }
 ```
 
-Set `DEPLOY_ROOT` to the full path of the project and give `--pass-env DEPLOY_ROOT`. Compose builds from that folder, so list `.env*` in `.dockerignore`. The first run makes the volumes, and `docker compose down` keeps them. `kscript make docker` writes such a file for a project. The first build can take longer than the 300 seconds of one deployment. Run it again then: Docker keeps the finished steps.
+Set `DEPLOY_ROOT` to the full path of the project and give `--pass-env DEPLOY_ROOT`. Compose builds from that folder, so list `**/.env*` in `.dockerignore`. The first run makes the volumes, and `docker compose down` keeps them. `kscript make docker` writes such a file for a project. The first build can take longer than the 300 seconds of one deployment. Run it again then: Docker keeps the finished steps.
 
 ### Deploy from a run environment
 

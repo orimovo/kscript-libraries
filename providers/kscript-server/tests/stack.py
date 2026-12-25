@@ -135,6 +135,9 @@ echo [server.recipe(server.Build({kept}), port: 8080, folders: ["/data"])]->toJs
     [config] = [line.split("'")[1] for line in lines if line.startswith("RUN echo ")]
     assert json.loads(config) == {"database": "/data/database.sqlite", "shared": {"path": "/data/shared.sqlite"}}
     assert any("chmod 600 /app/service/kscript-services.json" in line for line in lines)
+    # What a copied folder brings along: its settings, its history and its local data.
+    [cleaned] = [line for line in lines if line.startswith("RUN find /stage")]
+    assert all(f'-name {name} ' in cleaned for name in ('".env*"', ".git", ".kscript"))
     command = json.loads(lines[-1].removeprefix("CMD "))
     assert command[:2] == ["/bin/sh", "-c"] and lines[-2] == "USER 65532:65532"
     before, app = command[2].split(" && exec ")
@@ -149,7 +152,11 @@ echo [server.recipe(server.Build({kept}), port: 8080, folders: ["/data"])]->toJs
     wrong += [saved.format(kept.replace(old, new), 'volumes: {data: "/data"}') for old, new in [
         ('"catalog/576.1"', '"latest"'), ('"catalog/576.1"', '"catalog/../../x"'), ('"catalog/576.1"', '"catalog/1..2"'),
         ('"shared"]', '"postgresql://app:secret@db.example.org/shop"]'), ('"shared"]', '"database"]'),
-        ('"shared"])', '"shared"], folder: "/data; id")'), ('migrate: "migrate"', 'migrate: "other"'),
+        ('"shared"])', '"shared"], folder: "/data; id")'),
+        ('"catalog/576.1"', '"catalog/576.1\\nRUN id"'), ('"catalog/576.1"', '"catalog/576.1 /x"'),
+        ('"shared"])', '"shared"], folder: "/data\\nRUN id")'), ('"shared"])', '"shared"], folder: "/data\'")'),
+        ('"web.kscript"', '"web.kscript\\"]"'), ('"database/migrate.kscript"', '"database/migrate\\n.kscript"'),
+        ('"d"->repeat(64)', '"d"->repeat(63) + "\\n"'), ('migrate: "migrate"', 'migrate: "other"'),
         ('migrate: "migrate"', 'command: ["/app/worker"], migrate: "migrate"')]]
     for target in wrong:
         run(f"echo server.policy({target})", error="KS_THROW")
