@@ -1866,7 +1866,6 @@ fn drawn(text: string): Drawing {
         owner->push(held)
     }
 
-    var used: map = {}
     var strokes: list<Stroke> = []
     // One walk from a name, to the right or down. It ends at another name.
     for token in tokens {
@@ -1894,7 +1893,8 @@ fn drawn(text: string): Drawing {
                 let char = cells[r][c]
                 if char == "<" or char == "^" { back = true }
                 if char == ">" or char == "v" { ahead = true }
-                used["{r},{c}"] = true
+                // A line cell that a walk has read is marked, as no name is -2.
+                owner[r][c] = -2
                 length += 1
                 r += down
                 c += along
@@ -1909,7 +1909,7 @@ fn drawn(text: string): Drawing {
     for r in 0..height {
         for c in 0..width {
             let char = cells[r][c]
-            if owner[r][c] < 0 and char != " " and not used->has("{r},{c}") { refuse("A line on line {r + 1}, column {c + 1}, joins no two names. Lines are straight", line: r + 1) }
+            if owner[r][c] == -1 and char != " " { refuse("A line on line {r + 1}, column {c + 1}, joins no two names. Lines are straight", line: r + 1) }
         }
     }
     return Drawing(names: names, columns: ranks(centres), rows: ranks(levels), strokes: strokes)
@@ -2017,6 +2017,7 @@ export fn layout<N, E>(self: Graph<N, E>, pins: list<Place<N>>? = null, drawing:
     var taken: map = {}
     for pin in pins ?? [] {
         let at = slotOf(self, pin.node)
+        if pin.x > 1000000 or pin.x < -1000000 or pin.y > 1000000 or pin.y < -1000000 { refuse("A pin stands at most 1,000,000 places from 0", node: pin.node) }
         if fixed->has("{at}") { refuse("Two pins name " + named(pin.node), node: pin.node) }
         if taken->has("{pin.x},{pin.y}") { refuse("Two pins stand on {pin.x}, {pin.y}", node: pin.node) }
         fixed["{at}"] = [pin.x, pin.y]
@@ -2325,7 +2326,7 @@ export fn svg<N, E>(self: Graph<N, E>, at: list<Place<N>>? = null, title: string
     for a in 0..count {
         let x = places[a][0]
         let y = places[a][1]
-        if x->abs() > 1000 or y->abs() > 1000 { refuse("A node of a picture stands at most 1,000 places from 0", node: self.nodes[a]) }
+        if x > 1000 or x < -1000 or y > 1000 or y < -1000 { refuse("A node of a picture stands at most 1,000 places from 0", node: self.nodes[a]) }
         if taken->has("{x},{y}") { refuse("Two nodes stand on {x}, {y}", node: self.nodes[a]) }
         taken["{x},{y}"] = true
         left = a == 0 ? x : left->min(x)

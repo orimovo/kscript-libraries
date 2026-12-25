@@ -556,6 +556,14 @@ fn testReadsDrawings() {
     }
 }
 
+// Drawings filled to their limits, mostly lines or mostly space.
+fn testReadsFullDrawings() {
+    assert(read(("a" + "-"->repeat(96) + "b\n")->repeat(119) + "a")[0] == ["a", "b"])
+    assert(read(("a" + "-"->repeat(497) + "b\n")->repeat(39))[0] == ["a", "b"])
+    assert(read("a" + " "->repeat(498) + "b\n" + "c\n"->repeat(198))[0] == ["a", "b", "c"])
+    assert(read(("a "->repeat(250) + "\n")->repeat(39))[0] == ["a"])
+}
+
 fn testLaysOutAGrid() {
     let square = graph.fromEdges([["a", "b"], ["b", "c"], ["c", "d"], ["d", "a"], ["e", "f"]])
     let places = graph.layout(square)
@@ -576,6 +584,11 @@ fn testLaysOutAGrid() {
         assert(refused(fn() => graph.layout(graph.fromEdges(wrong))))
     }
     assert(refused(fn() => graph.layout(square, drawing: "a - b")))
+    let far = 9223372036854775807
+    for pin in [{node: "a", x: far, y: 0}, {node: "a", x: 0, y: -far}] {
+        assert(refused(fn() => graph.layout(square, pins: [pin])))
+        assert(refused(fn() => graph.svg(square, at: [pin])))
+    }
 }
 
 fn testDrawsPictures() {
