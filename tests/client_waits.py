@@ -79,7 +79,8 @@ class Origin(BaseHTTPRequestHandler):
     def answer(self, status, body):
         self.send_response(status)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("X-Key", self.headers.get("X-Key", ""))
+        key = self.headers.get("X-Key", "").replace("\r", "").replace("\n", "")
+        self.send_header("X-Key", key)
         self.end_headers()
         try:
             self.wfile.write(body)

@@ -106,7 +106,7 @@ def own_state(site):
     status, headers, page = site.ask("/")
     assert status == 200 and headers["Content-Security-Policy"] == POLICY
     assert ids(page) == ["counter-1", "counter-2"] and counts(page) == ["0", "5"]
-    assert page.count("<script") == 1 and not re.search(r"<script[^>]*>[^<]|\son\w+=|<style", page)
+    assert page.count("<script") == 1 and not re.search(r"<script[^>]*>[^<]|\son\w+=|<style", page, re.IGNORECASE)
     for count in ("1", "2", "3"):
         status, _, page = site.press(page, "counter-1", "add")
         assert status == 200 and counts(page) == [count, "5"]

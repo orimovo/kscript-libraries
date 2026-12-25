@@ -82,9 +82,9 @@ def pages(site):
         plain = site.ask(path)
         opened = site.ask(path, headers=OPENS)
         assert opened.body.startswith(plain.body) and b"<script" not in plain.body, opened
-        script = re.fullmatch(rb"<script>(.*)</script>", opened.body[len(plain.body):])
-        assert script, (path, opened)
-        script = script[1]
+        added = opened.body[len(plain.body):]
+        assert added.startswith(b"<script>") and added.endswith(b"</script>"), (path, opened)
+        script = added[len(b"<script>"):-len(b"</script>")]
         digest = base64.b64encode(hashlib.sha256(script).digest()).decode()
         policy = dict(rule.strip().split(" ", 1) for rule in opened.get("content-security-policy").split(";"))
         assert f"'sha256-{digest}'" in policy["script-src"].split(), policy
