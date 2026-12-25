@@ -140,7 +140,7 @@ routes {
 | GET of a whole page, by a [link on another site](#a-link-on-another-site) | The person is signed in |
 | Any other method | This site, its `Origin`, and the proof `view.csrf` of a page: one form field `csrf`, or the header `X-CSRF-Token` |
 
-- Anything else is 401 and the handler does not run. Two `csrf` fields, or a field and a header that differ, are no proof.
+- Anything else is 401 and the handler does not run. A `POST`, `PUT`, `PATCH` or `DELETE` from [another site](../kscript-routes/README.md) is 403 before that. Two `csrf` fields, or a field and a header that differ, are no proof.
 - A bearer token and a cookie together are 401.
 - ⚠️ A form with files over 1 MiB is not read yet when the user is looked up. Send the header with such a form.
 

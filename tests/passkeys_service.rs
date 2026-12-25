@@ -252,7 +252,8 @@ impl Store {
     }
 
     fn open(&self, passkeys: Value, mail: Option<Value>) -> Result<Identity, &'static str> {
-        let mail = mail.map(|mail| serde_json::from_value::<MailSettings>(mail).unwrap());
+        // No mailer: the messages stay in the outbox.
+        let mail = mail.map(|mail| (serde_json::from_value::<MailSettings>(mail).unwrap(), None));
         let passkeys = serde_json::from_value::<PasskeySettings>(passkeys).map_err(|_| "json")?;
         Identity::open(
             self.root.join("identity.sqlite").to_str().unwrap(),

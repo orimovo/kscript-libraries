@@ -28,7 +28,7 @@ from signed_in import Client, released, served
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / "examples/passkeys"
-LIBRARIES = "auth service web query router http html middleware policy json routes"
+LIBRARIES = "auth service web query router http html middleware policy json routes component view"
 HOST = "shop.example"
 SITE = "https://" + HOST
 PASSWORD = "fixture passphrase only"

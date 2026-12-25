@@ -194,7 +194,8 @@ def shop(cli, provider, root):
             assert len(json.loads(jo.send("/api/basket"))) == 3
             for headers in ({}, {"X_CSRF_Token": "0" * 64}, {"X_CSRF_Token": proof, "Origin": "https://elsewhere.test"},
                             {"X_CSRF_Token": proof, "Sec_Fetch_Site": "cross-site"}, {"X_CSRF_Token": proof, "Origin": None}):
-                jo.send("/api/basket", {"item": "x"}, 401, **headers)
+                # `kscript/routes` refuses a change of another site before the guards.
+                jo.send("/api/basket", {"item": "x"}, 403 if headers.get("Sec_Fetch_Site") == "cross-site" else 401, **headers)
             for headers in ({"Sec_Fetch_Site": "cross-site"}, bearer):
                 jo.send("/api/basket", expected=401, **headers)
             program.send("/api/basket", expected=401, Authorization="Bearer " + "0" * 64)

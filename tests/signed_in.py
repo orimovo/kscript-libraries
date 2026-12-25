@@ -26,7 +26,7 @@ from browser_auth import configure
 
 
 ROOT = Path(__file__).resolve().parents[1]
-LIBRARIES = "auth service web query router http html middleware policy json routes"
+LIBRARIES = "auth service web query router http html middleware policy json routes component view"
 SITE, STAGING = "https://shop.example", "https://staging.shop.example"
 PASSWORD = "fixture passphrase only"
 FORM = "application/x-www-form-urlencoded"
@@ -179,7 +179,8 @@ def behind_a_link(address, site, jo, database):
         # The visit is good for no change, not even with the proof of the page.
         assert not any(json.loads(jo.send("/touch?" + jo.csrf, **link))) and not jo.cookies
         for method in ("POST", "DELETE", "PUT", "PATCH"):
-            expected = 401 if method in ("POST", "DELETE") else 405
+            # `kscript/routes` refuses it before the guards.
+            expected = 403 if method in ("POST", "DELETE") else 405
             for origin in (None, "https://evil.example", "null", site):
                 jo.send("/me", expected, method=method, body=urlencode({"name": "Eve", "csrf": jo.csrf}), **link | {"Origin": origin})
         jo.send("/me", 401, method="HEAD", **link)
@@ -254,7 +255,9 @@ def on_the_site(address, site, token, database):
     jo.send("/me", 401, method="POST", **multipart(("name", "Al"), ("csrf", proof), ("csrf", proof)))
     for wrong in ({"Origin": None}, {"Origin": "null"}, {"Origin": "https://evil.example"}, {"Origin": site + ":443"},
                   {"Origin": site.replace("https", "http")}, {"Sec_Fetch_Site": "cross-site"}, {"Sec_Fetch_Site": "none"}):
-        jo.send("/me", 401, method="POST", body=sound, **wrong)
+        # `kscript/routes` refuses a change of another site before the guards.
+        refused = 403 if wrong.get("Sec_Fetch_Site") == "cross-site" else 401
+        jo.send("/me", refused, method="POST", body=sound, **wrong)
 
     # Another name of the same program is not the site, whatever a proxy adds.
     host = site.split("//")[1]
@@ -402,8 +405,8 @@ def by_mail(cli, provider, root, project):
     mail = {"from": "site@example.test"}
     settings = {"identity": str(root / "mailed.sqlite"), "recoveryOutbox": str(outbox)}
 
-    def started(site, **more):
-        service = configure(provider, root / "mailed", {**settings, "mail": {**mail, "site": site, **more}})
+    def started(site, servers=None, **more):
+        service = configure(provider, root / "mailed", {**settings, **(servers or {}), "accountMail": {**mail, "site": site, **more}})
         return subprocess.run([cli, "run", "token.kscript", "--service", service], cwd=root / "tokens",
                               capture_output=True, timeout=60).returncode == 0
 
@@ -411,9 +414,12 @@ def by_mail(cli, provider, root, project):
                   "http://a@localhost", "http://LOCALHOST", "http://[::1", "http://127.0.0.2", "http://localhost:99999", "HTTP://localhost"):
         assert not started(wrong), wrong
     # A mail service would send this link to somebody's other computer.
-    assert not started("http://localhost", sendgrid={"key": "none", "origin": "http://127.0.0.1:1"})
+    servers = {"mail": {"default": "shop", "from": {"email": "shop@example.test"},
+                        "mailers": {"shop": {"transport": "sendgrid", "key": "none", "origin": "http://127.0.0.1:1"}}}}
+    assert started("https://shop.example", servers, mailer="shop")
+    assert not started("http://localhost", servers, mailer="shop")
     site = f"http://localhost:{port}"
-    service = configure(provider, root / "mailed", {**settings, "mail": {**mail, "site": site}})
+    service = configure(provider, root / "mailed", {**settings, "accountMail": {**mail, "site": site}})
     with (root / "errors").open("w+b") as errors, served(
             [*project.vm("local"), "--service", service, "--listen", f"127.0.0.1:{port}", "--serve", "--locked"], project.work, errors) as (address, _):
         jo = Client(address, site).sign_in("jo@example.test")
