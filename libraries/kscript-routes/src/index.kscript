@@ -254,7 +254,8 @@ fn select(self: Scope, methods: list<http.Method>, path: string): Scope {
         http.routed(pattern)
         // Before the guards, so another site learns nothing about a visitor.
         let own = self.anySite == true or web.sameSite(self.request)
-        return {request: self.anySite == true ? adding(self.request, "crossSite", null) : self.request, status: own ? self.status : http.forbidden, selected: true, allow: [],
+        let chosen: http.Request = adding(self.request, "route", pattern)
+        return {request: self.anySite == true ? adding(chosen, "crossSite", null) : chosen, status: own ? self.status : http.forbidden, selected: true, allow: [],
                 prefix: self.prefix, parents: self.parents, params: params, files: self.files}
     }
     return {request: self.request, status: self.status, selected: false, allow: allow,
@@ -330,6 +331,19 @@ fn encode(text: string, keep: string = ""): string {
         }
     }
     return out
+}
+
+/// The name of the route that answers this request, such as `"bookPage"`, or
+/// null for a route without a name. Compare it for an active menu link.
+export fn current(request: http.Request): string? {
+    let chosen: string = request.route ?? ""
+    if chosen == "" => return null
+    for name, entry in index() {
+        var path = "/"
+        for part in entry->split("\n") { path = join(path, part) }
+        if path == chosen => return name
+    }
+    return null
 }
 
 /// A relative URL for a named route, such as `url(bookPage, id: 7)`. Path
@@ -451,6 +465,19 @@ export fn inputList(self: Scope): list? {
     if not jsonSent(self.request) => return null
     let value = self.request.body->parseJson() catch Type => return null
     return value->type() == "list" ? value : null
+}
+
+/// The segments of `path` below the prefix when the request's path fits it,
+/// whatever its method. A route with typed segments is skipped when one of
+/// them does not fit its type, so the compiler asks before the route is chosen.
+@internal
+export fn fits(self: Scope, path: string): map? {
+    if self.selected or self.request.status != http.ok => return null
+    let pattern = join(self.prefix, path)
+    if not pattern->contains("/:") => return null
+    let table = router.table([router.route("GET", pattern, "handler")])
+    let hit = router.matchSegments(table, "GET", codec.pathSegments(self.request.path) ?? [])
+    return hit.status == router.ok ? hit.params : null
 }
 
 /// A typed handler parameter reads its path segment
@@ -629,6 +656,33 @@ fn status(code: http.StatusCode): web.Response => reply("", "text/plain", code)
 
 fn redirects(status: http.StatusCode) {
     if not (status in [http.movedPermanently, http.found, http.seeOther, http.temporaryRedirect, http.permanentRedirect]) => throw RouteContract "Expected a redirect status"
+}
+
+/// Back to the page the visitor came from, or to `home`. Only a page of this
+/// site counts: the address of another site never does.
+@example {
+    import "kscript/http" as http
+
+    fn home(): string => "home"
+
+    fn app() {
+        routes { get("/", home)->name(homePage) }
+    }
+
+    fn from(referer: string): http.Request => {status: 200, method: "POST", path: "/like", query: "", headers: {host: "shop.example", referer: referer}, body: ""}
+    assert((routes.back(from("https://shop.example/books?page=2"), homePage)).location == "/books?page=2")
+    assert((routes.back(from("https://evil.example/books"), homePage)).location == "/")
+}
+export fn back(request: http.Request, home: RouteName): Redirect {
+    let from: string = request.headers->get("referer", "")
+    let host: string = request.headers->get("host", "")
+    for start in ["https://" + host + "/", "http://" + host + "/"] {
+        if host != "" and from->startsWith(start) {
+            let page = from->slice(start.length - 1)
+            if http.isLocalPath(page) => return {location: page, status: http.seeOther}
+        }
+    }
+    return {location: url(home), status: http.seeOther}
 }
 
 /// A redirect to a named route, such as `redirect(bookPage, id: 7)`.

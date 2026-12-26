@@ -135,6 +135,19 @@ def exercise(command, cwd, fixture):
             check(b"HEAD /books/7", 200, b"book 7")
             check(b"GET /books/x", 404)
             check(b"GET /books/99999999999999999999", 404)
+            # A typed literal that does not fit is not that route: the next one
+            # answers, its guards do not run, and nothing else gives a 404.
+            check(b"GET /shop/7", 200, b"code 7")
+            check(b"GET /item/ABC-12", 200, b"sku ABC-12")
+            check(b"GET /item/abc", 200, b"name abc")
+            check(b"GET /shop/abc", 200, b"name abc")
+            check(b"POST /shop/abc", 405, allow=b"GET, HEAD")
+            check(b"GET /guarded/abc", 200, b"name abc")
+            check(b"GET /only/abc", 404)
+            check(b"POST /only/abc", 404)
+            check(b"POST /only/7", 405, allow=b"GET, HEAD")
+            check(b"GET /team/4/part/a", 200, b"team 4 a")
+            check(b"GET /team/x/part/a", 200, b"other x a")
             check(b"POST /books/7", 405, allow=b"GET, HEAD")
             check(b"GET /tags/rust-lang", 200, b"rust-lang page 1")
             check(b"GET /tags/rust?page=3", 200, b"rust page 3")
@@ -271,6 +284,16 @@ def exercise(command, cwd, fixture):
                 assert (found, mime) == (status, b"application/json"), (payload, found, mime, body)
                 return json.loads(body)
 
+            # A field with a default may be left out. A form sends nothing for a box
+            # without a tick or a list without a choice, so those stay false and empty.
+            filled = {"name": "A", "role": "member", "seats": 2, "gift": True, "tags": [], "note": "none"}
+            assert chosen(b"/join", b'{"name":"A"}', headers=JSON) == filled
+            given = {"name": "A", "role": "admin", "seats": 5, "gift": False, "tags": ["x"], "note": None}
+            assert chosen(b"/join", json.dumps(given).encode(), headers=JSON) == given
+            assert chosen(b"/join", b"name=A") == {**filled, "gift": False}
+            assert chosen(b"/join", b"name=A&seats=5&gift=on") == {**filled, "seats": 5}
+            assert refusal(address, b"/join", b"{}", JSON) == {"name": "Title"}
+            assert refusal(address, b"/join", b'{"name":"A","role":null}', JSON) == {"role": "string"}
             # A name sent more than once is a list, on any route.
             assert chosen(b"/plain", b"title=T&tags=a+b&tags=c%26d&colors=red&colors=blue") == {
                 "title": "T", "tags": ["a b", "c&d"], "colors": ["red", "blue"]}
@@ -386,6 +409,12 @@ def exercise(command, cwd, fixture):
             check(b"GET /books/7/edit", 404)
             check(b"DELETE /books/7", 405, allow=b"GET, HEAD, PUT, PATCH")
             check(b"GET /admin/notes/3", 200, b"show 3")
+            check(b"GET /links", 200, b"/shelf /shelf/a%20b /list/7 /list")
+            check(b"GET /shelf/x", 200, b"show x")
+            check(b"POST /shelf", 405, allow=b"GET, HEAD")
+            check(b"PUT /shelf/x", 405, allow=b"GET, HEAD")
+            check(b"GET /shelf/create", 200, b"show create")
+            check(b"POST /list", 405, allow=b"GET, HEAD")
         elif fixture in ("can", "policy"):
             ann, bob, admin = (b"X-User: %s\r\n" % name for name in (b"ann", b"bob", b"admin"))
             check(b"GET /books/1", 200, b"book 1 by ann")

@@ -82,7 +82,7 @@ The raw path is split on `/` first, then each segment is percent-decoded once as
 | An escaped letter, digit, `-`, `.`, `_` or `~`, such as `/%61dmin` | 400 |
 | A decoded `/` (`%2F`), backslash, NUL, DEL or C0 or C1 control | 400 |
 
-Routes are tried in declaration order, not ranked. An early `/:rest*` shadows every route after it, including their guards, so write literal routes first, then captures, then wildcards.
+Routes are tried in declaration order, not ranked. An early `/:rest*` shadows every route after it, including their guards, so write literal routes first, then captures, then wildcards. A typed literal is the exception: `get(/shop/:code<int>, byCode)` leaves `/shop/tea` to a later `get("/shop/:name", byName)`. This needs the next compiler.
 
 Write route patterns decoded. A pattern with `%`, a trailing slash or `//` throws `RouteContract`. `url()` encodes literal segments and values. It throws for a `.` or `..` value, a `/` in a `:name` value, and an empty, `.` or `..` part of a `:name*` value.
 
@@ -146,7 +146,15 @@ A parameter typed by a [model](../kscript-orm/README.md#route-model-binding), su
 
 ## Resource routes
 
-`resource("/books", books, key: "book")` routes every standard action the module `books` exports. Missing actions are not routed. Modifiers such as `->can(canEdit)` apply to each route. `->name` is refused; name a route separately. Needs a compiler with resource children ([F15](https://github.com/orimovo/kscript-lang/blob/main/docs/elegant-blocks.md#f15--routes-after-f3f12)).
+`resource("/books", books, key: "book")` routes every standard action the module `books` exports. Missing actions are not routed. Modifiers such as `->can(canEdit)` apply to each route.
+
+| Write | Routes and names |
+| --- | --- |
+| `resource("/books", books, only: [index, show])` | Those two |
+| `resource("/books", books, except: [destroy])` | All but that one |
+| `resource("/books", books)->name(books)` | All, named `booksIndex`, `booksShow` and so on, for `routes.url(booksShow, id: 7)` |
+
+`only:`, `except:` and `->name` need the next compiler. Needs a compiler with resource children ([F15](https://github.com/orimovo/kscript-lang/blob/main/docs/elegant-blocks.md#f15--routes-after-f3f12)).
 
 | Export | Route |
 | --- | --- |
@@ -508,6 +516,15 @@ routes(after: stamped) {
 | `routes(after: f) { }`, `bootstrap(after: f) { }` | Everything, also 404 and 405 |
 
 `after: [first, second]` takes several, and inner ones run first. The function gets the request and the answer, and returns an answer. When it throws, the visitor gets a bare 500. It cannot swap the contents of a file. Check: `python3 -B tests/http_answers.py /path/to/kscript`.
+
+## Go back, and know the route
+
+| Write | Is |
+| --- | --- |
+| `routes.back(request, home)` | A redirect to the page that the person came from. From another site, or without `Referer`, to the route `home` |
+| `routes.current(request)` | The name of the route that answers, or null |
+
+A `Referrer-Policy` of `no-referrer` sends no `Referer`, so `back` then goes to the named route. Check: `python3 -B tests/http_requests.py /path/to/kscript`.
 
 ## Return a response
 
