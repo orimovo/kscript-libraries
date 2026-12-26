@@ -48,6 +48,32 @@ echo i18n.translate(messages, "cart.items", "ru", count: 3)    // "3 товар�
 
 Use single-quoted strings for literal `{name}` slots. Missing values leave slots intact. Substituted values are converted to text once and never scanned for further slots. Escape the result for its destination when rendering HTML.
 
+### Files of messages
+
+`messages` reads every locale at once, from the JSON text of each file or from maps. Run it with `--read .`.
+
+```text
+import "kscript/io" as io
+
+let words = i18n.messages({en: io.readText("locales/en.json"), fr: io.readText("locales/fr.json")})
+echo words->text("cart.items", "fr", count: 3)
+```
+
+```kscript
+import "kscript/i18n" as i18n
+
+let words = i18n.messages({en: '{"hello": "Hello", "bye": "Bye"}', fr: '{"hello": "Bonjour"}'})
+echo words->text("hello", "fr-CA")   // "Bonjour"
+echo words->missing("fr")            // ["bye"]
+```
+
+| Call | Gives |
+| --- | --- |
+| `words->text(key, locale, count, values)` | As `translate`. `fr-CA` without a file takes `fr`, then the fallback |
+| `words->missing(locale)` | The keys that the fallback has and this locale lacks. Check in a test that it is empty |
+
+`messages(files, fallback: "en")` fails with `LocaleError` for a name that is no locale code, text that is not a JSON object, or a fallback without a file.
+
 A form that a table leaves out uses `other`. `count` needs one of the [languages below](#languages). `plural(count, locale)` gives the form itself, for a whole number: `one`, `few`, `many` or `other`.
 
 ## Numbers, money and words

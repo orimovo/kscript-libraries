@@ -235,6 +235,8 @@ routes {
 
 The [full rules](https://github.com/orimovo/kscript-lang/blob/main/docs/language.md#read-a-form) are in the language reference. `->bodyLimit(4096)` answers 413 for a body over that many bytes, form, JSON or other. It can only lower what the server reads. For the whole site write `bodyLimit` and `uploadLimit` in [kscript.json](../kscript-http/README.md#for-every-answer).
 
+`->timeout(30s)` gives one route longer than five seconds, up to 15 minutes. Such a program serves with two workers or more, and the [rules](https://github.com/orimovo/kscript-lang/blob/main/docs/http.md#a-route-that-takes-longer) say how. It needs the next compiler.
+
 ### Show a refused form again
 
 `->refused(page)` calls a page of your application when the form is refused. A browser gets the page with what was typed and a message at each field. Any other caller gets the JSON above.

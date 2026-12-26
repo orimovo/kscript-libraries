@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "name": "kscript/rooms",
+  "kind": "library",
+  "version": "0.1.0-rc.1",
+  "exports": { ".": "src/index.kscript" },
+  "dependencies": {
+    "kscript/socket": { "shared": true },
+    "kscript/shared": { "shared": true }
+  },
+  "capabilities": []
+}

@@ -1,0 +1,1 @@
+0.17.1 the libraries wait for 0.18.0: kscript/http 0.3.0-rc.15 and later, and what imports it, needs the http review of kscript-lang #438 (S1), and the route tests need its typed segments

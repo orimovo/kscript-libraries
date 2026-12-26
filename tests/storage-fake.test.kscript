@@ -1,0 +1,56 @@
+import "kscript/sql" as sql
+import "kscript/orm" as orm
+import "kscript/migration" as migration
+import "kscript/database" as database
+
+type Title with [string] { trim, min: 3, max: 8 }
+type Stars with [int] { min: 1, max: 5 }
+type Code with [string] { pattern: /^[A-Z]{3}$/ }
+enum Shelf { novel, poem }
+orm Writer { id: orm.Id, name: string, mail: email(unique), books: orm.HasMany<Volume> }
+orm Volume {
+    id: orm.Id,
+    writer_id: Writer.Id(cascade),
+    writer: orm.BelongsTo<Writer>,
+    title: Title,
+    stars: Stars,
+    shelf: Shelf,
+    pages: int = 10,
+    ratio: float,
+    lent: bool,
+    slot: slug(unique),
+    key: uuid,
+    note: string?,
+    code: Code?
+}
+orm Stamp { id: orm.Id, code: Code }
+orm Note with [orm.Owned] { id: orm.Id, text: string, tags: list<string> }
+
+let plan = [database.tables([Writer, Volume, Stamp, Note])]
+assert(database.migrate(plan) == 1)
+
+let made = Volume->fake(20)
+assert(made.length == 20 and Volume->count() == 20 and Writer->count() == 20)
+for book in made {
+    assert(book.title.length >= 3 and book.title.length <= 8)
+    assert(book.stars >= 1 and book.stars <= 5)
+    assert(book.pages == 10 and book.code == null and book.note != null)
+}
+
+// What the caller gives is in every row, and then no other row is made for a link.
+let ada = Writer->create(name: "Ada", mail: "ada@example.com")
+let hers = Volume->fake(3, values: {writer_id: ada.id, shelf: "poem"})
+assert(hers->count(fn(book) => book.writer_id == ada.id and book.shelf == "poem") == 3 and Writer->count() == 21)
+
+// A rule that text cannot be made up for has to be given.
+var refused = false
+try { let none = Stamp->fake() } catch ModelError { refused = true }
+assert(refused and Stamp->count() == 0)
+assert(Stamp->fake(values: {code: "ABC"}).length == 1)
+
+// A list is JSON, which the caller gives. An owned model says whose rows these are.
+let mine = Note->ownedBy("u1")->fake(2, values: {tags: ["a"]})
+assert(mine.length == 2 and Note->ownedBy("u1")->count() == 2 and Note->ownedBy("u2")->count() == 0)
+
+assert(sql.rollback(migration.plan(plan, sql.dialect())).ok)
+echo "storage passed"

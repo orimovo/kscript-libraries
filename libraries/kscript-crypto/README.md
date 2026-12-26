@@ -22,6 +22,74 @@ if not crypto.verifyHmacSha256("example-key", "seed:42", mac) => throw Signature
 
 `hmacSha256(key, message)` signs the UTF-8 bytes of `message` and returns 64 lowercase hexadecimal characters. `verifyHmacSha256(key, message, mac)` compares in constant time and returns false for a wrong or malformed `mac`, including uppercase hex. Both accept a key of 1 to 1024 bytes and a message of at most 65536 bytes, and throw `CryptoService` outside those limits. Keys are text, so pick a random one such as `randomToken()` output. They need `kscript-services` 0.1.0-rc.6 or later.
 
+## Older hashes, and webhooks
+
+```kscript
+import "kscript/crypto" as crypto
+
+let mac = crypto.hmac("webhook-secret", "body", hash: crypto.Hash.sha1, base64: true)
+if not crypto.verifyHmac("webhook-secret", "body", mac, hash: crypto.Hash.sha1, base64: true) => throw Signature "Invalid signature"
+echo crypto.sha512("abc")
+echo crypto.legacyMd5("ann@example.org")
+```
+
+| Function | Gives |
+| --- | --- |
+| `sha512(value)` | 128 hexadecimal characters |
+| `hmac(key, message, hash: crypto.Hash.sha256, base64: false)` | The HMAC with `sha1`, `sha256` or `sha512`, in hexadecimal or base64 |
+| `verifyHmac(key, message, mac, hash:, base64:)` | True when `mac` fits, compared in constant time. Hexadecimal is lowercase |
+| `legacyMd5(value)`, `legacySha1(value)` | The old digests |
+
+⚠️ `legacyMd5`, `legacySha1` and `Hash.sha1` are only to talk to old systems, never for passwords or signatures of your own.
+
+## Encrypt a value you must read again
+
+```kscript fragment
+import "kscript/crypto" as crypto
+
+settings Shop { secretKey: hidden string }
+
+let sealed = crypto.encrypt(Shop.secretKey->reveal(), token, context: "user:{user.id}")
+let again = crypto.decrypt(Shop.secretKey->reveal(), sealed, context: "user:{user.id}")
+```
+
+| Function | Does |
+| --- | --- |
+| `encryptionKey()` | A new key: 43 characters, `hidden`, so it stays out of output and JSON |
+| `encrypt(key, value, context: "")` | `v1.` and the value under AES-256-GCM, with a fresh random nonce |
+| `decrypt(key, sealed, context: "")` | The value. `key` is one key or a list of up to 8, newest first, while you change keys |
+
+Make the key once with `echo crypto.encryptionKey()->reveal()`, put that line in `.env` and keep a copy: without it nothing opens again.
+
+`context` says where the value belongs, such as `"user:7:token"`: a copy in another place does not open. A changed value, another key and another context all throw the same `CryptoDecrypt`. A value holds up to 65,536 bytes and a context 1,024. Change the key long before it has sealed 4,000 million values. For passwords use `hashPassword`, which nobody can turn back.
+
+## ES256 and RS256 keys
+
+```kscript
+import "kscript/crypto" as crypto
+
+let pair = crypto.keyPair()
+let signature = crypto.sign(pair.privateKey->reveal(), "header.claims")
+if not crypto.verify(pair.publicKey, "header.claims", signature) => throw Signature "Invalid signature"
+echo crypto.thumbprint(pair.publicKey)
+```
+
+| Function | Gives |
+| --- | --- |
+| `keyPair()` | A new P-256 pair as PEM. `privateKey` is `hidden` |
+| `sign(privateKey, message)` | ES256 for a P-256 key, RS256 for an RSA key, in base64url as a web token holds it |
+| `verify(publicKey, message, signature)` | True when it fits. The key decides the algorithm, never a token's header |
+| `publicKey(privateKey)` | The public PEM |
+| `jwk(publicKey)`, `publicKeyFromJwk(jwk)` | To and from a JSON web key, such as one of a JWKS address. A `use` other than `sig` is refused |
+| `thumbprint(publicKey)` | The thumbprint of RFC 7638 |
+| `certificateRequest(privateKey, names)` | A certificate request (PKCS #10) for up to 100 host names |
+
+Never use a signature as a unique id: one message can have more than one signature that verifies. Store an id of your own.
+
+Keys are PEM text: `PRIVATE KEY`, `EC PRIVATE KEY` or `RSA PRIVATE KEY`, and `PUBLIC KEY` or `RSA PUBLIC KEY`. A settings file may hold one on a line with `\n` for the line ends. `jwk` and `thumbprint` take an Ed25519 key too. RSA keys are read, not made: 2048 to 4096 bits to sign, up to 8192 to verify. A key of another kind or size throws `CryptoService`.
+
+Sealed values and these keys need `kscript-services` 0.1.0-rc.34 or later.
+
 ## Signed links
 
 A signed link cannot be changed. Anyone who has it can open it, until it runs out.
