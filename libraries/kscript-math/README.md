@@ -1,6 +1,6 @@
 # kscript/math
 
-Angles, logarithms, roots, rounding and whole numbers, [written in KScript](src/index.kscript). It needs no permission.
+Angles, logarithms, roots, rounding, divisors and whole numbers of up to 1,000 digits, [written in KScript](src/index.kscript). It needs no permission.
 
 ```kscript
 import "kscript/math" as math
@@ -28,9 +28,55 @@ echo math.factorialText(25)          // "15511210043330985984000000"
 | `gcd(a, b)`, `lcm(a, b)` | The greatest common divisor and the least common multiple of two whole numbers, never below 0 |
 | `factorial(n)` | A whole number, for `n` up to 20 |
 | `factorialText(n)` | All the digits as text, for `n` up to 5,000 |
+| `big(value)` | A [big number](#big-numbers) from an int or its digits |
 | `pi`, `tau`, `e` | The constants. `tau` is 2 pi |
 
 The language itself has `x->abs()`, `x->floor()`, `x->ceil()`, `x->min(y)`, `x->max(y)`, `x->exp()`, `y->atan2(x)` and `x ** y`.
+
+## Big numbers
+
+An `int` ends at 9,223,372,036,854,775,807. `math.Big` is a whole number of up to 1,000 digits, and every digit is kept.
+
+```kscript
+import "kscript/math" as math
+
+let id = math.big("12345678901234567890")
+echo id->plus(math.big(1))->text()      // "12345678901234567891"
+echo math.big(2)->power(100)->text()    // "1267650600228229401496703205376"
+echo id->compare(math.big(5))           // 1
+```
+
+| Call | Gives |
+| --- | --- |
+| `a->plus(b)`, `a->minus(b)`, `a->times(b)` | A new `Big` |
+| `a->dividedBy(b)` | How often `b` goes into `a`, rounded towards zero: -7 by 2 is -3 |
+| `a->remainder(b)` | What is left over, with the sign of `a`: -1 here |
+| `a->power(n)` | `a` times itself, `n` an `int` of 0 or more |
+| `a->compare(b)` | -1, 0 or 1. `==` works too, `<` does not |
+| `a->text()` | The digits. `echo a` shows the struct, `{digits: 5}` |
+
+`b` is a `Big`, so write `math.big(1)` for 1. A failure is a `MathError`:
+
+| `argument` | When |
+| --- | --- |
+| `value` | `math.big` of something that is not digits with an optional `-`, or of more than 1,000 characters |
+| `result` | A result of more than 1,000 characters |
+| `other` | A division by 0 |
+| `exponent` | Below 0 |
+
+⚠️ The limit of 1,000 characters counts the minus, and in `math.big` leading zeros too. It holds for numbers from outside, so one request cannot keep a server busy with a huge number.
+
+A field may be a `math.Big`. In JSON it is `{"digits": "12345678901234567890"}`, and other digits there fail as `KS_REFINEMENT`. A bare JSON number past `int` does not load yet: take such an id as text and call `math.big`.
+
+```kscript
+import "kscript/math" as math
+
+struct Order { id: math.Big }
+
+let body = Order(id: math.big("12345678901234567890"))->toJson()
+let order: Order = body->parseJson()
+echo order.id->text()                   // "12345678901234567890"
+```
 
 ## Rounding
 

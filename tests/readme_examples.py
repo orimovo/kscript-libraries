@@ -44,7 +44,7 @@ INVENTORY = {
     "collections": 1,
     "color": 1,
     "component": 9,
-    "console": 3,
+    "console": 5,
     "convert": 2,
     "country": 1,
     "crypto": 4,
@@ -63,19 +63,20 @@ INVENTORY = {
     "i18n": 4,
     "ide": 0,
     "invoice": 2,
-    "io": 6,
+    "io": 7,
     "job": 4,
     "json": 1,
     "kubernetes": 1,
     "latex": 2,
     "lets-encrypt": 1,
+    "log": 2,
     "lsp": 0,
     "mail": 6,
     "mailpit": 1,
     "mariadb": 1,
     "markdown": 5,
     "mask": 2,
-    "math": 2,
+    "math": 4,
     "mcp": 0,
     "meilisearch": 1,
     "middleware": 1,
@@ -98,6 +99,7 @@ INVENTORY = {
     "redis": 2,
     "redis-provider": 1,
     "release": 2,
+    "report": 2,
     "router": 1,
     "rooms": 1,
     "routes": 12,
@@ -155,6 +157,7 @@ NEEDS_HOST = {
     "client:6": "external HTTPS origin",
     "client:7": "external HTTPS origin",
     "client:8": "external HTTPS origin",
+    "report:1": "external HTTPS origin",
     "bucket:1": "S3 server",
     "bucket:2": "S3 server",
     "bucket:3": "S3 server",
@@ -173,6 +176,7 @@ NEEDS_HOST = {
     "socket:1": "upgraded WebSocket connection",
 }
 DELEGATED = {
+    "report",
     "ai",
     "auth",
     "bucket",
@@ -329,7 +333,7 @@ def exercise(cli, version, ahead, service, root, case, code, first):
     entry = "main.kscript"
     if case in {"test:1", "chrome:1"}:
         entry = "math.test.kscript" if case == "test:1" else "chrome.test.kscript"
-    elif case in ("ai:5", "mail:5"):
+    elif case in ("ai:5", "mail:5", "log:2", "random:2"):
         entry = "asserts.test.kscript"
     elif case in {"auth:1", "html:1", "release:1", "web:2"}:
         # Compile the original excerpt as application code first. Only the
@@ -362,7 +366,7 @@ def exercise(cli, version, ahead, service, root, case, code, first):
         folder.mkdir(parents=True)
         (folder / ("first.txt" if case == "storage:1" else "name.txt")).write_text("tea", encoding="utf-8")
         grants = ["--read", data, "--write", data]
-    if case == "io:6":
+    if case in ("io:6", "io:7"):
         manifest = json.loads((app / "kscript.json").read_text(encoding="utf-8"))
         (app / "kscript.json").write_text(json.dumps({**manifest, "name": "acme/notes"}), encoding="utf-8")
         grants = ["--app-data"]
@@ -381,6 +385,9 @@ def exercise(cli, version, ahead, service, root, case, code, first):
         for name in ("git", "sort"):
             grants += ["--exec", f"{name}={Path(shutil.which(name)).resolve()}"]
         grants += ["--read", app]
+    if case == "report:2":
+        (app / "logs").mkdir()
+        grants = ["--edit", app / "logs"]
     if case in SAVES:
         data = app / "data"
         data.mkdir()
@@ -424,7 +431,7 @@ def exercise(cli, version, ahead, service, root, case, code, first):
         # The catalogue under test names no window program, and nobody gave one.
         run("run", entry, "--locked", denied=("KS_WINDOW" if case.startswith("desktop:") else "KS_GRANT",))
         print(f"Checked {case} and verified grant denial ({NEEDS_HOST[case]})")
-    elif case in {"test:1", "chrome:1"}:
+    elif case in {"test:1", "chrome:1", "log:2", "random:2"}:
         run("test", entry)
     elif case == "web:2":
         run("test", entry)

@@ -1,0 +1,67 @@
+/// From the least to the most serious.
+export type Level with [string] { oneOf: ["debug", "info", "warn", "error"] }
+
+/// What `entries()` gives a test: the names and values of the line, where a
+/// hidden one is `<hidden>`.
+export struct Entry {
+    level: string
+    message: string
+    /// The name of the logger, or null.
+    logger: string?
+    fields: map
+}
+
+/// A logger with a name, or with fields that each of its lines has.
+export struct Logger {
+    name: private set string? = null
+    fields: private set map = {}
+    fn debug(message: string, fields: map = {}) { hostLog("debug", message, this.name, this.fields->merge(fields)) }
+    fn info(message: string, fields: map = {}) { hostLog("info", message, this.name, this.fields->merge(fields)) }
+    fn warn(message: string, fields: map = {}) { hostLog("warn", message, this.name, this.fields->merge(fields)) }
+    fn error(message: string, fields: map = {}) { hostLog("error", message, this.name, this.fields->merge(fields)) }
+    /// The same fields under another name.
+    fn named(name: string): Logger => Logger(name: name, fields: this.fields)
+    /// These fields as well, also in place of one with the same name.
+    fn with(fields: map): Logger => Logger(name: this.name, fields: this.fields->merge(fields))
+}
+
+// A log line never stops the program: a field with a name of the logger, such as
+// `message`, is written with an underscore after it.
+
+/// For whoever looks for a fault. Written with `--log-level debug` only.
+///
+/// ```kscript fragment
+/// log.debug("cache miss", {key: "a"})
+/// ```
+export fn debug(message: string, fields: map = {}) { hostLog("debug", message, null, fields) }
+
+/// Something that happened, as it should.
+///
+/// ```kscript fragment
+/// log.info("book saved", {id: 4, took: 12ms})
+/// ```
+export fn info(message: string, fields: map = {}) { hostLog("info", message, null, fields) }
+
+/// Something that a person should look at, though the program goes on.
+export fn warn(message: string, fields: map = {}) { hostLog("warn", message, null, fields) }
+
+/// Something that failed.
+export fn error(message: string, fields: map = {}) { hostLog("error", message, null, fields) }
+
+/// A logger whose lines say which part of the program they come from.
+///
+/// ```kscript fragment
+/// let db = log.named("db")
+/// db->warn("slow query", {took: 2s})
+/// ```
+export fn named(name: string): Logger => Logger(name: name)
+
+/// A logger that adds these fields to each of its lines.
+export fn with(fields: map): Logger => Logger(fields: fields)
+
+/// Whether a line of this level is written. Ask before work that only the line needs.
+export fn enabled(level: Level): bool => hostLogs(level)
+
+/// In a test: what it logged so far, whatever the level. Nothing is printed there.
+/// Fails with KS_TEST_ONLY elsewhere.
+export fn entries(): list<Entry> => hostLogged()

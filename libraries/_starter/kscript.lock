@@ -37,8 +37,8 @@
       "imports": {},
       "manifest": {
         "name": "kscript/io",
-        "sha256": "53a4dff8a27157eb6dbac9f3296532c6b11d8d2409c10306088e5820504deec8",
-        "version": "0.5.0"
+        "sha256": "3229e87e9068d474604e8b17b5d348d382d7e5a24e1ac9f134e6adbbf91e646e",
+        "version": "0.5.1"
       },
       "sha256": "feddeff64e79d04d78991f43e1fb2823c6ed84223446f2a6eaaf8e15a7e868e4"
     },
