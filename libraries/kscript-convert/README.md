@@ -41,6 +41,8 @@ let config = {name: "web", ports: [80, 443], ready: "yes", run: "install\nstart\
 echo formats.encode(config, to: yaml)
 echo formats.encode(config, to: json, indented)
 echo formats.encode([{fruit: "apple", price: 3}], to: csv)
+// The format that the name of a file says.
+echo formats.encodeFor(config, "settings.yaml")
 ```
 
 | Call | Gives |
@@ -53,9 +55,18 @@ echo formats.encode([{fruit: "apple", price: 3}], to: csv)
 | `..., separator: semicolon` | Cells split at `comma`, `semicolon`, `tab` or `pipe`. `csv.separatorOf(text)` from `kscript/csv` finds the one a file uses |
 | `formats.encode(value, to: json, indented)` | JSON with two spaces a level. Compact without `indented` |
 | `formats.encode(value, to: yaml)` | YAML on lines. Text is quoted when a reader could take it for something else |
+| `formats.encodeFor(value, name, indented)` | The text for a file of this name: `.json`, `.yaml` or `.yml`, `.csv`, or `.tsv` with tabs. Another name is `FileFormat` |
 | `formats.encode(rows, to: csv)` | CSV from a list of lists, or of maps. Names become the first row in order of the alphabet |
 
 What `encode` writes, `convert` reads back as the same value, within the limits below. YAML has a line for each item, so write a value of more than 10,000 items as JSON. CSV keeps no types, so its cells come back as text, and null as an empty cell. Fields marked `hidden` stay out, as they do with `toJson`.
+
+## Files
+
+With `kscript/io`, one line writes a file in the format its name says. Run it with `--write .`.
+
+```text
+io.writeText("prices.yaml", formats.encodeFor(prices, "prices.yaml"))
+```
 
 ## YAML
 
@@ -78,6 +89,7 @@ What `encode` writes, `convert` reads back as the same value, within the limits 
 | --- | --- |
 | `Json`, `Yaml`, `Csv` | Text that cannot be read, or a value that is no table |
 | `Limit` | More than one value can hold |
+| `FileFormat` | `encodeFor` does not know the ending of the name |
 
 `err.message` says what is wrong. `err.line` or `err.row` says where, counted from 1, and is null when it is not known. `row` is for CSV: a cell that holds no number, or a row that cannot be written. The heading is row 1.
 

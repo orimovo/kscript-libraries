@@ -262,3 +262,19 @@ testJson()
 testCsv()
 testWriting()
 testHidden()
+
+fn testEncodesForAFileName() {
+    let rows = [{fruit: "apple", price: 3}]
+    assert(formats.encodeFor(rows, "data.json") == formats.encode(rows, to: json))
+    assert(formats.encodeFor(rows, "out/data.YAML") == formats.encode(rows, to: yaml))
+    assert(formats.encodeFor(rows, "data.yml") == formats.encode(rows, to: yaml))
+    assert(formats.encodeFor(rows, "data.csv") == formats.encode(rows, to: csv))
+    assert(formats.encodeFor(rows, "data.tsv") == formats.encode(rows, to: csv, separator: tab))
+    assert(formats.encodeFor(rows, "data.json", indented) == formats.encode(rows, to: json, indented))
+    for name in ["data", "data.txt", "json", ".json/data", "data.json.bak"] {
+        let failure = formats.encodeFor(rows, name) catch FileFormat => err.name
+        assert(failure == name)
+    }
+}
+
+testEncodesForAFileName()

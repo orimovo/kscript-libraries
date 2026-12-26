@@ -3,6 +3,9 @@ import "kscript/csv" as records
 /// Text formats that convert can read and encode can write.
 export enum Format { json, yaml, csv }
 
+/// The name of a file does not end in a format that encodeFor knows.
+export error FileFormat { name: string }
+
 // One value of the host holds at most 1 MiB, 10,000 items and, as JSON, 48
 // levels. What a result is wrapped in takes a few bytes too.
 fn maxBytes(): int => 1048320
@@ -782,4 +785,18 @@ export fn encode(value: any, to: Format, indented: bool = false, separator: reco
     let text = data->type() == "string" ? guarded(data) : outline(data, "")
     let _ = grown(0, text, 1)
     return text + "\n"
+}
+
+/// The text that a list or a map is for a file of this name: `.json`, `.yaml` or `.yml`, `.csv`, or `.tsv` with tabs, in any case. Throws FileFormat for another name, and what encode throws.
+export fn encodeFor(value: any, name: string, indented: bool = false): string {
+    let file = name->split("/")->last()->lower()
+    let ending = file->contains(".") ? file->split(".")->last() : ""
+    return match ending {
+        "json" => encode(value, to: json, indented: indented),
+        "yaml" => encode(value, to: yaml),
+        "yml" => encode(value, to: yaml),
+        "csv" => encode(value, to: csv),
+        "tsv" => encode(value, to: csv, separator: tab),
+        any => throw FileFormat(message: "The name of the file must end in .json, .yaml, .yml, .csv or .tsv", name: name)
+    }
 }
