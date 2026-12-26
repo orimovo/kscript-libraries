@@ -164,6 +164,9 @@ def build(editor, output, libraries=LIBRARIES, builds=None, tag=None, compiler=N
         if data["schemaVersion"] != 1 or data["exports"] != {".": "src/index.kscript"}:
             raise ValueError(f"Unsupported manifest or entry point: {manifest}")
         files[entry] = source(entry, folder.parent)
+        if re.search(r'^import "\.', files[entry], re.M):
+            # The compiler allows it in a path dependency only.
+            raise ValueError(f"A catalogue package imports packages, not files: {entry}")
         parts = data.get("parts", [])
         if not isinstance(parts, list) or not (int("parts" in data) <= len(parts) <= 32):
             raise ValueError(f"Invalid parts in {manifest}")

@@ -1,4 +1,4 @@
-"""Writes src/unicode.kscript from the Unicode data of Python:
+"""Writes the Unicode tables of src/index.kscript from the data of Python:
 python3 -B libraries/kscript-url/tools/generate.py
 
 It holds what a domain name needs: which code points are marks, their combining
@@ -69,30 +69,34 @@ def main():
         first, second = (int(part, 16) for part in parts)
         if unicodedata.normalize("NFC", chr(first) + chr(second)) == chr(point):
             pairs.append((first, second, point))
-    text = f"""// Made by tools/generate.py from Unicode {unicodedata.unidata_version}. Do not edit.
+    tables = f"""// Made by tools/generate.py from Unicode {unicodedata.unidata_version}. Do not edit.
 
-/// The marks of Unicode that a name may hold, as `first, last` pairs.
-export fn marks(): list<int> => [
+// The marks of Unicode that a name may hold, as `first, last` pairs.
+fn marks(): list<int> => [
 {listed(ranges(marks), 12)}
     ]
 
-/// The combining class of each mark that has one, as `first, last, class`.
-export fn classes(): list<int> => [
+// The combining class of each mark that has one, as `first, last, class`.
+fn classes(): list<int> => [
 {listed(classes(every), 12)}
     ]
 
-/// The code points that are never seen or that a browser writes another way, as
-/// `first, last` pairs.
-export fn mapped(): list<int> => [
+// The code points that are never seen or that a browser writes another way, as
+// `first, last` pairs.
+fn mapped(): list<int> => [
 {listed(ranges(changed), 12)}
     ]
 
-/// The pairs that NFC puts together, as `first, second, result`.
-export fn pairs(): list<int> => [
+// The pairs that NFC puts together, as `first, second, result`.
+fn pairs(): list<int> => [
 {listed(pairs, 12)}
     ]
 """
-    (Path(__file__).resolve().parents[1] / "src" / "unicode.kscript").write_text(text, encoding="utf-8", newline="\n")
+    path = Path(__file__).resolve().parents[1] / "src" / "index.kscript"
+    # The catalogue takes no import of a file of its own, so the tables stand at
+    # the end of the entry.
+    code = path.read_text(encoding="utf-8").partition("// Made by tools/generate.py")[0]
+    path.write_text(code.rstrip() + "\n\n" + tables, encoding="utf-8", newline="\n")
     print(len(ranges(marks)), len(classes(every)), len(ranges(changed)), len(pairs))
 
 

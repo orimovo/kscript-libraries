@@ -60,7 +60,7 @@ Names are made small, their letters and marks are put together (NFC), and they a
 - `null`: a character that is never seen, a character that a browser writes another way (`¹`, `ﬁ`, `ｅ`), an `xn--` label that spells ASCII or is not in that form, and a mark that starts a label.
 - The Thai and Lao vowel am (`ำ`) is written as its two parts, as a browser does.
 - ⚠️ No check of right-to-left mixing: a browser refuses some names that are read here.
-- `src/unicode.kscript` is made by `tools/generate.py` from Python's Unicode data.
+- `tools/generate.py` writes the Unicode tables at the end of `src/index.kscript`, from Python's data.
 
 ## Paths
 
