@@ -187,5 +187,7 @@ fn an_answer_that_arrives_while_a_start_waits_for_the_file_is_kept() {
         })
         .unwrap();
     assert_eq!(found, 1);
+    // Windows removes no folder that holds an open file.
+    drop(other);
     std::fs::remove_dir_all(dir).unwrap();
 }
