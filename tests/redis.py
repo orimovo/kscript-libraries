@@ -68,6 +68,28 @@ ASK = HEAD + 'echo redis.get("kept") catch redis.RedisError => "{err.code}"\n'
 LOUD = HEAD + 'echo redis.get("kept")\n'
 OWN = HEAD + 'echo redis.get("\\{kscript_jobs}:payloads") catch redis.RedisError => err.code\n'
 COUNT = HEAD + 'echo redis.increment("n") catch redis.RedisError => err.code\n'
+# A script of the application's own, with the settings' switch and without it.
+SCRIPT = HEAD + '''
+fn code(work: fn(): any): string {
+    try { let result = work() } catch redis.RedisError as err { return err.code }
+    return "none"
+}
+fn stock(): any => redis.run("return redis.call('DECRBY', KEYS[1], ARGV[1])", keys: ["stock"], args: ["2"])
+if code(fn() => stock()) == "denied" { echo "off" } else {
+    assert(redis.set("stock", "5"))
+    assert(stock() == 3 and redis.get("stock") == "3")
+    assert(redis.run("return \\{ARGV[1], 7, false, \\{KEYS[1]}}", keys: ["stock"], args: ["a"])->toJson() == ["a", 7, null, ["shop:stock"]]->toJson())
+    assert(redis.run("return nil") == null)
+    assert(code(fn() => redis.run("return redis.call('NOPE')")) == "script")
+    assert(code(fn() => redis.run("return syntax (")) == "script")
+    assert(code(fn() => redis.run("return string.rep('x', 2000000)")) == "limit")
+    assert(code(fn() => redis.run("")) == "limit")
+    assert(redis.delete("stock"))
+    echo "on"
+}
+'''
+# Without a name of its own, a key of the queue or the shared state is still refused.
+INSIDE = HEAD + 'echo redis.run("return 1", keys: ["\\{kscript_jobs}:payloads"]) catch redis.RedisError => err.code\n'
 RACE = HEAD + '''
 var got = 0
 while redis.takeFirst("tickets") != null { got = redis.increment("sold") }
@@ -160,7 +182,7 @@ def exercise(cli, provider, root, server):
             assert not done.returncode, (args, done)
         return done.stdout.decode("utf-8")
 
-    for name, text in {"everyday": EVERYDAY, "keep": KEEP, "ask": ASK, "loud": LOUD, "own": OWN, "count": COUNT, "race": RACE,
+    for name, text in {"everyday": EVERYDAY, "keep": KEEP, "ask": ASK, "loud": LOUD, "own": OWN, "count": COUNT, "race": RACE, "script": SCRIPT, "inside": INSIDE,
                        "steady": STEADY, "queued": QUEUED, "drain": DRAIN, "shared": SHARED}.items():
         folder = root / name
         folder.mkdir()
@@ -174,6 +196,11 @@ def exercise(cli, provider, root, server):
         run([cli, "lock", source])
         run([cli, "build", source, "--out", binary, "--locked"])
         commands[name] = ([cli, "run", source], [binary])
+
+    # A script is written in the program, so data never becomes part of one.
+    built = root / "script" / "built.test.kscript"
+    built.write_text(HEAD + 'echo redis.run(redis.get("x") ?? "return 1")\n', encoding="utf-8")
+    run([cli, "check", built], error="KS_SQL")
 
     def config(**chosen):
         settings.write_text(json.dumps(chosen), encoding="utf-8")
@@ -213,6 +240,14 @@ def exercise(cli, provider, root, server):
         with_password = server.url("", 0)
         config(redis=with_password)
         assert ask("own", native) == "denied"
+
+        # Scripts are off until the settings turn them on.
+        config(redis={"url": with_password, "name": "shop"})
+        assert ask("script", native) == "off"
+        config(redis={"url": with_password, "name": "shop", "scripts": True})
+        assert ask("script", native) == "on"
+        config(redis={"url": with_password, "scripts": True})
+        assert ask("inside", native) == "denied"
 
         # Many programs share one list and one counter.
         config(redis=with_password, privateNetwork=True)
