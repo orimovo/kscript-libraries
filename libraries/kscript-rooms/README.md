@@ -34,7 +34,7 @@ if event.kind == "http" {
 
 `kscript.json` grants `"listen": true` to `kscript/socket`, `"service": true` to `kscript/shared`, and both to `kscript/rooms`. Run with `kscript serve main.kscript --service PATH --locked`.
 
-A room name that a visitor sends gives no right by itself. Check that this visitor may join, as `mayJoin` does, and check again before a `send` to a room that the visitor names.
+A room name that a visitor sends gives no right by itself. Check that this visitor may join, as `mayJoin` does, and check again before a `send` or `members` of a room that the visitor names.
 
 | Call | Does |
 | --- | --- |
@@ -48,11 +48,11 @@ A room name that a visitor sends gives no right by itself. Check that this visit
 
 | What | How it behaves |
 | --- | --- |
-| Another server | Its members get a text within 2 seconds. Up to 100 texts wait for one socket |
+| Another server | Its members get a text within 2 seconds. A text waits 10 seconds at most: up to 100 texts and 1,000,000 bytes for one socket, 4 MiB for one room in 10 seconds. What does not fit is not counted by `send` |
 | A closed socket | Leaves its rooms. `kept` still answers in the `close` event, and for 10 seconds |
 | A server that dies | Its members and values go within a minute |
-| A full store | The store is a cache: it drops what ends first, so give it enough `maxBytes` |
-| Limits | A room name 200 characters, a member name 128, a text 65,536. A member list is one value of 1,000,000 bytes, some thousands of members |
+| A full store | The store is a cache and drops what ends first: waiting texts go first, and a member list that it drops gets each socket back within 2 seconds. When the store is too small for a room, `join` throws `RoomsError`: give it a larger `maxBytes` |
+| Limits | A room name 200 characters, a member name 128, a text 65,536. A room is one value of the store: 10,000 members and 1,000,000 bytes at most, whichever comes first |
 | Timers | `join` and `keep` use one of the socket's 4, under the key `kscript.rooms` |
 | Errors | `RoomsError`, also when another server holds a room for more than 2 seconds |
 

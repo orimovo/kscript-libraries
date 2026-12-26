@@ -29,21 +29,23 @@ import "kscript/rooms" as rooms
 fn joined(room: string, id: int, name: string): string {
     try {
         return "joined {rooms.join(room, id, name)}"
-    } catch {
-        return "refused"
+    } catch failure {
+        return "refused {failure.type}"
     }
 }
 
 fn sent(room: string, message: string): string {
     try {
         return "reached {rooms.send(room, message)}"
-    } catch {
-        return "refused"
+    } catch failure {
+        return "refused {failure.type}"
     }
 }
 
 let event = rooms.receive()
-if event.kind == "http" {
+if event.kind == "close" {
+    shared.put("saw.close", "yes", ttl: 1m)
+} else if event.kind == "http" {
     let request = socket.upgrade(event)
     if request == null {
         socket.refuse(404)
@@ -72,10 +74,28 @@ if event.kind == "http" {
     } else if data == "leave" {
         socket.send(id, "left {rooms.leave("lobby", id)}")
     } else if data->startsWith("seed ") {
+        // seed COUNT LENGTH: a room of that many members, then this socket joins.
+        let parts = data->split(" ")
         var list = []
-        for i in 0..data->slice(5)->toInt() { list = list->push(["1", "x"->repeat(128)]) }
+        for i in 0..parts[1]->toInt() { list = list->push(["1", "x"->repeat(parts[2]->toInt())]) }
         shared.put("kscript.rooms.room:big", list->toJson(), ttl: 1m)
         socket.send(id, joined("big", id, "y"->repeat(128)))
+        rooms.leave("big", id)
+    } else if data->startsWith("name ") {
+        socket.send(id, joined("big", id, "y"->repeat(data->slice(5)->toInt())))
+    } else if data == "hold" {
+        socket.send(id, "{shared.lock("kscript.rooms.room:lobby", ttl: 8s) != null}")
+    } else if data == "saw" {
+        socket.send(id, shared.get("saw.close") ?? "no")
+    } else if data == "crowd" {
+        // 100 members of another server, and a flood of the longest texts.
+        var list = []
+        for i in 0..100 {
+            list = list->push(["{i + 10}", "m{i}"])
+            shared.put("kscript.rooms.socket:{i + 10}", "\\{}", ttl: 1m)
+        }
+        shared.put("kscript.rooms.room:crowd", list->toJson(), ttl: 1m)
+        socket.send(id, sent("crowd", "x"->repeat(65536)))
     } else if data == "flood" {
         shared.put("kscript.rooms.room:flood", [["2", "slow"]]->toJson(), ttl: 1m)
         shared.put("kscript.rooms.socket:2", "\\{}", ttl: 1m)
@@ -176,9 +196,15 @@ def exercise(cli, provider, root):
             # Every tenth beat renews the room.
             store.rows("""UPDATE entries SET value = json_set(value, '$.beats', 9) WHERE value LIKE '%"beats"%'""")
             eventually(lambda: left(store, '"bob"]')[0] > 45000)
+            # A full store can drop a member list: the next beat puts the socket back.
+            store.rows("""DELETE FROM entries WHERE value LIKE '[[%'""")
+            eventually(lambda: sorted(json.loads(ask(ann, "who"))) == ["ann", "bob"])
             # Leaving.
             assert ask(bob, "leave") == "left true"
             assert ask(bob, "leave") == "left false"
+            assert ask(ann, "who") == '["ann"]'
+            # Also after its next beat.
+            time.sleep(3)
             assert ask(ann, "who") == '["ann"]'
             # A visitor who closes is gone at once.
             eve = connect(("127.0.0.1", two), "eve")
@@ -199,15 +225,42 @@ def exercise(cli, provider, root):
         cat.close()
         bob.close()
 
+        # A close while another server holds the room still reaches the application.
+        dot = connect(("127.0.0.1", one), "dot")
+        store.rows("""DELETE FROM entries WHERE value = 'yes'""")
+        assert ask(ann, "hold") == "true"
+        dot.close()
+        eventually(lambda: ask(ann, "saw") == "yes")
+        time.sleep(6)
+
         # Each limit, filled up to it.
         assert ask(ann, "long") == "reached 0"
-        assert [text(ann) for _ in range(5)] == ["refused", "reached 0", "refused", "refused", "refused"]
-        assert ask(ann, f"seed {FULL - 1}") == "joined true"
-        assert ask(ann, f"seed {FULL}") == "refused"
+        refused = "refused RoomsError"
+        assert [text(ann) for _ in range(5)] == [refused, "reached 0", refused, refused, refused]
+        assert ask(ann, f"seed {FULL - 1} 128") == "joined true"
+        assert ask(ann, f"seed {FULL} 128") == refused
+        assert ask(ann, "seed 9999 1") == "joined true"
+        assert ask(ann, "seed 10000 1") == refused
         assert ask(ann, "flood") == "reached 100"
+        # A room holds 4 MiB of waiting texts in 10 seconds, and they end first.
+        assert ask(ann, "crowd") == "reached 64"
+        assert all(0 < each <= 10000 for each in left(store, 'xxxxxxxx"]') )
         assert ask(ann, "big 1000000") == "kept true"
         assert ask(ann, "big 1000001") == "refused"
         ann.close()
+
+    # A store too small says so and forgets the refused room: first for a value
+    # that does not fit, then for two that do not fit beside each other.
+    for most in (100, 200):
+        settings = json.loads(config.read_text(encoding="utf-8"))
+        settings["shared"]["maxBytes"] = most
+        config.write_text(json.dumps(settings), encoding="utf-8")
+        store.rows("DELETE FROM entries")
+        with listening(command, app, env) as port:
+            ann = connect(("127.0.0.1", port), "ann")
+            assert ask(ann, "name 90") == "refused RoomsError", most
+            assert not store.rows("""SELECT 1 FROM entries WHERE value LIKE '%yyyy%'""")
+            ann.close()
     store.drop()
     print("rooms: two servers, one store")
 
