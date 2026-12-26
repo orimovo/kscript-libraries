@@ -451,7 +451,7 @@ def run(kscript, root):
     def cli(action, *args, error=None):
         flags = [] if action == "lock" else ["--locked"]
         result = subprocess.run([kscript, action, entry.name, *args, *flags], cwd=app,
-                                capture_output=True, timeout=600)
+                                capture_output=True, timeout=120)
         assert (result.returncode == 0) == (error is None), result
         doc = json.loads(result.stdout)
         if error:

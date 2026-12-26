@@ -191,7 +191,7 @@ def exercise(cli, root, slug, compose):
     def invoke(command, *args, error=None):
         flags = [] if command == "lock" else ["--locked"]
         result = subprocess.run([cli, command, entry.name, *args, "--env", "ci", *flags], cwd=app,
-                                env=env, capture_output=True, timeout=600)
+                                env=env, capture_output=True, timeout=120)
         assert (result.returncode == 0) == (error is None), (slug, result, entry.read_text())
         payload = json.loads(result.stdout)
         if error:
