@@ -18,9 +18,10 @@ The server uses append-only persistence on a named volume at `/data`. The image 
 
 ```kscript fragment
 echo environment.settings(target, local: false)->toJson(pretty: true)
+echo environment.tlsNote()
 ```
 
-Put the lines in the private [kscript-services.json](../../services/README.md#install-a-provider) of the application, and write the password where `PASSWORD` stands. The plan never holds it. From a container of the same network, `settings` prints:
+Put the lines in the private [kscript-services.json](../../services/README.md#install-a-provider) of the application, and write the password where `PASSWORD` stands. The plan never holds it. From a container of the same network, the first line prints:
 
 ```json
 {

@@ -25,7 +25,7 @@ export fn block(
 /// The lines of `kscript-services.json` that use this server: `redis` for `kscript/redis`,
 /// `jobs` for queues and `shared` for `kscript/shared`. The plan never holds the password:
 /// write it where `PASSWORD` stands. With `local: false` the program runs beside the server in
-/// its container network and the lines say `valkeys://`. The plan has no TLS: this prints what to
+/// its container network and the lines say `valkeys://`. The plan has no TLS: `tlsNote` says what to
 /// change without it.
 export fn settings(target: Environment, local: bool = true): map {
     let store = checked(target)
@@ -37,11 +37,12 @@ export fn settings(target: Environment, local: bool = true): map {
     var result: map = {redis: address}
     if store.queue { result = result->set("jobs", address + "/1") }
     if store.cache { result = result->set("shared", {url: address + "/2"}) }
-    if not local {
-        echo "The plan has no TLS: without TLS on a private network, write valkey:// and add privateNetwork: true yourself, which also lets PostgreSQL connect without TLS on private addresses."
-    }
     return result
 }
+
+/// What to tell the reader of the `local: false` lines. Print it under them. A provider
+/// cannot print: it also holds a command plan.
+export fn tlsNote(): string => "The plan has no TLS: without TLS on a private network, write valkey:// and add privateNetwork: true yourself, which also lets PostgreSQL connect without TLS on private addresses."
 
 export fn deploy(name: string, target: Environment): map {
     if not (name === target.name) => throw Validation "Deployment name does not match the environment"

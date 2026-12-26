@@ -73,10 +73,14 @@ export fn block(queue: store.Queue, jobs: list<kjob.Spec>, pollMilliseconds: sto
 }
 
 fn serve(queue: store.Queue, jobs: list<kjob.Spec>, held: store.Job): Outcome {
+    // Before the last look at the batch, so that no call stands between that look and the job.
+    store.holding(queue, held)
     let turn = opened(queue, jobs, held)
     let ended = turn.ended
-    if ended != null => return ended ?? throw WorkerError "No outcome"
-    store.holding(queue, held)
+    if ended != null {
+        store.released()
+        return ended ?? throw WorkerError "No outcome"
+    }
     let ran = attempt(jobs, turn.payload)
     store.released()
     return closed(turn, ran)
@@ -246,6 +250,7 @@ export fn take(jobs: list<kjob.Spec>, command: string?, names: string?, log: str
 }
 
 fn begun(queue: store.Queue, jobs: list<kjob.Spec>, held: store.Job, log: string): Turn {
+    store.holding(queue, held)
     let taken = opened(queue, jobs, held)
     let ended = taken.ended
     let name = owner(jobs, taken.payload)
@@ -254,7 +259,6 @@ fn begun(queue: store.Queue, jobs: list<kjob.Spec>, held: store.Job, log: string
     var data: map? = null
     for spec in jobs { if spec.name == name { data = spec->decode(taken.payload) } }
     if data == null => return nothing(end(taken, {ok: false, reason: {job: name, code: "rejected"}}, log))
-    store.holding(queue, held)
     return {code: again, job: name, data: data, taken: taken}
 }
 
