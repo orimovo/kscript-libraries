@@ -196,7 +196,7 @@ fn problem(code: string): map {
         not_adopted: "KScript did not make the tables of this SQLite file. Run: kscript db adopt --service FILE. It keeps a copy and changes no table",
         file_mode: "Other people on this machine can open the SQLite file. Run: chmod 600 FILE",
         denied: "Name the program that opens the database: --service FILE",
-        invalid_sql: "A statement does something that a migration may not do, such as a PRAGMA or two statements in one text. Views, triggers and full-text tables are made by kscript db, not by a program. A table with a trigger cannot be copied: drop the trigger first",
+        invalid_sql: "A statement does something that a migration may not do, such as a PRAGMA or two statements in one text. Views, triggers and full-text tables are made only by kscript db migrate, not by a program: run it again if a seeder ran first. A table with a trigger cannot be copied: drop the trigger first",
         sql_busy: "Somebody else is writing to the database. Try again",
         sql_no_table: "A statement names a table that is not there",
         sql_no_column: "A statement names a column that is not there",

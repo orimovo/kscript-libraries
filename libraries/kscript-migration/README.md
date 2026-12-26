@@ -117,7 +117,8 @@ migration addSearch {
 
 | | |
 | --- | --- |
-| Who runs them | `kscript db migrate`, `rollback` and `fresh`. ⚠️ `database.migrate()` in a program or a test is refused |
+| Who runs them | `kscript db migrate`, `rollback` and `fresh`, and `kscript serve` for its own local database. ⚠️ `database.migrate()` in a program or a test is refused |
+| After a seeder | One run makes one marked change. When a migration names a seeder, run `kscript db migrate` again for the views after it |
 | `sql.execute`, `sql.query`, a transaction | Make and drop none of them. They read a view, and search with `MATCH`, `bm25`, `highlight` and `snippet` |
 | A trigger | Can do what `sql.execute` can do: no `ATTACH`, `PRAGMA`, file or extension |
 | A table with a trigger | A change that copies the table stops. Drop the trigger first and make it again |
