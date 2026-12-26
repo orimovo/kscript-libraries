@@ -123,7 +123,29 @@ echo seen.dispatched[1].delaySeconds
 | `->count(Greet)`, `->pushed(Greet)` | How many, and the fields of each |
 | `->collect(Mail)` | What a real `->dispatch` or `batch` queued in the test's own store. It puts the jobs back. That uses up one attempt of each, and a job on its last attempt starts afresh. Delayed jobs are not seen |
 
-A fake does not catch a real `->dispatch`. With `collect` the test needs a store: `kscript run x.test.kscript --service /path/to/kscript-services`.
+A fake does not catch a real `->dispatch`: `collect` reads it from the test's own store. Run no code of yours differently:
+
+```kscript fragment
+import "kscript/job" as job
+import "../jobs.kscript" as jobs
+
+fn testSignUpQueuesAGreeting() {
+    jobs.signUp("Ann")
+    let seen = job.fake()->collect(jobs.Mail())
+    assert(seen->count(jobs.Greet()) == 1)
+    assert(seen->pushed(jobs.Greet())[0].name == "Ann")
+}
+```
+
+```sh
+kscript test --service /path/to/kscript-services --temp-data
+```
+
+| | |
+| --- | --- |
+| `jobs.kscript` | Your own file with `export queue Mail {}`, `export job Greet` and the function that dispatches |
+| A queue or job of another file | Is called: `jobs.Mail()` |
+| A queue or job in the test file | Only the top level of the file sees its name, not a test function |
 
 ## Test a handler
 
@@ -174,6 +196,5 @@ Declare `kscript/job` with `"service": true` beside `kscript/queue`. A job reach
 
 | Wanted | Waits for |
 | --- | --- |
-| A fake that catches `->dispatch` in `kscript test` | A service stand-in in the test runner, which has no `--service` today |
 | A required field missing from `dispatch` as a compile error | Today it is `KS_THROW` before anything is queued |
 | `dispatch(item, on:)` with the payload as one value | Named fields are the typed form for now |

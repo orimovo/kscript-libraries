@@ -10,12 +10,15 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+from urllib.parse import urlencode
 
 from site_app import App, PAGES
 
-MAIN = """import "kscript/http" as http
+MAIN = """import "kscript/component" as component
+import "kscript/http" as http
 import "kscript/routes" as routes
 import "kscript/session" as session
+import "kscript/view" as view
 import "kscript/web" as web
 
 struct Cart { books: list<int>, note?: string }
@@ -74,11 +77,26 @@ fn fails(request: http.Request): string {
     let none: list<int> = []
     return "{none[0]}"
 }
+fn kept(request: http.Request): string => session.get(request, "filter") ?? "none"
+
+// A part of the page that keeps what was chosen for the next visit.
+component Filter {
+    request: http.Request
+    action choose(filter: string) { session.put(request, "filter", filter) }
+    ```html
+    <form on:submit={choose}><input bind={filter}><button>Keep</button></form><p id="kept">{kept(request)}</p>
+    ```
+}
+fn filtered(request: http.Request) => ```html
+    {Filter(request: request)}
+```
+
 fn after(request: http.Request, answer: web.Response): web.Response => answer->withHeader("X-After", "1")
 
 routes(after: after) {
     get("/", show)
     get("/plain", plain)
+    get("/filter", filtered)
     post("/add/:id", add)
     post("/old", old)
     post("/both", both)
@@ -99,10 +117,12 @@ class Browser:
     def __init__(self, site):
         self.site, self.jar, self.seen = site, {}, []
 
-    def ask(self, path, method="GET", status=200):
+    def ask(self, path, method="GET", status=200, body=b""):
         cookies = "; ".join(f"{name}={value}" for name, value in self.jar.items())
         headers = {"Sec-Fetch-Site": "same-origin", **({"Cookie": cookies} if cookies else {})}
-        answer = self.site.ask(path, method, headers)
+        if body:
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+        answer = self.site.ask(path, method, headers, body)
         assert answer.status == status, (path, answer)
         self.seen = [value for key, value in answer.fields if key == "set-cookie"]
         for line in self.seen:
@@ -111,6 +131,20 @@ class Browser:
             if "Max-Age=0" not in line.replace(" ", "").split(";"):
                 self.jar[name] = value
         return answer.body.decode()
+
+
+def component(site):
+    """A component reads and keeps values of the visitor, and no id is in its page."""
+    ann = Browser(site)
+    page = ann.ask("/filter")
+    assert ann.seen == [] and '<p id="kept">none</p>' in page
+    sealed = re.search('name="_seal" value="([^"]*)"', page)[1]
+    body = urlencode({"_seal": sealed, "_call": "choose", "filter": "tea"}).encode()
+    page = ann.ask("/filter?_live=filter-1", "POST", body=body)
+    assert '<p id="kept">tea</p>' in page and len(ann.seen) == 1
+    assert ann.jar["__Host-visit"] not in page
+    assert '<p id="kept">tea</p>' in ann.ask("/filter")
+    assert '<p id="kept">none</p>' in Browser(site).ask("/filter")
 
 
 def check(site, name, provider):
@@ -212,6 +246,7 @@ def run(kscript, services, root):
             if command[0] == kscript:
                 site.until("Serving")
             check(site, name, provider)
+            component(site)
         print(f"Verified visits on {name}", flush=True)
     # Safari keeps no Secure cookie of plain http, not even on this computer.
     with app.running(app.vm("--dev", *service)) as site:

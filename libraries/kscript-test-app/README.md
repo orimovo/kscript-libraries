@@ -1,6 +1,6 @@
 # kscript/test-app
 
-Ask your app for a page in a test, and click through it. No server is started and no port is opened.
+Ask your app for a page in a test, click through it and fill in its forms. No server is started and no port is opened.
 
 ```sh
 kscript lib add kscript/test-app
@@ -90,15 +90,64 @@ kscript test
 | `reply->follow("All books")` | Click the link with this text |
 | `reply->visit(path)` | Ask for a page as the same visitor, with the cookies until here |
 | `reply->post(path)`, `put`, `patch`, `delete` | Send something as the same visitor |
+| `reply->press("Save", {title: "Dune"})` | Fill in the form of this button, press it and go where it leads |
 
 | Reply | |
 | --- | --- |
 | `reply.status`, `reply.path` | The number, and the address that was asked |
 | `reply.location` | Where a redirect leads, or null |
 | `reply->text()` | What a person reads: no tags and no scripts |
+| `reply->element("#total")` | The first element that the selector names |
+| `reply->elements("li.done")` | Every such element, in the order of the page |
 | `reply.body`, `reply.bytes` | All of it as text, or as bytes for a picture |
 | `reply->header("content-type")` | The first header with that name, or null |
 | `reply->json()` | The body as data |
+
+## Fill in and press
+
+```kscript fragment
+fn testRename() {
+    let page = app.get("/books/7/edit")
+    let saved = page->press("Save", {Title: "Dune Messiah", read: true, shelf: "Back"})
+    assert(saved.path == "/books/7")
+    assert(saved->element("h1").text == "Dune Messiah")
+    assert(saved->element("p.flash")->hasClass("good"))
+}
+```
+
+`press` sends what a browser would send: hidden inputs such as a form proof, what the page had filled in, then your values. It works on a [live component](../kscript-component/README.md) too: `page->press("Remove Tea")`.
+
+| | |
+| --- | --- |
+| Button | By its text, or its `aria-label` |
+| Input | By its `name`, or the text of its label |
+| Tick box | `true` or `false`. Several of one name take a list |
+| Radio button, `select` | By the value or the words beside it. Only what the page offers |
+| Two buttons with one text | `page->press("Remove", inside: "li[data-key=7]")` |
+| An `element` | `.text`, `.classes`, `->hasClass("done")`, `->attribute("href")` |
+| A selector | A tag, `#id`, `.class`, `[name=value]`, joined, and a space for "somewhere inside" |
+
+⚠️ No script runs. A button that only a script acts on, a file input and `required` or `pattern` in the browser are not tried: the server's own checks are.
+
+## Sign in as somebody
+
+Press the buttons of your own sign-in page. The cookie stays with the visitor.
+
+```kscript fragment
+fn ann(): app.Reply {
+    let page = app.get("/sign-in", headers: {Host: "shop.example"})
+    return page->press("Sign in", {Email: "ann@example.com", Password: "a fixture passphrase"})
+}
+
+fn testOrders() {
+    assert(ann()->visit("/account/orders")->elements("li").length == 2)
+    assert(app.get("/account/orders").status == 401)
+}
+```
+
+Name the host of `http.origin` as `Host`, or the sign-in is refused as coming from another site. A policy or a guard is a function: call it with any user.
+
+## What fails a test
 
 A test fails with a `TestFailure` that says what is there instead. Its `reason` is for a `catch`:
 
@@ -109,6 +158,11 @@ A test fails with a `TestFailure` that says what is there instead. Its `reason` 
 | `outside` | It leads to another site |
 | `noAnswer` | The app ended before it answered |
 | `noRedirect` | The answer names no other address |
+| `noButton`, `buttons` | No button has this text, or several do. The report lists them |
+| `noField`, `fields` | The form has no such input, or two have this label |
+| `choice`, `hidden`, `file` | A person could not fill this in |
+| `disabled`, `noForm` | The button is off, or only a script acts on it |
+| `noElement` | The selector names nothing |
 | `redirects` | More than 10 redirects in a row |
 | `again` | A 307 or 308 asks for a `POST` once more |
 

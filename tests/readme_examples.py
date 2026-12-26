@@ -32,18 +32,20 @@ PACKAGES = {p.name: p for tree in ("libraries", "providers") for p in (ROOT / tr
 # Make a disappeared fence or a new example that needs a fixture visible in CI.
 INVENTORY = {
     0: "debug docs ide lsp mcp oidc service worker",
-    1: "backups cache caddy chrome clock collections csv docs-site fly json kubernetes lets-encrypt mailpit "
-       "mariadb markdown mask meilisearch middleware mysql net nginx policy postgres query random redis-provider "
-       "router run rustfs search service-plan session shared socket static-site storage style systemd test "
-       "valkey website xml zip",
-    2: "convert crypto html invoice latex math openapi process providers redis release schedule settings "
-       "test-app timezone view word",
-    3: "database desktop docker i18n job sql terminal web",
+    1: "backups cache caddy chrome clock collections csv docs-site fly json "
+       "kubernetes lets-encrypt mailpit mariadb markdown mask meilisearch "
+       "middleware mysql net nginx policy postgres query random redis-provider "
+       "router run rustfs search service-plan session shared socket static-site "
+       "storage style systemd test valkey website xml zip",
+    2: "convert crypto html invoice latex math openapi process providers redis "
+       "release schedule settings test-app timezone view word",
+    3: "bucket database desktop docker i18n job sql terminal web",
     4: "graph http pdf",
-    5: "ai calendar client migration orm server",
+    5: "ai calendar migration orm server",
     6: "io mail",
     7: "document queue",
-    8: "component",
+    8: "client",
+    9: "component",
     10: "auth",
     12: "routes",
 }
@@ -66,6 +68,12 @@ NEEDS_HOST = {
     "client:3": "external HTTPS origin",
     "client:4": "external HTTPS origin",
     "client:5": "external HTTPS origin",
+    "client:6": "external HTTPS origin",
+    "client:7": "external HTTPS origin",
+    "client:8": "external HTTPS origin",
+    "bucket:1": "S3 server",
+    "bucket:2": "S3 server",
+    "bucket:3": "S3 server",
     "desktop:1": "interactive display",
     "desktop:2": "interactive display",
     "desktop:3": "interactive display",
@@ -77,7 +85,7 @@ NEEDS_HOST = {
     "release:2": "deployed health endpoint",
     "socket:1": "upgraded WebSocket connection",
 }
-DELEGATED = set("ai auth client crypto database job mail migration oidc orm queue redis schedule session shared sql worker".split())
+DELEGATED = set("ai auth bucket client crypto database job mail migration oidc orm queue redis schedule session shared sql worker".split())
 
 
 def inventory():
@@ -130,8 +138,10 @@ def project(app, sources, ahead):
             deps[name]["listen"] = True
         if slug in DELEGATED:
             deps[name]["service"] = True
-        if slug == "client" and "client.download(" in sources:
+        if slug == "client" and "client.download(" in sources or slug == "bucket" and "->download(" in sources:
             deps[name]["write"] = True
+        if slug in ("bucket", "client") and "io.readBytes(" in sources:
+            deps[name]["handlers"] = True
         pending.extend(spec["dependencies"])
     manifest = {"schemaVersion": 1, "dependencies": deps}
     (app / "kscript.json").write_text(json.dumps(manifest), encoding="utf-8")
@@ -219,10 +229,10 @@ def exercise(cli, version, ahead, service, root, case, code, first):
         entry = "probe.test.kscript"
     grants = []
     # A file of kscript db is no program: it asks for nothing.
-    if case.startswith(("ai:", "crypto:", "queue:", "schedule:", "session:", "shared:", "sql:", "orm:", "mail:", "database:2", "database:3")) or case in ("job:1", "migration:5", "routes:8"):
+    if case.startswith(("ai:", "crypto:", "queue:", "schedule:", "session:", "shared:", "sql:", "orm:", "mail:", "database:2", "database:3")) or case in ("component:9", "job:1", "migration:5", "routes:8"):
         db = app / "data.sqlite"
         config = {"database": str(db)}
-        if case.startswith(("ai:", "session:")):
+        if case.startswith(("ai:", "session:")) or case == "component:9":
             config = {}
         if case.startswith("crypto:"):
             config = {"crypto": True}
@@ -307,7 +317,7 @@ def exercise(cli, version, ahead, service, root, case, code, first):
         run("test", entry)
     elif case == "web:2":
         run("test", entry)
-    elif case.startswith(("http:", "web:", "website:", "routes:", "session:")) or case in ("auth:3", "auth:4", "component:1", "component:2", "component:3", "component:4", "component:5", "component:6", "component:7", "pdf:2", "word:2"):
+    elif case.startswith(("http:", "web:", "website:", "routes:", "session:")) or case in ("auth:3", "auth:4", "component:1", "component:2", "component:3", "component:4", "component:5", "component:6", "component:7", "component:9", "pdf:2", "word:2"):
         public = []
         if case == "http:2":
             (app / "public").mkdir()
@@ -328,6 +338,9 @@ def exercise(cli, version, ahead, service, root, case, code, first):
             elif case == "session:1":
                 verify(send(address, b"POST /cart/7 HTTP/1.1\r\n" + HOST + b"Content-Length: 0\r\n\r\n"), 303, b"", location=b"/cart")
                 verify(send(address, b"GET /cart HTTP/1.1\r\n" + HOST + b"\r\n"), 200, b"0 books")
+            elif case == "component:9":
+                page = send(address, b"GET / HTTP/1.1\r\n" + HOST + b"\r\n")
+                assert page.startswith(b"HTTP/1.1 200 ") and b"Kept: none" in page, page
             elif case == "routes:2":
                 verify(send(address, b"GET /ping HTTP/1.1\r\n" + HOST + b"\r\n"), 200, b"pong")
                 verify(send(address, b"POST /ping HTTP/1.1\r\n" + HOST + b"\r\n"), 405, allow=b"GET, HEAD")
