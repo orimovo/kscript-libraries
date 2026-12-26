@@ -654,7 +654,7 @@ dependencies = [
 
 [[package]]
 name = "kscript-services"
-version = "0.1.0-rc.32"
+version = "0.1.0-rc.33"
 dependencies = [
  "argon2",
  "base64 0.22.1",

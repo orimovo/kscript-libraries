@@ -15,3 +15,5 @@ export fn near(actual: float, expected: float, tolerance: float) {
     if tolerance < 0.0 => throw TestFailure "Tolerance cannot be negative"
     if actual < expected - tolerance or actual > expected + tolerance => throw TestFailure(message: "Value outside tolerance", expected: expected, actual: actual)
 }
+/// Leave this test out and count it as skipped, with the reason why.
+export fn skip(reason: string) { throw TestSkipped(message: reason) }

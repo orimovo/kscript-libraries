@@ -43,3 +43,12 @@ for moment in [946684799, 2240611200, -1] {
     let offset = timezone.offsetAt("Europe/London", moment) catch timezone.ZoneError => 9999
     assert(offset == 9999)
 }
+
+// A zone as a type: the names of the release and UTC, and nothing else.
+fn zoned(name: string): bool {
+    let _: timezone.Zone = name catch Type => return false
+    return true
+}
+let home: timezone.Zone = "Europe/London"
+assert(timezone.exists(home) and zoned("UTC") and zoned("Asia/Kolkata"))
+assert(not zoned("Europe/Londn") and not zoned("europe/london") and not zoned(""))

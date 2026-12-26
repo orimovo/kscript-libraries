@@ -112,6 +112,69 @@ fn testLongDate() {
     }
 }
 
+fn testDateStyles() {
+    assert(i18n.shortDate("2026-12-03", "en") == "03/12/2026")
+    assert(i18n.mediumDate("2026-12-03", "en") == "3 Dec 2026")
+    assert(i18n.longDate("2026-12-03", "en") == "3 December 2026")
+    assert(i18n.fullDate("2026-12-03", "en") == "Thursday, 3 December 2026")
+    assert(i18n.shortTime("16:05", "en") == "16:05")
+    assert(i18n.shortDate("2026-12-03", "en-US") == "12/3/26")
+    assert(i18n.mediumDate("2026-12-03", "en-US") == "Dec 3, 2026")
+    assert(i18n.longDate("2026-12-03", "en-US") == "December 3, 2026")
+    assert(i18n.fullDate("2026-12-03", "en-US") == "Thursday, December 3, 2026")
+    assert(i18n.shortTime("16:05", "en-US") == "4:05\u202fPM")
+    assert(i18n.shortDate("2026-12-03", "es") == "3/12/26")
+    assert(i18n.mediumDate("2026-12-03", "es") == "3 dic 2026")
+    assert(i18n.longDate("2026-12-03", "es") == "3 de diciembre de 2026")
+    assert(i18n.fullDate("2026-12-03", "es") == "jueves, 3 de diciembre de 2026")
+    assert(i18n.shortTime("16:05", "es") == "16:05")
+    assert(i18n.shortDate("2026-12-03", "fr") == "03/12/2026")
+    assert(i18n.mediumDate("2026-12-03", "fr") == "3 déc. 2026")
+    assert(i18n.longDate("2026-12-03", "fr") == "3 décembre 2026")
+    assert(i18n.fullDate("2026-12-03", "fr") == "jeudi 3 décembre 2026")
+    assert(i18n.shortTime("16:05", "fr") == "16:05")
+    assert(i18n.shortDate("2026-12-03", "de") == "03.12.26")
+    assert(i18n.mediumDate("2026-12-03", "de") == "03.12.2026")
+    assert(i18n.longDate("2026-12-03", "de") == "3. Dezember 2026")
+    assert(i18n.fullDate("2026-12-03", "de") == "Donnerstag, 3. Dezember 2026")
+    assert(i18n.shortTime("16:05", "de") == "16:05")
+    assert(i18n.shortDate("2026-12-03", "it") == "03/12/26")
+    assert(i18n.mediumDate("2026-12-03", "it") == "3 dic 2026")
+    assert(i18n.longDate("2026-12-03", "it") == "3 dicembre 2026")
+    assert(i18n.fullDate("2026-12-03", "it") == "giovedì 3 dicembre 2026")
+    assert(i18n.shortTime("16:05", "it") == "16:05")
+    assert(i18n.shortDate("2026-12-03", "pt") == "03/12/2026")
+    assert(i18n.mediumDate("2026-12-03", "pt") == "3 de dez. de 2026")
+    assert(i18n.longDate("2026-12-03", "pt") == "3 de dezembro de 2026")
+    assert(i18n.fullDate("2026-12-03", "pt") == "quinta-feira, 3 de dezembro de 2026")
+    assert(i18n.shortTime("16:05", "pt") == "16:05")
+    assert(i18n.shortDate("2026-12-03", "ru") == "03.12.2026")
+    assert(i18n.mediumDate("2026-12-03", "ru") == "3 дек. 2026\u202fг.")
+    assert(i18n.longDate("2026-12-03", "ru") == "3 декабря 2026\u202fг.")
+    assert(i18n.fullDate("2026-12-03", "ru") == "четверг, 3 декабря 2026\u202fг.")
+    assert(i18n.shortTime("16:05", "ru") == "16:05")
+    assert(i18n.shortDate("2026-12-03", "ja") == "2026/12/03")
+    assert(i18n.mediumDate("2026-12-03", "ja") == "2026/12/03")
+    assert(i18n.longDate("2026-12-03", "ja") == "2026年12月3日")
+    assert(i18n.fullDate("2026-12-03", "ja") == "2026年12月3日木曜日")
+    assert(i18n.shortTime("16:05", "ja") == "16:05")
+    assert(i18n.shortDate("2026-12-03", "zh") == "2026/12/3")
+    assert(i18n.mediumDate("2026-12-03", "zh") == "2026年12月3日")
+    assert(i18n.longDate("2026-12-03", "zh") == "2026年12月3日")
+    assert(i18n.fullDate("2026-12-03", "zh") == "2026年12月3日星期四")
+    assert(i18n.shortTime("16:05", "zh") == "16:05")
+    let week = ["2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05", "2026-12-06"]
+    assert(week->map(fn(day) => (i18n.fullDate(day, "en") ?? "")->before(",")) == ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"])
+    assert(i18n.fullDate("2000-03-01", "en") == "Wednesday, 1 March 2000" and i18n.fullDate("2028-02-29", "en") == "Tuesday, 29 February 2028")
+    assert(i18n.shortTime("00:00:59", "en-US") == "12:00\u202fAM" and i18n.shortTime("12:30", "en-US") == "12:30\u202fPM" and i18n.shortTime("09:05", "ja") == "9:05" and i18n.shortTime("09:05", "es") == "9:05")
+    for bad in ["2026-02-29", "2026-13-01", "26-04-01", ""] {
+        assert(i18n.shortDate(bad, "en") == null and i18n.mediumDate(bad, "fr") == null and i18n.fullDate(bad, "ja") == null)
+    }
+    for bad in ["24:00", "12:60", "1:00", "12:00:60", "12-00", ""] {
+        assert(i18n.shortTime(bad, "en") == null)
+    }
+}
+
 fn testNumber() {
     for code, text in {en: "1,234.5", "en-GB": "1,234.5", de: "1.234,5", "de-AT": "1\u00a0234,5", "de-CH": "1'234.5", fr: "1\u202f234,5", "fr-CA": "1\u00a0234,5", ru: "1\u00a0234,5", ja: "1,234.5", zh: "1,234.5", pt: "1.234,5", "es-MX": "1,234.5", "es-AR": "1.234,5"} {
         assert(i18n.number(1234.5, code) == text)
