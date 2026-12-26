@@ -37,9 +37,9 @@ INVENTORY = {
        "middleware mysql net nginx policy postgres query random redis-provider "
        "router run rustfs search service-plan session shared socket static-site "
        "storage style systemd test valkey website xml zip",
-    2: "convert crypto html invoice latex markdown math openapi process providers redis "
+    2: "convert crypto html invoice latex math openapi process providers redis "
        "release schedule settings test-app timezone view word",
-    3: "bucket database desktop docker i18n job sql terminal web",
+    3: "bucket database desktop docker i18n job markdown sql terminal web",
     4: "http pdf",
     5: "ai calendar migration orm server",
     6: "graph io mail",
