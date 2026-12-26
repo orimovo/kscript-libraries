@@ -89,7 +89,7 @@ class Workflow(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
         self.assertIn('"$RELEASE_SHA" != "$GITHUB_SHA"', workflow)
         tag = workflow.split("\n  tag:\n")[1].split("\n  publish:\n")[0]
-        self.assertIn("needs: [libraries, services, relay, cost, desktop, programs, versions]", tag)
+        self.assertIn("needs: [libraries, services, relay, cost, host, desktop, programs, versions]", tag)
         self.assertIn("inputs.release_sha == github.sha", tag)
         self.assertIn("github.ref == 'refs/heads/main'", tag)
 
@@ -102,16 +102,25 @@ class Workflow(unittest.TestCase):
         # job to branch.yml or, when it does not belong there, to this list.
         self.assertEqual(jobs["required"] - jobs["branch"], {
             "discover", "build", "catalog", "programs", "versions", "companions", "relay", "cost",
-            "ci-ok", "tag", "publish"})
+            "host", "ci-ok", "tag", "publish"})
         for job in ("libraries", "services", "desktop"):
-            section = re.search(rf"(?ms)^  {job}:$(.*?)(?=^  [\w-]+:$|\Z)", re.sub(r"(?m)^ *#.*$", "", required))
-            section = " ".join(section[1].split())
+            # The service tests run the host that `host` builds for them.
+            names = [job] + (["host"] if job == "services" else [])
+            code = re.sub(r"(?m)^ *#.*$", "", required)
+            section = " ".join(" ".join(re.search(rf"(?ms)^  {name}:$(.*?)(?=^  [\w-]+:$|\Z)", code)[1].split()) + " - "
+                               for name in names)
             commands = set(re.findall(r"(?:cargo (?:test|build|clippy)|bash tools/\w+\.sh) .*?(?= - | \(| \w+: |$)", section))
             self.assertGreaterEqual(len(commands), 2, job)
             for command in commands:
                 command = command.replace("target/native/kscript-services-linux-x64", "target/native/release/kscript-services")
                 self.assertTrue(command in " ".join(branch.split()), f"{command}: not in branch.yml")
         self.assertIn("bash tools/companions.sh", branch)
+
+    def test_a_host_handed_on_is_of_the_compiler_under_test(self):
+        workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
+        names = re.findall(r"(?m)^ +name: (host-.+)$", workflow)
+        # Its upload and the two jobs that take it. Never `native-`, which a release collects.
+        self.assertEqual(names, ["host-linux-x64-${{ needs.discover.outputs.compiler }}"] * 3)
 
     def test_each_part_of_the_service_tests_has_a_job(self):
         lists = (ROOT / "tools/test_list.sh").read_text()
