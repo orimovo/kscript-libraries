@@ -379,11 +379,7 @@ export modifier atomic<T>(limit: duration = 5s, retries: int = 2) on fn(..): T {
             open = false
             let undone = step("sql.undo", level)
             let reason = undone[1]
-            if undone[2] != "" => throw {
-                type: "InTransaction",
-                message: "{undone[2]} cannot be undone, so an atomic function may not call it. Call it after that function returns",
-                call: undone[2]
-            }
+            if undone[2] != "" => throw outside(undone[2])
             // Only the whole function can run again, never a part of it.
             if reason != "sql_busy" or level != "1" => throw failure
         } finally {
@@ -391,4 +387,30 @@ export modifier atomic<T>(limit: duration = 5s, retries: int = 2) on fn(..): T {
         }
     }
     throw {type: "Conflict", message: "Somebody else changed these rows at the same time. Read them again", code: "sql_busy"}
+}
+
+/// For a test: everything the function saves is undone when it returns, so the next case starts where this one did. `import "kscript/sql" as sql { undone }`, then `fn testAdds()->undone() { .. }`
+/// - limit: The longest it may take, at most 30s.
+export modifier undone<T>(limit: duration = 30s) on fn(..): T {
+    if limit.ms < 1 or limit.ms > 30000 => throw SqlError "Use a limit up to 30s"
+    let begun = service.call(["sql.begin", "{limit.ms}"])
+    if not begun.ok => throw failed(begun.code)
+    let level = begun.values[0]
+    var open = true
+    try {
+        let result = next()
+        open = false
+        let done = step("sql.undo", level)
+        // A call that no rollback takes back was refused, maybe caught by the test.
+        if done[2] != "" => throw outside(done[2])
+        return result
+    } finally {
+        if open { step("sql.undo", level) }
+    }
+}
+
+fn outside(call: string): map => {
+    type: "InTransaction",
+    message: "{call} cannot be undone, so an atomic or undone function may not call it. Call it after that function returns",
+    call: call
 }
