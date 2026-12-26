@@ -74,6 +74,12 @@ EXPECTED = [
                 "security_opt": ["no-new-privileges:true"], "ports": ["127.0.0.1:90:80"]},
     }, "volumes": {"service-store": {}},
      "secrets": {"STORE_PASSWORD": {"file": "${DEPLOY_ROOT:?required}/.secrets/STORE_PASSWORD"}}},
+    # Values of env(set:) are written as they are. A dollar sign stays one.
+    {"name": "filled", "services": {"worker": {
+        **BASE, "restart": "on-failure", "ports": ["127.0.0.1:8080:8080"],
+        "environment": {"KSCRIPT_ENV": "prod", "TOKEN": "${TOKEN:?required}", "EMPTY": "${EMPTY:?required}",
+                        "PLAIN": "x", "REGION": 'a$$b\t"c"'},
+    }}},
 ]
 
 
@@ -154,6 +160,12 @@ let beside = docker.destination(simple.setup->merge({name: "beside", health: {},
     required: ["TOKEN", "STORE_PASSWORD"], services: {store: secretFile, own: {image: cache, ports: ["90:80"]}}}), image: image)
 assert(beside.required == ["TOKEN", docker.root])
 echo beside.input
+let filled = docker.destination(simple.setup->merge({name: "filled", health: {}, required: ["TOKEN", "REGION", "EMPTY"],
+    variables: {REGION: "a$b\\t\\"c\\"", PLAIN: "x", EMPTY: ""}}), image: image)
+// A name with a value needs none from the caller. An empty value does.
+assert(filled.required == ["TOKEN", "EMPTY"])
+echo filled.input
+assert(docker { name: "short", image: image, variables: {PLAIN: "x"} }.setup.variables == {PLAIN: "x"})
 """ + "\n".join(checks))
     cli("lock")
     graph = cli("tree", "--why", "kscript/docker")
@@ -199,6 +211,8 @@ echo beside.input
                      {"db": {"image": CACHE, "ports": ["0.0.0.0:90:80"]}}, {"db": {"image": CACHE, "ports": ["90"]}},
                      {"db": {"image": CACHE, "memory": "lots"}}],
         "health": [{"path": "/"}],
+        "variables": [{"PATH": "x"}, {"LD_PRELOAD": "x"}, {"DOCKER_HOST": "x"}, {"KSCRIPT_ENV": "x"}, {"lower": "x"},
+                      {"A=B": "x"}, {"A": 1}, {"A": "x" * 4097}, {f"K{i}": "x" for i in range(65)}],
     }.items():
         for value in values:
             bad.append(f'docker.compose(plan->set("{field}", {json.dumps(value)}), image)')
@@ -215,6 +229,11 @@ echo beside.input
         'networks: ["host"]', 'networks: ["edge", "edge"]', 'networks: ["-x"]', "networks: ['${NET}']",
         'volumes: {"/etc": "/data"}', 'volumes: {data: "data"}', 'volumes: {data: "/"}', 'volumes: {data: "/a/../b"}',
         'volumes: {data: "/a:rw"}', 'memory: "0m"', 'memory: "lots"', 'container: "a b"'])
+    bad.extend([
+        # A value and a secret file for one name.
+        'docker.compose(plan->merge({services: {db: {image: cache, secretFiles: {DB_FILE: "DB_KEY"}}}, variables: {DB_KEY: "x"}}), image)',
+        'docker { name: "production", image: image, setup: plan, variables: {A: "b"} }',
+    ])
     for index, call in enumerate(bad):
         probe(setup + "echo " + call)
         cli("run", error="KS_THROW")

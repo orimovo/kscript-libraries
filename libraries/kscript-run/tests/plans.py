@@ -203,7 +203,13 @@ assert(setup.plan("staging", ready) == request)
              'input: "", required: []}\n'
              'let copy = {program: "rsync", args: ["--rsh=/usr/bin/ssh -F /dev/null -o StrictHostKeyChecking=yes", "--", "dist/", "u@h:/srv/x/"], '
              'input: "", required: []}\n')
-    entry.write_text(example(PACKAGE) + "\n" + shell + '\nlet several = {steps: [push, copy, ssh]}\n'
+    shell += ('let kube = ["--context", "lab", "--namespace", "shop"]\n'
+              'let look = {program: "kubectl", args: kube->push("get", "secret")->push("shop-secrets", "--output=name"), '
+              'input: "", required: ["KUBECONFIG"]}\n'
+              'let apply = {program: "kubectl", args: kube->push("apply", "--filename")->push("-"), input: "x", required: ["KUBECONFIG"]}\n'
+              'let read = kube->push("get", "secret")->push("shop-secrets", "--allow-missing-template-keys=false")\n'
+              "let names = look->set(\"args\", read->push('--output=go-template={{if .data.A_1}}{{end}}{{if .data.B}}{{end}}'))\n")
+    entry.write_text(example(PACKAGE) + "\n" + shell + '\nlet several = {steps: [push, copy, ssh, look, names, apply]}\n'
                      'assert(environment.plan("staging", staging->deploy(to: several)) == several)\necho "checked"\n', encoding="utf-8")
     invoke("lock")
     assert invoke("run")["output"] == "checked"
@@ -215,6 +221,20 @@ assert(setup.plan("staging", ready) == request)
         step('ssh->set("args", ssh.args->push("id"))'), step('ssh->set("args", ssh.args->filter(fn(arg) => not arg->startsWith("Identity")))'),
         step('push->set("args", ["push", "a/b", "c", "d"])'), step("push->set(\"args\", ['--config', '${temp:DOCKER}', 'run', 'x'])"),
         step('copy->set("args", ["-a", "dist/", "u@h:/srv/x/"])'), step('copy->set("args", copy.args->push("-esh"))'),
+        step('look->set("required", [])'), step('look->set("required", ["KUBECONFIG", "HOME"])'), step('look->set("input", "x")'),
+        step('look->set("args", kube->push("delete", "secret")->push("shop-secrets", "--output=name"))'),
+        step('look->set("args", kube->push("get", "pods")->push("shop", "--output=name"))'), step('look->set("args", kube->push("get", "secret")->push("--all", "--output=name"))'),
+        step('look->set("args", kube->push("get", "secret")->push("shop-secrets", "--server=other"))'),
+        step('apply->set("args", kube->push("apply", "--filename")->push("-", "--prune"))'),
+        step('apply->set("args", kube->push("apply", "--filename")->push("http://example.org/x"))'),
+        step('apply->set("args", ["apply", "--filename", "-"])'),
+        # No step keeps what kubectl printed, and no template prints a value of a Secret.
+        step('look->set("digest", "out")'), step('names->set("digest", "out")'), step('apply->set("digest", "out")'),
+        *[step(f"names->set(\"args\", read->push('--output=go-template={template}'))") for template in (
+            "", "{{.data.A}}", "{{if .data.A}}{{.data.A}}{{end}}", "{{if .data.A}}{{end}}{{.data.A}}",
+            "x{{if .data.A}}{{end}}", "{{if .data.a b}}{{end}}", "{{range .data}}{{.}}{{end}}")],
+        step('look->set("args", read->push("--output=name"))'),
+        step('look->set("args", kube->push("get", "secret")->push("shop-secrets", "--output=name")->push("--output=name"))'),
     ]
     for call in bad_steps:
         entry.write_text(example(PACKAGE) + "\n" + shell + "\necho " + call + "\n", encoding="utf-8")

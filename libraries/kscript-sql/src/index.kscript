@@ -78,11 +78,12 @@ fn decodeRows(reply: service.Reply): Rows {
     return {ok: true, code: "", rows: rows}
 }
 
-fn write(operation: string, statements: list): Mutation {
+// `head` is the operation, after the database when it has a name.
+fn write(head: list<string>, statements: list): Mutation {
     if statements.length == 0 or statements.length > 128 {
         return {ok: false, code: "invalid_sql", affected: 0}
     }
-    var fields = [operation]
+    var fields = head
     for item in statements {
         fields = append(fields, item)
         if fields.length == 0 { return {ok: false, code: "sql_bind", affected: 0} }
@@ -94,12 +95,44 @@ fn write(operation: string, statements: list): Mutation {
 
 /// Run one write statement. Returns the affected row count or a failure code.
 export fn execute(text: written string, params: list? = null): Mutation {
-    return write("sql.execute", [statement(text, params: params)])
+    return write(["sql.execute"], [statement(text, params: params)])
 }
 
 /// All writes go to one connection in one request. No transaction can be
 /// abandoned between requests or committed by a different worker.
-export fn transaction(statements: list<Statement>): Mutation => write("sql.transaction", statements)
+export fn transaction(statements: list<Statement>): Mutation => write(["sql.transaction"], statements)
+
+/// A further database, from `databases` in kscript-services.json: `sql.on("reports")->query(..)`.
+/// `->atomic()` and `parallel` entries do not reach it.
+export struct Database {
+    name: private set string
+
+    /// As `sql.query`, but not in a `parallel` entry.
+    fn query(text: written string, params: list? = null): Rows {
+        let fields = append(["sql.on", this.name, "sql.query"], statement(text, params: params))
+        if fields.length == 0 { return {ok: false, code: "sql_bind", rows: []} }
+        return decodeRows(service.call(fields))
+    }
+
+    /// As `sql.executeReturning`.
+    fn executeReturning(text: written string, params: list? = null): Rows {
+        let fields = append(["sql.on", this.name, "sql.executeReturning"], statement(text, params: params))
+        if fields.length == 0 { return {ok: false, code: "sql_bind", rows: []} }
+        return decodeRows(service.call(fields))
+    }
+
+    /// As `sql.execute`.
+    fn execute(text: written string, params: list? = null): Mutation {
+        return write(["sql.on", this.name, "sql.execute"], [statement(text, params: params)])
+    }
+
+    /// As `sql.transaction`: all of them in this database, or none.
+    fn transaction(statements: list<Statement>): Mutation => write(["sql.on", this.name, "sql.transaction"], statements)
+}
+
+/// The database of this name. The name is written in the program, so data never picks a database.
+/// The first call says when the settings have no such name.
+export fn on(name: written string): Database => Database(name: name)
 
 /// Define a migration with a version and its up and down statements.
 export fn migration(version: Version, up: written list<string>, down: written list<string>): Migration {
@@ -182,6 +215,79 @@ export fn change(action: Action, migrations: list, from: int = 0, take: int = 0,
         tables: refused and not numbered ? names : []
     }
 }
+
+/// What the program has sent to the database, so that a test can count the queries of a page:
+/// `let before = sql.sent().count`. `texts` holds the last 100 statements, oldest first, each cut to
+/// 300 characters. Values are never in them. Each worker of a server counts its own. Needs
+/// kscript-services 0.1.0-rc.35 or later.
+export fn sent(): Sent {
+    let reply = service.call(["sql.sent"])
+    if reply.code == "denied" => throw SqlError "This program may not use the database. Name the service with --service"
+    if not reply.ok => throw SqlError "sql.sent() needs kscript-services 0.1.0-rc.35 or later"
+    return {count: reply.values[0]->toInt(), texts: reply.values->skip(1)}
+}
+
+export interface Column { name: string, type: string, nullable: bool, default: string?, key: bool }
+export interface Index { name: string, columns: list<string>, unique: bool }
+export interface Reference { columns: list<string>, table: string, keys: list<string> }
+
+/// The tables of the database, by name. Those that KScript keeps for itself are left out.
+export fn tables(): list<string> {
+    if dialect() == "postgres" {
+        return looked("SELECT table_name::text AS name FROM information_schema.tables WHERE table_schema = current_schema() AND table_type = 'BASE TABLE' ORDER BY 1", [])->map(fn(row) => "{row.name}")->filter(own)
+    }
+    return looked("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name", [])->map(fn(row) => "{row.name}")->filter(own)
+}
+fn own(name: string): bool => not name->startsWith("_kscript_") and not name->startsWith("sqlite_")
+
+export fn hasTable(name: string): bool => name in tables()
+
+/// The columns of a table in their order, or none when there is no such table. The type is the database's own word for it.
+export fn columns(table: string): list<Column> {
+    if dialect() == "postgres" {
+        let keys = looked("SELECT a.attname::text AS name FROM pg_index i JOIN pg_class t ON t.oid = i.indrelid JOIN pg_namespace n ON n.oid = t.relnamespace JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = ANY(i.indkey::int2[]) WHERE i.indisprimary AND n.nspname = current_schema() AND t.relname = $1", [table])->map(fn(row) => "{row.name}")
+        let found = looked("SELECT column_name::text AS name, data_type::text AS type, is_nullable::text AS nullable, column_default::text AS initial FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = $1 ORDER BY ordinal_position", [table])
+        return found->map(fn(row): Column => {name: "{row.name}", type: "{row.type}", nullable: row.nullable == "YES" and not ("{row.name}" in keys), default: said(row.initial), key: "{row.name}" in keys})
+    }
+    return parts(table, "column")->map(fn(row): Column => {name: "{row.name}", type: "{row.type}", nullable: row.flag == true, default: said(row.value), key: row.place != 0})
+}
+
+/// The indexes of a table, with the one behind its key and each unique column.
+export fn indexes(table: string): list<Index> {
+    if dialect() == "postgres" {
+        let found = looked("SELECT c.relname::text AS name, i.indisunique AS single, a.attname::text AS part FROM pg_index i JOIN pg_class t ON t.oid = i.indrelid JOIN pg_namespace n ON n.oid = t.relnamespace JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = ANY(i.indkey::int2[]) WHERE n.nspname = current_schema() AND t.relname = $1 ORDER BY c.relname, array_position(i.indkey::int2[], a.attnum)", [table])
+        return found->map(fn(row) => "{row.name}")->unique()->map(fn(name): Index {
+            let own = found->filter(fn(row) => row.name == name)
+            return {name: name, columns: own->map(fn(row) => "{row.part}"), unique: own[0].single == true}
+        })
+    }
+    return parts(table, "index")->map(fn(row): Index => {name: "{row.name}", columns: "{row.columns}"->split("\n"), unique: row.flag == true})
+}
+
+/// The columns of a table that point to another table.
+export fn references(table: string): list<Reference> {
+    if dialect() == "postgres" {
+        let found = looked("SELECT c.conname::text AS name, t2.relname::text AS target, a.attname::text AS part, b.attname::text AS other FROM pg_constraint c JOIN pg_class t ON t.oid = c.conrelid JOIN pg_namespace n ON n.oid = t.relnamespace JOIN pg_class t2 ON t2.oid = c.confrelid CROSS JOIN LATERAL unnest(c.conkey, c.confkey) WITH ORDINALITY AS k(here, there, place) JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.here JOIN pg_attribute b ON b.attrelid = t2.oid AND b.attnum = k.there WHERE c.contype = 'f' AND n.nspname = current_schema() AND t.relname = $1 ORDER BY c.conname, k.place", [table])
+        return found->map(fn(row) => "{row.name}")->unique()->map(fn(name): Reference {
+            let own = found->filter(fn(row) => row.name == name)
+            return {columns: own->map(fn(row) => "{row.part}"), table: "{own[0].target}", keys: own->map(fn(row) => "{row.other}")}
+        })
+    }
+    return parts(table, "reference")->map(fn(row): Reference => {columns: "{row.columns}"->split("\n"), table: "{row.to}", keys: "{row.keys}"->split("\n")})
+}
+
+fn looked(text: written string, params: list): list {
+    let found = query(text, params)
+    if not found.ok => throw SqlError "Unable to read the tables of the database"
+    return found.rows
+}
+fn parts(table: string, kind: string): list {
+    let found = describe()
+    if not found.ok => throw SqlError "Unable to read the tables of the database"
+    return found.rows->filter(fn(row) => row.table == table and row.part == kind)
+}
+fn said(value: any): string? => value == null ? null : "{value}"
+
 
 /// Every table of a SQLite database in detail: one row for each table, column, index and reference.
 export fn describe(): Rows => decodeRows(service.call(["sql.describe"]))

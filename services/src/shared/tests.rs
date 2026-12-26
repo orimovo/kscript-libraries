@@ -94,6 +94,64 @@ fn values_expire_and_add_keeps_the_winner() {
 /// its own value counts must have stored it, or two callers win. A busy store
 /// may refuse a call, which says nothing about who won.
 #[test]
+fn a_group_lists_only_its_live_keys() {
+    each(|lab| {
+        let mut s = lab.shared(none());
+        let put = |s: &mut Shared, key: &str, ttl: &str, group: &str| {
+            run(s, &["shared.put", key, "v", ttl, group]).unwrap()
+        };
+        let keys = |s: &mut Shared, group: &str, after: &str, limit: &str| {
+            run(s, &["shared.keys", group, after, limit]).unwrap()
+        };
+        for key in ["b", "a", "a b", "c"] {
+            put(&mut s, key, "60000", "books");
+        }
+        put(&mut s, "d", "60000", "book");
+        put(&mut s, "soon", "1000", "books");
+        ask(&mut s, "shared.put hidden v 60000").unwrap();
+        let all = ["a", "a b", "b", "c", "soon"];
+        assert_eq!(keys(&mut s, "books", "", "10"), all);
+        assert_eq!(keys(&mut s, "books", "a", "2"), ["a b", "b"]);
+        assert_eq!(keys(&mut s, "book", "", "10"), ["d"]);
+        assert!(keys(&mut s, "boo", "", "10").is_empty());
+        pause(1100);
+        // Ended, forgotten and written again without a group: listed no more.
+        ask(&mut s, "shared.forget a").unwrap();
+        ask(&mut s, "shared.put b other 60000").unwrap();
+        // A value that won keeps its own group, here none.
+        run(&mut s, &["shared.add", "hidden", "w", "60000", "books"]).unwrap();
+        assert_eq!(keys(&mut s, "books", "", "10"), ["a b", "c"]);
+        put(&mut s, "c", "60000", "book");
+        assert_eq!(keys(&mut s, "books", "", "10"), ["a b"]);
+        assert_eq!(keys(&mut s, "book", "", "10"), ["c", "d"]);
+        for frame in [
+            &["shared.put", "k", "v", "60000", ""][..],
+            &["shared.put", "k\0", "v", "60000", "g"],
+            &["shared.put", "k", "v", "60000", "g", "h"],
+            &["shared.keys", "", "", "10"],
+            &["shared.keys", "g", "", "0"],
+            &["shared.keys", "g", "", "1001"],
+        ] {
+            assert!(run(&mut s, frame).is_err(), "{frame:?}");
+        }
+        lab.counted();
+    });
+}
+
+#[test]
+fn a_listed_key_counts_toward_the_bytes_and_goes_with_its_value() {
+    each(|lab| {
+        let mut s = lab.shared(serde_json::json!({"maxBytes": 20}));
+        run(&mut s, &["shared.put", "first", "12345", "50000", "g"]).unwrap();
+        // Five bytes of value and six of names each: the first one has to go.
+        run(&mut s, &["shared.put", "other", "12345", "60000", "g"]).unwrap();
+        let listed = run(&mut s, &["shared.keys", "g", "", "10"]).unwrap();
+        assert_eq!(listed, ["other"]);
+        assert_eq!(lab.counted()[..2], [1, 11]);
+    });
+}
+
+#[test]
 fn an_add_that_wins_is_stored() {
     each(|lab| {
         let mut s = lab.shared(none());

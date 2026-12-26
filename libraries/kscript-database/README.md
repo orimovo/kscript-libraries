@@ -71,6 +71,25 @@ export seeder books {
 | From a program | `database.seed()` or `database.seed("books")` give the names that ran |
 | What it prints | Is shown. ⚠️ A KScript without this ends the command with `KS_COMMAND_RESULT` |
 
+## Move data in a migration
+
+A migration that names a seeder runs it at that place, in order, once. `database/migrations/0003_titles.kscript`:
+
+```text
+import "kscript/migration" as migration
+
+export migration titles { seed("2_titles") }
+```
+
+| What | How |
+| --- | --- |
+| Order | One `kscript db migrate` runs the migrations before it, then the seeder, then the rest |
+| A seeder fails | It stops there. What ran stays, and the next run starts at this step. ⚠️ Rows that the seeder had saved stay too, so write it to run twice |
+| `--plan` | Names the seeder. Steps after it are not tried on the rows until it ran |
+| `db seed` without a name, `--seed` | Leaves out the seeders that migrations name |
+| `rollback` | What the seeder saved stays |
+| Production | It runs with `--production`, like every migration |
+
 ## When make asks
 
 It writes nothing until it knows what you mean.

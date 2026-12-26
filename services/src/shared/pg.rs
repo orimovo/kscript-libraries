@@ -9,7 +9,8 @@ use super::{Allowance, Entry, Limits, MAX_EVICTIONS, Result, Store};
 use crate::tables::{Args, Fault, Step, Tables, schema};
 use std::time::{Duration, Instant};
 
-const STEPS: [&str; 1] = ["
+const STEPS: [&str; 2] = [
+    "
     CREATE TABLE entries (
         key text PRIMARY KEY, value bytea NOT NULL,
         bytes bigint NOT NULL, expires_at timestamptz NOT NULL
@@ -27,7 +28,14 @@ const STEPS: [&str; 1] = ["
     CREATE TABLE totals (
         kind text PRIMARY KEY, items bigint NOT NULL, bytes bigint NOT NULL
     );
-    INSERT INTO totals VALUES ('entries',0,0), ('locks',0,0), ('limits',0,0);"];
+    INSERT INTO totals VALUES ('entries',0,0), ('locks',0,0), ('limits',0,0);",
+    "
+    CREATE TABLE names (
+        key text PRIMARY KEY REFERENCES entries (key) ON DELETE CASCADE,
+        grp text NOT NULL, name text COLLATE \"C\" NOT NULL
+    );
+    CREATE INDEX name_group ON names (grp, name);",
+];
 
 /// Never leaves this file: the write would go over a bound.
 const FULL: &str = "full";
@@ -114,6 +122,17 @@ fn count(step: &mut Step<'_>, kind: &str, change: (i64, i64), most: (i64, i64)) 
     Ok(())
 }
 
+/// Keeps the key of a listed value beside its row.
+fn list(step: &mut Step<'_>, entry: &Entry<'_>) -> Outcome<()> {
+    if let Some((group, name)) = entry.named {
+        step.change(
+            "INSERT INTO names(key,grp,name) VALUES ($1,$2,$3)",
+            &[&entry.key, &group, &name],
+        )?;
+    }
+    Ok(())
+}
+
 /// The live value that won over this one, if there is one.
 fn store(
     step: &mut Step<'_>,
@@ -121,7 +140,7 @@ fn store(
     entry: &Entry<'_>,
     keep: bool,
 ) -> Outcome<Option<String>> {
-    let size = entry.data.len() as i64;
+    let size = entry.size();
     let row: Args<'_> = &[&entry.key, &entry.data.as_bytes(), &size, &entry.ttl];
     let most = (max.entries, max.bytes);
     // Again only if somebody else adds the same key at the same moment.
@@ -142,6 +161,7 @@ fn store(
             if added == 0 {
                 continue;
             }
+            list(step, entry)?;
             count(step, "entries", (1, size), most)?;
             return Ok(None);
         };
@@ -160,6 +180,9 @@ fn store(
             ),
             row,
         )?;
+        // A value written without a group is listed no more.
+        step.change("DELETE FROM names WHERE key=$1", &[&entry.key])?;
+        list(step, entry)?;
         count(step, "entries", (0, size - found.get::<_, i64>(0)), most)?;
         return Ok(None);
     }
@@ -192,7 +215,7 @@ fn evict(step: &mut Step<'_>, max: Limits, entry: &Entry<'_>) -> Outcome<bool> {
         .ok_or("storage")?;
     let (items, bytes, previous): (i64, i64, Option<i64>) = (row.get(0), row.get(1), row.get(2));
     let rows = items + i64::from(previous.is_none()) - max.entries;
-    let bytes = bytes - previous.unwrap_or(0) + entry.data.len() as i64 - max.bytes;
+    let bytes = bytes - previous.unwrap_or(0) + entry.size() - max.bytes;
     if rows <= 0 && bytes <= 0 {
         return Ok(true);
     }
@@ -244,7 +267,7 @@ impl Postgres {
         work: impl Fn(&mut Step<'_>) -> Outcome<T>,
     ) -> Result<T> {
         let max = self.max;
-        if entry.data.len() as i64 > max.bytes {
+        if entry.size() > max.bytes {
             return Err("limit");
         }
         for _ in 0..ROUNDS {
@@ -296,6 +319,18 @@ impl Postgres {
 impl Store for Postgres {
     fn lost(&self) -> bool {
         self.tables.lost()
+    }
+
+    fn names(&mut self, group: &str, after: &str, limit: i64) -> Result<Vec<String>> {
+        self.tables.single(|step| {
+            let rows = step.rows(
+                "SELECT n.name FROM names n JOIN entries e ON e.key=n.key
+                 WHERE n.grp=$1 AND n.name>$2 AND e.expires_at>clock_timestamp()
+                 ORDER BY n.name LIMIT $3",
+                &[&group, &after, &limit],
+            )?;
+            Ok(rows.iter().map(|row| row.get(0)).collect())
+        })
     }
 
     fn get(&mut self, key: &str) -> Result<Option<String>> {

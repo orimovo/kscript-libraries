@@ -74,14 +74,15 @@ fn choose(waiting: list<orm.Table>, placed: list, names: list): int {
     throw ModelError "Two models need each other's row first, so no row could be saved. Let one of the fields be null, such as Author.Id?"
 }
 
-/// Runs the migrations that did not run yet, in order, and gives the version the database now has. Without a list these are the files in `database/migrations`. All of them run, or none.
+/// Runs the migrations that did not run yet, in order, and gives the version the database now has. Without a list these are the files in `database/migrations`. All of them run, or none. A migration that names a seeder runs it at its place, and what ran before stays when a later one fails.
 /// - lose: What may be lost, by name, such as `books.note`. A migration that would lose anything else throws MigrationError.
 export fn migrate(migrations: list? = null, lose: list<string>? = null): int {
     let list = migrations ?? blocks()
     if list->isEmpty() { return 0 }
     let now = inspected(list)
-    let done = changed("up", list, now, list.length, lose ?? [], false)
-    if not done->isEmpty() => throw {type: "MigrationError", message: done->join("\n"), code: "refused"}
+    let done = raised(list, now, now.ran.length, lose ?? [])
+    if done.failed != null => throw {type: "MigrationError", message: "{done.failed}", code: "seed"}
+    if not done.refused->isEmpty() => throw {type: "MigrationError", message: done.refused->join("\n"), code: "refused"}
     return list.length
 }
 
@@ -132,9 +133,13 @@ export fn seed(name: string? = null): list<string> {
     return names
 }
 
+// Without a name every seeder that no migration runs by itself.
 fn chosen(name: string?): list<map> {
     let files = seederFiles()
-    if name == null { return files }
+    if name == null {
+        let steps = blocks()->map(fn(step) => migration.seeded(step))
+        return files->filter(fn(item: map): bool => not (item.file in steps))
+    }
     let found = files->filter(fn(item: map): bool => item.file == name)
     if found->isEmpty() => throw {type: "MigrationError", message: "There is no seeder {name} in database/seeders", code: "seeder"}
     return found
@@ -194,10 +199,11 @@ fn problem(code: string): map {
 
 // Runs or undoes up to `to`. Gives what it would lose, as lines to show, and
 // has then changed nothing.
-fn changed(action: sql.Action, list: list, now: sql.Status, to: int, lose: list<string>, dry: bool): list<string> {
-    let from = now.ran.length
+fn changed(action: sql.Action, list: list, now: sql.Status, to: int, lose: list<string>, dry: bool, ran: int? = null): list<string> {
+    let from = ran ?? now.ran.length
     if from == to { return [] }
-    let plan = migration.plan(list, now.dialect)
+    // Up to `to` only: what comes after may need what a seeder saves first.
+    let plan = migration.plan(action == "up" ? list->slice(0, to) : list, now.dialect)
     let losses = migration.losses(list, from, to)->filter(fn(loss: migration.Loss): bool => not (loss.name in lose))
     let done = sql.change(action, plan, from: from, take: action == "down" ? from - to : 0, losses: losses, dry: dry)
     if done.ok { return [] }
@@ -209,7 +215,7 @@ fn changed(action: sql.Action, list: list, now: sql.Status, to: int, lose: list<
             let file = files.length == list.length ? nameOf(files, done.at - 1) : "Migration {done.at}"
             throw failed->set("message", "{file}, statement {done.step}: {failed.message} ({done.code})")
         }
-        let name = action == "up" and not dry ? stopped(list, now, to) : ""
+        let name = action == "up" and not dry ? stopped(list, now, from, to) : ""
         throw failed->set("message", name == "" ? failed.message : "{name}: {failed.message}")
     }
     let names = done.refused->map(fn(at: int): string => losses[at].name)
@@ -217,14 +223,41 @@ fn changed(action: sql.Action, list: list, now: sql.Status, to: int, lose: list<
 }
 
 // The first migration that cannot run on these rows.
-fn stopped(list: list, now: sql.Status, to: int): string {
+fn stopped(list: list, now: sql.Status, from: int, to: int): string {
     let files = migrationFiles()
-    for at in now.ran.length + 1..to + 1 {
+    for at in from + 1..to + 1 {
         if not sql.change("up", migration.plan(list->slice(0, at), now.dialect), dry: true).ok {
             return files.length == list.length ? nameOf(files, at - 1) : "Migration {at}"
         }
     }
     return ""
+}
+
+interface Raised { at: int, refused: list<string>, failed: string? }
+
+// Runs the migrations from `from` to the last one and stops at each that names a seeder, to run it there.
+// What ran stays when a later one fails, so the next run goes on from there.
+fn raised(list: list, now: sql.Status, from: int, lose: list<string>): Raised {
+    // Every name is checked before anything runs.
+    var seeds: list<map> = []
+    for place in from..list.length {
+        let name = migration.seeded(list[place])
+        if name != null { seeds->push({place: place, seeder: chosen(name)[0]}) }
+    }
+    var at = from
+    for step in seeds {
+        let before = changed("up", list, now, step.place, lose, false, at)
+        if not before->isEmpty() { return {at: at, refused: before, failed: null} }
+        at = step.place
+        try { planted(step.seeder) } catch failure {
+            return {at: at, refused: [], failed: "Seeder {step.seeder.file} failed: {failure.message}"}
+        }
+        let done = changed("up", list, now, step.place + 1, lose, false, at)
+        if not done->isEmpty() { return {at: at, refused: done, failed: null} }
+        at = step.place + 1
+    }
+    let rest = changed("up", list, now, list.length, lose, false, at)
+    return {at: rest->isEmpty() ? list.length : at, refused: rest, failed: null}
 }
 
 // --- kscript db ---
@@ -335,33 +368,73 @@ fn act(given: string, options: map): map {
         return said(["This database is on another machine. Look first with --plan, then say --production"], exitCode: 1)
     }
     let word = options.plan ? "Would " : ""
+    let from = given == "fresh" ? 0 : now.ran.length
+    let up = given != "rollback"
+    let to = up ? list.length : from - options.steps
+    // The first migration from here that runs a seeder. What comes after it can only be tried once it ran.
+    var first = list.length
+    for place in (from..list.length)->reverse() { if migration.seeded(list[place]) != null { first = place } }
+    let plan = migration.plan(list, now.dialect)
     if given == "fresh" {
         let all = "all" in options.lose
-        let done = sql.change("fresh", migration.plan(list, now.dialect), take: all ? 1 : 0, dry: options.plan)
+        for place in first..list.length {
+            let name = migration.seeded(list[place])
+            if name != null { let _ = chosen(name) }
+        }
+        let done = sql.change("fresh", plan->take(first), take: all ? 1 : 0, dry: options.plan)
         if done.code == "refused" {
             return said(both(["This would delete every row of:"], done.tables->map(fn(name: string): string => "  {name}"))->push("Nothing was changed. To go on: --lose all"), exitCode: 1)
         }
         if not done.ok => throw problem(done.code)
-        return followed(["{word == "" ? "Dropped" : "Would drop"} every table and {word == "" ? "ran" : "run"} {counted(list.length)}"], options)
+        var dropped = ["{word == "" ? "Dropped" : "Would drop"} every table and {word == "" ? "ran" : "run"} {counted(list.length)}"]
+        if not options.plan and first < list.length {
+            let rest = raised(list, now, first, options.lose)
+            if rest.failed != null or not rest.refused->isEmpty() { return halted(files, list, 0, rest) }
+        }
+        return followed(dropped, options)
     }
-    let from = now.ran.length
-    let up = given == "migrate"
-    let to = up ? list.length : from - options.steps
     if to < 0 or (not up and options.steps < 1) { return said(["Only {counted(from)} ran"], exitCode: 1) }
     if from == to { return followed(["Nothing waits. {counted(from)} ran"], options) }
-    let refused = changed(up ? "up" : "down", list, now, to, options.lose, options.plan)
+    if up and not options.plan {
+        let done = raised(list, now, from, options.lose)
+        if done.failed != null or not done.refused->isEmpty() { return halted(files, list, from, done) }
+        return followed((from..to)->map(fn(place) => ran(files, list, place)), options)
+    }
+    let refused = changed(up ? "up" : "down", list, now, up ? first : to, options.lose, options.plan)
     if not refused->isEmpty() { return said(refused, exitCode: 1) }
     var lines: list<string> = []
-    let plan = migration.plan(list, now.dialect)
-    let range = up ? files->slice(from, to) : files->slice(to, from)->reverse()
-    for item in range {
-        lines = lines->push(options.plan ? (up ? "Would run {item.file}" : "Would undo {item.file}") : (up ? "Ran {item.file}" : "Undid {item.file}"))
-        if options.plan {
-            let at = files->map(fn(entry: map): string => entry.file)->indexOf(item.file)
-            for text in up ? plan[at].up : plan[at].down { lines = lines->push(text->startsWith("REBUILD") ? "  -- Copies a table, and checks every reference at the end" : "  {text}") }
+    let places = up ? (from..to)->map(fn(place) => place) : (to..from)->map(fn(place) => place)->reverse()
+    for place in places {
+        let item = files[place]
+        let seeder = migration.seeded(list[place])
+        if not options.plan {
+            lines = lines->push("Undid {item.file}{seeder == null ? "" : ". What its seeder saved stays"}")
+            continue
         }
+        lines = lines->push(up ? "Would run {item.file}" : "Would undo {item.file}")
+        if seeder != null {
+            if up { lines = lines->push("  runs the seeder {seeder}") }
+            continue
+        }
+        for text in up ? plan[place].up : plan[place].down { lines = lines->push(text->startsWith("REBUILD") ? "  -- Copies a table, and checks every reference at the end" : "  {text}") }
     }
     return followed(lines, options)
+}
+
+fn ran(files: list<map>, list: list, place: int): string {
+    let seeder = migration.seeded(list[place])
+    return "Ran {files[place].file}{seeder == null ? "" : ", with the seeder {seeder}"}"
+}
+
+// What ran before a failure stays, so it is named.
+fn halted(files: list<map>, list: list, from: int, done: Raised): map {
+    var lines = (from..done.at)->map(fn(place) => ran(files, list, place))
+    if done.failed != null {
+        lines = lines->push("{done.failed}")->push("Run kscript db migrate again to go on from there")
+    } else {
+        lines = both(lines, done.refused)
+    }
+    return said(lines, exitCode: 1)
 }
 
 // --- Seeders ---

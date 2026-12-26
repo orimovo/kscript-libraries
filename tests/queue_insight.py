@@ -23,7 +23,7 @@ from provider_store import Store, places
 
 LIBS = Path(__file__).resolve().parents[1] / "libraries"
 TESTS = Path(__file__).resolve().parent
-NAMES = ("job", "worker", "queue", "convert", "json", "csv", "service")
+NAMES = ("job", "worker", "queue", "calendar", "convert", "json", "csv", "service")
 GRANTED = ("job", "worker", "queue")
 JOBS = 40
 HEAD = '''import "kscript/job" as job

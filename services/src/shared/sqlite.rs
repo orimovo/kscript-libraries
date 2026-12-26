@@ -45,6 +45,17 @@ const SCHEMA: &str = "
         UPDATE totals SET limits=limits-1; END;
 ";
 
+/// Added to a file that may hold values already, so `user_version` says
+/// whether it is there. An older program goes on beside it.
+const NAMES: &str = "
+    CREATE TABLE names (
+        key TEXT PRIMARY KEY REFERENCES entries(key) ON DELETE CASCADE,
+        grp TEXT NOT NULL, name TEXT NOT NULL
+    ) STRICT;
+    CREATE INDEX name_group ON names(grp, name);
+    PRAGMA user_version=1;
+";
+
 pub(super) struct Sqlite {
     pub(super) db: Connection,
     max: Limits,
@@ -98,8 +109,20 @@ fn leased(db: &Connection, key: &str, lease: &str, now: i64) -> Result<bool, &'s
 
 impl Sqlite {
     pub(super) fn open(path: &str, max: Limits) -> Result<Self> {
-        let db = database(path, i32::from_be_bytes(*b"KSSH"), SCHEMA)?;
+        let mut db = database(path, i32::from_be_bytes(*b"KSSH"), SCHEMA)?;
         db.busy_timeout(BUSY).map_err(storage)?;
+        let step =
+            |db: &Connection| db.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0));
+        if step(&db).map_err(storage)? < 1 {
+            let tx = db
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(storage)?;
+            // Another program can have done it while this one waited.
+            if step(&tx).map_err(storage)? < 1 {
+                tx.execute_batch(NAMES).map_err(storage)?;
+            }
+            tx.commit().map_err(storage)?;
+        }
         // A lost last write after power failure is acceptable for this state.
         db.execute_batch("PRAGMA synchronous=NORMAL;")
             .map_err(storage)?;
@@ -311,6 +334,22 @@ impl Store for Sqlite {
             .map_err(storage)?;
         Ok(changed > 0)
     }
+
+    fn names(&mut self, group: &str, after: &str, limit: i64) -> Result<Vec<String>> {
+        let now = now(&self.db).map_err(storage)?;
+        let mut found = self
+            .db
+            .prepare_cached(
+                "SELECT n.name FROM names n JOIN entries e ON e.key=n.key
+                 WHERE n.grp=?1 AND n.name>?2 AND e.expires_at>?3 ORDER BY n.name LIMIT ?4",
+            )
+            .map_err(storage)?;
+        found
+            .query_map(params![group, after, now, limit], |row| row.get(0))
+            .map_err(storage)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(storage)
+    }
 }
 
 fn window(
@@ -331,17 +370,14 @@ fn window(
 // Call inside a write transaction. Expired entries go first, then those
 // closest to expiry. False means the eviction bound was reached first: commit
 // the progress and refuse the value, so that a later write can finish.
-fn store(
-    db: &Connection,
-    max: Limits,
-    &Entry {
+fn store(db: &Connection, max: Limits, entry: &Entry<'_>, now: i64) -> Result<bool, &'static str> {
+    let &Entry {
         key: name,
         data,
         ttl,
-    }: &Entry<'_>,
-    now: i64,
-) -> Result<bool, &'static str> {
-    let size = data.len() as i64;
+        named,
+    } = entry;
+    let size = entry.size();
     if size > max.bytes {
         return Err("limit");
     }
@@ -383,6 +419,16 @@ fn store(
         params![name, data, size, now + ttl],
     )
     .map_err(storage)?;
+    // A value written without a group is listed no more.
+    db.execute("DELETE FROM names WHERE key=?1", [name])
+        .map_err(storage)?;
+    if let Some((group, plain)) = named {
+        db.execute(
+            "INSERT INTO names(key,grp,name) VALUES (?1,?2,?3)",
+            params![name, group, plain],
+        )
+        .map_err(storage)?;
+    }
     Ok(true)
 }
 

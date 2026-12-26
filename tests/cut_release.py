@@ -89,7 +89,7 @@ class Workflow(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
         self.assertIn('"$RELEASE_SHA" != "$GITHUB_SHA"', workflow)
         tag = workflow.split("\n  tag:\n")[1].split("\n  publish:\n")[0]
-        self.assertIn("needs: [libraries, services, versions]", tag)
+        self.assertIn("needs: [libraries, services, relay, cost, desktop, programs, versions]", tag)
         self.assertIn("inputs.release_sha == github.sha", tag)
         self.assertIn("github.ref == 'refs/heads/main'", tag)
 
@@ -134,6 +134,59 @@ class Workflow(unittest.TestCase):
             hidden = lambda name: path.name != "libraries.yml" and ("${{" in name or name[:1] in (">", "|", ""))
             gates = [name for name in names if "ci-ok" in name or hidden(name)]
             self.assertEqual(gates, ["ci-ok"] if path.name == "libraries.yml" else [], path.name)
+
+
+class Released(unittest.TestCase):
+    """No version tag and no catalogue unless every test passed on that commit."""
+
+    def setUp(self):
+        self.workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
+        parts = re.split(r"(?m)^  ([\w-]+):\n", self.workflow.split("\njobs:\n", 1)[1])
+        self.jobs = dict(zip(parts[1::2], parts[2::2]))
+        self.publishers = ("tag", "publish")
+        # Every other job is a test, or makes what one tests. A new one is one too.
+        self.tests = set(self.jobs) - {"ci-ok", *self.publishers}
+
+    def needs(self, name):
+        found = re.search(r"(?m)^    needs: (.+)$", self.jobs[name])
+        return set(re.findall(r"[\w-]+", found[1])) if found else set()
+
+    def before(self, name):
+        """The jobs that must have passed before this one starts."""
+        found, waiting = set(), [name]
+        while waiting:
+            for job in self.needs(waiting.pop()) - found:
+                found.add(job)
+                waiting.append(job)
+        return found
+
+    def test_only_the_publishers_can_write(self):
+        self.assertEqual({name for name, body in self.jobs.items() if "contents: write" in body}, set(self.publishers))
+
+    def test_a_tag_and_a_catalogue_wait_for_every_test(self):
+        for name in self.publishers:
+            with self.subTest(name):
+                self.assertEqual(self.tests - self.before(name), set())
+
+    def test_the_required_check_waits_for_the_same_tests(self):
+        self.assertEqual(self.needs("ci-ok"), self.tests)
+
+    def test_a_failed_test_cannot_be_passed_over(self):
+        self.assertNotIn("continue-on-error", self.workflow)
+        for name in self.tests | set(self.publishers):
+            with self.subTest(name):
+                self.assertNotRegex(self.jobs[name], r"(?:always|cancelled|failure)\(\)")
+
+    def test_no_test_is_left_out_of_the_run_that_publishes(self):
+        # A step for one kind of event would not have run on the commit on main.
+        for name in self.tests:
+            with self.subTest(name):
+                self.assertNotRegex(self.jobs[name], r"(?m)^ *(?:- )?if:.*event_name")
+
+    def test_the_publishers_take_the_commit_that_was_tested(self):
+        for name in self.publishers:
+            with self.subTest(name):
+                self.assertNotRegex(self.jobs[name], r"(?m)^ *ref:")
 
 
 if __name__ == "__main__":
