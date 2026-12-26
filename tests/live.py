@@ -104,6 +104,11 @@ def refused(page):
     return found
 
 
+def holds(page, name, value):
+    """Whether an input of this name holds the value, in whatever order its attributes are written."""
+    return any(f' value="{value}"' in tag for tag in re.findall(rf'<input[^>]*\sname="{name}"[^>]*>', page))
+
+
 def own_state(site):
     status, headers, page = site.ask("/")
     assert status == 200 and headers["Content-Security-Policy"] == POLICY
@@ -324,18 +329,18 @@ def fields(site):
 
     done = send(200)
     assert shown(done, "saved") == "Tea|3|null|\r\none <b>\r\ntwo|false|large|a+c|blue" and refused(done) == []
-    assert 'name="title" value=""' in done
+    assert holds(done, "title", "")
     many = send(200, gift="on", price="2.5", tags=None, colours=["red", "blue"])
     assert shown(many, "saved") == "Tea|3|2.5|\r\none <b>\r\ntwo|true|large||red+blue"
     # What was typed stays, each with its own message, and nothing ran.
     kept = send(422, title="T", seats="", price="x", size=None, gift="on", page=done)
     assert refused(kept) == ["title", "seats", "price", "size", "size"] and shown(kept, "saved") == shown(done, "saved")
-    assert 'name="title" value="T"' in kept and 'name="price" value="x"' in kept and "one &lt;b&gt;" in kept
+    assert holds(kept, "title", "T") and holds(kept, "price", "x") and "one &lt;b&gt;" in kept
     assert len(re.findall(r"<(?:input|option)[^>]* (?:checked|selected)[^>]*>", kept)) == 4
     for bad in (dict(size="medium"), dict(tags="z"), dict(colours=["red", "green"]), dict(saved="x"), dict(nope="1")):
         send(403, **bad)
     refusal = send(403, title="Closed")
-    assert "No more orders" not in refusal and 'name="title" value="Closed"' in refusal
+    assert "No more orders" not in refusal and holds(refusal, "title", "Closed")
     # Leaving a field checks that field and runs nothing.
     checked = send(200, title="T", seats="", _check="title")
     assert refused(checked) == ["title"] and shown(checked, "saved") == ""

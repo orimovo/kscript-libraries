@@ -1079,17 +1079,16 @@ fn joinedSources(held: list<Source>, more: list<Source>, part: int): list<Source
     if more.length == 0 => return held
     var all = held
     var found: map = {}
-    for source in held { found[source.key] = source->toJson() }
+    for source in held { found[source.key] = source }
     for source in more {
         if not knownKey(source.key) { wrong(part, "the key '{source.key}' of a source has to be up to 64 letters, digits, - _ . : / or +, and start with a letter or digit") }
         if source.title->isBlank() { wrong(part, "the source '{source.key}' needs a title") }
-        let written = source->toJson()
         if found->has(source.key) {
-            if found->get(source.key) != written { wrong(part, "two different sources have the key '{source.key}'. Give one of them another") }
+            if found->get(source.key) != source { wrong(part, "two different sources have the key '{source.key}'. Give one of them another") }
             continue
         }
         if all.length >= MOST_SOURCES { tooLarge("sources", all.length + 1, MOST_SOURCES, "Cite fewer works in one document.") }
-        found[source.key] = written
+        found[source.key] = source
         all->push(source)
     }
     return all

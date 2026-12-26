@@ -77,7 +77,8 @@ fn encoded(value: any, depth: int): string {
     }
     if kind == "map" {
         var items = []
-        for name, item in value { items = items->push(json.quote(name) + ":" + encoded(item, depth + 1)) }
+        // Sorted, so that equal jobs have one payload and a repeated batch has one digest.
+        for name in value->keys()->sortBy(fn(key) => key) { items = items->push(json.quote(name) + ":" + encoded(value[name], depth + 1)) }
         return '{' + items->join(',') + '}'
     }
     // Text and every native text type travel as their canonical text.
