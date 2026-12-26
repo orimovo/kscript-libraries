@@ -98,6 +98,12 @@ export fn printError(value: Text) {
     hostPrintError(to.error and to.colour ? value.shown : value.plain)
 }
 
+/// Waits for one key, without Enter and without showing it: the character, or
+/// `enter`, `space`, `tab`, `escape`, `backspace`, `delete`, `up`, `down`,
+/// `left`, `right`, `home`, `end`, `pageup` or `pagedown`. Null when nobody
+/// types: standard input is piped, or has ended.
+export fn key(): string? => hostKey()
+
 /// Whether a person is there to see a question and answer it.
 export fn interactive(): bool {
     let to = screen()

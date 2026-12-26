@@ -65,6 +65,8 @@ def commands(kscript, app):
 # A call, what is typed or piped, and what the script gets.
 ANSWERS = [
     ('ask("Q")', "  Joan  \n", "Joan"),
+    # What is piped in is no key.
+    ('key() ?? "none"', "y\n", "none"),
     ('ask("Q")', "\n", ""),
     ('ask("Q", default: "Ada")', "\n", "Ada"),
     ('ask("Q", default: "Ada")', "", "Ada"),
@@ -189,6 +191,7 @@ def packages(kscript):
     for call, host, wanted in [
         ("terminal.print(terminal.text(name))", None, None),
         ("terminal.print(terminal.text(terminal.ask(name)))", None, "KS_GRANT"),
+        ("terminal.print(terminal.text(terminal.key() ?? name))", None, "KS_GRANT"),
         ("terminal.print(terminal.text(terminal.password(name)->reveal()))", ["read", "exec"], "KS_GRANT"),
         ("terminal.print(terminal.text(terminal.ask(name)))", ["ask"], None),
     ]:

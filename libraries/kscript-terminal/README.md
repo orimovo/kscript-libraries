@@ -97,6 +97,25 @@ let reports = terminal.askAs("Which folder?", fn(typed): string => named(typed, 
 
 `interactive()` is true when a person can see a question and answer it.
 
+### Wait for a key
+
+```kscript
+import "kscript/terminal" as terminal
+
+echo "Delete the old files? y or n"
+if terminal.key() == "y" {
+    echo "Deleting"
+}
+```
+
+| `key()` gives | When |
+| --- | --- |
+| The character, such as `y` or `é` | A character was pressed |
+| `enter`, `space`, `tab`, `escape`, `backspace`, `delete`, `up`, `down`, `left`, `right`, `home`, `end`, `pageup`, `pagedown` | That key was pressed |
+| `null` | Nobody types: standard input is piped, or Ctrl-D was pressed |
+
+The same places refuse it as refuse a question. Ctrl-C ends the script as ever.
+
 ## Print
 
 ```kscript
