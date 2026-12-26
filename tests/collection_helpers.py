@@ -10,7 +10,8 @@ import tempfile
 
 PACKAGE = Path(__file__).resolve().parents[1] / "libraries" / "kscript-collections"
 IMPORT = 'import "kscript/collections" as collections\n'
-INVALID = ['"a"->padStart(3, "")', "55296->fromCodePoint()", "1114112->fromCodePoint()", "(0 - 1)->bitAnd(1)"]
+INVALID = ['"a"->padStart(3, "")', "55296->fromCodePoint()", "1114112->fromCodePoint()", "(0 - 1)->bitAnd(1)",
+           "[1]->combinations(-1)", "[1]->percentile(101)"]
 
 
 def check(kscript, root):
@@ -36,7 +37,8 @@ def check(kscript, root):
 
     readme = (package / "README.md").read_text(encoding="utf-8")
     example = readme.split("````kscript\n", 1)[1].split("\n````", 1)[0]
-    expected = "6\n[1, 2, 3]\n0007\na%20b%26c"
+    expected = ("6\n[1, 2, 3]\n0007\na%20b%26c\nhtml_parser\n[[1, 2], [1, 3], [2, 3]]\n[[a, b], [b, a]]\n"
+                "{db: {host: a, size: 9}}\n25.0\n[0, 4, 16]")
     probe(example[len(IMPORT):])
     cli("lock")
     graph = cli("tree", "--why", "kscript/collections")
