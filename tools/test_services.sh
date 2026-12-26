@@ -83,6 +83,7 @@ fi
 python3 -B tests/form_asks.py "$cli" "$service"
 python3 -B tests/migration.py "$cli" "$service"
 python3 -B tests/database_command.py "$cli" "$service"
+python3 -B tests/named_database.py "$cli" "$service"
 postgres=$KSCRIPT_TEST_POSTGRES
 unset KSCRIPT_TEST_POSTGRES
 python3 -B tests/make_files.py "$cli" "$service" "$postgres"

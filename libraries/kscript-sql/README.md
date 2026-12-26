@@ -150,6 +150,24 @@ Everything the function reads and writes is one change, models included. It is s
 
 SQLite lets one writer in at a time. PostgreSQL uses `SERIALIZABLE`. Needs KScript 0.17.0 and `kscript-services` 0.1.0-rc.20.
 
+## Another database
+
+`databases` in [kscript-services.json](../../services/README.md#further-connections) names further ones. The address stays there.
+
+```text
+let reports = sql.on("reports")
+let found = reports->query("SELECT name, total FROM sales WHERE total > $1", params: [100])
+```
+
+| | |
+| --- | --- |
+| Calls | `->query`, `->execute`, `->executeReturning`, `->transaction([..])`, with written SQL only, like the others |
+| A name that is not in the settings | The reply has code `no_connection` |
+| ⚠️ `->atomic()` | Not yet. A call in an atomic function throws `InTransaction`, and nothing is saved |
+| ⚠️ `parallel` | Not yet. The compiler refuses `->query` in an entry |
+| Models and migrations | Not yet: they use the database of `database` |
+| Needs | `kscript-services` 0.1.0-rc.35 or later |
+
 ## Look at the tables
 
 The same calls on SQLite and PostgreSQL. `_kscript_` tables are left out, and an unknown table gives an empty list.

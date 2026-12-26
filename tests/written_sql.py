@@ -30,6 +30,13 @@ CALLS = {
     "sql.statement.text": "sql.statement({})",
 }
 
+# The same for the methods of a named database, which the scan below does not see.
+NAMED = [
+    'sql.on("reports")->query({})',
+    'sql.on("reports")->execute({})',
+    'sql.on("reports")->executeReturning({})',
+]
+
 # Text that never becomes SQL: a name the library checks and quotes, a word from
 # a fixed list, a value it binds, or what names a loss.
 NOT_SQL = set("""
@@ -48,7 +55,10 @@ NOT_SQL = set("""
     migration.table.table migration.text.name migration.unique.columns migration.unique.name
     orm.bind.key orm.block.key orm.block.name orm.block.table orm.field.name
     orm.linkSchema.dialect orm.model.key orm.model.nullable orm.model.table orm.rules.terms
-    orm.schema.dialect sql.adopt.ending
+    orm.schema.dialect sql.adopt.ending sql.on.name
+    migration.date.name migration.datetime.name migration.email.name migration.enum.name
+    migration.enum.values migration.json.name migration.password.name migration.seed.name
+    migration.uuid.name sql.columns.table sql.hasTable.name sql.indexes.table sql.references.table
 """.split())
 
 # A list, map or value of any type can hold text too. These take migrations and
@@ -134,7 +144,7 @@ def check(cli, work):
 
     def codes(line):
         (work / "app.kscript").write_text(
-            'import "kscript/migration" as migration\nimport "kscript/sql" as sql\n'
+            'import "kscript/migration" as migration\nimport "kscript/sql" as sql\nimport "kscript/service" as service\n'
             f'let built = "x"->repeat(2)\n{line}\n', encoding="utf-8")
         proc = subprocess.run([cli, "check", "app.kscript"], cwd=work, capture_output=True,
                               text=True, timeout=120)
@@ -148,7 +158,16 @@ def check(cli, work):
     # Nor as a value, nor as a statement that was put together by hand.
     assert codes("let run = sql.query") == ["KS_SQL"]
     assert codes("let made: sql.Statement = {text: built, params: []}") == ["KS_PRIVATE"]
-    print(f"{len(CALLS)} functions take written SQL only")
+    for call in NAMED:
+        assert codes("let taken = " + call.format('"SELECT 1"')) == [], call
+        assert codes("let taken = " + call.format("built")) == ["KS_SQL"], call
+    # A routed frame is one of SQL by its first field, so it stays behind the same rule.
+    for frame in ('["sql.on", "reports", "sql.execute", built, "0"]',
+                  '["sql.on", "reports", "sql.query", "SELECT 1", "0"]'):
+        assert codes(f"let taken = service.call({frame})") == ["KS_SQL"], frame
+        assert codes(f"let taken = service.read({frame})") == ["KS_SQL"], frame
+    assert codes('let route = "sql.on"\nlet taken = service.call([route, "reports"])') == []
+    print(f"{len(CALLS) + len(NAMED)} calls take written SQL only")
 
 
 if __name__ == "__main__":

@@ -78,11 +78,12 @@ fn decodeRows(reply: service.Reply): Rows {
     return {ok: true, code: "", rows: rows}
 }
 
-fn write(operation: string, statements: list): Mutation {
+// `head` is the operation, after the database when it has a name.
+fn write(head: list<string>, statements: list): Mutation {
     if statements.length == 0 or statements.length > 128 {
         return {ok: false, code: "invalid_sql", affected: 0}
     }
-    var fields = [operation]
+    var fields = head
     for item in statements {
         fields = append(fields, item)
         if fields.length == 0 { return {ok: false, code: "sql_bind", affected: 0} }
@@ -94,12 +95,43 @@ fn write(operation: string, statements: list): Mutation {
 
 /// Run one write statement. Returns the affected row count or a failure code.
 export fn execute(text: written string, params: list? = null): Mutation {
-    return write("sql.execute", [statement(text, params: params)])
+    return write(["sql.execute"], [statement(text, params: params)])
 }
 
 /// All writes go to one connection in one request. No transaction can be
 /// abandoned between requests or committed by a different worker.
-export fn transaction(statements: list<Statement>): Mutation => write("sql.transaction", statements)
+export fn transaction(statements: list<Statement>): Mutation => write(["sql.transaction"], statements)
+
+/// A further database, from `databases` in kscript-services.json: `sql.on("reports")->query(..)`.
+/// `->atomic()` and `parallel` entries do not reach it.
+export struct Database {
+    name: private set string
+
+    /// As `sql.query`, but not in a `parallel` entry.
+    fn query(text: written string, params: list? = null): Rows {
+        let fields = append(["sql.on", this.name, "sql.query"], statement(text, params: params))
+        if fields.length == 0 { return {ok: false, code: "sql_bind", rows: []} }
+        return decodeRows(service.call(fields))
+    }
+
+    /// As `sql.executeReturning`.
+    fn executeReturning(text: written string, params: list? = null): Rows {
+        let fields = append(["sql.on", this.name, "sql.executeReturning"], statement(text, params: params))
+        if fields.length == 0 { return {ok: false, code: "sql_bind", rows: []} }
+        return decodeRows(service.call(fields))
+    }
+
+    /// As `sql.execute`.
+    fn execute(text: written string, params: list? = null): Mutation {
+        return write(["sql.on", this.name, "sql.execute"], [statement(text, params: params)])
+    }
+
+    /// As `sql.transaction`: all of them in this database, or none.
+    fn transaction(statements: list<Statement>): Mutation => write(["sql.on", this.name, "sql.transaction"], statements)
+}
+
+/// The database of this name. The first call says when the settings have no such name.
+export fn on(name: string): Database => Database(name: name)
 
 /// Define a migration with a version and its up and down statements.
 export fn migration(version: Version, up: written list<string>, down: written list<string>): Migration {
