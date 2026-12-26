@@ -161,7 +161,7 @@ fn chosen(self: Spec, on: string?): store.Queue {
 export fn dispatch(self: Spec, payload: Self, on: Self.queues? = null, delay: duration = 0s, key: string = "", at: calendar.DateTime? = null): int {
     let target = chosen(self, on)
     let text = stored(self, payload)
-    return store.enqueue(target.name, text, wait(delay, at), target.retries, key)
+    return store.enqueue(target.name, text, wait(delay, at), target.retries, key, target.connection ?? "")
 }
 
 /// Support for `kscript run --jobs now`: the fields of a prepared job as its handler gets them.
@@ -186,7 +186,7 @@ export fn ran(ok: bool): int => ok ? 0 : throw JobError "The handler of this job
 export fn prepare(self: Spec, payload: Self, on: Self.queues? = null, delay: duration = 0s, key: string = "", at: calendar.DateTime? = null): store.Prepared {
     let target = chosen(self, on)
     let text = stored(self, payload)
-    return {job: self.name, queue: target.name, payload: text, attempts: target.retries, delaySeconds: wait(delay, at), key: key}
+    return {job: self.name, queue: target.name, payload: text, attempts: target.retries, delaySeconds: wait(delay, at), key: key, connection: target.connection}
 }
 
 /// Jobs that run one after another, each only when the one before succeeded. A job that fails
@@ -208,7 +208,7 @@ export fn chain(steps: list<store.Prepared>): store.Prepared {
     if steps.length == 1 => return first
     let text = store.linked(steps)
     if text.length > maxPayload => throw JobError "Job payload is too large"
-    return {job: first.job, queue: first.queue, payload: text, attempts: first.attempts, delaySeconds: first.delaySeconds, key: first.key}
+    return {job: first.job, queue: first.queue, payload: text, attempts: first.attempts, delaySeconds: first.delaySeconds, key: first.key, connection: first.connection}
 }
 
 /// The job that a worker runs now: its `id`, the `attempt` (1 on the first try), the `attempts`
@@ -233,7 +233,7 @@ export fn sendAll(jobs: list<store.Prepared>): list<int> => jobs->map(fn(item) =
 export fn schedule(self: Spec, payload: Self, every: duration, on: Self.queues? = null): int? {
     let target = chosen(self, on)
     let task: slug = self.name->lower()
-    return store.schedule(target.name, task, stored(self, payload), seconds(every), target.retries)
+    return store.schedule(target.name, task, stored(self, payload), seconds(every), target.retries, target.connection ?? "")
 }
 
 /// Decode a stored payload for the worker. A payload of another job, other fields or bad JSON
@@ -387,7 +387,7 @@ fn finish(id: slug, row: int): Standing {
     } else if not found.ended {
         if marks < found.total => return Standing.open
         let last = found.last
-        if last != null { let queued = store.schedule(last.queue, "ks-batch-{row}", last.payload, 2592000, last.attempts) }
+        if last != null { let queued = store.schedule(last.queue, "ks-batch-{row}", last.payload, 2592000, last.attempts, last.connection ?? "") }
         let end = store.keep(planName(id), endOf(row) + "{losses(row)}", "end-{row}")
         // The last job may have forgotten the batch meanwhile.
         if readable(id)?.row != row { sweep(id) }
@@ -467,7 +467,7 @@ export fn batch(id: slug, jobs: list<store.Prepared>, whenFinished: store.Prepar
                     let item = jobs[number]
                     // The worker counts the attempts itself, so a job always gets its mark. Null means
                     // that the first call sent this job and it is still there.
-                    let queued = store.offer(store.lane(item.queue), head + "{number}:" + item.payload, 100, "{row}-{number}", item.delaySeconds)
+                    let queued = store.offer(store.lane(item.queue), head + "{number}:" + item.payload, 100, "{row}-{number}", item.delaySeconds, item.connection ?? "")
                 }
             }
             let sent = store.keep(planName(id), "sent:{row}", "sent-{row}")
@@ -635,7 +635,7 @@ export fn collect(self: Fake, from: store.Queue): Fake {
     for place in [from.name, store.lane(from.name)] {
         var more = true
         while more and held.length < 1000 {
-            let next = store.reserve(place)
+            let next = store.reserve(place, connection: from.connection ?? "")
             if next == null { more = false } else { held = held->push(next) }
         }
     }
@@ -643,7 +643,7 @@ export fn collect(self: Fake, from: store.Queue): Fake {
     for each in held {
         let back = store.retry(each, 0)
         // A job with a single attempt would stay failed.
-        let again = store.retryFailed(from.name, each.id)
+        let again = store.retryFailed(from.name, each.id, from.connection ?? "")
         let text = part(each.payload)?.payload ?? each.payload
         let steps = store.links(text)
         let plain = steps == null ? text : steps[0].payload
