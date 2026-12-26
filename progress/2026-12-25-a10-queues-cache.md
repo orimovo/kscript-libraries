@@ -16,7 +16,8 @@ Behaviour changes:
 
 - A chain is a new payload, `kchain1:`. Every worker of its queue needs the new `kscript/worker`.
 - The Redis and Valkey targets lose the `sessions` switch.
-- With `local: false` their `settings` prints `rediss://` and `valkeys://` lines and no `privateNetwork` (Robin). The plan still has no TLS: a sentence says what to add without it, and that it also opens PostgreSQL.
+- With `local: false` their `settings` prints `rediss://` and `valkeys://` lines and no `privateNetwork` (Robin). The plan still has no TLS: `tlsNote()` says what to add without it, and that it also opens PostgreSQL. The README prints it under the lines: a provider that prints cannot be locked (`KS_OUTPUT`).
+- A worker holds its job before its last look at the batch, so no service call stands between that look and the handler (`tests/worker_deaths.py`, parts `counted-*`).
 - A job that gives up, or is past `retryFor`, stays failed where it is, with its ID and key. The outcome is `deadLettered`.
 
 Limits:

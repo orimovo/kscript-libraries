@@ -39,12 +39,12 @@ INVENTORY = {
        "storage style systemd test valkey website xml zip",
     2: "convert crypto html invoice latex math openapi process providers redis "
        "release schedule settings test-app timezone view word",
-    3: "bucket database desktop docker i18n job sql terminal web",
-    4: "graph http pdf",
+    3: "bucket database desktop docker i18n sql terminal web",
+    4: "graph http job pdf",
     5: "ai calendar migration orm server",
     6: "io mail",
-    7: "document queue",
-    8: "client",
+    7: "document",
+    8: "client queue",
     9: "component",
     10: "auth",
     12: "routes",
@@ -229,7 +229,7 @@ def exercise(cli, version, ahead, service, root, case, code, first):
         entry = "probe.test.kscript"
     grants = []
     # A file of kscript db is no program: it asks for nothing.
-    if case.startswith(("ai:", "crypto:", "queue:", "schedule:", "session:", "shared:", "sql:", "orm:", "mail:", "database:2", "database:3")) or case in ("component:9", "job:1", "migration:5", "routes:8"):
+    if case.startswith(("ai:", "crypto:", "queue:", "schedule:", "session:", "shared:", "sql:", "orm:", "mail:", "database:2", "database:3")) or case in ("component:9", "job:1", "job:2", "migration:5", "routes:8"):
         db = app / "data.sqlite"
         config = {"database": str(db)}
         if case.startswith(("ai:", "session:")) or case == "component:9":
