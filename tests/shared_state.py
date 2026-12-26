@@ -230,14 +230,36 @@ def limits_checks(cli, service, probe, probes, env):
 
     for code, error in [
         ('shared.put("k", "v"->repeat(1000001), ttl: 1m)', "KS_THROW"),
-        ('shared.lock("k", wait: 3s)', "KS_THROW"),
-        ('shared.lock("k", ttl: 61s)', "KS_THROW"),
+        ('shared.lock("k", wait: 2h)', "KS_THROW"),
+        ('shared.lock("k", ttl: 2d)', "KS_THROW"),
         ('shared.put("k", "v", ttl: 8d)', "KS_THROW"),
         ('shared.take("k", limit: 0, per: 1s)', "KS_REFINEMENT"),
         ('shared.get("")', "KS_REFINEMENT"),
     ]:
         probe.write_text(f'import "kscript/shared" as shared\necho {code}\n', encoding="utf-8")
         run([cli, "run", probe, "--service", str(service)], probes, env, error)
+
+    # A lease of an hour, a wait longer than one call of the service, and the way
+    # out when a holder died.
+    probe.write_text('''import "kscript/shared" as shared
+let held = shared.lock("report", ttl: 1h)
+echo shared.lock("report", wait: 5s) == null
+echo shared.free("report")
+echo shared.free("report")
+if held != null { echo held->extend(1s) }
+echo shared.lock("report", ttl: 1d) != null
+echo shared.timeLeft("nothing") == null
+shared.put("seen", "yes", ttl: 1h)
+let left = shared.timeLeft("seen") ?? 0s
+echo left > 59m and left <= 1h
+shared.put("book:2", "two", ttl: 1h, group: "books")
+let first = shared.add("book:1", "one", ttl: 1h, group: "books")
+echo shared.keys("books") == ["book:1", "book:2"] and shared.keys("books", after: "book:1", limit: 1) == ["book:2"]
+shared.put("book:1", "one", ttl: 1h)
+echo shared.keys("books") == ["book:2"] and shared.keys("seen") == []
+''', encoding="utf-8")
+    result = run([cli, "run", probe, "--service", str(service)], probes, env)
+    assert json.loads(result.stdout)["result"]["output"].split() == ["true", "true", "false", "false", "true", "true", "true", "true", "true"]
     probe.write_bytes(before)
 
 

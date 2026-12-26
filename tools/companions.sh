@@ -68,7 +68,8 @@ if [[ "$PLATFORM" == linux-x64 ]]; then
   number=0
   for test in postgres_migrations_binds_and_rollback \
     atomic::postgres_one_transaction_over_many_requests atomic::postgres_two_that_decide_on_the_same_row \
-    change::a_person_changes_the_tables_on_postgres; do
+    change::a_person_changes_the_tables_on_postgres \
+    schema_objects::fresh_on_postgres_drops_the_views_that_a_migration_makes; do
     number=$((number + 1))
     "$pgbin/createdb" -h "$pg" -p 54329 -U kscript "storage$number"
     KSCRIPT_TEST_POSTGRES="postgresql://kscript:disposable@127.0.0.1:54329/storage$number" \

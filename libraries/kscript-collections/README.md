@@ -9,16 +9,44 @@ echo [1, 2, 3]->reduce(fn(total, x) => total + x, 0)
 echo [3, 1, 2]->sortWith(fn(a, b) => a - b)
 echo "7"->padStart(4, "0")
 echo "a b&c"->urlEncode()
+
+echo "HTMLParser"->snakeCase()                        // html_parser
+echo [1, 2, 3]->combinations(2)                       // [[1, 2], [1, 3], [2, 3]]
+echo ["a", "b"]->permutations()                       // [[a, b], [b, a]]
+echo {db: {host: "a", size: 1}}->deepMerge({db: {size: 9}})   // {db: {host: a, size: 9}}
+echo [40, 10, 30, 20]->percentile(50)                 // 25.0
+
+// Only as many numbers are read as the three results need.
+let squares = collections.numbers(0, 1000000000)->filter(fn(n) => n % 2 == 0)->map(fn(n) => n * n)
+echo squares->take(3)                                 // [0, 4, 16]
 ````
 
 | On | Methods |
 | --- | --- |
 | list | `reduce(combine, start)`, `flatMap(map)`, `find(test)`, `any(test)`, `all(test)`, `sortWith(compare)` |
+| list | `combinations(size)`, `permutations()`, `percentile(percent)` |
+| map | `deepMerge(more)` |
 | string | `padStart(width, fill)`, `padEnd(width, fill)`, `stripPrefix(text)`, `stripSuffix(text)`, `urlEncode()` |
+| string | `snakeCase()`, `kebabCase()`, `camelCase()`, `pascalCase()` |
 | int | `fromCodePoint()`, `bitAnd(other)`, `bitOr(other)` |
 
 | Behaviour | Detail |
 | --- | --- |
 | `sortWith` | stable. The language's `sortBy(key)` is faster when a key is enough |
+| Name cases | Words end at spaces and punctuation, before a capital that follows a small letter or a digit, and before the last capital of a run: `XMLHttp` is `xml`, `http`. Apostrophes are dropped |
+| `combinations`, `permutations` | Items keep their places, so two equal items count twice. The result is a list of lists, `pick[0]` is the first item of one. It grows fast: 8 items have 40,320 orders |
+| `deepMerge` | Maps inside maps are merged. Lists and every other value of `more` replace the old one |
+| `percentile` | 0 to 100. It lies between the two nearest numbers when it falls there. `null` for an empty list |
 | Cost | results are built with `push`, so very long lists can reach the step limit |
-| Errors | an empty `padStart` or `padEnd` fill, a bad code point or a negative bit operand throws `CollectionError` |
+| Errors | an empty `padStart` or `padEnd` fill, a bad code point, a negative bit operand or pick size, or a percentile outside 0 to 100 throws `CollectionError` |
+
+## Lazy pipelines
+
+`collections.lazy(list)` and `collections.numbers(from, until)` read an item only when a result needs it, so a filter and a map over a long range cost only what you take. `until` is not part of the range.
+
+| Call | Gives |
+| --- | --- |
+| `filter(test)`, `map(change)` | A longer pipeline. Nothing is read yet |
+| `take(count)` | The first results as a list |
+| `first()` | The first result, or `null` |
+| `toList()` | Every result |

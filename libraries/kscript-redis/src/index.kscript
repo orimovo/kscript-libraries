@@ -8,8 +8,11 @@ import "kscript/service" as service
 ///   configuration  the address cannot be used
 ///   wrong_type     the key holds something else, or bytes that are not text
 ///   limit          too large, too many, or no memory left on the server
-///   denied         no `redis` in kscript-services.json, or not allowed for this user or key
+///   denied         no `redis` in kscript-services.json, or not allowed for this user or key,
+///                  or scripts are off
+///   script         Redis refused the script of `run`, or it raised an error
 ///   failed         anything else
+///   no_connection  `redisNamed` in kscript-services.json has no such name
 export error RedisError { code: string }
 
 /// Name of a value, counter or list. At most 1024 bytes.
@@ -35,26 +38,30 @@ fn trouble(code: string): Trouble {
     if code == "encoding" => return {code: "wrong_type", message: "This key holds bytes that are not text"}
     if code == "full" => return {code: "limit", message: "Redis has no memory left"}
     if code in ["limit", "frame"] => return {code: "limit", message: "Too large. A value has at most 1000000 bytes, and an answer about as many"}
+    if code == "scripts_off" => return {code: "denied", message: "Scripts are off. Only kscript-services.json turns them on: \"scripts\": true in `redis`"}
+    if code == "script_failed" => return {code: "script", message: "Redis did not run the script to its end. Try it with redis-cli --eval"}
     if code == "permission" => return {code: "denied", message: "This Redis user may not do that. Check its permissions"}
+    if code == "no_connection" => return {code: code, message: "`redisNamed` in kscript-services.json has no connection with this name"}
     if code == "denied" => return {code: code, message: "Set {place}. No key may begin with \{kscript_"}
     return {code: "failed", message: "Redis did not do this. It needs kscript-services 0.1.0-rc.21 or newer"}
 }
 
-fn asked(fields: list<string>): list<string> {
-    let reply = service.call(fields)
+// The fields of a call, behind the name of its server when it has one.
+fn asked(server: string, fields: list<string>): list<string> {
+    let reply = service.call(server == "" ? fields : [["redis.on", server], fields]->flatten())
     if reply.ok => return reply.values
     let why = trouble(reply.code)
     throw RedisError(message: why.message, code: why.code)
 }
 
-fn one(fields: list<string>): string {
-    let values = asked(fields)
+fn one(server: string, fields: list<string>): string {
+    let values = asked(server, fields)
     if values.length != 1 => throw RedisError "Unexpected answer" { code: "failed" }
     return values[0]
 }
 
-fn maybe(fields: list<string>): string? {
-    let values = asked(fields)
+fn maybe(server: string, fields: list<string>): string? {
+    let values = asked(server, fields)
     return values.length == 0 ? null : values[0]
 }
 
@@ -64,13 +71,93 @@ fn lifetime(ttl: duration): string {
     return "{ttl.ms}"
 }
 
+/// A further server, from `redisNamed` in kscript-services.json: `redis.on("stats")->get(key)`.
+/// It has every call of this library but `run`: scripts run on the server of `redis` alone.
+export struct Server {
+    name: private set string
+
+    /// As `redis.ping`, on this server.
+    @throws(RedisError)
+    fn ping(): bool => one(this.name, ["redis.ping"]) == "1"
+
+    /// As `redis.get`, on this server.
+    @throws(RedisError)
+    fn get(key: Key): string? => maybe(this.name, ["redis.get", "{key}"])
+
+    /// As `redis.getMany`, on this server.
+    @throws(RedisError)
+    fn getMany(keys: list<Key>): map {
+        if keys.length == 0 => return {}
+        let values = asked(this.name, [["redis.getMany"], keys->map(fn(key) => "{key}")]->flatten())
+        if values.length != keys.length * 2 => throw RedisError "Unexpected answer" { code: "failed" }
+        var found: map = {}
+        for at in 0..keys.length {
+            if values[at * 2] == "1" { found = found->set("{keys[at]}", values[at * 2 + 1]) }
+        }
+        return found
+    }
+
+    /// As `redis.set`, on this server.
+    @throws(RedisError)
+    fn set(key: Key, value: string, ttl: duration? = null, ifAbsent: bool = false): bool {
+        return one(this.name, ["redis.set", "{key}", value, ttl == null ? "0" : lifetime(ttl), ifAbsent ? "1" : "0"]) == "1"
+    }
+
+    /// As `redis.delete`, on this server.
+    @throws(RedisError)
+    fn delete(key: Key): bool => one(this.name, ["redis.delete", "{key}"]) == "1"
+
+    /// As `redis.exists`, on this server.
+    @throws(RedisError)
+    fn exists(key: Key): bool => one(this.name, ["redis.exists", "{key}"]) == "1"
+
+    /// As `redis.expire`, on this server.
+    @throws(RedisError)
+    fn expire(key: Key, ttl: duration): bool => one(this.name, ["redis.expire", "{key}", lifetime(ttl)]) == "1"
+
+    /// As `redis.timeLeft`, on this server.
+    @throws(RedisError)
+    fn timeLeft(key: Key): duration? {
+        let left = maybe(this.name, ["redis.timeLeft", "{key}"])
+        return left == null ? null : 1ms * left->toInt(0)
+    }
+
+    /// As `redis.increment`, on this server.
+    @throws(RedisError)
+    fn increment(key: Key, by: int = 1): int => one(this.name, ["redis.increment", "{key}", "{by}"])->toInt(0)
+
+    /// As `redis.append`, on this server.
+    @throws(RedisError)
+    fn append(key: Key, value: string): int => one(this.name, ["redis.append", "{key}", value])->toInt(0)
+
+    /// As `redis.takeFirst`, on this server.
+    @throws(RedisError)
+    fn takeFirst(key: Key): string? => maybe(this.name, ["redis.takeFirst", "{key}"])
+
+    /// As `redis.items`, on this server.
+    @throws(RedisError)
+    fn items(key: Key, from: Position = 0, limit: PageSize = 100): list<string> {
+        return asked(this.name, ["redis.items", "{key}", "{from}", "{limit}"])
+    }
+}
+
+/// The server of this name. The first call says when the settings have no such name.
+@throws(RedisError)
+export fn on(name: string): Server {
+    if name == "" => throw RedisError "Name the server, as `redisNamed` does" { code: "no_connection" }
+    return Server(name: name)
+}
+
+// The server of `redis`.
+fn here(): Server => Server(name: "")
+
 /// True when the server answers.
 @throws(RedisError)
-export fn ping(): bool => one(["redis.ping"]) == "1"
+export fn ping(): bool => here()->ping()
 
 /// The text of a key, or null when there is none.
 @throws(RedisError)
-export fn get(key: Key): string? => maybe(["redis.get", "{key}"])
+export fn get(key: Key): string? => here()->get(key)
 
 /// The texts of many keys in one step, by key. A key that is not there is left out.
 ///
@@ -79,16 +166,7 @@ export fn get(key: Key): string? => maybe(["redis.get", "{key}"])
 /// echo found->get("title", "Untitled")
 /// ```
 @throws(RedisError)
-export fn getMany(keys: list<Key>): map {
-    if keys.length == 0 => return {}
-    let values = asked([["redis.getMany"], keys->map(fn(key) => "{key}")]->flatten())
-    if values.length != keys.length * 2 => throw RedisError "Unexpected answer" { code: "failed" }
-    var found: map = {}
-    for at in 0..keys.length {
-        if values[at * 2] == "1" { found = found->set("{keys[at]}", values[at * 2 + 1]) }
-    }
-    return found
-}
+export fn getMany(keys: list<Key>): map => here()->getMany(keys)
 
 /// Stores a text and returns true. Without `ttl` it stays, even if the old one had an end.
 /// With `ifAbsent` it only takes a free key, and false means that somebody was first.
@@ -97,42 +175,50 @@ export fn getMany(keys: list<Key>): map {
 /// redis.set("greeting", "hello", ttl: 10m)
 /// ```
 @throws(RedisError)
-export fn set(key: Key, value: string, ttl: duration? = null, ifAbsent: bool = false): bool {
-    return one(["redis.set", "{key}", value, ttl == null ? "0" : lifetime(ttl), ifAbsent ? "1" : "0"]) == "1"
-}
+export fn set(key: Key, value: string, ttl: duration? = null, ifAbsent: bool = false): bool => here()->set(key, value, ttl, ifAbsent)
 
 /// Removes a key. False means that there was none.
 @throws(RedisError)
-export fn delete(key: Key): bool => one(["redis.delete", "{key}"]) == "1"
+export fn delete(key: Key): bool => here()->delete(key)
 
 @throws(RedisError)
-export fn exists(key: Key): bool => one(["redis.exists", "{key}"]) == "1"
+export fn exists(key: Key): bool => here()->exists(key)
 
 /// Lets a key end after `ttl`. False means that there was none.
 @throws(RedisError)
-export fn expire(key: Key, ttl: duration): bool => one(["redis.expire", "{key}", lifetime(ttl)]) == "1"
+export fn expire(key: Key, ttl: duration): bool => here()->expire(key, ttl)
 
 /// How long a key still lasts, or null when it is not there or has no end.
 @throws(RedisError)
-export fn timeLeft(key: Key): duration? {
-    let left = maybe(["redis.timeLeft", "{key}"])
-    return left == null ? null : 1ms * left->toInt(0)
-}
+export fn timeLeft(key: Key): duration? => here()->timeLeft(key)
 
 /// Counts up in one step and returns the new number. A key that is not there starts at 0.
 @throws(RedisError)
-export fn increment(key: Key, by: int = 1): int => one(["redis.increment", "{key}", "{by}"])->toInt(0)
+export fn increment(key: Key, by: int = 1): int => here()->increment(key, by)
 
 /// Adds a text to the end of a list and returns how many it has now.
 @throws(RedisError)
-export fn append(key: Key, value: string): int => one(["redis.append", "{key}", value])->toInt(0)
+export fn append(key: Key, value: string): int => here()->append(key, value)
 
 /// Takes the first text out of a list, or null when it is empty. Of many callers one gets it.
 @throws(RedisError)
-export fn takeFirst(key: Key): string? => maybe(["redis.takeFirst", "{key}"])
+export fn takeFirst(key: Key): string? => here()->takeFirst(key)
 
 /// Part of a list, without taking anything out.
 @throws(RedisError)
-export fn items(key: Key, from: Position = 0, limit: PageSize = 100): list<string> {
-    return asked(["redis.items", "{key}", "{from}", "{limit}"])
+export fn items(key: Key, from: Position = 0, limit: PageSize = 100): list<string> => here()->items(key, from, limit)
+
+/// Runs a Lua script of your own as one step: no other client comes between its commands. It gets
+/// `keys` as `KEYS` and `args` as `ARGV`, and returns text, a whole number, null or a list.
+///
+/// ⚠️ Off unless `redis` in kscript-services.json has `"scripts": true`, because a script reaches
+/// every key of the database, also those of queues, limits and locks. The script is written in the
+/// program, and what changes goes into `args`.
+///
+/// ```kscript fragment
+/// let left = redis.run("return redis.call('DECRBY', KEYS[1], ARGV[1])", keys: ["stock"], args: ["2"])
+/// ```
+@throws(RedisError)
+export fn run(script: written string, keys: list<Key> = [], args: list<string> = []): any {
+    return one("", [["redis.run", script, "{keys.length}"], keys->map(fn(key) => "{key}"), args]->flatten())->parseJson()
 }

@@ -1,0 +1,425 @@
+import "kscript/terminal" as terminal
+import "kscript/markdown" as md
+
+/// Rows that are not rows, more than a table can hold, or a side that is not
+/// `left`, `center` or `right`.
+export error ConsoleError {}
+
+fn mostRows(): int => 5000
+fn mostColumns(): int => 100
+
+// ---- Widths ----
+
+// Letters that take two places, such as Chinese, Japanese and emoji.
+fn wide(c: string): bool {
+    if c < "\u{1100}" => return false
+    return (c <= "\u{115f}") or (c >= "\u{2e80}" and c <= "\u{a4cf}") or (c >= "\u{ac00}" and c <= "\u{d7a3}") or
+        (c >= "\u{f900}" and c <= "\u{faff}") or (c >= "\u{fe30}" and c <= "\u{fe4f}") or (c >= "\u{ff00}" and c <= "\u{ff60}") or
+        (c >= "\u{ffe0}" and c <= "\u{ffe6}") or (c >= "\u{1f300}" and c <= "\u{1f64f}") or (c >= "\u{1f900}" and c <= "\u{1f9ff}") or
+        (c >= "\u{20000}" and c <= "\u{3fffd}")
+}
+
+// Marks that sit on the letter before them.
+fn marks(c: string): bool => (c >= "\u{300}" and c <= "\u{36f}") or c == "\u{200d}" or (c >= "\u{fe00}" and c <= "\u{fe0f}")
+
+fn width(text: string): int {
+    if text->toBytes().length == text.length => return text.length
+    var total = 0
+    var at = 0
+    while at < text.length {
+        for c in text->slice(at, at + 8000)->chars() {
+            total += marks(c) ? 0 : wide(c) ? 2 : 1
+        }
+        at += 8000
+    }
+    return total
+}
+
+// ---- Drawing a table ----
+
+// One cell on one line, with its width.
+struct Cell { text: terminal.Text, width: int }
+
+fn cell(text: terminal.Text): Cell => Cell(text: text, width: width(text.plain))
+
+struct Row { cells: list<Cell> }
+
+// Text of a value: a line end or a tab would break the table.
+fn plainCell(value: any): Cell {
+    if value == null => return cell(terminal.text(""))
+    let kind = value->type()
+    var text = "<hidden>"
+    if kind == "map" or kind == "list" {
+        text = value->toJson()
+    } else if kind != "hidden" {
+        text = "{value}"
+    }
+    return cell(terminal.text(text->replace("\r\n", " ")->replace("\n", " ")->replace("\r", " ")->replace("\t", " ")))
+}
+
+fn space(count: int): terminal.Text => terminal.text(" "->repeat(count))
+
+// A cell filled to the width of its column. Nothing follows the last one of a
+// line without borders.
+fn filled(given: Cell, size: int, side: string, last: bool): list<terminal.Text> {
+    let room = size - given.width
+    let before = side == "right" ? room : side == "center" ? room->divFloor(2) : 0
+    let after = room - before
+    var parts: list<terminal.Text> = []
+    if before > 0 { parts->push(space(before)) }
+    parts->push(given.text)
+    if after > 0 and not last { parts->push(space(after)) }
+    return parts
+}
+
+fn ruleLine(sizes: list<int>, left: string, between: string, right: string): terminal.Text {
+    return terminal.text(left + sizes->map(fn(size) => "─"->repeat(size + 2))->join(between) + right)
+}
+
+fn line(cells: list<Cell>, sizes: list<int>, sides: list<string>, borders: bool): terminal.Text {
+    var parts: list<terminal.Text> = []
+    let bar = terminal.text(borders ? "│" : "")
+    // Without borders, nothing follows the last word of a line.
+    var end = sizes.length
+    while not borders and end > 1 and cells[end - 1].width == 0 { end -= 1 }
+    for at in 0..end {
+        if borders {
+            parts->push(bar, space(1))
+        } else if at > 0 {
+            parts->push(space(2))
+        }
+        for part in filled(cells[at], sizes[at], sides[at], not borders and at == end - 1) { parts->push(part) }
+        if borders { parts->push(space(1)) }
+    }
+    if borders { parts->push(bar) }
+    return terminal.row(parts, gap: "")
+}
+
+// Many lines, a thousand at a time: one list holds 10,000.
+fn gathered(chunks: list<terminal.Text>, held: list<terminal.Text>): terminal.Text {
+    var all = chunks
+    if held.length > 0 { all->push(terminal.lines(held)) }
+    return terminal.lines(all)
+}
+
+// The lines of a table with its cells. `head` is empty for a table without one.
+fn drawTable(head: list<Cell>, rows: list<Row>, sides: list<string>, borders: bool): terminal.Text {
+    var sizes: list<int> = []
+    for at in 0..sides.length {
+        var size = head.length == 0 ? 0 : head[at].width
+        for row in rows {
+            if row.cells[at].width > size { size = row.cells[at].width }
+        }
+        sizes->push(size)
+    }
+    var chunks: list<terminal.Text> = []
+    var held: list<terminal.Text> = []
+    if borders { held->push(ruleLine(sizes, "┌", "┬", "┐")) }
+    if head.length > 0 {
+        held->push(line(head, sizes, sides, borders))
+        if borders { held->push(ruleLine(sizes, "├", "┼", "┤")) }
+    }
+    for row in rows {
+        held->push(line(row.cells, sizes, sides, borders))
+        if held.length >= 1000 {
+            chunks->push(terminal.lines(held))
+            held = []
+        }
+    }
+    if borders { held->push(ruleLine(sizes, "└", "┴", "┘")) }
+    return gathered(chunks, held)
+}
+
+// The names of a record, without those that it keeps hidden.
+fn names(row: any): list<string> {
+    let shown = row->toJson()->parseJson()
+    return shown->keys()
+}
+
+/// A table of records, maps or lists with a border around each cell.
+///
+/// `columns` picks the names and their order, else every name by the alphabet.
+/// Rows that are lists have no names, so `titles` is a list of headings.
+/// `titles` for records is a map such as `{price: "Price"}`. `align` sets
+/// `left`, `center` or `right` for a column. Without it, a column of numbers or
+/// money stands to the right. `borders: false` leaves two spaces between columns.
+export fn table(rows: list<any>, columns?: list<string>, titles?: any, align?: map, borders: bool = true): terminal.Text {
+    if rows.length > mostRows() => throw ConsoleError "A table holds at most 5,000 rows"
+    let lists = rows.length > 0 and rows[0]->type() == "list"
+    var chosen: list<string> = columns ?? []
+    var count = chosen.length
+    for row in rows {
+        let kind = row->type()
+        if lists != (kind == "list") or (kind != "list" and kind != "map") => throw ConsoleError "Every row is a record, or every row is a list"
+        if lists {
+            if row.length > count { count = row.length }
+        } else if columns == null {
+            for name in names(row) {
+                if not (name in chosen) { chosen->push(name) }
+                if chosen.length > mostColumns() => throw ConsoleError "A table holds at most 100 columns"
+            }
+            count = chosen.length
+        }
+    }
+    if columns == null and not lists { chosen = chosen->sortBy(fn(name) => name) }
+    if lists and titles != null and titles.length > count { count = titles.length }
+    if count > mostColumns() => throw ConsoleError "A table holds at most 100 columns"
+    if count == 0 => return terminal.text("")
+
+    var head: list<Cell> = []
+    var sides: list<string> = []
+    var cells: list<Row> = []
+    var numbers: list<bool> = (0..count)->map(fn(at) => true)
+    for row in rows {
+        var found: list<Cell> = []
+        for at in 0..count {
+            var value: any = null
+            if lists {
+                if at < row.length { value = row[at] }
+            } else {
+                value = row->get(chosen[at])
+            }
+            if value != null and not (value->type() in ["int", "float", "money"]) { numbers = numbers->replaceAt(at, false) }
+            found->push(plainCell(value))
+        }
+        cells->push(Row(cells: found))
+    }
+    for at in 0..count {
+        let name = lists ? "" : chosen[at]
+        var title = name
+        if titles != null {
+            if lists {
+                title = at < titles.length ? "{titles[at]}" : ""
+            } else {
+                title = "{titles->get(name, name)}"
+            }
+        }
+        if not lists or titles != null { head->push(cell(terminal.style(title, bold))) }
+        let number = rows.length > 0 and numbers[at]
+        var side: any = number ? "right" : "left"
+        if align != null { side = align->get(lists ? "{at}" : name, side) }
+        if not (side in ["left", "center", "right"]) => throw ConsoleError "A column stands left, center or right"
+        sides->push(side)
+    }
+    return drawTable(head, cells, sides, borders)
+}
+
+// ---- Markdown ----
+
+// The words of one paragraph, split at its line ends.
+fn styled(spans: list<md.Span>, heading: int): list<terminal.Text> {
+    var lines: list<terminal.Text> = []
+    var parts: list<terminal.Text> = []
+    for at in 0..spans.length {
+        let span = spans[at]
+        if span.text == "\n" and span.style == "" {
+            lines->push(terminal.row(parts, gap: ""))
+            parts = []
+            continue
+        }
+        let picture = span.style->contains("p")
+        let text = picture ? "[{span.text}]" : span.text
+        parts->push(terminal.style(
+            text,
+            colour: span.style->contains("c") ? terminal.Colour.cyan : null,
+            bold: heading > 0 or span.style->contains("b"),
+            italic: span.style->contains("i"),
+            dim: span.style->contains("s"),
+            underline: heading == 1,
+        ))
+        // The address after the last word of a link, unless the words are it.
+        let ends = at + 1 == spans.length or spans[at + 1].url != span.url
+        if ends and span.url != "" and not span.url->startsWith("#") and span.url != span.text and span.url != "mailto:{span.text}" {
+            parts->push(terminal.style(" ({span.url})", dim))
+        }
+    }
+    lines->push(terminal.row(parts, gap: ""))
+    return lines
+}
+
+// A list, a list item or a quote around the blocks that follow it.
+struct Open { kind: string, depth: int, next: int = 0, marker: string = "" }
+
+fn textTable(block: md.Block): terminal.Text {
+    var cells: list<Row> = []
+    var sides: list<string> = []
+    for row in block.rows {
+        var found: list<Cell> = []
+        for one in row.cells { found->push(cell(styled(one.spans, 0)->first())) }
+        cells->push(Row(cells: found))
+    }
+    for side in block.label->chars() { sides->push(side == "r" ? "right" : side == "c" ? "center" : "left") }
+    return drawTable(cells[0].cells, cells->skip(1), sides, true)
+}
+
+/// Markdown text for a terminal: headings, bold and italic words, lists, tasks,
+/// quotes, code, rules and tables. The address of a link stands after it. Print
+/// it with `terminal.print`, which leaves the colours out for a file or a pipe.
+/// Throws MarkdownError as `kscript/markdown` does.
+export fn markdown(source: string): terminal.Text {
+    var open: list<Open> = []
+    var chunks: list<terminal.Text> = []
+    var held: list<terminal.Text> = []
+    var marker: string? = null
+    // Whether a blank line comes before the next block.
+    var apart = false
+    for block in md.blocks(source, anyAddress: true) {
+        while open.length > 0 and open->last().depth >= block.depth { open->pop() }
+        var indent = ""
+        for around in open {
+            if around.kind == "quote" { indent += "│ " }
+            if around.kind == "item" { indent += " "->repeat(width(around.marker)) }
+        }
+        if block.kind == md.Kind.bullets or block.kind == md.Kind.numbers {
+            // A list inside an item follows it at once.
+            if open.length > 0 and open->last().kind == "item" { apart = false }
+            open->push(Open(kind: block.kind == md.Kind.bullets ? "bullets" : "numbers", depth: block.depth, next: 0))
+            continue
+        }
+        if block.kind == md.Kind.quote {
+            if apart { held->push(terminal.text(indent)) }
+            apart = false
+            open->push(Open(kind: "quote", depth: block.depth))
+            continue
+        }
+        if block.kind == md.Kind.item {
+            let around = open->last()
+            let number = around.next == 0 ? (block.level == 0 ? 1 : block.level) : around.next
+            let mark = around.kind == "numbers" ? "{number}. " : "• "
+            open->pop()
+            open->push(Open(kind: around.kind, depth: around.depth, next: number + 1), Open(kind: "item", depth: block.depth, marker: mark))
+            if apart and around.next == 0 { held->push(terminal.text(indent)) }
+            apart = false
+            marker = mark
+            continue
+        }
+        if apart { held->push(terminal.text(indent->endsWith(" ") ? "" : indent->slice(0, -1))) }
+        var lines: list<terminal.Text> = []
+        if block.kind == md.Kind.code {
+            let code = block.text->endsWith("\n") ? block.text->slice(0, -1) : block.text
+            lines = code->split("\n")->map(fn(row) => terminal.style("    " + row, dim))
+        } else if block.kind == md.Kind.rule {
+            lines = [terminal.style("─"->repeat(terminal.width()->min(80)), dim)]
+        } else if block.kind == md.Kind.table {
+            lines = [textTable(block)]
+        } else {
+            lines = styled(block.spans, block.kind == md.Kind.heading ? block.level : 0)
+            if block.label == "done" or block.label == "open" {
+                lines = lines->replaceAt(0, terminal.row([terminal.text(block.label == "done" ? "[x]" : "[ ]"), lines[0]]))
+            }
+        }
+        for at in 0..lines.length {
+            var start = indent
+            if marker != null and at == 0 { start = indent->slice(0, indent.length - marker.length) + marker }
+            held->push(start == "" ? lines[at] : terminal.row([terminal.text(start), lines[at]], gap: ""))
+            if held.length >= 1000 {
+                chunks->push(terminal.lines(held))
+                held = []
+            }
+        }
+        marker = null
+        apart = true
+    }
+    return gathered(chunks, held)
+}
+
+// ---- Steps ----
+
+fn took(ms: int): string {
+    if ms < 1000 => return "{ms}ms"
+    if ms < 60000 => return "{ms->divFloor(1000)}.{ms->divFloor(100) % 10}s"
+    return "{ms->divFloor(60000)}m {ms->divFloor(1000) % 60}s"
+}
+
+/// Runs one step and prints DONE or FAIL with its name and time. It gives back
+/// what the step gives, and a failure goes on to your script.
+export fn step<T>(name: string, run: fn(): T): T {
+    let began = hostClock()
+    var done = false
+    try {
+        let value = run()
+        done = true
+        return value
+    } finally {
+        terminal.print(terminal.row([
+            terminal.style(done ? "DONE" : "FAIL", colour: done ? terminal.Colour.green : terminal.Colour.red, bold),
+            terminal.text(name),
+            terminal.style("({took(hostClock() - began)})", dim),
+        ]))
+    }
+}
+
+// ---- Timing ----
+
+fn mostLaps(): int => 10000
+
+/// One part of a run that a stopwatch timed: its name, when it began, in
+/// milliseconds from the start of the stopwatch, and how long it took.
+export struct Lap { name: string, at: int, ms: int }
+
+/// Times the parts of a run. Make one with `stopwatch()` in a `var`, and say
+/// `watch->lap("load")` after each part.
+export struct Stopwatch {
+    began: private set int
+    laps: private set list<Lap>
+
+    /// Ends a part: the time since the lap before it, or since the start.
+    /// At most 10,000 laps, more is `ConsoleError`.
+    fn lap(name: string): Stopwatch {
+        if this.laps.length >= mostLaps() => throw ConsoleError "A stopwatch holds at most 10,000 laps"
+        var at = 0
+        if this.laps.length > 0 {
+            let before = this.laps->last()
+            at = before.at + before.ms
+        }
+        let now = (hostClock() - this.began)->max(at)
+        return Stopwatch(began: this.began, laps: this.laps->push(Lap(name: name, at: at, ms: now - at)))
+    }
+
+    /// The parts as a table, the slowest first. Laps with one name count together.
+    fn report(): terminal.Text {
+        var totals: map = {}
+        var times: map = {}
+        var longest: map = {}
+        var whole = 0
+        for lap in this.laps {
+            totals = totals->set(lap.name, totals->get(lap.name, 0) + lap.ms)
+            times = times->set(lap.name, times->get(lap.name, 0) + 1)
+            longest = longest->set(lap.name, lap.ms->max(longest->get(lap.name, 0)))
+            whole += lap.ms
+        }
+        let rows = totals->keys()->sortBy(fn(name) => 0 - totals[name])->map(fn(name) => {
+            part: name,
+            times: times[name],
+            total: took(totals[name]),
+            share: "{whole == 0 ? 0 : (totals[name] * 100 + whole->divFloor(2))->divFloor(whole)}%",
+            longest: took(longest[name]),
+        })
+        return table(rows, columns: ["part", "times", "total", "share", "longest"],
+            align: {total: "right", share: "right", longest: "right"})
+    }
+
+    /// The laps in the trace event format, for Perfetto or `chrome://tracing`.
+    /// Save it with `io.writeText("trace.json", watch->trace())`.
+    fn trace(): string {
+        let events = this.laps->map(fn(lap) => {name: lap.name, ph: "X", ts: lap.at * 1000, dur: lap.ms * 1000, pid: 1, tid: 1})
+        return {traceEvents: events}->toJson()
+    }
+}
+
+/// A stopwatch that starts now.
+export fn stopwatch(): Stopwatch => Stopwatch(began: hostClock(), laps: [])
+
+/// Says on standard error how long each call of a function took. With `slow`,
+/// only a call that took that long or longer: `fn page(..)->timed("page", slow: 500ms)`, with `import "kscript/console" as console { timed }`.
+export modifier timed<T>(name: string, slow: duration = 0s) on fn(..): T {
+    let began = hostClock()
+    try {
+        return next()
+    } finally {
+        let ms = hostClock() - began
+        if ms * 1ms >= slow {
+            terminal.printError(terminal.row([terminal.style("TIME", dim), terminal.text(name), terminal.style("({took(ms)})", dim)]))
+        }
+    }
+}

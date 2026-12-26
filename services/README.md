@@ -39,6 +39,7 @@ Create `kscript-services.json` alongside that executable. Use a private director
 | --- | --- |
 | `database` | [SQL](../libraries/kscript-sql/README.md) and [typed models](../libraries/kscript-orm/README.md) for a private SQLite file or PostgreSQL role |
 | `databaseCa` | Certificate authority for [PostgreSQL over TLS](../libraries/kscript-sql/README.md), required for any host other than loopback, or a `privateNetwork` |
+| `logDatabaseErrors` | Set to true to write [what the database said](#see-what-the-database-said) to a file. Off by default. ⚠️ Rows and values can appear in it |
 | `databasePasswordFile`, `jobsPasswordFile`, `redisPasswordFile` | The [file with the password](#a-password-in-a-file) of that address. In `shared` it is `passwordFile` |
 | `identity` | [Accounts and sessions](../libraries/kscript-auth/README.md) in their own SQLite file |
 | `authThrottle` | Optional [password attempt limits](#limit-password-attempts) shared by all workers using the same `identity` database |
@@ -56,13 +57,39 @@ Create `kscript-services.json` alongside that executable. Use a private director
 | `jobs` | [Persistent job queue](../libraries/kscript-queue/README.md) in its own SQLite file, in [PostgreSQL](#where-jobs-are-kept) or in [Redis](#redis-or-valkey) |
 | `jobsCa`, `jobsName` | Certificate authority for that server, and a name to keep several queues apart in one database |
 | `shared` | [Cache, locks and limits](#share-state-between-workers) shared by all workers, in its own SQLite file, in PostgreSQL or in Redis |
-| `redis` | [Values, counters and lists](../libraries/kscript-redis/README.md) in Redis or Valkey |
+| `redis` | [Values, counters and lists](../libraries/kscript-redis/README.md) in Redis or Valkey. With `"scripts": true` also [scripts of your own](../libraries/kscript-redis/README.md#scripts-of-your-own), which reach every key. Then every script the program or any package with a service grant sends runs, also one built at run time |
+| `databases`, `redisNamed`, `jobsNamed` | [Further connections by name](#further-connections) |
 | `privateNetwork` | Set to true to allow Redis and PostgreSQL without TLS on private addresses as well as this machine, such as on a container network |
 | `origins` | Array of exact [HTTP client origins](../libraries/kscript-client/README.md) |
+| `anyPublicOrigin` | Set to true to let `kscript/client` call [any public HTTPS address](#call-any-public-address). Off by default |
+| `proxy` | [Proxy](#send-requests-through-a-proxy) of `kscript/client`, with `proxyAuthFile` or `proxyAuthEnv` for its sign-in |
 | `crypto` | Set to true for [password hashing, random tokens, HMAC-SHA256 and Ed25519](../libraries/kscript-crypto/README.md) |
 | `desktop` | Explicit local [Linux display](../libraries/kscript-desktop/README.md) for short, public dialogs |
 
 The service rejects unknown configuration fields, disabled operations and SQLite files with tables that it did not make, until [`kscript db adopt`](../libraries/kscript-database/README.md#start-with-a-database-that-has-tables) takes one over. Protect PostgreSQL with a dedicated least-privilege role.
+
+## Further connections
+
+A program reaches them by name only. Every address stands here, never in a program.
+
+```json
+{
+  "database": "/srv/shop/data/shop.sqlite",
+  "databases": { "reports": "postgresql://app@127.0.0.1:5432/reports" },
+  "redisNamed": { "stats": "redis://127.0.0.1:6379/1" },
+  "jobsNamed": { "slow": "/srv/shop/data/slow.sqlite" }
+}
+```
+
+| Rule | |
+| --- | --- |
+| Names | Small letters, digits, `_` and `-`, at most 64. At most 16 of each kind |
+| A password | In the address. The file is readable by its owner only |
+| TLS | The certificate authorities of the system. `databaseCa` and `jobsCa` are for the main ones |
+| Refused at the start | A file written as in another setting. A PostgreSQL database with the host, port, user and database name of another one. ⚠️ Another spelling of the same file or host is not noticed |
+| ⚠️ A server that is down | Every PostgreSQL database and job store is connected at the start. One that cannot be reached stops the whole service from starting, and one that hangs a connection later ends it. Redis servers are connected at first use |
+| A name that is not here | The call fails, and nothing goes to the main connection |
+| ⚠️ Transactions | `->atomic()` and `parallel` do not work on a named database. Both are refused |
 
 ## A password in a file
 
@@ -81,6 +108,20 @@ Docker, Kubernetes and `kscript/server` give a program its password as a file. L
 | The file | One line of at most 4,096 bytes, read at each start. One line end is removed |
 | Who may read it | Anybody that its folder lets in. Only the owner may change it |
 | Refused | A password in the address too, an empty or missing file, a link out of its folder. The error names the setting and never the content |
+
+## See what the database said
+
+A program gets a code such as `sql_error`, never the database's own text. To read that text, set `"logDatabaseErrors": true`. It needs `kscript-services` 0.1.0-rc.36.
+
+⚠️ Rows and values can appear in the log, such as the one that broke a unique rule. Protect it as you protect the database, and turn it off again when you have what you need.
+
+| Rule | |
+| --- | --- |
+| Where | `kscript-services-database.log` beside the executable, mode 0600. Keep it outside script grants |
+| What | One line for a request or a sign-in that failed: seconds since 1970, the operation or `open`, and the driver's text. Not the statement and not the password of the connection |
+| Which | `database` only, not `databases`, jobs or shared state |
+| Size | At 1 MiB the file starts again |
+| Refused | A file that others can open, or a link, stops the provider at the start |
 
 ## Sign in with OpenID Connect
 
@@ -646,16 +687,49 @@ The same program runs with either. Workers and servers that name the same place 
 - The cache holds at most `maxEntries` values and `maxBytes` of value data. Expired values go first, then those closest to expiry. A value is at most 1,000,000 bytes. One write evicts a bounded number of values, 8,192 in a file and 8,000 in Redis: a large value that needs more is refused, keeps the space it freed and succeeds on a later try.
 - Stored values are cache data and can be evicted at any time. Keep records that must survive in a database. `put` and `forget` ignore locks, so only writers that use `save` are fenced.
 - Locks and limit counters each hold at most `maxKeys` keys. A full table refuses new locks and hits, and a new limit key stays refused until a window ends, up to its `per`. Live leases and counts are never evicted.
-- A lease lasts at most 60 seconds and a wait at most 2 seconds. Waiting polls without holding a database lock and is not first come, first served.
+- A lease lasts at most a day and one call waits at most 2 seconds. `kscript/shared` asks again for up to an hour. Waiting polls without holding a database lock and is not first come, first served. `shared.free` ends a lease by its key, so any library with the grant can end any lock. Before 0.1.0-rc.34 a lease lasts at most 60 seconds, and there is no `free` or `timeLeft`.
 - Keys and lease tokens are stored as SHA-256 digests. Key digests are unsalted, so addresses and other guessable keys can be recovered. Protect the store. **Values are stored as plain text.** Keep secrets out.
+- ⚠️ A value written with a `group` is the exception: its key and group are stored as they are, so that [`keys(group)`](../libraries/kscript-shared/README.md#list-keys) can list them. They count toward `maxBytes` and go with the value. An ended one is listed no more, and leaves the store with its value at a later write.
 - Expiry follows the clock of the host, or of the PostgreSQL or Redis server. Stepping it back keeps leases, values and windows alive longer. Stepping it forward ends them early.
 - Every service-enabled library in the application can read and change every key. Key prefixes are not a boundary.
 - Recent writes to a file can be lost on power failure. The request deadline still applies: a timed-out call may already have counted or taken a lease.
 - Anyone who can create many distinct keys can fill a table. Prefer keys for signed-in users and limit clients at the proxy too.
 
+## Call any public address
+
+`"anyPublicOrigin": true` lets the application and every library that may use the service call any public HTTPS address, listed or not. ⚠️ Any of them can then send what it holds anywhere on the internet. Leave it off when you can name the origins. No program or package can turn it on. It needs `kscript-services` 0.1.0-rc.36.
+
+| Rule for an unlisted origin | |
+| --- | --- |
+| Scheme | HTTPS only |
+| Address | Public. This machine and the addresses of its interfaces, private and local networks, the addresses of cloud platforms for their own data and special blocks are refused with `denied` |
+| Names | Looked up before the connection, which then uses the checked addresses. One refused address refuses the name |
+| Redirects | Never followed by the provider. [`follow`](../libraries/kscript-client/README.md#redirects-and-cookies) asks again, so every address is checked |
+
+⚠️ Listed `origins` keep their own rules, private ones too. A URL that comes from a user can name one of them, directly or through a redirect that `follow` takes. Check such a URL in the program before you ask for it.
+
+List a private API in `origins`. The check knows address ranges and the interfaces of this machine, not your network: a public address that leads back to either passes. On a machine with `ip_nonlocal_bind` every unlisted origin is refused. In an IPv6-only network with DNS64, a name with only IPv4 is refused. It cannot be used with `proxy`, which looks names up itself.
+
+## Send requests through a proxy
+
+```json
+{ "origins": ["https://api.example.org"], "proxy": "http://proxy.corp:3128", "proxyAuthFile": "/run/secrets/PROXY_AUTH" }
+```
+
+| Rule | |
+| --- | --- |
+| Who | `kscript/client` only, from `kscript-services` 0.1.0-rc.36. Mail, models, sign-in and buckets connect directly |
+| What | HTTPS through a `CONNECT` tunnel, so TLS stays end to end and `origins` are checked as before. Plain HTTP to this machine, `localhost`, `127.0.0.1` and `::1` go directly |
+| Address | `http://host:port`, with no name, password or path |
+| Sign-in | `proxyAuthFile` or `proxyAuthEnv` holds `name:password`. A file is read when the connection is set up |
+
+⚠️ The sign-in reaches an `http://` proxy unencrypted.
+
+⚠️ `proxyAuthEnv` does not work yet with `kscript --service`, as for other variables.
+
 ## Check HTTPS behaviour
 
-The [client](src/client.rs) permits outbound connections to configured origins. Use HTTPS for external services. An origin includes the scheme, hostname and port, and applies to all paths there. The provider disables automatic redirects, retries and proxy discovery. A certificate failure ends the request. Do not retry with HTTP. The only permitted cleartext origins are explicitly allowed numeric loopback addresses.
+The [client](src/client.rs) permits outbound connections to configured origins, unless [`anyPublicOrigin`](#call-any-public-address) is on. Use HTTPS for external services. An origin includes the scheme, hostname and port, and applies to all paths there. The provider disables automatic redirects, retries and proxy discovery. It uses a [proxy](#send-requests-through-a-proxy) only when the settings name one. A certificate failure ends the request. Do not retry with HTTP. The only permitted cleartext origins are explicitly allowed numeric loopback addresses.
 
 Run the [certificate checks](../tests/client_tls.rs) from the repository root with Python 3 and OpenSSL available to the test runner.
 
@@ -680,3 +754,7 @@ Each active worker reuses a private subprocess and its database connections. The
 ## Ed25519 in `crypto`
 
 Starting with `kscript-services` 0.1.0-rc.12, the `crypto` service signs, verifies and generates Ed25519 keys (`crypto.signEd25519`, `crypto.verifyEd25519`, `crypto.ed25519KeyPair`). It uses `ring`. From 0.1.0-rc.14 a small-order public key (all 14 encodings of the eight small-order points) is refused with `input`, and a small-order R in a signature verifies `false`, closing the identity-point forgery. Keys and signatures are standard base64 and messages are UTF-8 text up to 64 KiB. Errors are fixed codes (`input`, `crypto`, `random`) and never carry key, message or signature text. The private seed exists only in the request and the reply. Tests: `cargo test --locked --manifest-path services/Cargo.toml identity` and `python3 -B tests/identity.py KSCRIPT SERVICE`.
+
+## Hashes, sealed values and PEM keys in `crypto`
+
+From 0.1.0-rc.34 the same `"crypto": true` also gives SHA-512, the old SHA-1 and MD5 digests, HMAC with SHA-1 or SHA-512, AES-256-GCM, and ES256 and RS256 with PEM and JWK keys ([package](../libraries/kscript-crypto/README.md)). Encryption and signatures are `ring`'s, MD5 is the `md-5` that the PostgreSQL client brings. The service keeps no key: each request carries its own, and the nonce is made here. Errors are the fixed codes `input`, `crypto` and `random`. A value that does not open is an answer, not an error, and says no more for a wrong key than for a changed text. Tests: `cargo test --locked --manifest-path services/Cargo.toml identity` and `python3 -B tests/crypto.py KSCRIPT SERVICE`.

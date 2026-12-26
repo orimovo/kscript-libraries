@@ -5,6 +5,7 @@
 //! | --- | --- |
 //! | `meta` | The format, and the bytes of all values |
 //! | `values`, `ends` | By key: a value, and when it ends |
+//! | `names`, `named` | By key: `group NUL name NUL key`, and those members in order |
 //! | `locks`, `lockEnds` | By key: the lease, and when it ends |
 //! | `limits`, `limitEnds`, `limitNames` | By `key:window`: what was counted, when it ends, and the names in order |
 //!
@@ -15,7 +16,7 @@ use crate::redis::{Place, Row, Tables};
 use std::time::{Duration, Instant};
 
 const SCRIPT: &str = include_str!("redis.lua");
-const KEYS: [&str; 8] = [
+const KEYS: [&str; 10] = [
     "meta",
     "values",
     "ends",
@@ -24,6 +25,8 @@ const KEYS: [&str; 8] = [
     "limits",
     "limitEnds",
     "limitNames",
+    "names",
+    "named",
 ];
 const FULL: &str = "full";
 /// Of making room for one value, a thousand others in each.
@@ -63,7 +66,7 @@ impl Redis {
 
     /// `last` are the arguments behind those of every write.
     fn write(&mut self, op: &str, entry: &Entry<'_>, last: &[&str]) -> Result<Row> {
-        if entry.data.len() as i64 > self.max.bytes {
+        if entry.size() > self.max.bytes {
             return Err("limit");
         }
         let (rows, bytes) = (self.max.entries.to_string(), self.max.bytes.to_string());
@@ -97,8 +100,14 @@ impl Store for Redis {
     }
 
     fn put(&mut self, entry: &Entry<'_>, keep: bool) -> Result<Option<String>> {
-        self.write("put", entry, &[if keep { "1" } else { "0" }])?
+        let (group, name) = entry.named.unwrap_or_default();
+        self.write("put", entry, &[if keep { "1" } else { "0" }, group, name])?
             .maybe()
+    }
+
+    fn names(&mut self, group: &str, after: &str, limit: i64) -> Result<Vec<String>> {
+        self.run(&["names", group, after, &limit.to_string()])?
+            .texts()
     }
 
     fn forget(&mut self, key: &str) -> Result<bool> {
@@ -116,6 +125,17 @@ impl Store for Redis {
         let (ttl, most) = (ttl.to_string(), self.max.keys.to_string());
         self.tables.begin_at(since);
         self.step(&["acquire", key, lease, &ttl, &most])?.end()
+    }
+
+    fn free(&mut self, key: &str) -> Result<bool> {
+        self.change(&["free", key])
+    }
+
+    fn left(&mut self, key: &str) -> Result<Option<i64>> {
+        let millis = self.run(&["left", key])?.maybe()?;
+        millis
+            .map(|millis| millis.parse().map_err(|_| "storage"))
+            .transpose()
     }
 
     fn unlock(&mut self, key: &str, lease: &str) -> Result<bool> {

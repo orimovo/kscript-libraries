@@ -7,6 +7,8 @@ export type Dialect with [string] { oneOf: ["sqlite", "postgres"] }
 export interface Rows { ok: bool, code: string, rows: list }
 /// Write result: success flag, failure code and affected row count.
 export interface Mutation { ok: bool, code: string, affected: int }
+/// What `sent` gives: how many statements, and the text of the newest.
+export interface Sent { count: int, texts: list<string> }
 /// Migration result: success flag, failure code and schema version.
 export interface Schema { ok: bool, code: string, version: int }
 /// What change() does: up, down, fresh or baseline.

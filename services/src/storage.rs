@@ -1,13 +1,17 @@
 //! Each worker owns a connection and its prepared statements. No database URL,
 //! SQL error text, transaction handle or prepared statement crosses the wire.
+//! An operator can have the error text written to a file: see `log`.
 mod adopt;
+mod log;
 mod migrations;
 mod open;
 pub(crate) mod pg;
 mod sqlite;
 
 use crate::flight::Flight;
+pub use log::Log;
 use open::{Control, Open};
+use std::collections::VecDeque;
 use std::path::Path;
 use std::slice::Iter;
 use std::sync::Arc;
@@ -28,12 +32,42 @@ const UNDONE: [&str; 3] = ["refused", "dry", "failed"];
 const MAX_PARAMS: usize = 256;
 const MAX_SQL: usize = 65536;
 const CACHE_SIZE: usize = 64;
+/// The statements that `sql.sent` gives, and how much of each.
+const KEPT: usize = 100;
+const KEPT_CHARS: usize = 300;
 type Result<T> = std::result::Result<T, &'static str>;
 
 pub struct Storage {
     backend: Backend,
     /// `atomic` in kscript/sql began it and nothing has ended it yet.
     open: Option<Open>,
+    log: Option<Log>,
+    sent: Sent,
+}
+
+/// What this worker has sent to the database, so that a test can count the
+/// queries of a page. Statement texts only, never their values.
+#[derive(Default)]
+struct Sent {
+    count: u64,
+    last: VecDeque<String>,
+}
+
+impl Sent {
+    fn keep(&mut self, statement: &Statement) {
+        self.count += 1;
+        if self.last.len() == KEPT {
+            self.last.pop_front();
+        }
+        self.last
+            .push_back(statement.text.chars().take(KEPT_CHARS).collect());
+    }
+
+    fn reply(&self) -> Vec<String> {
+        std::iter::once(self.count.to_string())
+            .chain(self.last.iter().cloned())
+            .collect()
+    }
 }
 
 enum Backend {
@@ -50,8 +84,40 @@ impl Storage {
         Self::open_with(url, None, false)
     }
 
+    /// As the host marks the provider of `kscript db`.
+    #[cfg(test)]
+    fn by_operator(&mut self) {
+        if let Backend::Sqlite(db) = &mut self.backend {
+            db.operator = true;
+        }
+    }
+
     /// `ca` names the only authority to trust for a PostgreSQL TLS connection.
     pub fn open_with(url: &str, ca: Option<&str>, private: bool) -> Result<Self> {
+        Self::open_logged(url, ca, private, None)
+    }
+
+    /// As `open_with`, with the file for what the driver says.
+    pub fn open_logged(
+        url: &str,
+        ca: Option<&str>,
+        private: bool,
+        log: Option<Log>,
+    ) -> Result<Self> {
+        said::start();
+        let backend = Self::backend(url, ca, private);
+        if let (Some(log), Err(_)) = (&log, &backend) {
+            said::heard().iter().for_each(|text| log.add("open", text));
+        }
+        Ok(Self {
+            backend: backend?,
+            open: None,
+            log,
+            sent: Sent::default(),
+        })
+    }
+
+    fn backend(url: &str, ca: Option<&str>, private: bool) -> Result<Backend> {
         let backend = if url.starts_with("postgres://") || url.starts_with("postgresql://") {
             Backend::Postgres(Box::new(pg::Postgres::open(url, ca, private)?))
         } else if ca.is_none() && Path::new(url).is_absolute() {
@@ -63,10 +129,7 @@ impl Storage {
         } else {
             return Err("invalid_database");
         };
-        Ok(Self {
-            backend,
-            open: None,
-        })
+        Ok(backend)
     }
 
     #[cfg(test)]
@@ -107,6 +170,30 @@ impl Storage {
     }
 
     pub fn run(&mut self, fields: &[String], flight: Option<&Arc<Flight>>) -> Result<Vec<String>> {
+        said::start();
+        let reply = self.answer(fields, flight);
+        // Also the reply of a migration that stopped at a statement. What
+        // was tried again and then worked is no failure.
+        let failed = match &reply {
+            Ok(reply) => reply.first().is_some_and(|first| first == "failed"),
+            Err(_) => true,
+        };
+        if let (Some(log), true) = (&self.log, failed) {
+            said::heard()
+                .iter()
+                .for_each(|text| log.add(&fields[0], text));
+        }
+        self.tell(fields, reply)
+    }
+
+    fn answer(&mut self, fields: &[String], flight: Option<&Arc<Flight>>) -> Result<Vec<String>> {
+        // It reads this worker's memory, so it needs no database.
+        if fields.first().is_some_and(|op| op == "sql.sent") {
+            return match fields.len() {
+                1 => Ok(self.sent.reply()),
+                _ => Err(INVALID),
+            };
+        }
         let request = Request::parse(fields)?;
         if let Backend::Closed(path) = &self.backend {
             if let Request::Adopt(copy) = request {
@@ -129,6 +216,11 @@ impl Storage {
             Request::Adopt(_) => return Err("adopted"),
             request => request,
         };
+        match &request {
+            Request::Query(s) | Request::Execute(s) | Request::Returning(s) => self.sent.keep(s),
+            Request::Transaction(batch) => batch.iter().for_each(|s| self.sent.keep(s)),
+            _ => {}
+        }
         if let Some(open) = &mut self.open {
             // Its own history belongs to no other transaction.
             if matches!(request, Request::Migrations(_)) {
@@ -149,22 +241,34 @@ impl Storage {
                 }
             };
         }
-        let status = fields[0] == "sql.status";
-        let migration = matches!(request, Request::Migrations(_));
-        let (reply, about) = match &mut self.backend {
-            Backend::Closed(_) => return Err(adopt::FOREIGN),
-            Backend::Sqlite(db) => {
-                let reply = match flight {
-                    Some(flight) => db.read(request, flight),
-                    None => db.run(request),
-                };
-                (reply, ["sqlite", "local"])
+        match &mut self.backend {
+            Backend::Closed(_) => Err(adopt::FOREIGN),
+            Backend::Sqlite(db) => match flight {
+                Some(flight) => db.read(request, flight),
+                None => db.run(request),
+            },
+            Backend::Postgres(db) => db.run(request, flight.map(Arc::as_ref), None),
+        }
+    }
+
+    /// What a reply says beside what the request gave.
+    fn tell(&self, fields: &[String], reply: Result<Vec<String>>) -> Result<Vec<String>> {
+        let about = match &self.backend {
+            Backend::Closed(_) => return reply,
+            Backend::Sqlite(_) => ["sqlite", "local"],
+            Backend::Postgres(db) => {
+                ["postgres", if db.target.local { "local" } else { "remote" }]
             }
-            Backend::Postgres(db) => (
-                db.run(request, flight.map(Arc::as_ref), None),
-                ["postgres", if db.target.local { "local" } else { "remote" }],
-            ),
         };
+        let Some(op) = fields.first() else {
+            return reply;
+        };
+        let status = op == "sql.status";
+        // The names that `Request::Migrations` is made from.
+        let migration = matches!(
+            op.as_str(),
+            "sql.migrate" | "sql.rollback" | "sql.verify" | "sql.status" | "sql.change" | "sql.apply"
+        );
         let failed = |reply: &Vec<String>| reply.first().is_some_and(|first| first == "failed");
         if migration && reply.as_ref().is_ok_and(failed) {
             let developing = std::env::var_os("KSCRIPT_DEVELOPING").is_some_and(|v| v == "1");
@@ -184,9 +288,23 @@ impl Storage {
 /// can quote a row, so it is only written for a person who develops against a
 /// database on this machine.
 mod said {
-    use std::sync::Mutex;
+    use std::{cell::RefCell, sync::Mutex};
 
     static LAST: Mutex<String> = Mutex::new(String::new());
+
+    /// What the thread of this request heard, for the log.
+    const HEARD: usize = 4;
+    thread_local! {
+        static LINES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub(super) fn start() {
+        LINES.with_borrow_mut(Vec::clear);
+    }
+
+    pub(super) fn heard() -> Vec<String> {
+        LINES.with_borrow_mut(std::mem::take)
+    }
 
     /// Cleaned as the host cleans what it prints.
     pub(super) fn keep(text: &str) {
@@ -195,9 +313,14 @@ mod said {
                 || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
         };
         let text = text.chars().take(500);
-        let text = text
+        let text: String = text
             .map(|c| if hidden(c) { '\u{fffd}' } else { c })
             .collect();
+        LINES.with_borrow_mut(|lines| {
+            if !text.is_empty() && lines.len() < HEARD && lines.last() != Some(&text) {
+                lines.push(text.clone());
+            }
+        });
         *LAST.lock().unwrap_or_else(|e| e.into_inner()) = text;
     }
 
@@ -337,6 +460,9 @@ trait Driver {
         rename: &str,
     ) -> Result<()>;
     fn drop_table(&mut self, quoted: &str) -> Result<()>;
+    /// Drops the views that one of these statements makes, before a fresh
+    /// start makes them again. A view of somebody else stays.
+    fn drop_views(&mut self, statements: &[&str]) -> Result<()>;
     /// Every table in detail.
     fn describe(&mut self) -> Result<Vec<String>>;
     /// The tables that would not be as they are now if these statements had
@@ -371,12 +497,87 @@ fn count(fields: &mut Iter<'_, String>, max: usize) -> Result<usize> {
 
 // Accept one application-authored statement. Neither SQL comments nor a quoted
 // literal can be used to smuggle in a second statement. Bind all data separately.
+/// The next word, name in quotes or sign of a statement, without its quotes,
+/// and the text after it. Comments are no words.
+fn word(mut text: &str) -> (String, &str) {
+    loop {
+        text = text.trim_start();
+        let (end, skip) = match text.get(..2) {
+            Some("--") => ('\n'.to_string(), 2),
+            Some("/*") => ("*/".into(), 2),
+            _ => break,
+        };
+        let rest = &text[skip..];
+        text = rest.find(&end).map_or("", |at| &rest[at + end.len()..]);
+    }
+    let Some(first) = text.chars().next() else {
+        return (String::new(), "");
+    };
+    let close = match first {
+        '"' | '\'' | '`' => first,
+        '[' => ']',
+        _ => {
+            let plain = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+            let end = text.find(|c| !plain(c)).unwrap_or(text.len());
+            let end = if end == 0 { first.len_utf8() } else { end };
+            return (text[..end].into(), &text[end..]);
+        }
+    };
+    let mut name = String::new();
+    let mut rest = text[1..].chars();
+    while let Some(c) = rest.next() {
+        // Twice is the sign itself.
+        if c == close && (close == ']' || !rest.as_str().starts_with(close)) {
+            break;
+        }
+        if c == close {
+            rest.next();
+        }
+        name.push(c);
+    }
+    (name, rest.as_str())
+}
+
+/// Whether the statement is `CREATE VIEW` of this name, in any schema.
+fn makes_view(text: &str, name: &str) -> bool {
+    let (create, rest) = word(text);
+    let (view, mut rest) = word(rest);
+    if !create.eq_ignore_ascii_case("CREATE") || !view.eq_ignore_ascii_case("VIEW") {
+        return false;
+    }
+    let (mut made, mut after) = word(rest);
+    if made.eq_ignore_ascii_case("IF") && word(after).0.eq_ignore_ascii_case("NOT") {
+        rest = word(word(after).1).1;
+        (made, after) = word(rest);
+    }
+    let (dot, after) = word(after);
+    if dot == "." {
+        made = word(after).0;
+    }
+    made.eq_ignore_ascii_case(name)
+}
+
 fn sql<'a>(source: &'a str, allowed: &[&str]) -> Result<&'a str> {
     let text = source.trim().strip_suffix(';').unwrap_or(source.trim());
+    checked(text, allowed, false)
+}
+
+/// A statement of a migration. The body of a trigger has `;` inside. Only
+/// SQLite runs one, and it refuses text after the first statement.
+fn step<'a>(source: &'a str, allowed: &[&str]) -> Result<&'a str> {
+    let mut words = source.split_ascii_whitespace();
+    let trigger = words.next().is_some_and(|w| w.eq_ignore_ascii_case("CREATE"))
+        && words.next().is_some_and(|w| w.eq_ignore_ascii_case("TRIGGER"));
+    let text = source.trim().strip_suffix(';').unwrap_or(source.trim());
+    checked(text, allowed, trigger)
+}
+
+fn checked<'a>(text: &'a str, allowed: &[&str], body: bool) -> Result<&'a str> {
     let verb = text.split_ascii_whitespace().next().ok_or(INVALID)?;
     let lower = text.to_ascii_lowercase();
     if text.len() > MAX_SQL
-        || text.contains([';', '\0'])
+        || text.contains('\0')
+        || (!body && text.contains(';'))
         || !allowed.iter().any(|v| verb.eq_ignore_ascii_case(v))
         || lower.contains("_kscript_migrations")
         // PostgreSQL's escaped identifiers can spell any name.

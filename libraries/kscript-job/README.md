@@ -30,14 +30,32 @@ Tested by [job-blocks.test.kscript](../../tests/job-blocks.test.kscript), [job-b
 | --- | --- |
 | `job Name(queues: [A, B]) { fields, fn handle }` | Declares `interface Name`. `queues` is one to sixteen distinct queue blocks, the first is the default |
 | `fn handle(item: Name): bool` | Required, inside the block. `true` acknowledges, `false` or a throw fails the attempt |
-| `Name->dispatch(fields…, on:, delay:, key:)` | Queues the job. `on: Mail` must be a listed queue, otherwise `KS_ENUM`. Unknown label `KS_LABEL`, wrong type `KS_TYPE`, failed refinement `KS_REFINEMENT`. `key` dedupes while outstanding |
+| `Name->dispatch(fields…, on:, delay:, key:, at:)` | Queues the job. `on: Mail` must be a listed queue, otherwise `KS_ENUM`. Unknown label `KS_LABEL`, wrong type `KS_TYPE`, failed refinement `KS_REFINEMENT`. `key` dedupes while outstanding |
 | `Name->schedule(fields…, every:, on:)` | Queues it on an interval through the queue's own clock. For calendar times give `Name->prepare(…)` to [kscript/schedule](../kscript-schedule/README.md) |
-| `Name->prepare(fields…, on:, delay:, key:)` | The same job as data, not queued yet. Send it with `->send()` from [kscript/queue](../kscript-queue/README.md), `job.sendAll(list)` or a [batch](#many-jobs-at-once) |
+| `Name->prepare(fields…, on:, delay:, at:, key:)` | The same job as data, not queued yet. Send it with `->send()` from [kscript/queue](../kscript-queue/README.md), `job.sendAll(list)` or a [batch](#many-jobs-at-once) |
 | `perform`, `fieldsOf`, `ran`, `decode`, `owns`, `part`, `standing`, `succeeded`, `mark` | Used by the worker |
 | `Name->handle(item)` | Runs the handler here and now, with the data checked first and the rights of your program. Only your own files can. For [tests](#test-a-handler) |
 | `fake()` | Records jobs without a queue, for [tests](#see-what-the-code-queued) |
 
 Attempts come from the chosen queue's `retries`. After the last one the payload goes to that queue's dead-letter target, see [worker](../kscript-worker/README.md).
+
+## At a date and time
+
+```kscript fragment
+import "kscript/calendar" as calendar
+
+Report->dispatch(month: "July", at: calendar.parseDateTime("2027-01-01T09:00:00Z"))
+```
+
+| `at:` | |
+| --- | --- |
+| Value | A `calendar.DateTime`, with its offset. Also on `->prepare` |
+| Sent later | A prepared job keeps the moment, so `->send()` does not run it later |
+| Chain and batch | Only the first job of a chain takes `at:`. The last job of a batch takes none |
+| Past | Runs at once |
+| Far | At most 366 days ahead, else `JobError`. Over 30 days needs kscript-services 0.1.0-rc.35 |
+| Clock | The store's clock counts, so servers with other clocks agree |
+| ⚠️ With `delay:` | Give one of the two |
 
 ## Many jobs at once
 
@@ -94,6 +112,50 @@ echo job.forgetBatch("books-june")
 | Failed job | It goes to the dead-letter queue, or stays among the queue's [failed jobs](../kscript-queue/README.md#failed-jobs-and-why). Running it again does not change the batch's counts |
 | Retries | The queue's `retries`, at most 90. `lost` is the code when a worker died in the last attempt, also just before your code ran |
 | Upgrade | ⚠️ Only workers with `kscript/worker` 0.2.0-rc.2 or newer run batch jobs. Older ones leave them alone |
+
+## One job after another
+
+```kscript
+import "kscript/job" as job
+import "kscript/queue" as queue
+import "kscript/worker" as worker
+
+queue Media(retries: 3) {}
+
+job Resize(queues: [Media]) {
+    id: int
+    fn handle(item: Resize): bool => item.id > 0
+}
+
+job Publish(queues: [Media]) {
+    id: int
+    fn handle(item: Publish): bool {
+        let now = job.current()
+        echo "try {now?.attempt} of {now?.attempts}"
+        return true
+    }
+}
+
+job.chain([Resize->prepare(id: 7), Publish->prepare(id: 7)])->send()
+for turn in 0..2 { let outcome = worker(queue: Media, jobs: [Resize, Publish], maxIdlePolls: 1) { } }
+```
+
+| About | Rule |
+| --- | --- |
+| Order | Each job is queued when the one before succeeded, on its own queue, with its own delay and attempts |
+| Failure | A job that fails for good stops the rest. The failed list shows it by name, `rerun` goes on from there, `forget` removes the rest too |
+| Look | `kscript queue show ID` names what comes after |
+| Size | One to 50 typed jobs, together at most 8,000 characters. Only the first may have a `key` |
+| A worker dies | ⚠️ A job can run twice, and so can the job that follows it. Make them safe to repeat |
+| A batch | A chain can be the `whenFinished` job or be sent alone, not one of the jobs of a batch |
+| Upgrade | ⚠️ Every worker of the queue needs `kscript/worker` 0.2.0-rc.8. Older ones refuse a chain |
+
+## The running job and giving up
+
+| Call, inside `handle` | Result |
+| --- | --- |
+| `job.current()` | `id`, `attempt`, `attempts` and `queue`, or null outside a worker. Needs `kscript-services` 0.1.0-rc.34. A test that calls `->handle` of such a job runs with `--service local`, else `KS_GRANT` |
+| `return job.giveUp("card declined")` | The job fails for good at once, with [this text](../kscript-queue/README.md#give-up-at-once). Needs `kscript-services` 0.1.0-rc.34 to keep its ID and key |
 
 ## See what the code queued
 
@@ -174,7 +236,7 @@ In a test file it is `assert Shorten->handle({title: "Dune", length: 2})`.
 | --- | --- |
 | That a job is sent, with its fields | [`job.fake()`](#see-what-the-code-queued) |
 | What the handler does | `Shorten->handle({..})` |
-| Both together | `kscript test --jobs now`, which runs each job in the line that dispatches it. `->schedule`, `sendAll` and `batch` stop with an error |
+| Both together | `kscript test --jobs now`, which runs each job in the line that dispatches it. `->schedule`, a chain, `sendAll` and `batch` stop with an error |
 | The real queue | `kscript test --service local`, with a fresh one for each test file |
 
 ## Grants

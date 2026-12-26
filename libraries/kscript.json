@@ -3,6 +3,7 @@
   "dependencies": {
     "kscript/ai": { "path": "kscript-ai", "service": true },
     "kscript/bucket": { "path": "kscript-bucket", "service": true, "write": true, "edit": true, "handlers": true },
+    "kscript/calendar": { "path": "kscript-calendar" },
     "kscript/client": { "path": "kscript-client", "service": true },
     "kscript/component": { "path": "kscript-component" },
     "kscript/convert": { "path": "kscript-convert" },
@@ -18,6 +19,7 @@
     "kscript/mail": { "path": "kscript-mail", "service": true },
     "kscript/latex": { "path": "kscript-latex" },
     "kscript/markdown": { "path": "kscript-markdown" },
+    "kscript/math": { "path": "kscript-math" },
     "kscript/middleware": { "path": "kscript-middleware" },
     "kscript/oidc": { "path": "kscript-oidc", "service": true, "labels": ["web"] },
     "kscript/orm": { "path": "kscript-orm", "service": true },
@@ -30,6 +32,7 @@
     "kscript/service": { "path": "kscript-service" },
     "kscript/sql": { "path": "kscript-sql", "service": true },
     "kscript/terminal": { "path": "kscript-terminal" },
+    "kscript/units": { "path": "kscript-units" },
     "kscript/view": { "path": "kscript-view" },
     "kscript/web": { "path": "kscript-web" },
     "kscript/word": { "path": "kscript-word" },

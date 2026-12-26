@@ -5,19 +5,19 @@
       "imports": {},
       "manifest": {
         "name": "kscript/csv",
-        "sha256": "34a736af2f70b9b4a818d07da80b01775a927372b9e7851d5bd2c5d695ddc6c4",
-        "version": "0.2.0"
+        "sha256": "c6fe5ce252f90ec5ac8bfc878887bd1632516123d5123dc326ce698d3c6b0aa1",
+        "version": "0.3.0"
       },
-      "sha256": "8f91a9689da7ed84e2a3900c89d5156d4e8fb66ae38dc25d342faf500435ba86"
+      "sha256": "1dc663955bc95ba7aae2d8973373e279e572b01cc3c4aca7c56687661cff0faf"
     },
     "kscript-query/src/index.kscript": {
       "imports": {},
       "manifest": {
         "name": "kscript/query",
-        "sha256": "b74804610f1028a79c77eac635f4ad666c29f929d60ddbc30d4a84e3cc152282",
-        "version": "0.1.0-rc.4"
+        "sha256": "a672b198f9798fe6f286832a9d44ae35cd97cd1a84f0c23193216df2d0bbf108",
+        "version": "0.1.0-rc.5"
       },
-      "sha256": "9275a998bd5bb2f238270c016032ffb70bad42a6d2055aeaf705a6c53ccea7d7"
+      "sha256": "d207ec3276800879423ae8e9c53aae40271e9d9ee9606d0d7f851e56a57acf48"
     },
     "main.kscript": {
       "imports": {

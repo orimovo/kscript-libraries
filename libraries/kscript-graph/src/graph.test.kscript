@@ -529,3 +529,124 @@ fn testRejectsInvalidInput() {
     assert(failure(fn() => graph.docblock("a -> b\nb -- c"))?.line == 2)
     assert(failure(fn() => graph.distances(graph.docblock("1 -- '1'"), 1))?.node == "1")
 }
+
+// The names, edges and direction a drawing holds.
+fn read(drawing: string): list {
+    let g = graph.fromDrawing(drawing)
+    return [g.nodes, graph.edges(g)->map(fn(e) => "{e.from}{g.directed ? '>' : '-'}{e.to}")]
+}
+
+fn refused(call: fn(): any): bool => failure(call) != null
+
+fn testReadsDrawings() {
+    assert(read("A---B") == [["A", "B"], ["A-B"]])
+    assert(read("A-->B<--C") == [["A", "B", "C"], ["A>B", "C>B"]])
+    assert(read("A<->B") == [["A", "B"], ["A>B", "B>A"]])
+    assert(read("A\r\n|\r\nv\r\nB") == [["A", "B"], ["A>B"]])
+    assert(read("  A\n / \\\nB   C") == [["A", "B", "C"], ["A-B", "A-C"]])
+    // Lines cross at a `+`, and each goes straight on.
+    assert(read("    N\n    |\nW --+-- E\n    |\n    S") == [["N", "W", "E", "S"], ["N-S", "W-E"]])
+    // A line character ends a name, and quotes keep it.
+    assert(read("New-York")[0] == ["New", "York"] and read("'New-York' - b")[0] == ["New-York", "b"])
+    // A name written twice is one node.
+    assert(read("a - b\n\na - c") == [["a", "b", "c"], ["a-b", "a-c"]])
+    assert(read("") == [[], []])
+    for wrong in ["a -", "a - - b", "a\t- b", "- a", "a -> b - c", "+--+\n|  |\n+--+", "a - 'b", "a - ''", "x"->repeat(501), "a\n"->repeat(201), "a"->repeat(100000)] {
+        assert(refused(fn() => graph.fromDrawing(wrong)))
+    }
+}
+
+// Drawings filled to their limits, mostly lines or mostly space.
+fn testReadsFullDrawings() {
+    assert(read(("a" + "-"->repeat(96) + "b\n")->repeat(119) + "a")[0] == ["a", "b"])
+    assert(read(("a" + "-"->repeat(497) + "b\n")->repeat(39))[0] == ["a", "b"])
+    assert(read("a" + " "->repeat(498) + "b\n" + "c\n"->repeat(198))[0] == ["a", "b", "c"])
+    assert(read(("a "->repeat(250) + "\n")->repeat(39))[0] == ["a"])
+}
+
+fn testLaysOutAGrid() {
+    let square = graph.fromEdges([["a", "b"], ["b", "c"], ["c", "d"], ["d", "a"], ["e", "f"]])
+    let places = graph.layout(square)
+    assert(places == graph.layout(square) and places.length == 6)
+    let at = places->map(fn(p) => "{p.x},{p.y}")
+    assert(at->unique().length == 6)
+    for edge in graph.edges(square) {
+        let from = places->filter(fn(p) => p.node == edge.from)->first()
+        let to = places->filter(fn(p) => p.node == edge.to)->first()
+        assert((from.x - to.x)->abs() + (from.y - to.y)->abs() == 1)
+    }
+    assert(graph.layout(graph.fromEdges([])) == [])
+    // Pinned nodes stay where their pins are.
+    let fixed = graph.layout(square, pins: [{node: "a", x: 5, y: 5}, {node: "b", x: 6, y: 5}])
+    assert(fixed->filter(fn(p) => p.node in ["a", "b"])->map(fn(p) => "{p.node} {p.x},{p.y}") == ["a 5,5", "b 6,5"])
+    // A drawing gives each node its column and line.
+    let corner = graph.layout(graph.fromEdges([["a", "b"], ["a", "c"]]), drawing: "a - b\n|\nc")
+    assert(corner->map(fn(p) => "{p.node} {p.x},{p.y}") == ["a 0,0", "b 1,0", "c 0,1"])
+    for pins in [[{node: "z", x: 0, y: 0}], [{node: "a", x: 0, y: 0}, {node: "c", x: 0, y: 0}], [{node: "a", x: 0, y: 0}, {node: "b", x: 3, y: 0}], [{node: "a", x: 0, y: 0}, {node: "a", x: 1, y: 0}]] {
+        assert(refused(fn() => graph.layout(square, pins: pins)))
+    }
+    // A triangle, a node with five neighbours and a loop on one node have no grid shape.
+    for wrong in [[["a", "b"], ["b", "c"], ["c", "a"]], [["h", ["1", "2", "3", "4", "5"]]], [["a", "a"]]] {
+        assert(refused(fn() => graph.layout(graph.fromEdges(wrong))))
+    }
+    assert(refused(fn() => graph.layout(square, drawing: "a - b")))
+    let far = 9223372036854775807
+    for pin in [{node: "a", x: far, y: 0}, {node: "a", x: 0, y: -far}] {
+        assert(refused(fn() => graph.layout(square, pins: [pin])))
+        assert(refused(fn() => graph.svg(square, at: [pin])))
+    }
+}
+
+fn testDrawsPictures() {
+    let names = ["</text><script>", 'a"&\'', "]]>", "n" + "\u0000" + "ul"]
+    let picture = graph.svg(graph.fromEdges([[names[0], names[1]], [names[2], names[3]]]), title: "<b>")
+    assert(not picture->contains("<script") and not picture->contains("<b>") and not picture->contains("]]>") and not picture->contains("\u0000"))
+    assert(picture->startsWith("<svg ") and picture->endsWith("</svg>"))
+    for g in [graph.fromEdges([]), graph.fromEdges([["a"]]), graph.fromEdges([["a", "a"]]), graph.fromEdges([["a", "b"], ["b", "a"]], directed)] {
+        assert(graph.svg(g)->endsWith("</svg>"))
+    }
+    // Two edges between a pair are two lines with a head each.
+    let both = graph.svg(graph.fromEdges([["a", "b"], ["b", "a"]], directed))
+    assert(both->countOf("<line ") == 2 and both->countOf("<path ") == 2)
+    let long = graph.fromEdges((0..10000)->map(fn(i) => [i]))
+    assert(refused(fn() => graph.svg(long)))
+    assert(refused(fn() => graph.svg(graph.fromEdges([["a", "b"]]), at: [{node: "a", x: 0, y: 0}])))
+    assert(refused(fn() => graph.svg(graph.fromEdges([["a", "b"]]), at: [{node: "a", x: 0, y: 0}, {node: "b", x: 0, y: 0}])))
+    assert(refused(fn() => graph.svg(graph.fromEdges([["a"]]), at: [{node: "a", x: 1001, y: 0}])))
+}
+
+// What would not fit in one value is refused before it is made.
+fn testRefusesWhatWouldNotFit() {
+    let joined = graph.fromEdges((0..142)->map(fn(a) => [a, (0..142)->map(fn(b) => b)]), directed)
+    assert(refused(fn() => graph.svg(joined)))
+    let apart = graph.fromEdges((0..20)->map(fn(i) => [i]))
+    let named = graph.fromEdges((0..70)->map(fn(i) => ["n{i}" + "x"->repeat(97)]))
+    assert(refused(fn() => graph.matches(named, apart, limit: 1000)))
+    assert(graph.matches(named, apart, limit: 100).length == 100)
+    let wide = graph.fromEdges((0..70)->map(fn(i) => ["n{i}" + "😀"->repeat(97)]))
+    assert(refused(fn() => graph.matches(wide, apart, limit: 1000)))
+    assert(graph.matches(graph.fromEdges((0..70)->map(fn(i) => [i])), apart, limit: 1000).length == 1000)
+}
+
+fn testFindsPatterns() {
+    let g = graph.fromEdges([["a", "b"], ["b", "c"]])
+    let pair = graph.fromEdges([["x", "y"]])
+    // A group of nodes comes once, however many ways it fits.
+    assert(graph.matches(g, pair).length == 2 and graph.matches(g, pair, limit: 1).length == 1)
+    let one = graph.fromEdges([["a", "b"], ["c", "b"]], directed)
+    assert(graph.matches(one, graph.fromEdges([["x", "y"]], directed)) == [{x: "a", y: "b"}, {x: "c", y: "b"}])
+    assert(graph.matches(g, graph.fromEdges([["p", ["q", "r", "s"]]])) == [])
+    for limit in [0, -1, 1001] { assert(refused(fn() => graph.matches(g, pair, limit: limit))) }
+    assert(refused(fn() => graph.matches(g, graph.fromEdges([]))))
+    assert(refused(fn() => graph.matches(g, graph.fromEdges([["x", "y"]], directed))))
+    // A search that would not end stops with an error that can be caught: two
+    // sides joined to each other hold no ring of an odd number of nodes.
+    let sides = graph.fromEdges((0..15)->map(fn(a) => [a, (15..30)->map(fn(b) => b)]))
+    let ring = graph.fromEdges((0..19)->map(fn(i) => [i, (i + 1) % 19]))
+    assert(refused(fn() => graph.matches(sides, ring)))
+    let full = graph.fromEdges((0..29)->map(fn(a) => [a, (a + 1..30)->map(fn(b) => b)]))
+    assert(graph.matches(full, graph.fromEdges([["x", "y"], ["y", "z"], ["z", "x"]])).length == 100)
+    let hub = graph.fromEdges([[0, (1..5000)->map(fn(i) => i)]])
+    assert(graph.matches(hub, pair, limit: 5).length == 5)
+}
+

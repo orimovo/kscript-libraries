@@ -40,3 +40,86 @@ fn testIds() {
         }
     }
 }
+
+fn testIdsFromNames() {
+    // The example of RFC 9562, appendix B.2. The others are from Python's hashlib.
+    let dns: uuid = "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
+    let cases = [["www.example.com", "5c146b14-3c52-8afd-938a-375d0df1fbf6"],
+                 ["", "4ebc3bf9-4458-8d83-baae-f9d9dc2ad979"],
+                 ["joan@example.com", "e39cdf1c-0da4-82f3-b5ed-c7eccfad2292"],
+                 ["é"->repeat(100), "8a004943-5422-885f-8dcd-7c0944347d0e"],
+                 // 55 and 56 bytes with the namespace: the last of one block, the first of two.
+                 ["x"->repeat(39), "2661ec78-a256-8696-b65a-5806f0b1625b"],
+                 ["x"->repeat(40), "3d517f24-a78d-8c0e-bfb6-b9a767a54804"],
+                 ["x"->repeat(1000), "81565fc4-60f0-84dd-8e0e-1fd8a26deeaa"]]
+    for row in cases {
+        let id: uuid = row[1]
+        assert(random.uuidFor(row[0], namespace: dns) == id)
+    }
+    assert(random.uuidFor("a", namespace: dns) != random.uuidFor("a", namespace: random.uuid()))
+}
+
+fn testLongNames() {
+    let space: uuid = "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
+    let most: uuid = "463f4794-2197-8861-897c-6e6592aad932"
+    assert(random.uuidFor("x"->repeat(4096), namespace: space) == most)
+    var refused = 0
+    for name in ["x"->repeat(4097), "é"->repeat(2049), "é"->repeat(5001)] {
+        try { echo random.uuidFor(name, namespace: space) } catch random.NameTooLong { refused += 1 }
+    }
+    try { echo random.uuidFor("x"->repeat(1000000), namespace: space) } catch random.NameTooLong { refused += 1 }
+    assert(refused == 4)
+}
+
+fn testPick() {
+    let names = ["Ann", "Bob", "Cy"]
+    var seen: list<string> = []
+    for _ in 0..200 {
+        let name: string = random.pick(names)
+        assert(name in names)
+        if not (name in seen) { seen->push(name) }
+    }
+    assert(seen.length == 3)
+    assert(random.pick([null]) == null)
+    let none: list<int> = []
+    assert((random.pick(none) catch random.NothingToPick => 7) == 7)
+}
+
+fn testShuffle() {
+    let cards = [1, 2, 2, 3]
+    var orders: list<string> = []
+    for _ in 0..600 {
+        let mixed: list<int> = random.shuffle(cards)
+        assert(mixed->sortBy(fn(card: int) => card) == cards)
+        let order = "{mixed}"
+        if not (order in orders) { orders->push(order) }
+    }
+    // Each of the 12 orders of these four comes up, and the list itself stays as it is.
+    assert(orders.length == 12 and cards == [1, 2, 2, 3])
+    assert(random.shuffle([]) == [] and random.shuffle(["a"]) == ["a"])
+}
+
+fn testToken() {
+    assert(random.token().length == 43 and random.token() != random.token())
+    for size in [1, 2, 3, 16, 1024] {
+        let text = random.token(size)
+        assert(text.length == (size * 4 + 2)->divFloor(3))
+        for sign in ["+", "/", "="] { assert(not text->contains(sign)) }
+    }
+    assert(random.token(65536).length == 87382)
+}
+
+fn testHexToken() {
+    let text = random.hexToken(20)
+    assert(text.length == 40 and text != random.hexToken(20))
+    let checked: hex = "0x" + text
+    assert(random.hexToken().length == 64)
+    assert(random.hexToken(65536).length == 131072)
+}
+
+fn testTokenSizes() {
+    for size in [0, -1, 65537] {
+        assert((random.token(size) catch random.TokenSize => "{err.bytes}") == "{size}")
+        assert((random.hexToken(size) catch random.TokenSize => "{err.bytes}") == "{size}")
+    }
+}

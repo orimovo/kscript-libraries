@@ -4,6 +4,9 @@
 local meta, values, ends = KEYS[1], KEYS[2], KEYS[3]
 local locks, lockEnds = KEYS[4], KEYS[5]
 local limits, limitEnds, limitNames = KEYS[6], KEYS[7], KEYS[8]
+-- Only of the values that a group lists: the member of each, and the members
+-- in order.
+local names, named = KEYS[9], KEYS[10]
 local call = redis.call
 local clock = call('TIME')
 local now = clock[1] * 1000000 + clock[2]
@@ -18,10 +21,26 @@ local function live(set, key)
   return at and tonumber(at) > now and tonumber(at)
 end
 
+-- What the group and the key of a listed value count, beside its own bytes.
+local function labels(key)
+  local size = call('HSTRLEN', names, key)
+  return size > 0 and size - #key - 2 or 0
+end
+
+local function unname(key)
+  local member = call('HGET', names, key)
+  if not member then return end
+  call('ZREM', named, member)
+  call('HDEL', names, key)
+end
+
 local function drop(keys)
   if #keys == 0 then return end
   local bytes = 0
-  for _, key in ipairs(keys) do bytes = bytes + call('HSTRLEN', values, key) end
+  for _, key in ipairs(keys) do
+    bytes = bytes + call('HSTRLEN', values, key) + labels(key)
+    unname(key)
+  end
   call('HDEL', values, unpack(keys))
   call('ZREM', ends, unpack(keys))
   call('HINCRBY', meta, 'bytes', -bytes)
@@ -46,10 +65,11 @@ end
 
 -- Those that end first go until this value fits. False if one step is not
 -- enough: what it freed stays free, and the caller comes again.
-local function store(key, value, ttl, rows, bytes)
+local function store(key, value, ttl, rows, bytes, group, name)
   drop(ended(ends, TIDY))
   local there = call('ZSCORE', ends, key)
-  local size = #value - (there and call('HSTRLEN', values, key) or 0)
+  local listed = (group or '') ~= ''
+  local size = #value + (listed and #group + #name or 0) - (there and call('HSTRLEN', values, key) + labels(key) or 0)
   local overRows = call('ZCARD', ends) + (there and 0 or 1) - rows
   local overBytes = tonumber(call('HGET', meta, 'bytes') or '0') + size - bytes
   if overRows > 0 or overBytes > 0 then
@@ -58,11 +78,18 @@ local function store(key, value, ttl, rows, bytes)
       if overRows <= 0 and overBytes <= 0 then break end
       if other ~= key then
         gone[#gone + 1] = other
-        overRows, overBytes = overRows - 1, overBytes - call('HSTRLEN', values, other)
+        overRows, overBytes = overRows - 1, overBytes - call('HSTRLEN', values, other) - labels(other)
       end
     end
     drop(gone)
     if overRows > 0 or overBytes > 0 then return false end
+  end
+  -- A value written without a group is listed no more.
+  unname(key)
+  if listed then
+    local member = group .. '\0' .. name .. '\0' .. key
+    call('HSET', names, key, member)
+    call('ZADD', named, 0, member)
   end
   call('HSET', values, key, value)
   call('ZADD', ends, later(ttl), key)
@@ -76,9 +103,14 @@ local run = {}
 
 function run.get(key) return {'', live(ends, key) and call('HGET', values, key)} end
 
-function run.put(key, value, ttl, rows, bytes, keep)
+function run.left(key)
+  local at = live(ends, key)
+  return {'', at and tostring(math.max(math.ceil((at - now) / 1000), 1))}
+end
+
+function run.put(key, value, ttl, rows, bytes, keep, group, name)
   if keep == '1' and live(ends, key) then return {'', call('HGET', values, key)} end
-  if not store(key, value, ttl, tonumber(rows), tonumber(bytes)) then return {'full'} end
+  if not store(key, value, ttl, tonumber(rows), tonumber(bytes), group, name) then return {'full'} end
   return {'', false}
 end
 
@@ -86,6 +118,23 @@ function run.save(key, value, ttl, rows, bytes, lock, lease)
   if not holds(lock, lease) then return {'', 0} end
   if not store(key, value, ttl, tonumber(rows), tonumber(bytes)) then return {'full'} end
   return {'', 1}
+end
+
+-- A NUL ends the group and the name in a member, and none holds one.
+function run.names(group, after, limit)
+  drop(ended(ends, STEP))
+  local found = {''}
+  local from = after == '' and '[' .. group .. '\0' or '(' .. group .. '\0' .. after .. '\0\255'
+  while #found <= tonumber(limit) do
+    local some = call('ZRANGEBYLEX', named, from, '(' .. group .. '\1', 'LIMIT', 0, STEP)
+    if #some == 0 then break end
+    for _, member in ipairs(some) do
+      local name, key = string.match(member, '^[^%z]*%z([^%z]*)%z(.*)$')
+      if #found <= tonumber(limit) and live(ends, key) then found[#found + 1] = name end
+      from = '(' .. member
+    end
+  end
+  return found
 end
 
 function run.forget(key)
@@ -112,6 +161,13 @@ function run.unlock(key, lease)
   call('HDEL', locks, key)
   call('ZREM', lockEnds, key)
   return {'', 1}
+end
+
+function run.free(key)
+  local there = live(lockEnds, key)
+  call('HDEL', locks, key)
+  call('ZREM', lockEnds, key)
+  return {'', there and 1 or 0}
 end
 
 function run.extend(key, lease, ttl)

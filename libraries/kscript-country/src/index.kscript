@@ -1,0 +1,829 @@
+/// A country or territory of ISO 3166. `currency` is its ISO 4217 code, which
+/// `money` may not hold. `callingCode` is its telephone code without `+`.
+export struct Country {
+    code: string
+    alpha3: string
+    name: string
+    flag: string
+    currency: string?
+    callingCode: string?
+}
+
+/// A language, with a script or a country where the code says one. `name` is in
+/// English, `ownName` in the language itself, or null where CLDR has none.
+export struct Locale {
+    code: string
+    language: string
+    script: string?
+    region: string?
+    name: string
+    ownName: string?
+}
+
+/// A telephone number. `number` is the international form, `+442079460958`,
+/// and `link` the address of a link that calls it. `countries` use the code.
+export struct Phone {
+    number: string
+    countryCode: string
+    national: string
+    link: string
+    countries: list<string>
+}
+
+// Two small letters as the two flag signs of Unicode.
+fn flagOf(code: string): string {
+    var bytes: list<int> = []
+    for letter in code->chars() {
+        for byte in [240, 159, 135, 166 + "ABCDEFGHIJKLMNOPQRSTUVWXYZ"->indexOf(letter)] { bytes->push(byte) }
+    }
+    return bytes->utf8Text() ?? ""
+}
+
+fn countryOf(code: string): Country {
+    let row = countryTable()[code]
+    return Country(code: code, alpha3: row[0], name: row[1], flag: flagOf(code), currency: row[2], callingCode: row[3])
+}
+
+/// The country with this code of two or three letters, in any case, or null.
+export fn find(code: string): Country? {
+    if code.length < 2 or code.length > 3 => return null
+    let key = code->upper()
+    if key.length == 2 => return countryTable()->has(key) ? countryOf(key) : null
+    for two in countryTable()->keys() {
+        if countryTable()[two][0] == key => return countryOf(two)
+    }
+    return null
+}
+
+/// Every country, by code, for a list to choose from.
+export fn all(): list<Country> {
+    var found: list<Country> = []
+    for code in countryTable()->keys() { found->push(countryOf(code)) }
+    return found
+}
+
+/// Reads `fr`, `fr-CA`, `fr_ca`, `zh-Hant-TW` or `es-419`, with the language of
+/// two letters, and gives its usual form. A language, script or region that is
+/// not known gives null.
+export fn locale(code: string): Locale? {
+    if code.length > 12 => return null
+    let parts = code->find(/^([A-Za-z]{2})(?:[-_]([A-Za-z]{4}))?(?:[-_]([A-Za-z]{2}|\d{3}))?$/)
+    if parts == null => return null
+    let language = parts.captures[1]->lower()
+    if not languageTable()->has(language) => return null
+    let row = languageTable()[language]
+    var written = language
+    var script: string? = null
+    var region: string? = null
+    var extra: list<string> = []
+    let lettered: string? = parts.captures[2]
+    if lettered != null {
+        let shaped = lettered->lower()->title()
+        let names = scripts()
+        if not names->has(shaped) => return null
+        script = shaped
+        written += "-{shaped}"
+        extra->push(names[shaped])
+    }
+    let placed: string? = parts.captures[3]
+    if placed != null {
+        let area = placed->upper()
+        let areas = areaNames()
+        if areas->has(area) {
+            extra->push(areas[area])
+        } else if countryTable()->has(area) {
+            extra->push(countryTable()[area][1])
+        } else {
+            return null
+        }
+        region = area
+        written += "-{area}"
+    }
+    let name: string = extra.length == 0 ? row[0] : "{row[0]} ({extra->join(", ")})"
+    return Locale(code: written, language: language, script: script, region: region, name: name, ownName: row[1])
+}
+
+/// Every language of two letters, by code, for a language menu.
+export fn languages(): list<Locale> => languageTable()->keys()->map(fn(code) => locale(code))
+
+// The writing systems that a language code names, as CLDR calls them.
+fn scripts(): map => {
+    Arab: "Arabic", Armn: "Armenian", Beng: "Bangla", Cyrl: "Cyrillic", Deva: "Devanagari", Ethi: "Ethiopic",
+    Geor: "Georgian", Grek: "Greek", Gujr: "Gujarati", Guru: "Gurmukhi", Hans: "Simplified", Hant: "Traditional",
+    Hebr: "Hebrew", Jpan: "Japanese", Khmr: "Khmer", Knda: "Kannada", Kore: "Korean", Laoo: "Lao",
+    Latn: "Latin", Mlym: "Malayalam", Mong: "Mongolian", Mymr: "Myanmar", Orya: "Odia", Sinh: "Sinhala",
+    Taml: "Tamil", Telu: "Telugu", Thaa: "Thaana", Thai: "Thai", Tibt: "Tibetan"
+}
+
+// Areas larger than a country, as in `es-419`.
+fn areaNames(): map => {
+    "001": "World", "002": "Africa", "009": "Oceania", "019": "Americas", "142": "Asia", "150": "Europe",
+    "419": "Latin America"
+}
+
+// The telephone codes of one and two digits. All others have three.
+fn codeLength(digits: string): int {
+    if digits->startsWith("1") or digits->startsWith("7") => return 1
+    let two = digits->slice(0, 2)
+    return two in ["20", "27", "30", "31", "32", "33", "34", "36", "39", "40", "41", "43", "44", "45", "46", "47",
+                   "48", "49", "51", "52", "53", "54", "55", "56", "57", "58", "60", "61", "62", "63", "64", "65",
+                   "66", "81", "82", "84", "86", "90", "91", "92", "93", "94", "95", "98"] ? 2 : 3
+}
+
+/// Reads a telephone number as people type it, with spaces, dots, dashes and
+/// brackets. It starts with `+` or `00`, or `country` says where it is from.
+/// Null when the code is not known, or there are fewer than 7 or more than 15
+/// digits. It does not ask whether the number is in use.
+export fn phone(text: string, country: string? = null): Phone? {
+    if text.length > 40 => return null
+    var written = text->trim()->replace("(0)", "")
+    let international = written->startsWith("+")
+    if international { written = written->slice(1) }
+    if not written->matches(/^[\d ().-]+$/) => return null
+    var digits = written->replace(/\D/, "")
+    var abroad = international
+    if not abroad and digits->startsWith("00") {
+        abroad = true
+        digits = digits->slice(2)
+    }
+    if not abroad {
+        let home = country == null ? null : find(country)
+        if home == null => return null
+        let code = home.callingCode
+        if code == null => return null
+        // The digit that is dialled only inside the country.
+        if code == "1" {
+            if digits.length == 11 and digits->startsWith("1") { digits = digits->slice(1) }
+        } else if code == "7" {
+            if digits.length == 11 and digits->startsWith("8") { digits = digits->slice(1) }
+        } else if code == "36" {
+            if digits->startsWith("06") { digits = digits->slice(2) }
+        } else if code != "39" and code != "378" and digits->startsWith("0") {
+            digits = digits->slice(1)
+        }
+        digits = code + digits
+    }
+    if digits.length < 7 or digits.length > 15 or digits->startsWith("0") => return null
+    let length = codeLength(digits)
+    let code = digits->slice(0, length)
+    if not callingTable()->has(code) => return null
+    let national = digits->slice(length)
+    let users: list<string> = callingTable()[code]
+    return Phone(number: "+{digits}", countryCode: code, national: national, link: "tel:+{digits}", countries: users)
+}
+
+// tools/generate.py writes the three tables.
+fn countryTable(): map => {
+    AD: ["AND", "Andorra", "EUR", "376"],
+    AE: ["ARE", "United Arab Emirates", "AED", "971"],
+    AF: ["AFG", "Afghanistan", "AFN", "93"],
+    AG: ["ATG", "Antigua & Barbuda", "XCD", "1"],
+    AI: ["AIA", "Anguilla", "XCD", "1"],
+    AL: ["ALB", "Albania", "ALL", "355"],
+    AM: ["ARM", "Armenia", "AMD", "374"],
+    AO: ["AGO", "Angola", "AOA", "244"],
+    AQ: ["ATA", "Antarctica", null, "672"],
+    AR: ["ARG", "Argentina", "ARS", "54"],
+    AS: ["ASM", "American Samoa", "USD", "1"],
+    AT: ["AUT", "Austria", "EUR", "43"],
+    AU: ["AUS", "Australia", "AUD", "61"],
+    AW: ["ABW", "Aruba", "AWG", "297"],
+    AX: ["ALA", "Åland Islands", "EUR", "358"],
+    AZ: ["AZE", "Azerbaijan", "AZN", "994"],
+    BA: ["BIH", "Bosnia & Herzegovina", "BAM", "387"],
+    BB: ["BRB", "Barbados", "BBD", "1"],
+    BD: ["BGD", "Bangladesh", "BDT", "880"],
+    BE: ["BEL", "Belgium", "EUR", "32"],
+    BF: ["BFA", "Burkina Faso", "XOF", "226"],
+    BG: ["BGR", "Bulgaria", "EUR", "359"],
+    BH: ["BHR", "Bahrain", "BHD", "973"],
+    BI: ["BDI", "Burundi", "BIF", "257"],
+    BJ: ["BEN", "Benin", "XOF", "229"],
+    BL: ["BLM", "St. Barthélemy", "EUR", "590"],
+    BM: ["BMU", "Bermuda", "BMD", "1"],
+    BN: ["BRN", "Brunei", "BND", "673"],
+    BO: ["BOL", "Bolivia", "BOB", "591"],
+    BQ: ["BES", "Caribbean Netherlands", "USD", "599"],
+    BR: ["BRA", "Brazil", "BRL", "55"],
+    BS: ["BHS", "Bahamas", "BSD", "1"],
+    BT: ["BTN", "Bhutan", "BTN", "975"],
+    BV: ["BVT", "Bouvet Island", "NOK", "47"],
+    BW: ["BWA", "Botswana", "BWP", "267"],
+    BY: ["BLR", "Belarus", "BYN", "375"],
+    BZ: ["BLZ", "Belize", "BZD", "501"],
+    CA: ["CAN", "Canada", "CAD", "1"],
+    CC: ["CCK", "Cocos (Keeling) Islands", "AUD", "61"],
+    CD: ["COD", "Congo - Kinshasa", "CDF", "243"],
+    CF: ["CAF", "Central African Republic", "XAF", "236"],
+    CG: ["COG", "Congo - Brazzaville", "XAF", "242"],
+    CH: ["CHE", "Switzerland", "CHF", "41"],
+    CI: ["CIV", "Côte d’Ivoire", "XOF", "225"],
+    CK: ["COK", "Cook Islands", "NZD", "682"],
+    CL: ["CHL", "Chile", "CLP", "56"],
+    CM: ["CMR", "Cameroon", "XAF", "237"],
+    CN: ["CHN", "China", "CNY", "86"],
+    CO: ["COL", "Colombia", "COP", "57"],
+    CR: ["CRI", "Costa Rica", "CRC", "506"],
+    CU: ["CUB", "Cuba", "CUP", "53"],
+    CV: ["CPV", "Cape Verde", "CVE", "238"],
+    CW: ["CUW", "Curaçao", "XCG", "599"],
+    CX: ["CXR", "Christmas Island", "AUD", "61"],
+    CY: ["CYP", "Cyprus", "EUR", "357"],
+    CZ: ["CZE", "Czechia", "CZK", "420"],
+    DE: ["DEU", "Germany", "EUR", "49"],
+    DJ: ["DJI", "Djibouti", "DJF", "253"],
+    DK: ["DNK", "Denmark", "DKK", "45"],
+    DM: ["DMA", "Dominica", "XCD", "1"],
+    DO: ["DOM", "Dominican Republic", "DOP", "1"],
+    DZ: ["DZA", "Algeria", "DZD", "213"],
+    EC: ["ECU", "Ecuador", "USD", "593"],
+    EE: ["EST", "Estonia", "EUR", "372"],
+    EG: ["EGY", "Egypt", "EGP", "20"],
+    EH: ["ESH", "Western Sahara", "MAD", "212"],
+    ER: ["ERI", "Eritrea", "ERN", "291"],
+    ES: ["ESP", "Spain", "EUR", "34"],
+    ET: ["ETH", "Ethiopia", "ETB", "251"],
+    FI: ["FIN", "Finland", "EUR", "358"],
+    FJ: ["FJI", "Fiji", "FJD", "679"],
+    FK: ["FLK", "Falkland Islands", "FKP", "500"],
+    FM: ["FSM", "Micronesia", "USD", "691"],
+    FO: ["FRO", "Faroe Islands", "DKK", "298"],
+    FR: ["FRA", "France", "EUR", "33"],
+    GA: ["GAB", "Gabon", "XAF", "241"],
+    GB: ["GBR", "United Kingdom", "GBP", "44"],
+    GD: ["GRD", "Grenada", "XCD", "1"],
+    GE: ["GEO", "Georgia", "GEL", "995"],
+    GF: ["GUF", "French Guiana", "EUR", "594"],
+    GG: ["GGY", "Guernsey", "GBP", "44"],
+    GH: ["GHA", "Ghana", "GHS", "233"],
+    GI: ["GIB", "Gibraltar", "GIP", "350"],
+    GL: ["GRL", "Greenland", "DKK", "299"],
+    GM: ["GMB", "Gambia", "GMD", "220"],
+    GN: ["GIN", "Guinea", "GNF", "224"],
+    GP: ["GLP", "Guadeloupe", "EUR", "590"],
+    GQ: ["GNQ", "Equatorial Guinea", "XAF", "240"],
+    GR: ["GRC", "Greece", "EUR", "30"],
+    GS: ["SGS", "South Georgia & South Sandwich Islands", "GBP", "500"],
+    GT: ["GTM", "Guatemala", "GTQ", "502"],
+    GU: ["GUM", "Guam", "USD", "1"],
+    GW: ["GNB", "Guinea-Bissau", "XOF", "245"],
+    GY: ["GUY", "Guyana", "GYD", "592"],
+    HK: ["HKG", "Hong Kong SAR China", "HKD", "852"],
+    HM: ["HMD", "Heard & McDonald Islands", "AUD", "672"],
+    HN: ["HND", "Honduras", "HNL", "504"],
+    HR: ["HRV", "Croatia", "EUR", "385"],
+    HT: ["HTI", "Haiti", "HTG", "509"],
+    HU: ["HUN", "Hungary", "HUF", "36"],
+    ID: ["IDN", "Indonesia", "IDR", "62"],
+    IE: ["IRL", "Ireland", "EUR", "353"],
+    IL: ["ISR", "Israel", "ILS", "972"],
+    IM: ["IMN", "Isle of Man", "GBP", "44"],
+    IN: ["IND", "India", "INR", "91"],
+    IO: ["IOT", "British Indian Ocean Territory", "USD", "246"],
+    IQ: ["IRQ", "Iraq", "IQD", "964"],
+    IR: ["IRN", "Iran", "IRR", "98"],
+    IS: ["ISL", "Iceland", "ISK", "354"],
+    IT: ["ITA", "Italy", "EUR", "39"],
+    JE: ["JEY", "Jersey", "GBP", "44"],
+    JM: ["JAM", "Jamaica", "JMD", "1"],
+    JO: ["JOR", "Jordan", "JOD", "962"],
+    JP: ["JPN", "Japan", "JPY", "81"],
+    KE: ["KEN", "Kenya", "KES", "254"],
+    KG: ["KGZ", "Kyrgyzstan", "KGS", "996"],
+    KH: ["KHM", "Cambodia", "KHR", "855"],
+    KI: ["KIR", "Kiribati", "AUD", "686"],
+    KM: ["COM", "Comoros", "KMF", "269"],
+    KN: ["KNA", "St. Kitts & Nevis", "XCD", "1"],
+    KP: ["PRK", "North Korea", "KPW", "850"],
+    KR: ["KOR", "South Korea", "KRW", "82"],
+    KW: ["KWT", "Kuwait", "KWD", "965"],
+    KY: ["CYM", "Cayman Islands", "KYD", "1"],
+    KZ: ["KAZ", "Kazakhstan", "KZT", "7"],
+    LA: ["LAO", "Laos", "LAK", "856"],
+    LB: ["LBN", "Lebanon", "LBP", "961"],
+    LC: ["LCA", "St. Lucia", "XCD", "1"],
+    LI: ["LIE", "Liechtenstein", "CHF", "423"],
+    LK: ["LKA", "Sri Lanka", "LKR", "94"],
+    LR: ["LBR", "Liberia", "LRD", "231"],
+    LS: ["LSO", "Lesotho", "ZAR", "266"],
+    LT: ["LTU", "Lithuania", "EUR", "370"],
+    LU: ["LUX", "Luxembourg", "EUR", "352"],
+    LV: ["LVA", "Latvia", "EUR", "371"],
+    LY: ["LBY", "Libya", "LYD", "218"],
+    MA: ["MAR", "Morocco", "MAD", "212"],
+    MC: ["MCO", "Monaco", "EUR", "377"],
+    MD: ["MDA", "Moldova", "MDL", "373"],
+    ME: ["MNE", "Montenegro", "EUR", "382"],
+    MF: ["MAF", "St. Martin", "EUR", "590"],
+    MG: ["MDG", "Madagascar", "MGA", "261"],
+    MH: ["MHL", "Marshall Islands", "USD", "692"],
+    MK: ["MKD", "North Macedonia", "MKD", "389"],
+    ML: ["MLI", "Mali", "XOF", "223"],
+    MM: ["MMR", "Myanmar (Burma)", "MMK", "95"],
+    MN: ["MNG", "Mongolia", "MNT", "976"],
+    MO: ["MAC", "Macao SAR China", "MOP", "853"],
+    MP: ["MNP", "Northern Mariana Islands", "USD", "1"],
+    MQ: ["MTQ", "Martinique", "EUR", "596"],
+    MR: ["MRT", "Mauritania", "MRU", "222"],
+    MS: ["MSR", "Montserrat", "XCD", "1"],
+    MT: ["MLT", "Malta", "EUR", "356"],
+    MU: ["MUS", "Mauritius", "MUR", "230"],
+    MV: ["MDV", "Maldives", "MVR", "960"],
+    MW: ["MWI", "Malawi", "MWK", "265"],
+    MX: ["MEX", "Mexico", "MXN", "52"],
+    MY: ["MYS", "Malaysia", "MYR", "60"],
+    MZ: ["MOZ", "Mozambique", "MZN", "258"],
+    NA: ["NAM", "Namibia", "NAD", "264"],
+    NC: ["NCL", "New Caledonia", "XPF", "687"],
+    NE: ["NER", "Niger", "XOF", "227"],
+    NF: ["NFK", "Norfolk Island", "AUD", "672"],
+    NG: ["NGA", "Nigeria", "NGN", "234"],
+    NI: ["NIC", "Nicaragua", "NIO", "505"],
+    NL: ["NLD", "Netherlands", "EUR", "31"],
+    NO: ["NOR", "Norway", "NOK", "47"],
+    NP: ["NPL", "Nepal", "NPR", "977"],
+    NR: ["NRU", "Nauru", "AUD", "674"],
+    NU: ["NIU", "Niue", "NZD", "683"],
+    NZ: ["NZL", "New Zealand", "NZD", "64"],
+    OM: ["OMN", "Oman", "OMR", "968"],
+    PA: ["PAN", "Panama", "PAB", "507"],
+    PE: ["PER", "Peru", "PEN", "51"],
+    PF: ["PYF", "French Polynesia", "XPF", "689"],
+    PG: ["PNG", "Papua New Guinea", "PGK", "675"],
+    PH: ["PHL", "Philippines", "PHP", "63"],
+    PK: ["PAK", "Pakistan", "PKR", "92"],
+    PL: ["POL", "Poland", "PLN", "48"],
+    PM: ["SPM", "St. Pierre & Miquelon", "EUR", "508"],
+    PN: ["PCN", "Pitcairn Islands", "NZD", "64"],
+    PR: ["PRI", "Puerto Rico", "USD", "1"],
+    PS: ["PSE", "Palestinian Territories", "ILS", "970"],
+    PT: ["PRT", "Portugal", "EUR", "351"],
+    PW: ["PLW", "Palau", "USD", "680"],
+    PY: ["PRY", "Paraguay", "PYG", "595"],
+    QA: ["QAT", "Qatar", "QAR", "974"],
+    RE: ["REU", "Réunion", "EUR", "262"],
+    RO: ["ROU", "Romania", "RON", "40"],
+    RS: ["SRB", "Serbia", "RSD", "381"],
+    RU: ["RUS", "Russia", "RUB", "7"],
+    RW: ["RWA", "Rwanda", "RWF", "250"],
+    SA: ["SAU", "Saudi Arabia", "SAR", "966"],
+    SB: ["SLB", "Solomon Islands", "SBD", "677"],
+    SC: ["SYC", "Seychelles", "SCR", "248"],
+    SD: ["SDN", "Sudan", "SDG", "249"],
+    SE: ["SWE", "Sweden", "SEK", "46"],
+    SG: ["SGP", "Singapore", "SGD", "65"],
+    SH: ["SHN", "St. Helena", "SHP", "290"],
+    SI: ["SVN", "Slovenia", "EUR", "386"],
+    SJ: ["SJM", "Svalbard & Jan Mayen", "NOK", "47"],
+    SK: ["SVK", "Slovakia", "EUR", "421"],
+    SL: ["SLE", "Sierra Leone", "SLE", "232"],
+    SM: ["SMR", "San Marino", "EUR", "378"],
+    SN: ["SEN", "Senegal", "XOF", "221"],
+    SO: ["SOM", "Somalia", "SOS", "252"],
+    SR: ["SUR", "Suriname", "SRD", "597"],
+    SS: ["SSD", "South Sudan", "SSP", "211"],
+    ST: ["STP", "São Tomé & Príncipe", "STN", "239"],
+    SV: ["SLV", "El Salvador", "USD", "503"],
+    SX: ["SXM", "Sint Maarten", "XCG", "1"],
+    SY: ["SYR", "Syria", "SYP", "963"],
+    SZ: ["SWZ", "Eswatini", "SZL", "268"],
+    TC: ["TCA", "Turks & Caicos Islands", "USD", "1"],
+    TD: ["TCD", "Chad", "XAF", "235"],
+    TF: ["ATF", "French Southern Territories", "EUR", "262"],
+    TG: ["TGO", "Togo", "XOF", "228"],
+    TH: ["THA", "Thailand", "THB", "66"],
+    TJ: ["TJK", "Tajikistan", "TJS", "992"],
+    TK: ["TKL", "Tokelau", "NZD", "690"],
+    TL: ["TLS", "Timor-Leste", "USD", "670"],
+    TM: ["TKM", "Turkmenistan", "TMT", "993"],
+    TN: ["TUN", "Tunisia", "TND", "216"],
+    TO: ["TON", "Tonga", "TOP", "676"],
+    TR: ["TUR", "Türkiye", "TRY", "90"],
+    TT: ["TTO", "Trinidad & Tobago", "TTD", "1"],
+    TV: ["TUV", "Tuvalu", "AUD", "688"],
+    TW: ["TWN", "Taiwan", "TWD", "886"],
+    TZ: ["TZA", "Tanzania", "TZS", "255"],
+    UA: ["UKR", "Ukraine", "UAH", "380"],
+    UG: ["UGA", "Uganda", "UGX", "256"],
+    UM: ["UMI", "U.S. Outlying Islands", "USD", "1"],
+    US: ["USA", "United States", "USD", "1"],
+    UY: ["URY", "Uruguay", "UYU", "598"],
+    UZ: ["UZB", "Uzbekistan", "UZS", "998"],
+    VA: ["VAT", "Vatican City", "EUR", "39"],
+    VC: ["VCT", "St. Vincent & Grenadines", "XCD", "1"],
+    VE: ["VEN", "Venezuela", "VED", "58"],
+    VG: ["VGB", "British Virgin Islands", "USD", "1"],
+    VI: ["VIR", "U.S. Virgin Islands", "USD", "1"],
+    VN: ["VNM", "Vietnam", "VND", "84"],
+    VU: ["VUT", "Vanuatu", "VUV", "678"],
+    WF: ["WLF", "Wallis & Futuna", "XPF", "681"],
+    WS: ["WSM", "Samoa", "WST", "685"],
+    XK: ["XKX", "Kosovo", "EUR", "383"],
+    YE: ["YEM", "Yemen", "YER", "967"],
+    YT: ["MYT", "Mayotte", "EUR", "262"],
+    ZA: ["ZAF", "South Africa", "ZAR", "27"],
+    ZM: ["ZMB", "Zambia", "ZMW", "260"],
+    ZW: ["ZWE", "Zimbabwe", "ZWG", "263"]
+}
+
+fn languageTable(): map => {
+    "aa": ["Afar", null],
+    "ab": ["Abkhazian", null],
+    "ae": ["Avestan", null],
+    "af": ["Afrikaans", "Afrikaans"],
+    "ak": ["Akan", "Akan"],
+    "am": ["Amharic", "አማርኛ"],
+    "an": ["Aragonese", null],
+    "ar": ["Arabic", "العربية"],
+    "as": ["Assamese", "অসমীয়া"],
+    "av": ["Avaric", null],
+    "ay": ["Aymara", null],
+    "az": ["Azerbaijani", "Azərbaycan"],
+    "ba": ["Bashkir", "Башҡорт"],
+    "be": ["Belarusian", "Беларуская"],
+    "bg": ["Bulgarian", "Български"],
+    "bi": ["Bislama", null],
+    "bm": ["Bambara", "Bamanakan"],
+    "bn": ["Bangla", "বাংলা"],
+    "bo": ["Tibetan", "བོད་སྐད་"],
+    "br": ["Breton", "Brezhoneg"],
+    "bs": ["Bosnian", "Bosanski"],
+    "ca": ["Catalan", "Català"],
+    "ce": ["Chechen", "Нохчийн"],
+    "ch": ["Chamorro", null],
+    "co": ["Corsican", null],
+    "cr": ["Cree", null],
+    "cs": ["Czech", "Čeština"],
+    "cu": ["Church Slavic", null],
+    "cv": ["Chuvash", "Чӑваш чӗлхи"],
+    "cy": ["Welsh", "Cymraeg"],
+    "da": ["Danish", "Dansk"],
+    "de": ["German", "Deutsch"],
+    "dv": ["Divehi", null],
+    "dz": ["Dzongkha", "རྫོང་ཁ"],
+    "ee": ["Ewe", "Eʋegbe"],
+    "el": ["Greek", "Ελληνικά"],
+    "en": ["English", "English"],
+    "eo": ["Esperanto", "Esperanto"],
+    "es": ["Spanish", "Español"],
+    "et": ["Estonian", "Eesti"],
+    "eu": ["Basque", "Euskara"],
+    "fa": ["Persian", "فارسی"],
+    "ff": ["Fula", "Pulaar"],
+    "fi": ["Finnish", "Suomi"],
+    "fj": ["Fijian", null],
+    "fo": ["Faroese", "Føroyskt"],
+    "fr": ["French", "Français"],
+    "fy": ["Western Frisian", "Frysk"],
+    "ga": ["Irish", "Gaeilge"],
+    "gd": ["Scottish Gaelic", "Gàidhlig"],
+    "gl": ["Galician", "Galego"],
+    "gn": ["Guarani", null],
+    "gu": ["Gujarati", "ગુજરાતી"],
+    "gv": ["Manx", "Gaelg"],
+    "ha": ["Hausa", "Hausa"],
+    "he": ["Hebrew", "עברית"],
+    "hi": ["Hindi", "हिन्दी"],
+    "ho": ["Hiri Motu", null],
+    "hr": ["Croatian", "Hrvatski"],
+    "ht": ["Haitian Creole", null],
+    "hu": ["Hungarian", "Magyar"],
+    "hy": ["Armenian", "Հայերեն"],
+    "hz": ["Herero", null],
+    "ia": ["Interlingua", "Interlingua"],
+    "id": ["Indonesian", "Indonesia"],
+    "ie": ["Interlingue", "Interlingue"],
+    "ig": ["Igbo", "Igbo"],
+    "ii": ["Sichuan Yi", "ꆈꌠꉙ"],
+    "ik": ["Inupiaq", null],
+    "io": ["Ido", null],
+    "is": ["Icelandic", "Íslenska"],
+    "it": ["Italian", "Italiano"],
+    "iu": ["Inuktitut", null],
+    "ja": ["Japanese", "日本語"],
+    "jv": ["Javanese", "Jawa"],
+    "ka": ["Georgian", "Ქართული"],
+    "kg": ["Kongo", null],
+    "ki": ["Kikuyu", "Gikuyu"],
+    "kj": ["Kuanyama", null],
+    "kk": ["Kazakh", "Қазақ тілі"],
+    "kl": ["Kalaallisut", "Kalaallisut"],
+    "km": ["Khmer", "ខ្មែរ"],
+    "kn": ["Kannada", "ಕನ್ನಡ"],
+    "ko": ["Korean", "한국어"],
+    "kr": ["Kanuri", null],
+    "ks": ["Kashmiri", "کٲشُر"],
+    "ku": ["Kurdish", "Kurdî (kurmancî)"],
+    "kv": ["Komi", null],
+    "kw": ["Cornish", "Kernewek"],
+    "ky": ["Kyrgyz", "Кыргызча"],
+    "la": ["Latin", null],
+    "lb": ["Luxembourgish", "Lëtzebuergesch"],
+    "lg": ["Ganda", "Luganda"],
+    "li": ["Limburgish", null],
+    "ln": ["Lingala", "Lingála"],
+    "lo": ["Lao", "ລາວ"],
+    "lt": ["Lithuanian", "Lietuvių"],
+    "lu": ["Luba-Katanga", "Tshiluba"],
+    "lv": ["Latvian", "Latviešu"],
+    "mg": ["Malagasy", "Malagasy"],
+    "mh": ["Marshallese", null],
+    "mi": ["Māori", "Māori"],
+    "mk": ["Macedonian", "Македонски"],
+    "ml": ["Malayalam", "മലയാളം"],
+    "mn": ["Mongolian", "Монгол"],
+    "mr": ["Marathi", "मराठी"],
+    "ms": ["Malay", "Melayu"],
+    "mt": ["Maltese", "Malti"],
+    "my": ["Burmese", "မြန်မာ"],
+    "na": ["Nauru", null],
+    "nb": ["Norwegian Bokmål", "Norsk bokmål"],
+    "nd": ["North Ndebele", "IsiNdebele"],
+    "ne": ["Nepali", "नेपाली"],
+    "ng": ["Ndonga", null],
+    "nl": ["Dutch", "Nederlands"],
+    "nn": ["Norwegian Nynorsk", "Norsk nynorsk"],
+    "no": ["Norwegian", "Norsk"],
+    "nr": ["South Ndebele", null],
+    "nv": ["Navajo", null],
+    "ny": ["Nyanja", null],
+    "oc": ["Occitan", "Occitan"],
+    "oj": ["Ojibwa", null],
+    "om": ["Oromo", "Oromoo"],
+    "or": ["Odia", "ଓଡ଼ିଆ"],
+    "os": ["Ossetic", "Ирон"],
+    "pa": ["Punjabi", "ਪੰਜਾਬੀ"],
+    "pi": ["Pali", null],
+    "pl": ["Polish", "Polski"],
+    "ps": ["Pashto", "پښتو"],
+    "pt": ["Portuguese", "Português"],
+    "qu": ["Quechua", "Runasimi"],
+    "rm": ["Romansh", "Rumantsch"],
+    "rn": ["Rundi", "Ikirundi"],
+    "ro": ["Romanian", "Română"],
+    "ru": ["Russian", "Русский"],
+    "rw": ["Kinyarwanda", "Ikinyarwanda"],
+    "sa": ["Sanskrit", "संस्कृत भाषा"],
+    "sc": ["Sardinian", "Sardu"],
+    "sd": ["Sindhi", "سنڌي"],
+    "se": ["Northern Sami", "Davvisámegiella"],
+    "sg": ["Sango", "Sängö"],
+    "si": ["Sinhala", "සිංහල"],
+    "sk": ["Slovak", "Slovenčina"],
+    "sl": ["Slovenian", "Slovenščina"],
+    "sm": ["Samoan", null],
+    "sn": ["Shona", "ChiShona"],
+    "so": ["Somali", "Soomaali"],
+    "sq": ["Albanian", "Shqip"],
+    "sr": ["Serbian", "Српски"],
+    "ss": ["Swati", null],
+    "st": ["Southern Sotho", "Sesotho"],
+    "su": ["Sundanese", "Basa Sunda"],
+    "sv": ["Swedish", "Svenska"],
+    "sw": ["Swahili", "Kiswahili"],
+    "ta": ["Tamil", "தமிழ்"],
+    "te": ["Telugu", "తెలుగు"],
+    "tg": ["Tajik", "Тоҷикӣ"],
+    "th": ["Thai", "ไทย"],
+    "ti": ["Tigrinya", "ትግርኛ"],
+    "tk": ["Turkmen", "Türkmen dili"],
+    "tn": ["Tswana", "Setswana"],
+    "to": ["Tongan", "Lea fakatonga"],
+    "tr": ["Turkish", "Türkçe"],
+    "ts": ["Tsonga", null],
+    "tt": ["Tatar", "Татар"],
+    "tw": ["Akan", null],
+    "ty": ["Tahitian", null],
+    "ug": ["Uyghur", "ئۇيغۇرچە"],
+    "uk": ["Ukrainian", "Українська"],
+    "ur": ["Urdu", "اردو"],
+    "uz": ["Uzbek", "O‘zbek"],
+    "ve": ["Venda", null],
+    "vi": ["Vietnamese", "Tiếng Việt"],
+    "vo": ["Volapük", null],
+    "wa": ["Walloon", null],
+    "wo": ["Wolof", "Wolof"],
+    "xh": ["Xhosa", "IsiXhosa"],
+    "yi": ["Yiddish", "ייִדיש"],
+    "yo": ["Yoruba", "Èdè Yorùbá"],
+    "za": ["Zhuang", "Vahcuengh"],
+    "zh": ["Chinese", "中文"],
+    "zu": ["Zulu", "IsiZulu"]
+}
+
+fn callingTable(): map => {
+    "1": ["US", "AG", "AI", "AS", "BB", "BM", "BS", "CA", "DM", "DO", "GD", "GU", "JM", "KN", "KY", "LC", "MP", "MS", "PR", "SX", "TC", "TT", "VC", "VG", "VI", "UM"],
+    "20": ["EG"],
+    "211": ["SS"],
+    "212": ["MA", "EH"],
+    "213": ["DZ"],
+    "216": ["TN"],
+    "218": ["LY"],
+    "220": ["GM"],
+    "221": ["SN"],
+    "222": ["MR"],
+    "223": ["ML"],
+    "224": ["GN"],
+    "225": ["CI"],
+    "226": ["BF"],
+    "227": ["NE"],
+    "228": ["TG"],
+    "229": ["BJ"],
+    "230": ["MU"],
+    "231": ["LR"],
+    "232": ["SL"],
+    "233": ["GH"],
+    "234": ["NG"],
+    "235": ["TD"],
+    "236": ["CF"],
+    "237": ["CM"],
+    "238": ["CV"],
+    "239": ["ST"],
+    "240": ["GQ"],
+    "241": ["GA"],
+    "242": ["CG"],
+    "243": ["CD"],
+    "244": ["AO"],
+    "245": ["GW"],
+    "246": ["IO"],
+    "248": ["SC"],
+    "249": ["SD"],
+    "250": ["RW"],
+    "251": ["ET"],
+    "252": ["SO"],
+    "253": ["DJ"],
+    "254": ["KE"],
+    "255": ["TZ"],
+    "256": ["UG"],
+    "257": ["BI"],
+    "258": ["MZ"],
+    "260": ["ZM"],
+    "261": ["MG"],
+    "262": ["RE", "YT", "TF"],
+    "263": ["ZW"],
+    "264": ["NA"],
+    "265": ["MW"],
+    "266": ["LS"],
+    "267": ["BW"],
+    "268": ["SZ"],
+    "269": ["KM"],
+    "27": ["ZA"],
+    "290": ["SH"],
+    "291": ["ER"],
+    "297": ["AW"],
+    "298": ["FO"],
+    "299": ["GL"],
+    "30": ["GR"],
+    "31": ["NL"],
+    "32": ["BE"],
+    "33": ["FR"],
+    "34": ["ES"],
+    "350": ["GI"],
+    "351": ["PT"],
+    "352": ["LU"],
+    "353": ["IE"],
+    "354": ["IS"],
+    "355": ["AL"],
+    "356": ["MT"],
+    "357": ["CY"],
+    "358": ["FI", "AX"],
+    "359": ["BG"],
+    "36": ["HU"],
+    "370": ["LT"],
+    "371": ["LV"],
+    "372": ["EE"],
+    "373": ["MD"],
+    "374": ["AM"],
+    "375": ["BY"],
+    "376": ["AD"],
+    "377": ["MC"],
+    "378": ["SM"],
+    "380": ["UA"],
+    "381": ["RS"],
+    "382": ["ME"],
+    "383": ["XK"],
+    "385": ["HR"],
+    "386": ["SI"],
+    "387": ["BA"],
+    "389": ["MK"],
+    "39": ["IT", "VA"],
+    "40": ["RO"],
+    "41": ["CH"],
+    "420": ["CZ"],
+    "421": ["SK"],
+    "423": ["LI"],
+    "43": ["AT"],
+    "44": ["GB", "GG", "IM", "JE"],
+    "45": ["DK"],
+    "46": ["SE"],
+    "47": ["NO", "SJ", "BV"],
+    "48": ["PL"],
+    "49": ["DE"],
+    "500": ["FK", "GS"],
+    "501": ["BZ"],
+    "502": ["GT"],
+    "503": ["SV"],
+    "504": ["HN"],
+    "505": ["NI"],
+    "506": ["CR"],
+    "507": ["PA"],
+    "508": ["PM"],
+    "509": ["HT"],
+    "51": ["PE"],
+    "52": ["MX"],
+    "53": ["CU"],
+    "54": ["AR"],
+    "55": ["BR"],
+    "56": ["CL"],
+    "57": ["CO"],
+    "58": ["VE"],
+    "590": ["GP", "BL", "MF"],
+    "591": ["BO"],
+    "592": ["GY"],
+    "593": ["EC"],
+    "594": ["GF"],
+    "595": ["PY"],
+    "596": ["MQ"],
+    "597": ["SR"],
+    "598": ["UY"],
+    "599": ["CW", "BQ"],
+    "60": ["MY"],
+    "61": ["AU", "CC", "CX"],
+    "62": ["ID"],
+    "63": ["PH"],
+    "64": ["NZ", "PN"],
+    "65": ["SG"],
+    "66": ["TH"],
+    "670": ["TL"],
+    "672": ["NF", "AQ", "HM"],
+    "673": ["BN"],
+    "674": ["NR"],
+    "675": ["PG"],
+    "676": ["TO"],
+    "677": ["SB"],
+    "678": ["VU"],
+    "679": ["FJ"],
+    "680": ["PW"],
+    "681": ["WF"],
+    "682": ["CK"],
+    "683": ["NU"],
+    "685": ["WS"],
+    "686": ["KI"],
+    "687": ["NC"],
+    "688": ["TV"],
+    "689": ["PF"],
+    "690": ["TK"],
+    "691": ["FM"],
+    "692": ["MH"],
+    "7": ["RU", "KZ"],
+    "800": [],
+    "808": [],
+    "81": ["JP"],
+    "82": ["KR"],
+    "84": ["VN"],
+    "850": ["KP"],
+    "852": ["HK"],
+    "853": ["MO"],
+    "855": ["KH"],
+    "856": ["LA"],
+    "86": ["CN"],
+    "870": [],
+    "878": [],
+    "880": ["BD"],
+    "881": [],
+    "882": [],
+    "883": [],
+    "886": ["TW"],
+    "888": [],
+    "90": ["TR"],
+    "91": ["IN"],
+    "92": ["PK"],
+    "93": ["AF"],
+    "94": ["LK"],
+    "95": ["MM"],
+    "960": ["MV"],
+    "961": ["LB"],
+    "962": ["JO"],
+    "963": ["SY"],
+    "964": ["IQ"],
+    "965": ["KW"],
+    "966": ["SA"],
+    "967": ["YE"],
+    "968": ["OM"],
+    "970": ["PS"],
+    "971": ["AE"],
+    "972": ["IL"],
+    "973": ["BH"],
+    "974": ["QA"],
+    "975": ["BT"],
+    "976": ["MN"],
+    "977": ["NP"],
+    "979": [],
+    "98": ["IR"],
+    "992": ["TJ"],
+    "993": ["TM"],
+    "994": ["AZ"],
+    "995": ["GE"],
+    "996": ["KG"],
+    "998": ["UZ"]
+}

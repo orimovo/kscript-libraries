@@ -11,6 +11,7 @@ mod jobs;
 #[cfg(test)]
 mod lab;
 mod mail;
+mod named;
 mod oidc;
 mod private;
 mod redis;
@@ -24,6 +25,7 @@ mod wire;
 
 use serde::Deserialize;
 use std::{
+    collections::BTreeMap,
     fs,
     io::{self, Read, Write},
     path::Path,
@@ -55,6 +57,13 @@ struct Config {
     database_password_file: Option<String>,
     #[serde(rename = "databaseCa")]
     database_ca: Option<String>,
+    /// Off by default. What the driver said about a failed request, rows and
+    /// values too, goes to `database_log`. Never to the program.
+    #[serde(rename = "logDatabaseErrors")]
+    log_database_errors: bool,
+    /// Beside the program, not a setting.
+    #[serde(skip)]
+    database_log: String,
     identity: Option<String>,
     #[serde(rename = "authThrottle", deserialize_with = "auth_throttle")]
     auth_throttle: Option<identity::AuthThrottle>,
@@ -94,12 +103,30 @@ struct Config {
     redis: Option<redis::Settings>,
     #[serde(rename = "redisPasswordFile")]
     redis_password_file: Option<String>,
+    /// Further connections, by the name a program says. See `named`.
+    #[serde(deserialize_with = "object")]
+    databases: Option<BTreeMap<String, String>>,
+    #[serde(rename = "redisNamed", deserialize_with = "object")]
+    redis_named: Option<BTreeMap<String, String>>,
+    #[serde(rename = "jobsNamed", deserialize_with = "object")]
+    jobs_named: Option<BTreeMap<String, String>>,
     #[serde(rename = "privateNetwork")]
     private_network: bool,
     crypto: bool,
     desktop: Option<desktop::Desktop>,
     oidc: Option<oidc::Settings>,
     origins: Vec<String>,
+    /// Off by default. Only this file turns it on, never a program or a
+    /// package.
+    #[serde(rename = "anyPublicOrigin")]
+    any_public_origin: bool,
+    /// A company proxy for the requests of `http`.
+    proxy: Option<String>,
+    /// Where `name:password` of the proxy is.
+    #[serde(rename = "proxyAuthFile")]
+    proxy_auth_file: Option<String>,
+    #[serde(rename = "proxyAuthEnv")]
+    proxy_auth_env: Option<String>,
 }
 
 // An omitted policy uses the defaults. Reject null and positional arrays
@@ -132,6 +159,9 @@ fn object<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(
 
 struct Services {
     database: Option<storage::Storage>,
+    databases: BTreeMap<String, storage::Storage>,
+    redis_named: BTreeMap<String, redis::Keys>,
+    jobs_named: BTreeMap<String, jobs::Jobs>,
     identity: Option<identity::Identity>,
     jobs: Option<jobs::Jobs>,
     shared: Option<shared::Shared>,
@@ -219,16 +249,40 @@ impl Services {
         if (c.jobs_ca.is_some() || c.jobs_name.is_some()) && c.jobs.is_none() {
             return Err("configuration");
         }
+        let databases = c.databases.take().unwrap_or_default();
+        let redis_named = c.redis_named.take().unwrap_or_default();
+        let jobs_named = c.jobs_named.take().unwrap_or_default();
+        named::settled(&databases)?;
+        named::settled(&redis_named)?;
+        named::settled(&jobs_named)?;
         // Application SQL of the same user could read and change what the
         // provider keeps for itself.
         let shared = c.shared.as_ref();
-        if let Some(database) = &c.database
-            && [c.jobs.as_ref(), shared.and_then(|s| s.url.as_ref())]
+        for database in c.database.iter().chain(databases.values()) {
+            if [c.jobs.as_ref(), shared.and_then(|s| s.url.as_ref())]
                 .into_iter()
                 .flatten()
+                .chain(jobs_named.values())
                 .any(|own| storage::pg::same(own, database))
-        {
-            return Err("configuration");
+            {
+                return Err("configuration");
+            }
+        }
+        // A further connection is a database of its own, however its URL is
+        // written.
+        let mut servers: Vec<&String> = [
+            c.database.as_ref(),
+            c.jobs.as_ref(),
+            shared.and_then(|s| s.url.as_ref()),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        for further in databases.values().chain(jobs_named.values()) {
+            if servers.iter().any(|one| storage::pg::same(one, further)) {
+                return Err("configuration");
+            }
+            servers.push(further);
         }
         // Never share a session or worker database with application SQL.
         let mut paths = std::collections::HashSet::new();
@@ -242,6 +296,8 @@ impl Services {
         ]
         .into_iter()
         .flatten()
+        .chain(databases.values())
+        .chain(jobs_named.values())
         {
             if !paths.insert(file) {
                 return Err("configuration");
@@ -250,6 +306,48 @@ impl Services {
         if c.oidc.is_some() && c.identity.is_none() {
             return Err("configuration");
         }
+        let sign_in = private::Secret::new(None, c.proxy_auth_file, c.proxy_auth_env)?;
+        if c.proxy.is_none() && sign_in.is_some() {
+            return Err("configuration");
+        }
+        let log = match c.log_database_errors {
+            false => None,
+            true if c.database.is_none() => return Err("configuration"),
+            true => Some(storage::Log::open(c.database_log.into())?),
+        };
+        let client = if c.origins.is_empty() && !c.any_public_origin && c.proxy.is_none() {
+            None
+        } else {
+            let mut client = client::Client::open(&c.origins)?;
+            if let Some(address) = &c.proxy {
+                client = client.through(address, sign_in)?;
+            }
+            if c.any_public_origin {
+                client = client.any_public()?;
+            }
+            Some(client)
+        };
+        let private = c.private_network;
+        let databases = databases
+            .into_iter()
+            .map(|(name, url)| Ok((name, storage::Storage::open_with(&url, None, private)?)))
+            .collect::<Result<_, &'static str>>()?;
+        let redis_named = redis_named
+            .into_iter()
+            .map(|(name, url)| Ok((name, redis::Keys::open(&redis::Settings::at(url), private)?)))
+            .collect::<Result<_, &'static str>>()?;
+        let jobs_named = jobs_named
+            .into_iter()
+            .map(|(key, url)| {
+                let place = jobs::Place {
+                    url,
+                    ca: None,
+                    name: None,
+                    private,
+                };
+                Ok((key, jobs::Jobs::open_with(place)?))
+            })
+            .collect::<Result<_, &'static str>>()?;
         let state = state::State::new(c.state.unwrap_or_default().into());
         let ai = ai::Ai::open(c.ai, state.clone())?;
         let later = client::Later::new(state.clone());
@@ -280,6 +378,9 @@ impl Services {
             _ => None,
         };
         Ok(Self {
+            databases,
+            redis_named,
+            jobs_named,
             buckets: c.buckets.map(bucket::Buckets::open).transpose()?,
             identity,
             oidc,
@@ -310,15 +411,11 @@ impl Services {
             database: c
                 .database
                 .as_deref()
-                .map(|url| storage::Storage::open_with(url, c.database_ca.as_deref(), c.private_network))
+                .map(|url| storage::Storage::open_logged(url, c.database_ca.as_deref(), c.private_network, log))
                 .transpose()?,
             crypto: c.crypto,
             desktop: c.desktop,
-            client: if c.origins.is_empty() {
-                None
-            } else {
-                Some(client::Client::open(&c.origins)?)
-            },
+            client,
         })
     }
 
@@ -422,6 +519,9 @@ impl Services {
         if !matches!(domain, "sql" | "crypto") && args[0] != "http.jsonString" {
             self.outside(&args[0])?;
         }
+        if args[0].ends_with(".on") && matches!(domain, "sql" | "redis" | "queue") {
+            return self.named(args, flight);
+        }
         match domain {
             "desktop" => self.desktop.as_ref().ok_or("denied")?.call(args),
             "auth" => self.identity.as_mut().ok_or("denied")?.call(args),
@@ -430,6 +530,9 @@ impl Services {
                 self.identity.as_mut().ok_or("denied")?.connection_mut(),
             ),
             "crypto" if self.crypto => identity::crypto(args),
+            "queue" if matches!(args, [op] if op == "queue.held" || op == "queue.holding") => {
+                self.running(args)
+            }
             "queue" => self.jobs.as_mut().ok_or("denied")?.call(args),
             "shared" => self.shared.as_mut().ok_or("denied")?.call(args),
             "redis" => self.redis.as_mut().ok_or("denied")?.call(args),
@@ -523,6 +626,8 @@ fn serve(
         if services.database.as_ref().is_some_and(|db| db.lost())
             || services.jobs.as_ref().is_some_and(|jobs| jobs.lost())
             || services.shared.as_ref().is_some_and(|state| state.lost())
+            || services.databases.values().any(|db| db.lost())
+            || services.jobs_named.values().any(|jobs| jobs.lost())
         {
             return Err("database_unavailable");
         }
@@ -573,6 +678,7 @@ fn run() -> Result<(), &'static str> {
     state.get_or_insert_with(|| beside("kscript-services-state.sqlite"));
     let visits = &mut settings.visits;
     visits.get_or_insert_with(|| beside("kscript-services-visits.sqlite"));
+    settings.database_log = beside("kscript-services-database.log");
     let mut services = Services::open(settings)?;
     if checks {
         return check(&mut services, io::stdout().lock());

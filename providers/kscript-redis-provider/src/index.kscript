@@ -2,11 +2,11 @@ import "kscript/service-plan" as plan
 
 export interface Environment {
     name: string, image: string, port: int, passwordEnv: string,
-    cache: bool, queue: bool, sessions: bool
+    cache: bool, queue: bool
 }
 
 fn checked(target: Environment): Environment {
-    if target->keys() != ["cache", "image", "name", "passwordEnv", "port", "queue", "sessions"] => throw Validation "Unexpected service provider fields"
+    if target->keys() != ["cache", "image", "name", "passwordEnv", "port", "queue"] => throw Validation "Unexpected service provider fields"
     plan.check(target)
     if target.passwordEnv != "" { plan.variable(target.passwordEnv) }
     return target
@@ -14,24 +14,35 @@ fn checked(target: Environment): Environment {
 
 export fn block(
     name: string, image: string, port: port = 6379, passwordEnv: string = "REDIS_PASSWORD",
-    cache: bool = true, queue: bool = true, sessions: bool = true
+    cache: bool = true, queue: bool = true
 ): Environment {
     return checked({
         name: name, image: image, port: port, passwordEnv: passwordEnv,
-        cache: cache, queue: queue, sessions: sessions
+        cache: cache, queue: queue
     })
 }
 
+/// The lines of `kscript-services.json` that use this server: `redis` for `kscript/redis`,
+/// `jobs` for queues and `shared` for `kscript/shared`. The plan never holds the password:
+/// write it where `PASSWORD` stands. With `local: false` the program runs beside the server in
+/// its container network and the lines say `rediss://`. The plan has no TLS: `tlsNote` says what to
+/// change without it.
 export fn settings(target: Environment, local: bool = true): map {
     let store = checked(target)
-    var connection = {host: local ? "127.0.0.1" : "redis", port: local ? store.port : 6379}
-    if store.passwordEnv != "" { connection = connection->set("password", {env: store.passwordEnv}) }
-    var result = {redis: {connections: {main: connection}}}
-    if store.cache { result = result->set("cache", {store: "redis"}) }
-    if store.queue { result = result->set("queue", {default: "redis"}) }
-    if store.sessions { result = result->set("auth", {sessions: "redis"}) }
+    let login = store.passwordEnv == "" ? "" : ":PASSWORD@"
+    let host = local ? "127.0.0.1" : "redis"
+    // Beside the server the example has TLS: a setting that allows plain connections is not ours to print.
+    let scheme = local ? "redis" : "rediss"
+    let address = "{scheme}://{login}{host}:{local ? store.port : 6379}"
+    var result: map = {redis: address}
+    if store.queue { result = result->set("jobs", address + "/1") }
+    if store.cache { result = result->set("shared", {url: address + "/2"}) }
     return result
 }
+
+/// What to tell the reader of the `local: false` lines. Print it under them. A provider
+/// cannot print: it also holds a command plan.
+export fn tlsNote(): string => "The plan has no TLS: without TLS on a private network, write redis:// and add privateNetwork: true yourself, which also lets PostgreSQL connect without TLS on private addresses."
 
 export fn deploy(name: string, target: Environment): map {
     if not (name === target.name) => throw Validation "Deployment name does not match the environment"

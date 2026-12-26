@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "name": "kscript/console",
+  "kind": "library",
+  "version": "0.2.0",
+  "exports": { ".": "src/index.kscript" },
+  "dependencies": {"kscript/markdown": {"shared": true}, "kscript/terminal": {"shared": true}},
+  "capabilities": []
+}

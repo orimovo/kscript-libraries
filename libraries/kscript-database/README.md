@@ -71,6 +71,25 @@ export seeder books {
 | From a program | `database.seed()` or `database.seed("books")` give the names that ran |
 | What it prints | Is shown. ⚠️ A KScript without this ends the command with `KS_COMMAND_RESULT` |
 
+## Move data in a migration
+
+A migration that names a seeder runs it at that place, in order, once. `database/migrations/0003_titles.kscript`:
+
+```text
+import "kscript/migration" as migration
+
+export migration titles { seed("2_titles") }
+```
+
+| What | How |
+| --- | --- |
+| Order | One `kscript db migrate` runs the migrations before it, then the seeder, then the rest |
+| A seeder fails | It stops there. What ran stays, and the next run starts at this step. ⚠️ Rows that the seeder had saved stay too, so write it to run twice |
+| `--plan` | Names the seeder. Steps after it are not tried on the rows until it ran |
+| `db seed` without a name, `--seed` | Leaves out the seeders that migrations name |
+| `rollback` | What the seeder saved stays |
+| Production | It runs with `--production`, like every migration |
+
 ## When make asks
 
 It writes nothing until it knows what you mean.
@@ -79,6 +98,7 @@ It writes nothing until it knows what you mean.
 | --- | --- |
 | Renamed `note` to `text` | `--rename books.note=books.text`, or `--drop books.note` when it is another field |
 | Added a required field without a default | `--fill authors.born=1900`, the value for the rows that are there |
+| Made a field `email` | Nothing. It moves the index to `lower(..)`. Rows with both spellings stop `migrate` until you change one |
 | Gave a model another name | Nothing. It makes a new empty table and says how to say `--rename books=novels` |
 | Took a model away | Nothing. The table stays until you say `--drop notes` |
 
@@ -160,7 +180,7 @@ kscript db make
 | Then | `0001_existing.kscript` describes every table, and counts as run. No table or row changes |
 | Last | `make` writes what your models need beyond that |
 | A table that no step can say | Is written with its own SQL, for example one with a computed column |
-| Views and triggers | Stay. Migrations do not know them |
+| Views and triggers | Stay. Migrations do not know them. [Write new ones](../kscript-migration/README.md#views-triggers-and-full-text-search) with `statement()` |
 | ⚠️ Virtual tables, such as full-text search | `adopt` stops, after its copy. No table or row changes |
 | Stopped halfway | Run it again |
 

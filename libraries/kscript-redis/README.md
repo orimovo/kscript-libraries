@@ -41,6 +41,52 @@ Give `kscript/redis` the right `"service": true` in `kscript.json`. `kscript-ser
 | `items(key, from:, limit:)` | Part of a list, 100 texts unless told otherwise, at most 1000 |
 | `ping()` | True when the server answers |
 
+## Scripts of your own
+
+`redis.run(script, keys:, args:)` runs Lua in one step on the server. It returns text, a whole number, null or a list.
+
+```text
+let left = redis.run("return redis.call('DECRBY', KEYS[1], ARGV[1])", keys: ["stock"], args: ["2"])
+```
+
+Scripts are **off**. Only the person who runs the server turns them on, in `kscript-services.json`. No program or package can.
+
+```json
+{ "redis": { "url": "rediss://shop:PASSWORD@redis.example.org:6380", "scripts": true } }
+```
+
+| ⚠️ With scripts on | |
+| --- | --- |
+| Reach | A script reaches **every key** the Redis user may, also those of queues, limits and locks, past `name`. It can run any command that user may |
+| Who | Your program and **any** package with a service grant, also one with no right on `kscript/redis` |
+| Which | Every script the program sends then runs, also one built at run time: only `redis.run` insists on written text, a service call sent by hand does not |
+| A loop without end | Stops the whole Redis server for everybody until `SCRIPT KILL` |
+| After 4 seconds | The call says `unavailable`. The script may still be running |
+
+| Rule | |
+| --- | --- |
+| The script | Written in the program. A built one fails with `KS_SQL`. What changes goes into `args` |
+| `keys` | Get `name` like every key. Without `name`, none may begin with `{kscript_` |
+| Bounds | Script 64 KiB, 1000 keys, 1000 arguments of 1000000 bytes together, and an answer of about as much |
+| Answers | Lua `false` is null, `true` is 1, and a number loses its fraction |
+| Errors | `script` when Redis refuses it or it raises. What Redis says is not passed on, so try it with `redis-cli --eval` |
+| Rights | The Redis user needs `+eval` |
+| Needs | `kscript-services` 0.1.0-rc.35. Named connections have no scripts |
+
+## Another server
+
+`redisNamed` in [kscript-services.json](../../services/README.md#further-connections) names further ones. `redis.on(NAME)` has every call above. Scripts run on the server of `redis` alone.
+
+```text
+let stats = redis.on("stats")
+echo stats->increment("visits")
+```
+
+| | |
+| --- | --- |
+| A name that is not there | A `RedisError` with code `no_connection` |
+| Needs | KScript 0.18.0 and `kscript-services` 0.1.0-rc.35, or later. ⚠️ KScript 0.17.1 runs `redis.on(..)->get` as the get of a map and answers null |
+
 ## When Redis is away
 
 Every call throws a `RedisError`, which `catch` sees. So a page can go on without its cache.
@@ -64,6 +110,7 @@ echo kept ?? report()
 | `wrong_type` | The key holds another kind of value, or bytes that are not text |
 | `limit` | More than 1,000,000 bytes, or no memory left on the server |
 | `denied` | No `redis` in the configuration, or this user may not do that |
+| `no_connection` | `redisNamed` has no such name |
 | `failed` | Anything else |
 
 No message holds the address, the user, the password or words of the server.
@@ -91,4 +138,4 @@ The [user of the server](../../services/README.md#rights-on-a-redis-server) need
 | Reads in a `parallel` block | `getMany`. In a `parallel` block they are `KS_PARALLEL` now |
 | A failure ended the program | A `RedisError` |
 
-Not here: publish and subscribe, streams, scripts of your own, clusters and Sentinel, and more than one server for each application.
+Not here: publish and subscribe, streams, clusters and Sentinel.

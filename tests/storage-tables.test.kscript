@@ -125,4 +125,31 @@ fn refused(what: string): bool {
 }
 for what in ["two rules", "never null", "no id", "two numbers", "first", "nothing", "condition"] { assert(refused(what)) }
 for size in (1..all.length + 1)->reverse() { assert(sql.rollback(migration.plan(all->take(size), dialect)).ok) }
+
+// Tables, columns, indexes and references, the same on both databases.
+migration shelving {
+    create("cases") {
+        string("code", length: 8)
+        string("room")->nullable()
+        primary(["code"])
+    }
+    create("volumes") {
+        id()
+        string("case_code", length: 8)->references("cases", key: "code")->index()
+        string("title")->unique()
+    }
+}
+assert(not sql.hasTable("volumes") and sql.columns("volumes") == [] and sql.indexes("volumes") == [])
+assert(database.migrate([shelving]) == 1)
+assert(sql.hasTable("cases") and sql.hasTable("volumes") and not sql.hasTable("_kscript_migrations"))
+assert(sql.tables()->contains("cases") and sql.tables()->count(fn(name) => name->startsWith("_kscript_")) == 0)
+let kept = sql.columns("cases")
+assert(kept->map(fn(column) => column.name) == ["code", "room"])
+assert(kept->map(fn(column) => column.key) == [true, false] and kept->map(fn(column) => column.nullable) == [false, true])
+assert(sql.indexes("volumes")->count(fn(index) => index.columns == ["title"] and index.unique) == 1)
+assert(sql.indexes("volumes")->count(fn(index) => index.columns == ["case_code"] and not index.unique) == 1)
+assert(sql.references("volumes") == [{columns: ["case_code"], table: "cases", keys: ["code"]}])
+assert(sql.references("cases") == [])
+assert(sql.rollback(migration.plan([shelving], dialect)).ok)
+assert(not sql.hasTable("volumes"))
 echo "storage passed"

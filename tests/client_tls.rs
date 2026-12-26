@@ -32,7 +32,11 @@ fn https_certificate_validation() {
         .add_root_certificate(reqwest::Certificate::from_pem(pem.as_bytes()).unwrap())
         .build()
         .unwrap();
-    client.transport = Some((runtime, Some(transport)));
+    let transports = super::Transports {
+        listed: Some(transport),
+        open: None,
+    };
+    client.transport = Some((runtime, transports));
     let valid = client.call(&request);
     let mut named = request.to_vec();
     named.extend(["User-Agent", "Shop"].map(String::from));

@@ -15,6 +15,8 @@ queue Reading(driver: service, retries: 3, backoff: 30s, lease: 60s, deadLetter:
 | `driver` | Always `service`. [Where the jobs are](#where-the-jobs-are) is a setting of whoever runs the program |
 | `retries` | Attempts (1 to 100, default 3) before a job is dead-lettered, or kept as failed without a target |
 | `backoff`, `lease` | Delay before a retry, and how long a reserved job stays leased |
+| `waits` | `[10s, 1m, 10m]`: a longer wait from try to try, the last one repeats. In place of `backoff` |
+| `retryFor` | `1h`: no try starts later than this after the first failure, also when `retries` are left |
 | `deadLetter` | Another queue block. It receives the payload with [why it failed](#failed-jobs-and-why) |
 | `labels` | An object of up to eight entries, copied into the dead-letter record |
 
@@ -38,7 +40,7 @@ if job != null {
 }
 ```
 
-- `enqueue` returns a positive job ID. Queue names are native slugs up to 128 bytes. Payloads are UTF-8 text up to 64 KiB without the character U+0000. Delay defaults to zero and accepts 0 to 2592000 seconds. The attempt limit defaults to three and accepts 1 to 100.
+- `enqueue` returns a positive job ID. Queue names are native slugs up to 128 bytes. Payloads are UTF-8 text up to 64 KiB without the character U+0000. Delay defaults to zero and accepts 0 to 31622400 seconds (366 days). A retry waits at most 2592000. The attempt limit defaults to three and accepts 1 to 100.
 - An optional nonempty key of up to 256 bytes deduplicates outstanding jobs in that queue. Submitting the same payload and attempt limit returns the existing ID without rescheduling. A conflict stops execution. Acknowledgement releases the key.
 - `reserve` atomically claims the earliest ready job, ordered by ID for ties, or returns null. The default lease is 60 seconds, with a range of 1 to 86400 seconds. Each claim increments `attempts` and issues a new private lease. `expiresAt` is a Unix timestamp in milliseconds.
 - `ack(job)` removes a completed job. `retry(job, delaySeconds: 30)` releases a lease and delays the next attempt. Both return false for expired or replaced leases. After the final attempt a retry or lease expiry leaves the row in the store for review. `failed(name)` counts these rows. Retained failures hold their keys until removed by the operator.
@@ -54,6 +56,27 @@ The source of queues, jobs and workers is the same for every store, and never co
 | `"rediss://jobs:…@redis.example.org:6380"` | Several servers with Redis 6.2 or newer, or Valkey. Needs `kscript-services` 0.1.0-rc.21. [What it can lose](../../services/README.md#redis-or-valkey) |
 
 Design workers for at-least-once delivery. Commit the work before acknowledgement and handle duplicate deliveries idempotently, including timeouts with an unknown outcome. Keep lease values private. The service stores their digests. Payloads and keys are stored as plain text. When the store does not answer, or refuses, a call throws a `QueueError` whose `code` says why, such as `unavailable`. So a loop can `catch` it and go on.
+
+## More than one store
+
+A queue block names a connection of [`jobsNamed`](../../services/README.md#further-connections). Its jobs, schedules, failed jobs and workers are all there. A queue without one uses `jobs`.
+
+```text
+queue Emails {}
+queue Reports(connection: "slow") {}
+```
+
+| Case | What happens |
+| --- | --- |
+| Which store a job uses | That of the queue it is dispatched on, so `on:` chooses |
+| Functions that take a queue name | `connection: "slow"`, such as `queue.enqueue` |
+| A name that the settings do not have | `QueueError` with code `no_connection` |
+| A `deadLetter` queue | Same connection as the queues that name it |
+| Batches | Jobs may be on any connection. The batch records stay in `jobs` |
+| `kscript schedule` | Its stop switch and function tasks stay in `jobs` |
+| Job numbers | Each store has its own. `kscript queue show ID QUEUE` says which |
+
+Needs `kscript-services` 0.1.0-rc.35.
 
 ## Run a worker
 
@@ -166,6 +189,24 @@ They cover the jobs kept in the queue and those in its dead-letter queue. Letter
 | Safe to repeat | A process that dies halfway never loses a job. At worst it runs twice, so make the work idempotent. A `rerun` that died can be repeated after 30 seconds. List the failed jobs first, as the job can have a new `id`. If somebody removes the job instead, it can still run once. When a worker died right after it wrote a letter, the job also counts as failed in its own queue, from the end of its lease until somebody lists the failed jobs. If somebody ran or removed the letter before that lease ended, the job is listed again, without a reason. The same happens when `forgetAll(olderThan:)` removes a job while somebody else is moving it. ⚠️ The same happens when a listing, `rerun` or `forget` is suspended for more than 30 seconds while it moves a job, and somebody else runs that job meanwhile. A job of a batch is listed twice when its workers died 100 times, once of them right after the letter |
 
 Tests: [queue-insight.test.kscript](../../tests/queue-insight.test.kscript), and [queue_insight.py](../../tests/queue_insight.py), which kills workers at random, and [worker_deaths.py](../../tests/worker_deaths.py), which kills them at each call.
+
+## Give up at once
+
+A handler that knows that another try cannot help returns `queue.giveUp("why")`, or `job.giveUp` in a [typed job](../kscript-job/README.md). The job is not tried again. It is in the failed list with code `gaveUp` and your text, under its own ID and key, or in the dead-letter queue when there is one, and `rerun` works as for any failed job. With `kscript-services` before 0.1.0-rc.34 a job without a dead-letter queue is kept as a letter instead: it gets another ID and its key is free again.
+
+```kscript
+import "kscript/queue" as queue
+
+queue Cards(retries: 5, waits: [10s, 1m, 10m], retryFor: 1h) {}
+
+fn charge(number: string): queue.Answer {
+    if number == "" => return queue.giveUp("no card number")
+    return {ok: true, code: ""}
+}
+
+let id = queue.enqueue(Cards.name, "", maxAttempts: Cards.retries)
+echo queue.work(Cards, charge, maxIdlePolls: 1).status
+```
 
 ## Jobs that wait
 

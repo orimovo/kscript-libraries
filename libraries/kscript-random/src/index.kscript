@@ -28,6 +28,73 @@ export fn between(from: int, to: int): int {
     return from + drawn % span
 }
 
+/// `pick` got a list without an item.
+export error NothingToPick { }
+
+/// One item of a list, each as likely.
+///
+/// ```kscript fragment
+/// let winner = random.pick(["Ann", "Bob", "Cy"])
+/// ```
+export fn pick<T>(items: list<T>): T {
+    if items.length == 0 => throw NothingToPick "An empty list has no item to pick"
+    return items[between(0, items.length - 1)]
+}
+
+/// The items in another order, each order as likely. The list itself stays as it is.
+export fn shuffle<T>(items: list<T>): list<T> {
+    var mixed = items
+    for step in 1..items.length {
+        let last = items.length - step
+        let other = between(0, last)
+        let item = mixed[last]
+        mixed[last] = mixed[other]
+        mixed[other] = item
+    }
+    return mixed
+}
+
+/// A token has 1 to 65,536 random bytes.
+export error TokenSize { bytes: int }
+
+fn secret(bytes: int): string {
+    if bytes < 1 or bytes > 65536 => throw TokenSize(message: "A token has 1 to 65,536 random bytes", bytes: bytes)
+    return hostRandom(bytes)
+}
+
+/// Text that nobody can guess, for a link or a key: random bytes as base64url, so
+/// letters, digits, `-` and `_`. Use 16 bytes or more.
+///
+/// ```kscript fragment
+/// let link = "https://example.com/reset/{random.token()}"
+/// ```
+export fn token(bytes: int = 32): string {
+    let signs = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+    // Three hex digits are twelve bits, so two signs. Zeros fill the last group.
+    let digits = secret(bytes) + "00"
+    var parts: list<string> = []
+    var from = 0
+    // A short piece at a time, for a cut in a long text costs its whole length.
+    while from + 3 <= digits.length {
+        let piece = digits->slice(from, from + 768)
+        var part = ""
+        var at = 0
+        while at + 3 <= piece.length {
+            let group: hex = "0x" + piece->slice(at, at + 3)
+            let bits = group->toNumber()
+            let first = bits->divFloor(64)
+            part += signs->slice(first, first + 1) + signs->slice(bits % 64, bits % 64 + 1)
+            at += 3
+        }
+        parts->push(part)
+        from += 768
+    }
+    return parts->join("")->slice(0, (bytes * 4 + 2)->divFloor(3))
+}
+
+/// The same as `token`, written as two hex digits for each byte.
+export fn hexToken(bytes: int = 32): string => secret(bytes)
+
 // 32 hex digits as a UUID. The 13th is the version, and the 17th starts with the bits 10.
 fn shaped(digits: string, version: string): uuid {
     let low = "0123456789abcdef"->indexOf(digits->slice(16, 17)) % 4
@@ -50,4 +117,137 @@ export fn uuid7(): uuid {
         millis = millis->divFloor(16)
     }
     return shaped(time + hostRandom(10), "7")
+}
+
+// SHA-256 (FIPS 180-4), for ids that come from a name. KScript has no bit
+// operators, so words are combined four bits at a time through two tables.
+fn bitwise(a: int, b: int, table: list<int>): int {
+    var result = 0
+    var x = a
+    var y = b
+    var place = 1
+    for _ in 0..8 {
+        result += table[x % 16 * 16 + y % 16] * place
+        x = x->divFloor(16)
+        y = y->divFloor(16)
+        place *= 16
+    }
+    return result
+}
+
+// A 32-bit word turned right by the bits of `by`, a power of two.
+fn turn(x: int, by: int): int => x->divFloor(by) + x % by * 4294967296->divFloor(by)
+
+fn sha256(input: list<int>): list<int> {
+    // The table of each bit operation, for two values of four bits.
+    var xors: list<int> = []
+    var ands: list<int> = []
+    for a in 0..16 {
+        for b in 0..16 {
+            var both = 0
+            var either = 0
+            var place = 1
+            for _ in 0..4 {
+                let first = a->divFloor(place) % 2
+                let second = b->divFloor(place) % 2
+                both += first * second * place
+                either += (first + second) % 2 * place
+                place *= 2
+            }
+            xors->push(either)
+            ands->push(both)
+        }
+    }
+    var bytes = input
+    let bits = input.length * 8
+    bytes->push(128)
+    while bytes.length % 64 != 56 { bytes->push(0) }
+    var place = 72057594037927936
+    for _ in 0..8 {
+        bytes->push(bits->divFloor(place) % 256)
+        place = place->divFloor(256)
+    }
+    var state: list<int> = [
+        1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225
+    ]
+    let constants: list<int> = [
+        1116352408, 1899447441, 3049323471, 3921009573, 961987163, 1508970993, 2453635748, 2870763221,
+        3624381080, 310598401, 607225278, 1426881987, 1925078388, 2162078206, 2614888103, 3248222580,
+        3835390401, 4022224774, 264347078, 604807628, 770255983, 1249150122, 1555081692, 1996064986,
+        2554220882, 2821834349, 2952996808, 3210313671, 3336571891, 3584528711, 113926993, 338241895,
+        666307205, 773529912, 1294757372, 1396182291, 1695183700, 1986661051, 2177026350, 2456956037,
+        2730485921, 2820302411, 3259730800, 3345764771, 3516065817, 3600352804, 4094571909, 275423344,
+        430227734, 506948616, 659060556, 883997877, 958139571, 1322822218, 1537002063, 1747873779,
+        1955562222, 2024104815, 2227730452, 2361852424, 2428436474, 2756734187, 3204031479, 3329325298
+    ]
+    var block = 0
+    while block < bytes.length {
+        var words: list<int> = []
+        for at in 0..16 {
+            let start = block + at * 4
+            words->push(bytes[start] * 16777216 + bytes[start + 1] * 65536 + bytes[start + 2] * 256 + bytes[start + 3])
+        }
+        for at in 16..64 {
+            let low = words[at - 15]
+            let high = words[at - 2]
+            let first = bitwise(bitwise(turn(low, 128), turn(low, 262144), xors), low->divFloor(8), xors)
+            let second = bitwise(bitwise(turn(high, 131072), turn(high, 524288), xors), high->divFloor(1024), xors)
+            words->push((words[at - 16] + first + words[at - 7] + second) % 4294967296)
+        }
+        var a = state[0]
+        var b = state[1]
+        var c = state[2]
+        var d = state[3]
+        var e = state[4]
+        var f = state[5]
+        var g = state[6]
+        var h = state[7]
+        for at in 0..64 {
+            let upper = bitwise(bitwise(turn(e, 64), turn(e, 2048), xors), turn(e, 33554432), xors)
+            let choice = bitwise(g, bitwise(e, bitwise(f, g, xors), ands), xors)
+            let one = h + upper + choice + constants[at] + words[at]
+            let lower = bitwise(bitwise(turn(a, 4), turn(a, 8192), xors), turn(a, 4194304), xors)
+            let most = bitwise(bitwise(a, b, ands), bitwise(c, bitwise(a, b, xors), ands), xors)
+            h = g
+            g = f
+            f = e
+            e = (d + one) % 4294967296
+            d = c
+            c = b
+            b = a
+            a = (one + lower + most) % 4294967296
+        }
+        let added = [a, b, c, d, e, f, g, h]
+        for at in 0..8 { state[at] = (state[at] + added[at]) % 4294967296 }
+        block += 64
+    }
+    var digest: list<int> = []
+    for word in state {
+        for place in [16777216, 65536, 256, 1] { digest->push(word->divFloor(place) % 256) }
+    }
+    return digest
+}
+
+/// A name for `uuidFor` above 4,096 bytes.
+export error NameTooLong { bytes: int }
+
+/// The same id every time for the same name in the same space: a UUID of
+/// version 8 from SHA-256, as the example of RFC 9562 makes it. Nothing in it
+/// is random, and it does not hide the name from somebody who can guess it.
+export fn uuidFor(name: string, namespace: uuid): uuid {
+    let size = name->toBytes().length
+    if size > 4096 => throw NameTooLong(message: "A name is at most 4,096 bytes", bytes: size)
+    var input: list<int> = []
+    let letters = "{namespace}"->replace("-", "")
+    var at = 0
+    while at < 32 {
+        let high = "0123456789abcdef"->indexOf(letters->slice(at, at + 1))
+        input->push(high * 16 + "0123456789abcdef"->indexOf(letters->slice(at + 1, at + 2)))
+        at += 2
+    }
+    for byte in name->utf8Bytes() { input->push(byte) }
+    let hex = "0123456789abcdef"
+    var digits = ""
+    for byte in sha256(input)->take(16) { digits += hex->slice(byte->divFloor(16), byte->divFloor(16) + 1) + hex->slice(byte % 16, byte % 16 + 1) }
+    return shaped(digits, "8")
 }

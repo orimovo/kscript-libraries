@@ -31,23 +31,109 @@ from compiler_range import satisfies
 PACKAGES = {p.name: p for tree in ("libraries", "providers") for p in (ROOT / tree).glob("kscript-*")}
 # Make a disappeared fence or a new example that needs a fixture visible in CI.
 INVENTORY = {
-    0: "debug docs ide lsp mcp oidc service worker",
-    1: "backups cache caddy chrome clock collections csv docs-site fly json "
-       "kubernetes lets-encrypt mailpit mariadb markdown mask meilisearch "
-       "middleware mysql net nginx policy postgres query random redis-provider "
-       "router run rustfs search service-plan session shared socket static-site "
-       "storage style systemd test valkey website xml zip",
-    2: "convert crypto html invoice latex math money openapi process providers "
-       "redis release schedule search-server settings test-app timezone view word",
-    3: "bucket database desktop docker i18n job sql terminal web",
-    4: "graph http pdf",
-    5: "ai calendar migration server",
-    6: "io mail orm",
-    7: "document queue",
-    8: "client",
-    9: "component",
-    10: "auth",
-    12: "routes",
+    "ai": 5,
+    "auth": 10,
+    "backups": 1,
+    "bucket": 3,
+    "cache": 1,
+    "caddy": 1,
+    "calendar": 6,
+    "chrome": 1,
+    "client": 8,
+    "clock": 1,
+    "collections": 1,
+    "color": 1,
+    "component": 9,
+    "console": 5,
+    "convert": 2,
+    "country": 1,
+    "crypto": 4,
+    "csv": 1,
+    "database": 3,
+    "debug": 0,
+    "desktop": 3,
+    "docker": 3,
+    "docs": 0,
+    "docs-site": 1,
+    "document": 8,
+    "fly": 1,
+    "graph": 6,
+    "html": 2,
+    "http": 4,
+    "i18n": 4,
+    "ide": 0,
+    "invoice": 2,
+    "io": 7,
+    "job": 4,
+    "json": 1,
+    "kubernetes": 1,
+    "latex": 2,
+    "lets-encrypt": 1,
+    "log": 2,
+    "lsp": 0,
+    "mail": 6,
+    "mailpit": 1,
+    "mariadb": 1,
+    "markdown": 4,
+    "mask": 2,
+    "math": 4,
+    "mcp": 0,
+    "meilisearch": 1,
+    "middleware": 1,
+    "migration": 6,
+    "money": 2,
+    "mysql": 1,
+    "net": 1,
+    "nginx": 1,
+    "oidc": 0,
+    "openapi": 2,
+    "orm": 10,
+    "pdf": 4,
+    "policy": 1,
+    "postgres": 1,
+    "process": 2,
+    "providers": 2,
+    "query": 1,
+    "queue": 8,
+    "random": 1,
+    "redis": 2,
+    "redis-provider": 1,
+    "release": 2,
+    "report": 2,
+    "router": 1,
+    "rooms": 1,
+    "routes": 12,
+    "run": 1,
+    "rustfs": 1,
+    "schedule": 2,
+    "search": 1,
+    "search-server": 2,
+    "server": 5,
+    "service": 0,
+    "service-plan": 1,
+    "session": 1,
+    "settings": 2,
+    "shared": 1,
+    "socket": 1,
+    "sql": 3,
+    "static-site": 1,
+    "storage": 1,
+    "style": 2,
+    "systemd": 1,
+    "terminal": 3,
+    "test": 1,
+    "test-app": 2,
+    "timezone": 2,
+    "units": 1,
+    "url": 3,
+    "valkey": 1,
+    "view": 2,
+    "web": 3,
+    "website": 1,
+    "word": 2,
+    "worker": 0,
+    "xml": 1,
+    "zip": 1,
 }
 # What the model says to each example of kscript/ai.
 SAID = {
@@ -71,6 +157,7 @@ NEEDS_HOST = {
     "client:6": "external HTTPS origin",
     "client:7": "external HTTPS origin",
     "client:8": "external HTTPS origin",
+    "report:1": "external HTTPS origin",
     "bucket:1": "S3 server",
     "bucket:2": "S3 server",
     "bucket:3": "S3 server",
@@ -83,15 +170,37 @@ NEEDS_HOST = {
     "redis:1": "Redis server",
     "redis:2": "Redis server",
     "release:2": "deployed health endpoint",
+    "rooms:1": "upgraded WebSocket connection",
     "search-server:1": "Meilisearch server",
     "search-server:2": "Meilisearch server",
     "socket:1": "upgraded WebSocket connection",
 }
-DELEGATED = set("ai auth bucket client crypto database job mail migration oidc orm queue redis schedule search-server session shared sql worker".split())
+DELEGATED = {
+    "report",
+    "ai",
+    "auth",
+    "bucket",
+    "client",
+    "crypto",
+    "database",
+    "job",
+    "mail",
+    "migration",
+    "oidc",
+    "orm",
+    "queue",
+    "redis",
+    "rooms",
+    "schedule",
+    "search-server",
+    "session",
+    "shared",
+    "sql",
+    "worker",
+}
 
 
 def inventory():
-    expected = {name: n for n, names in INVENTORY.items() for name in names.split()}
     found, totals = {}, Counter()
     for folder in sorted(PACKAGES.values()):
         package = folder / "kscript.json"
@@ -116,7 +225,7 @@ def inventory():
         found[slug] = len(examples)
         for index, code in enumerate(examples, 1):
             yield f"{slug}:{index}", code, examples[0]
-    assert found == expected, (found, expected)
+    assert found == INVENTORY, (found, INVENTORY)
     print(f"{len(found)} packages, {dict(totals)} fenced examples")
 
 
@@ -136,7 +245,7 @@ def project(app, sources, ahead):
         if ahead:
             newer.loosen(app / path.name)
         deps[name] = {"path": path.name}
-        if slug in ("routes", "session", "socket"):
+        if slug in ("rooms", "routes", "session", "socket"):
             deps[name]["listen"] = True
         if slug in DELEGATED:
             deps[name]["service"] = True
@@ -224,7 +333,7 @@ def exercise(cli, version, ahead, service, root, case, code, first):
     entry = "main.kscript"
     if case in {"test:1", "chrome:1"}:
         entry = "math.test.kscript" if case == "test:1" else "chrome.test.kscript"
-    elif case in ("ai:5", "mail:5"):
+    elif case in ("ai:5", "mail:5", "log:2", "random:2"):
         entry = "asserts.test.kscript"
     elif case in {"auth:1", "html:1", "release:1", "web:2"}:
         # Compile the original excerpt as application code first. Only the
@@ -233,7 +342,7 @@ def exercise(cli, version, ahead, service, root, case, code, first):
         entry = "probe.test.kscript"
     grants = []
     # A file of kscript db is no program: it asks for nothing.
-    if case.startswith(("ai:", "crypto:", "queue:", "schedule:", "session:", "shared:", "sql:", "orm:", "mail:", "database:2", "database:3")) or case in ("component:9", "job:1", "migration:5", "routes:8"):
+    if case.startswith(("ai:", "crypto:", "queue:", "schedule:", "session:", "shared:", "sql:", "orm:", "mail:", "database:2", "database:3")) or case in ("component:9", "job:1", "job:2", "migration:6", "routes:8"):
         db = app / "data.sqlite"
         config = {"database": str(db)}
         if case.startswith(("ai:", "session:")) or case == "component:9":
@@ -257,7 +366,7 @@ def exercise(cli, version, ahead, service, root, case, code, first):
         folder.mkdir(parents=True)
         (folder / ("first.txt" if case == "storage:1" else "name.txt")).write_text("tea", encoding="utf-8")
         grants = ["--read", data, "--write", data]
-    if case == "io:6":
+    if case in ("io:6", "io:7"):
         manifest = json.loads((app / "kscript.json").read_text(encoding="utf-8"))
         (app / "kscript.json").write_text(json.dumps({**manifest, "name": "acme/notes"}), encoding="utf-8")
         grants = ["--app-data"]
@@ -276,6 +385,9 @@ def exercise(cli, version, ahead, service, root, case, code, first):
         for name in ("git", "sort"):
             grants += ["--exec", f"{name}={Path(shutil.which(name)).resolve()}"]
         grants += ["--read", app]
+    if case == "report:2":
+        (app / "logs").mkdir()
+        grants = ["--edit", app / "logs"]
     if case in SAVES:
         data = app / "data"
         data.mkdir()
@@ -319,16 +431,20 @@ def exercise(cli, version, ahead, service, root, case, code, first):
         # The catalogue under test names no window program, and nobody gave one.
         run("run", entry, "--locked", denied=("KS_WINDOW" if case.startswith("desktop:") else "KS_GRANT",))
         print(f"Checked {case} and verified grant denial ({NEEDS_HOST[case]})")
-    elif case in {"test:1", "chrome:1"}:
+    elif case in {"test:1", "chrome:1", "log:2", "random:2"}:
         run("test", entry)
     elif case == "web:2":
         run("test", entry)
-    elif case.startswith(("http:", "web:", "website:", "routes:", "session:")) or case in ("auth:3", "auth:4", "component:1", "component:2", "component:3", "component:4", "component:5", "component:6", "component:7", "component:9", "pdf:2", "word:2"):
+    elif case.startswith(("http:", "web:", "website:", "routes:", "session:")) or case in ("auth:3", "auth:4", "component:1", "component:2", "component:3", "component:4", "component:5", "component:6", "component:7", "component:9", "pdf:2", "word:2", "style:2"):
         public = []
         if case == "http:2":
             (app / "public").mkdir()
             (app / "public" / "site.css").write_bytes(b"body {}")
             public = ["--public", "public"]
+        if case == "style:2":
+            (app / "data").mkdir()
+            (app / "data" / "theme.json").write_text('{"color": {"primary": "#3355ff"}}', encoding="utf-8")
+            public = ["--read", app / "data"]
         if case in ("http:4", "routes:9", "routes:12"):
             data = app / "data"
             (data / "reports").mkdir(parents=True)
@@ -475,6 +591,11 @@ def exercise(cli, version, ahead, service, root, case, code, first):
             elif case == "word:2":
                 reply = send(address, b"GET /letters/Ann HTTP/1.1\r\n" + HOST + b"\r\n")
                 assert b'filename="letter.docx"' in reply and b"\r\n\r\nPK" in reply, reply[:900]
+            elif case == "style:2":
+                reply = send(address, b"GET /theme.css HTTP/1.1\r\n" + HOST + b"\r\n")
+                fields, _, sheet = reply.partition(b"\r\n\r\n")
+                assert fields.startswith(b"HTTP/1.1 200 ") and b"\r\nContent-Type: text/css; charset=utf-8" in fields, fields
+                assert b"--color-primary: #3355ff;" in sheet and b".gap-3 " in sheet and b"@media (min-width: 800px)" in sheet, sheet
             elif case == "http:3":
                 request = b"POST /message HTTP/1.1\r\n" + HOST + b"Content-Length: 3\r\n\r\ntea"
                 verify(send(address, request), 201, b"tea")

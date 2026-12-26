@@ -25,12 +25,14 @@ class Lists(unittest.TestCase):
             (self.root / f"tests/{name}.py").write_text(note, encoding="utf-8")
         (self.root / "tests/bad.py").write_text("raise SystemExit(7)\n", encoding="utf-8")
 
-    def run_list(self, lines, part=""):
+    def run_list(self, lines, part="", carry="", said=None):
         """The exit status of a list with these lines, and the tests that ran."""
         (self.root / "list.sh").write_text(f"set -euo pipefail\nsource tools/test_list.sh\n{lines}\nlist_slowest\n", encoding="utf-8")
         (self.root / "ran").unlink(missing_ok=True)
-        env = {"PATH": os.environ["PATH"], "KSCRIPT_TEST_PART": part}
+        env = {"PATH": os.environ["PATH"], "KSCRIPT_TEST_PART": part, "KSCRIPT_TEST_CARRY_ON": carry}
         done = subprocess.run(["bash", "list.sh"], cwd=self.root, env=env, capture_output=True, timeout=60)
+        if said is not None:
+            said.append(done.stderr.decode())
         ran = self.root / "ran"
         return done.returncode, ran.read_text(encoding="utf-8").split() if ran.exists() else []
 
@@ -48,6 +50,29 @@ class Lists(unittest.TestCase):
     def test_a_failure_ends_the_list_with_its_status(self):
         self.assertEqual(self.run_list("python3 -B tests/bad.py\npython3 -B tests/other.py"), (7, []))
 
+    def test_carried_on_every_test_runs_and_the_list_still_fails(self):
+        said = []
+        lines = "python3 -B tests/bad.py\npython3 -B tests/workers.py\npython3 -B tests/bad.py --again\npython3 -B tests/other.py"
+        code, ran = self.run_list(lines, carry="1", said=said)
+        self.assertEqual((code, ran), (1, ["tests/workers.py", "tests/other.py"]))
+        # Each failed test is named where the list ends.
+        self.assertEqual(said[0].split("Failed tests:\n")[1].split(), ["tests/bad.py", "tests/bad.py", "--again"])
+        self.assertEqual(self.run_list("python3 -B tests/other.py", carry="1"), (0, ["tests/other.py"]))
+        # tools/test_services.sh names its failures from a trap, and ends itself.
+        ending = """trap 'code=$?; list_slowest || code=1; exit "$code"' EXIT\npython3 -B tests/bad.py\nexit 0"""
+        self.assertEqual(self.run_list(ending, carry="1"), (1, []))
+
+    def test_carried_on_a_failure_in_a_subshell_still_fails_the_list(self):
+        # Also when no test ran outside one.
+        self.assertEqual(self.run_list("(python3 -B tests/bad.py)", carry="1"), (1, []))
+        for line in ("(python3 -B tests/bad.py)", 'x="$(python3 -B tests/bad.py)"', "python3 -B tests/bad.py | cat"):
+            with self.subTest(line):
+                self.assertEqual(self.run_list(f"{line}\npython3 -B tests/other.py", carry="1"), (1, ["tests/other.py"]))
+
+    def test_carried_on_a_list_that_the_shell_cannot_finish_still_fails(self):
+        code, _ = self.run_list('python3 -B tests/other.py\necho "$unset_name"', carry="1")
+        self.assertNotEqual(code, 0)
+
     def test_a_list_that_the_shell_cannot_finish_fails(self):
         # With a trap on EXIT, the old bash of macOS ends such a list with success.
         for line in ('echo "$unset_name"', "echo ${other.name}"):
@@ -58,6 +83,43 @@ class Lists(unittest.TestCase):
     def test_a_part_that_runs_nothing_or_is_not_known_fails(self):
         self.assertNotEqual(self.run_list("python3 -B tests/other.py", "deaths")[0], 0)
         self.assertNotEqual(self.run_list("python3 -B tests/other.py", "fast"), (0, ["tests/other.py"]))
+
+
+@unittest.skipIf(sys.platform == "win32", "The stand-ins are shell scripts")
+class Windows(unittest.TestCase):
+    """tools/test_windows.sh with stand-ins for cargo and python."""
+
+    TESTS = ["app_files.py", "window_program.py", "app_program.py", "desktop_editor.py", "desktop_samples.py"]
+
+    def run_windows(self, carry, failing, system="macOS"):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "tools").mkdir()
+            (root / "bin").mkdir()
+            (root / "target-artifacts").mkdir()
+            for window in ("kscript-desktop-macos-arm64", "kscript-desktop-macos-arm64.exe"):
+                (root / "target-artifacts" / window).write_text("")
+            shutil.copy2(HELPER.parent / "test_windows.sh", root / "tools")
+            python = ('#!/bin/sh\ncase "$2" in tests/*) echo "${2#tests/}" >> ran;; esac\n'
+                      f'case "$2" in tests/{failing}) exit 7;; esac\n')
+            for name, text in (("cargo", "#!/bin/sh\n"), ("python3", python), ("python", python)):
+                (root / "bin" / name).write_text(text, encoding="utf-8")
+                (root / "bin" / name).chmod(0o755)
+            env = {"PATH": f"{root / 'bin'}:/usr/bin:/bin", "RUNNER_OS": system, "KSCRIPT_TEST_CARRY_ON": carry}
+            done = subprocess.run(["bash", "tools/test_windows.sh", "macos-arm64"], cwd=root, env=env,
+                                  capture_output=True, timeout=60)
+            return done.returncode, (root / "ran").read_text(encoding="utf-8").split()
+
+    def test_the_first_failure_ends_it_unless_it_carries_on(self):
+        self.assertEqual(self.run_windows("", "app_files.py"), (7, ["app_files.py"]))
+        for failing in (self.TESTS[0], self.TESTS[-1]):
+            with self.subTest(failing):
+                self.assertEqual(self.run_windows("1", failing), (7, self.TESTS))
+        self.assertEqual(self.run_windows("1", "none"), (0, self.TESTS))
+
+    @unittest.skipIf(Path("/c/msys64").exists(), "This computer can open a window")
+    def test_a_failure_stays_when_no_window_can_be_opened(self):
+        self.assertEqual(self.run_windows("1", "app_files.py", "Windows"), (7, ["app_files.py"]))
 
 
 if __name__ == "__main__":

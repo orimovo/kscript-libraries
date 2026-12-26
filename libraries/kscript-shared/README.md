@@ -21,15 +21,52 @@ if held != null {
 | Call | Result |
 | --- | --- |
 | `get(key)` | The value, or null |
-| `put(key, value, ttl)` | Stores and returns the value |
-| `add(key, value, ttl)` | Stores only if absent; returns the value the key holds |
+| `put(key, value, ttl, group:)` | Stores and returns the value |
+| `add(key, value, ttl, group:)` | Stores only if absent; returns the value the key holds |
+| `keys(group, after:, limit:)` | The keys of that group whose values are live, 100 unless told otherwise, at most 1000 |
 | `forget(key)` | True if a value was removed |
-| `lock(key, ttl, wait)` | A lease, or null while busy. ttl up to 60s, wait up to 2s |
+| `timeLeft(key)` | How long the value still lasts, or null |
+| `lock(key, ttl, wait)` | A lease, or null while busy. ttl up to 1d, wait up to 1h |
 | `lease->unlock()`, `->extend(ttl)` | False if the lease had ended |
 | `lease->save(key, value, ttl)` | Writes only while the lease still holds |
+| `free(key)` | Ends a lease whose holder died. True if there was one |
 | `take(key, limit, per, cost)` | Counts and answers in one step: `allowed`, `remaining`, `resetAfter` |
 | `peek(key, limit, per)` | The same without counting |
 | `reset(key)` | Clears a key's counts |
+
+## List keys
+
+Only a key written with a `group` can be listed.
+
+```text
+shared.put("book:12", title, ttl: 1h, group: "books")
+for key in shared.keys("books") { echo shared.get(key) ?? "" }
+```
+
+| | |
+| --- | --- |
+| ⚠️ Readable | The store keeps the key and the group of such a value as they are. Put no secret or personal data in them |
+| Other keys | Digests only, and no list shows that they are there |
+| A group goes | With its value: forgotten, evicted or ended. A later `put` without `group` ends it too |
+| `add` that finds a value | Changes nothing, the group neither |
+| `lease->save` | Takes no group, and ends the one the key had |
+| Order and pages | By the bytes of the key. Give the last one as `after` |
+| Needs | `kscript-services` 0.1.0-rc.35 |
+
+## Run long work under a lock
+
+Leases over 60s, `free` and `timeLeft` need `kscript-services` 0.1.0-rc.34.
+
+```kscript fragment
+let held = shared.lock("report", ttl: 10m, wait: 30s)
+if held != null {
+    try { buildReport() } finally { held->unlock() }
+}
+```
+
+`wait` waits for the other holder, up to an hour. A request still ends at its own deadline. ⚠️ The lease stays until `ttl` when the program is killed: `shared.free("report")` ends it by hand. For work of unknown length take a short `ttl` and call `held->extend` between the steps: it answers false when the lease has ended.
+
+## Rules
 
 - Values are a cache and can be evicted. Do not keep the only copy of a record here.
 - `put` and `forget` ignore locks. Only `save` is refused after a lease ends.

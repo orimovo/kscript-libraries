@@ -14,6 +14,7 @@ fi
 "$runner" -B tests/http_policy.py "$cli"
 "$runner" -B tests/error_answers.py "$cli"
 "$runner" -B tests/http_answers.py "$cli"
+"$runner" -B tests/http_requests.py "$cli"
 "$runner" -B tests/socket_server.py "$cli"
 "$runner" -B tests/middleware.py "$cli"
 "$runner" -B tests/typed_input.py "$cli"
@@ -28,6 +29,7 @@ fi
 "$runner" -B examples/calendar/check.py "$cli"
 "$runner" -B tests/clock.py "$cli"
 "$runner" -B tests/timezone.py "$cli"
+"$runner" -B tests/log.py "$cli"
 "$runner" -B examples/codecs/check.py "$cli"
 "$runner" -B examples/deploy/check.py "$cli"
 "$runner" -B tests/graph.py "$cli"
@@ -38,6 +40,7 @@ fi
 "$runner" -B tests/window.py "$cli"
 "$runner" -B tests/desktop_samples.py "$cli"
 "$runner" -B tests/terminal.py "$cli"
+"$runner" -B tests/console.py "$cli"
 "$runner" -B tests/settings.py "$cli"
 "$runner" -B tests/io_files.py "$cli"
 "$runner" -B tests/app_folders.py "$cli"
@@ -56,5 +59,6 @@ fi
 "$runner" -B tests/ide/grammar.py "$cli"
 "$runner" -B tests/ide/check.py "$cli" --editor
 "$runner" -B tests/test_list.py
+"$runner" -B tests/test_library_examples.py
 "$runner" -B tests/library_examples.py "$cli"
 list_slowest

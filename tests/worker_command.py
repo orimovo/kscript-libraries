@@ -56,6 +56,11 @@ job Resize(queues: [Reading, Later]) {
     file: string = "size.txt"
     fn handle(item: Resize): bool {
         if item.n == 8 { throw Broken "no 8" }
+        if item.n == 6 { return job.giveUp("no 6") }
+        if item.n == 11 {
+            let now = job.current()
+            assert_(now?.attempt == 1 and now?.attempts == 3 and "{now?.queue}" == "later")
+        }
         if item.n == 9 { while true { let text = "x" } }
         if item.n == 7 {
             // Two seconds of waiting for another queue.
@@ -65,8 +70,11 @@ job Resize(queues: [Reading, Later]) {
         return item.n > 0
     }
 }
+fn assert_(ok: bool) { if not ok { throw Broken "not the running job" } }
 fn main(what: string, number?: int) {
     let n = number ?? 1
+    if what == "give" { echo Resize->dispatch(n: n, on: Later) }
+    if what == "chain" { echo job.chain([Resize->prepare(n: 1), Resize->prepare(n: n, on: Later)])->send() }
     if what == "add" { echo Resize->dispatch(n: n) }
     if what == "later" { echo Resize->dispatch(n: n, on: Later, delay: 1h) }
     if what == "mail" { echo jobs.Send->dispatch(to: "ann", token: "__MARK__")
@@ -221,6 +229,23 @@ def jobs(app, workers):
         # A stored job that this program does not have any more.
         app.store.add("reading", "kjob1:Gone:{}", 1)
         assert [line[3:] for line in app.work_once(worker, 1)] == [("failed", "unclaimed")]
+        # A job that gives up is not tried again, though its queue has three attempts. It knows
+        # its attempt while it runs.
+        app.fresh()
+        given = int(app.run("give", 6)[0])
+        assert app.work_once(worker, 1) == [("Resize", given, 1, "failed", "JobGivenUp")]
+        # It is listed as a letter, with a number of its own, as after a dead-letter queue.
+        assert [(each["job"], each["attempts"]) for each in app.queue("failed", "Later")["jobs"]] == [("Resize", 1)]
+        app.fresh()
+        running = int(app.run("give", 11)[0])
+        assert app.work_once(worker) == [("Resize", running, 1, "done", "")]
+        # A chain: the next job is queued when the one before is done.
+        app.fresh()
+        head = int(app.run("chain", 2)[0])
+        assert "then Resize" in app.queue("show", head)["text"]
+        done = app.work_once(worker, 0, "--queue", "Reading,Later")
+        assert [line[3] for line in done] == ["done", "done"] and done[0][1] == head, done
+        assert sum(app.counts()[name][0] for name in ("reading", "later")) == 0
         # A batch: its last job runs after both, though one of them failed.
         app.fresh()
         assert app.run("batch") == ["2"]

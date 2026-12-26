@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "name": "kscript/random",
   "kind": "library",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "exports": { ".": "src/index.kscript" },
   "dependencies": {},
   "capabilities": []

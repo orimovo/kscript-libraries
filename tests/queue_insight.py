@@ -23,7 +23,7 @@ from provider_store import Store, places
 
 LIBS = Path(__file__).resolve().parents[1] / "libraries"
 TESTS = Path(__file__).resolve().parent
-NAMES = ("job", "worker", "queue", "convert", "json", "csv", "service")
+NAMES = ("job", "worker", "queue", "calendar", "convert", "json", "csv", "service")
 GRANTED = ("job", "worker", "queue")
 JOBS = 40
 HEAD = '''import "kscript/job" as job
@@ -159,7 +159,7 @@ def exercise(cli, provider, root, place):
         return used[-1]
 
     used = []
-    for name in ("queue-insight", "queue-waiting", "job-batch"):
+    for name in ("queue-insight", "queue-waiting", "job-batch", "job-chain"):
         folder, source, binary = program(name, (TESTS / f"{name}.test.kscript").read_text(encoding="utf-8"))
         for native, command in enumerate(([cli, "run", source], [binary])):
             flags = [] if native else ["--locked"]

@@ -264,6 +264,15 @@ class Catalog(unittest.TestCase):
                 self.manifest.write_text(json.dumps(data | {"parts": parts}))
                 self.reject()
 
+    def test_a_catalogue_package_imports_no_file_of_its_own(self):
+        # A path dependency can, so the package's own tests pass. From the
+        # catalogue the compiler refuses the import.
+        source = self.entry.read_bytes()
+        for line in (b'import "./tables.kscript" as tables\n', b'import "../tables.kscript" as tables\n'):
+            with self.subTest(line=line):
+                self.entry.write_bytes(line + source)
+                self.reject()
+
     def test_prerelease_of_any_library_prevents_latest(self):
         data = json.loads(self.manifest.read_bytes())
         self.manifest.write_text(json.dumps(data | {"version": "1.0.0-rc.1+build"}))

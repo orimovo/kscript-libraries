@@ -1,0 +1,120 @@
+import "kscript/console" as console
+import "kscript/terminal" as terminal
+import "kscript/clock" as clock
+
+struct Product { name: string, price: money, key: hidden string }
+
+fn testTableOfRecords() {
+    let rows = [Product(name: "Tea", price: GBP2.50, key: "k1"), Product(name: "Coffee", price: GBP12.00, key: "k2")]
+    let lines = console.table(rows).plain->split("\n")
+    // Names by the alphabet, a hidden field left out, money to the right.
+    assert(lines == [
+        "┌────────┬──────────┐",
+        "│ name   │    price │",
+        "├────────┼──────────┤",
+        "│ Tea    │  GBP2.50 │",
+        "│ Coffee │ GBP12.00 │",
+        "└────────┴──────────┘",
+    ])
+}
+
+fn testChosenColumnsTitlesAndSides() {
+    let rows = [{id: 7, name: "Tea", note: null}, {id: 12, name: "Sencha 緑茶", note: "a\nb\u{1b}[31m"}]
+    let text = console.table(rows, columns: ["name", "id", "note"], titles: {id: "No"}, align: {name: "center", id: "left"}, borders: false)
+    assert(text.plain->split("\n") == [
+        "   name      No  note",
+        "    Tea      7",
+        "Sencha 緑茶  12  a b[31m",
+    ])
+    // No character of a cell can move the cursor or change a colour.
+    assert(not text.shown->contains("\u{1b}[31m"))
+}
+
+fn testRowsAsLists() {
+    let text = console.table([["a", "b"], [1, true]], titles: ["x", "y"], borders: false).plain
+    assert(text == "x  y\na  b\n1  true")
+}
+
+fn testNoRows() {
+    assert(console.table([]).plain == "")
+    assert(console.table([], columns: ["a"], borders: false).plain == "a")
+}
+
+fn testRefused() {
+    let side = console.table([{a: 1}], align: {a: "middle"}) catch ConsoleError => null
+    assert(side == null)
+    let missing = console.table([1]) catch ConsoleError => null
+    assert(missing == null)
+    let many = console.table([{a: 1}], columns: (0..101)->map(->toString())) catch ConsoleError => null
+    assert(many == null)
+}
+
+fn testMarkdown() {
+    let source = "# Title\n\nSome **bold** and `code`, a [link](https://x.org/a) and <https://y.org>.\n\n- [x] done\n- two\n  1. nested\n\n3. three\n4. four\n\n> quoted\n\n```sh\nls -l\n\npwd\n```\n\n---\n\n| a | b |\n|:--|--:|\n| one | **2** |\n\n![pic](https://x.org/p.png)\n\n\u{1b}]0;title\u{7}"
+    let text = console.markdown(source)
+    let lines = text.plain->split("\n")
+    assert(lines->take(14) == [
+        "Title",
+        "",
+        "Some bold and code, a link (https://x.org/a) and https://y.org.",
+        "",
+        "• [x] done",
+        "• two",
+        "  1. nested",
+        "",
+        "3. three",
+        "4. four",
+        "",
+        "│ quoted",
+        "",
+        "    ls -l",
+    ])
+    assert(lines->contains("    pwd") and lines->contains("│ one │ 2 │"))
+    assert(lines->contains("[pic] (https://x.org/p.png)"))
+    assert(text.shown->contains("\u{1b}[1m"))
+    assert(not text.shown->contains("\u{7}") and not text.shown->contains("\u{1b}]"))
+}
+
+fn testLargeTable() {
+    let rows = (0..5000)->map(fn(n) => {n: n})
+    assert(console.table(rows).plain->split("\n").length == 5004)
+    let over = console.table((0..5001)->map(fn(n) => [n])) catch ConsoleError => null
+    assert(over == null)
+}
+
+fn testStopwatchListsTheSlowestPartFirst() {
+    let start = 1000000
+    clock.freeze(start)
+    var watch = console.stopwatch()
+    clock.freeze(start + 100)
+    watch->lap("load")
+    clock.freeze(start + 700)
+    watch->lap("render")
+    clock.freeze(start + 1000)
+    watch->lap("load")
+    assert(watch.laps->map(fn(lap) => [lap.name, lap.ms]) == [["load", 100], ["render", 600], ["load", 300]])
+    let rows = watch->report().plain->split("\n")->filter(fn(row) => row->contains("load") or row->contains("render"))
+    // By total time: render took 600 ms, load 400 ms in two laps.
+    assert(rows.length == 2 and rows[0]->contains("render") and rows[1]->contains("load"))
+    assert(rows[0]->contains("60%") and rows[1]->contains("40%") and rows[1]->contains("300ms"))
+}
+
+fn testStopwatchSavesATraceForATraceViewer() {
+    let start = 1000000
+    clock.freeze(start)
+    var watch = console.stopwatch()
+    clock.freeze(start + 5)
+    watch->lap("load \"a\"")
+    let events: list<map> = watch->trace()->parseJson().traceEvents
+    assert(events.length == 1)
+    // Times are in microseconds, from the start of the stopwatch.
+    assert(events[0] == {name: "load \"a\"", ph: "X", ts: 0, dur: 5000, pid: 1, tid: 1})
+}
+
+fn testStopwatchHoldsOnlySoManyLaps() {
+    var watch = console.stopwatch()
+    for index in 0..10000 { watch->lap("a") }
+    var code = ""
+    try { watch->lap("a") } catch failure { code = "{failure.type}" }
+    assert(code == "ConsoleError")
+}

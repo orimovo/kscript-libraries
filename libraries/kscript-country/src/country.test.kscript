@@ -1,0 +1,61 @@
+import "./index.kscript" as country
+
+fn testFind() {
+    let uk = country.find("gb")
+    assert(uk?.code == "GB" and uk?.alpha3 == "GBR" and uk?.name == "United Kingdom")
+    assert(uk?.flag == "🇬🇧" and uk?.currency == "GBP" and uk?.callingCode == "44")
+    assert(country.find("FRA")?.code == "FR")
+    assert(country.find("xk")?.flag == "🇽🇰")
+    assert(country.find("AQ") != null and country.find("AQ")?.currency == null)
+    for code in ["", "G", "ZZ", "ZZZ", "GBRX", "UK", "G1"] { assert(country.find(code) == null) }
+}
+
+fn testAll() {
+    let all = country.all()
+    assert(all.length == 250)
+    assert(all->map(fn(each) => each.code)->unique().length == 250)
+    assert(all->map(fn(each) => each.alpha3)->unique().length == 250)
+    assert(all->count(fn(each) => each.flag.length == 2) == 250)
+}
+
+fn testLocales() {
+    let french = country.locale("FR")
+    assert(french?.code == "fr" and french?.name == "French" and french?.ownName == "Français")
+    let canadian = country.locale("fr_ca")
+    assert(canadian?.code == "fr-CA" and canadian?.region == "CA" and canadian?.name == "French (Canada)")
+    let taiwan = country.locale("zh-hant-tw")
+    assert(taiwan?.code == "zh-Hant-TW" and taiwan?.script == "Hant" and taiwan?.name == "Chinese (Traditional, Taiwan)")
+    assert(country.locale("es-419")?.name == "Spanish (Latin America)")
+    assert(country.locale("ja")?.ownName == "日本語")
+    for code in ["", "f", "xx", "fra", "fr-", "fr-ZZ", "fr-999", "fr-Abcd", "fr-CA-x", "english", "fr CA"] {
+        assert(country.locale(code) == null)
+    }
+    let menu = country.languages()
+    assert(menu.length > 150)
+    assert(menu->count(fn(each) => each?.name == "German" and each?.ownName == "Deutsch") == 1)
+}
+
+fn number(text: string, home: string? = null): string? => country.phone(text, country: home)?.number
+
+fn testPhones() {
+    let london = country.phone("+44 (0)20 7946 0958")
+    assert(london?.number == "+442079460958" and london?.countryCode == "44" and london?.national == "2079460958")
+    assert(london?.link == "tel:+442079460958")
+    assert(london?.countries == ["GB", "GG", "IM", "JE"])
+    assert(number("020 7946 0958", home: "GB") == "+442079460958")
+    assert(number("0044 20 7946 0958") == "+442079460958")
+    assert(number("(212) 555-0100", home: "US") == "+12125550100")
+    assert(number("1.212.555.0100", home: "us") == "+12125550100")
+    assert(number("06 1234 5678", home: "IT") == "+390612345678")
+    assert(number("8 495 123-45-67", home: "RU") == "+74951234567")
+    assert(number("06 1 234 5678", home: "HU") == "+3612345678")
+    assert(number("912 345 678", home: "ES") == "+34912345678")
+    assert(country.phone("+353 1 234 5678")?.countryCode == "353")
+    assert(country.phone("+800 1234 5678")?.countries == [])
+    for text in ["", "+", "020 7946 0958", "+44 abc", "+44 20", "+999 1234567", "+0 1234567", "+44 1234 5678 9012 3456",
+                 "++44 20 7946 0958", "+44-20-7946-0958x1"] {
+        assert(country.phone(text) == null)
+    }
+    assert(number("020 7946 0958", home: "ZZ") == null)
+    assert(number("123 4567", home: "AQ") != null)
+}

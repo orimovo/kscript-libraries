@@ -1,7 +1,7 @@
 /// Column kinds a model field can have.
-export enum Field { integer, text, real, boolean, email, uuid, slug }
+export enum Field { integer, text, real, boolean, email, uuid, slug, json, date, datetime }
 /// The types the database and this package fill in. `create` takes a record without them.
-export enum Filled { Id, CreatedAt, UpdatedAt, DeletedAt }
+export enum Filled { Id, CreatedAt, UpdatedAt, DeletedAt, Owner }
 /// When a row was made, in UTC: `2026-12-25T10:00:00Z`. `create` writes it.
 export type CreatedAt with [string] {}
 /// When a row was last changed, in UTC. `create`, `update`, `save`, `touch`, `delete` and `restore` write it.
@@ -12,13 +12,17 @@ export type DeletedAt with [string] {}
 export interface Timestamps { created_at: CreatedAt? = null, updated_at: UpdatedAt? = null }
 /// `orm Book with [orm.SoftDeletes] { … }` makes `delete` mark a row in `deleted_at` and keep it.
 export interface SoftDeletes { deleted_at: DeletedAt? = null }
+/// Who a row belongs to, such as a user's subject. `create` writes it from `ownedBy`.
+export type Owner with [string] {}
+/// `orm Note with [orm.Owned] { … }` keeps every row to its owner: see `ownedBy` and `anyOwner`.
+export interface Owned { owner: Owner? = null }
 /// Where the other row is, for a field that holds another model's ID.
 export interface Reference { table: string, key: string }
 /// The compiler describes each field of a `model Book { … }` block. The
 /// library only receives these values, never the source.
-export interface FieldType { name: string, nullable: bool, refinement: string?, default: any, hasDefault?: bool, filled?: bool, unique?: bool, cascade?: bool, setNull?: bool, rule?: list, hidden?: bool, references?: Reference, relation?: Relation, targets?: list<string> }
-/// Table name, primary key, field kinds by name and the names of nullable fields. `targets` lists the models a field such as `Post.Id | Video.Id` can name. `defaults` holds the values a field left out takes, `references` the row each ID leads to with its delete rule, and `numbered` says that the database numbers the key. `checks` holds the rules between its fields, as the compiler gives them. `stamps` names the fields this package fills with the time, by `created`, `updated` and `deleted`. `match`, `order`, `load` and `trash` are what `where`, `orderBy`, `with` and `withDeleted` added.
-export interface Model { table: string, key: string, fields: map, nullable: list<string>, numbered?: bool, unique?: list<string>, rules?: map, checks?: list<string>, hidden?: list<string>, relations?: map, references?: map, targets?: map, defaults?: map, match?: list, order?: list, load?: map, stamps?: map, trash?: string, after?: map }
+export interface FieldType { name: string, nullable: bool, refinement: string?, default: any, hasDefault?: bool, filled?: bool, unique?: bool, cascade?: bool, setNull?: bool, rule?: list, hidden?: bool, references?: Reference, relation?: Relation, targets?: list<string>, fits?: fn(any): bool }
+/// Table name, primary key, field kinds by name and the names of nullable fields. `targets` lists the models a field such as `Post.Id | Video.Id` can name. `defaults` holds the values a field left out takes, `references` the row each ID leads to with its delete rule, and `numbered` says that the database numbers the key. `checks` holds the rules between its fields, as the compiler gives them. `fits` holds, by field name, the compiler's check of a stored value against a type that says more than its column; it is hidden, so that a model still writes as JSON. `stamps` names the fields this package fills with the time, by `created`, `updated` and `deleted`. `match`, `search`, `order`, `load` and `trash` are what `where`, `search`, `orderBy`, `with` and `withDeleted` added.
+export interface Model { table: string, key: string, fields: map, nullable: list<string>, numbered?: bool, unique?: list<string>, rules?: map, checks?: list<string>, hidden?: list<string>, relations?: map, references?: map, targets?: map, defaults?: map, match?: list, search?: map, order?: list, load?: map, stamps?: map, trash?: string, shapes?: map, fits?: hidden map, sets?: list, indexes?: list, acting?: string, everyone?: bool, after?: map }
 /// One page of rows with its place in all of them: the rows, the page number, the rows per page, how many rows match, the last page (at least 1), the numbers of the first and last row shown (0 when there are none) and whether another page follows.
 export struct Paged<T> { items: list<T>, page: int, perPage: int, total: int, lastPage: int, from: int, to: int, hasMore: bool }
 /// One group of `countBy`, `sumBy` and the others: the value of the field and the figure for it.
@@ -35,5 +39,5 @@ export type Id with [int] { min: 1 }
 export interface Relation { kind: string, by: string, target?: string, to?: string, key?: string, toKey?: string, model?: Model, through?: Model }
 /// One column of a model's table: its kind (`numbered`, `int`, `text`, `float` or `boolean`), a rule as SQL text, a default (`fallback` says there is one) and the row it points to.
 export interface Column { name: string, kind: string, nullable: bool, unique: bool, index: bool, check: string, fallback: bool, value: any, references: string, key: string, onDelete: string }
-/// A table a model needs. `keys` names the columns of its primary key, and each list in `unique` columns that are unique together.
-export interface Table { name: string, keys: list<string>, unique: list, columns: list<Column> }
+/// A table a model needs. `keys` names the columns of its primary key, and each list in `unique` columns that are unique together. `lowered` holds the indexes over email columns, which take the lower case of them.
+export interface Table { name: string, keys: list<string>, unique: list, indexes?: list, lowered?: list, columns: list<Column> }

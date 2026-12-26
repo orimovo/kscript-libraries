@@ -5,6 +5,10 @@ use std::path::PathBuf;
 mod atomic;
 #[path = "tests_change.rs"]
 mod change;
+#[path = "tests_log.rs"]
+mod log;
+#[path = "tests_schema.rs"]
+mod schema_objects;
 
 struct Scratch(PathBuf);
 
@@ -241,6 +245,36 @@ fn postgres_names_what_is_wrong() {
 }
 
 #[test]
+fn sent_statements_are_counted_without_their_values() {
+    let scratch = Scratch::new("sent");
+    let mut db = Storage::open(&scratch.path()).unwrap();
+    call(&mut db, FIRST).unwrap();
+    // A migration is not a statement of the program.
+    assert_eq!(call(&mut db, &["sql.sent"]).unwrap(), ["0"]);
+    let insert = "INSERT INTO ksql_books (title) VALUES ($1)";
+    call(&mut db, &["sql.execute", insert, "1", "tsecret"]).unwrap();
+    call(&mut db, &["sql.query", "SELECT 1 AS one", "0"]).unwrap();
+    let two = ["sql.transaction", insert, "1", "ta", insert, "1", "tb"];
+    call(&mut db, &two).unwrap();
+    let reply = call(&mut db, &["sql.sent"]).unwrap();
+    assert_eq!(reply, ["4", insert, "SELECT 1 AS one", insert, insert]);
+    assert!(!reply.concat().contains("secret"));
+    // A refused request never reached the database.
+    assert!(call(&mut db, &["sql.query", "DROP TABLE ksql_books", "0"]).is_err());
+    assert_eq!(call(&mut db, &["sql.sent"]).unwrap()[0], "4");
+    assert_eq!(call(&mut db, &["sql.sent", "1"]).unwrap_err(), INVALID);
+    // Only the newest are kept, each cut short. The count goes on.
+    let long = format!("SELECT '{}' AS é", "é".repeat(400));
+    for _ in 0..super::KEPT {
+        call(&mut db, &["sql.query", &long, "0"]).unwrap();
+    }
+    let reply = call(&mut db, &["sql.sent"]).unwrap();
+    assert_eq!(reply[0], "104");
+    assert_eq!(reply.len(), super::KEPT + 1);
+    assert!(reply[1..].iter().all(|text| text.chars().count() == 300));
+}
+
+#[test]
 fn malformed_or_unsafe_requests_are_rejected() {
     let scratch = Scratch::new("invalid");
     let mut db = Storage::open(&scratch.path()).unwrap();
@@ -260,7 +294,8 @@ fn malformed_or_unsafe_requests_are_rejected() {
             "sql.migrate",
             "1",
             "1",
-            "CREATE VIRTUAL TABLE blocked USING fts5(a)",
+            // fts5 is the one kind a migration makes: tests_schema.rs.
+            "CREATE VIRTUAL TABLE blocked USING fts4(a)",
             "1",
             DOWN,
         ],

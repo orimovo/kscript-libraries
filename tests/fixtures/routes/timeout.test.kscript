@@ -1,0 +1,10 @@
+import "kscript/routes" as routes
+
+fn answer(): string => "ready"
+
+// A route with more than the usual five seconds. The service starts with two
+// workers for it; kscript-lang tests the limits themselves.
+routes {
+    get("/report", answer)->timeout(30s)
+    get("/quick", answer)
+}
