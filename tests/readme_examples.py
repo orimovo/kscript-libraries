@@ -181,6 +181,7 @@ DELEGATED = {
     "client",
     "crypto",
     "database",
+    "event",
     "job",
     "mail",
     "migration",
@@ -340,14 +341,14 @@ def exercise(cli, version, ahead, service, root, case, code, first):
         entry = "probe.test.kscript"
     grants = []
     # A file of kscript db is no program: it asks for nothing.
-    if case.startswith(("ai:", "crypto:", "queue:", "schedule:", "session:", "shared:", "sql:", "orm:", "mail:", "database:2", "database:3")) or case in ("component:9", "job:1", "job:2", "migration:6", "routes:8"):
+    if case.startswith(("ai:", "crypto:", "event:", "queue:", "schedule:", "session:", "shared:", "sql:", "orm:", "mail:", "database:2", "database:3")) or case in ("component:9", "job:1", "job:2", "migration:6", "routes:8"):
         db = app / "data.sqlite"
         config = {"database": str(db)}
         if case.startswith(("ai:", "session:")) or case == "component:9":
             config = {}
         if case.startswith("crypto:"):
             config = {"crypto": True}
-        if case.startswith(("queue:", "job:", "mail:", "schedule:")):
+        if case.startswith(("event:", "queue:", "job:", "mail:", "schedule:")):
             config = {"jobs": str(db)}
         if case.startswith("mail:"):
             config["mail"] = {"from": {"email": "shop@shop.test"}, "allowFrom": ["billing@shop.test"],
