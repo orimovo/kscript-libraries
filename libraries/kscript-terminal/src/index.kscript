@@ -74,6 +74,8 @@ struct Screen {
     error: bool
     /// Off with `NO_COLOR` or `TERM=dumb`.
     colour: bool
+    /// A line of `echo` can be drawn again.
+    live?: bool
     /// In characters, when `output`.
     width?: int
 }
@@ -101,6 +103,10 @@ export fn interactive(): bool {
     let to = screen()
     return to.input and (to.output or to.error)
 }
+
+/// Whether a line that `echo` printed can be drawn again: `echo` goes to a
+/// terminal, not to a file or a pipe, and `TERM` is not `dumb`.
+export fn live(): bool => screen().live ?? false
 
 /// How many characters fit on a line. 80 when that is not known.
 export fn width(): int => screen().width ?? 80

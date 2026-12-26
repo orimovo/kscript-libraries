@@ -1,6 +1,6 @@
-# Tables, Markdown and steps in a terminal
+# Tables, Markdown, progress and steps in a terminal
 
-`kscript/console` draws a list of records as a table, shows Markdown with styles and prints what each step of a script did.
+`kscript/console` draws a list of records as a table, shows Markdown with styles, draws a progress bar and prints what each step of a script did.
 
 ## Table
 
@@ -43,6 +43,29 @@ terminal.print(console.markdown("## Release\n\n- **Fixed** the login\n- [ ] Tell
 ```
 
 Headings, bold and italic words, `code`, lists, tasks, quotes, code blocks, rules and tables. The address of a link stands after its words. Long lines are wrapped by the terminal.
+
+## Progress
+
+```kscript
+import "kscript/console" as console
+
+let names = ["a.csv", "b.csv", "c.csv"]
+for index in 0..names.length {
+    console.progress(index, names.length, "Reading")
+}
+console.progress(names.length, names.length, "Reading")
+```
+
+```text
+Reading [####################] 100% (3/3)
+```
+
+| Where `echo` goes | What you see |
+| --- | --- |
+| A terminal | One line, drawn again at each call |
+| A file, a pipe, `TERM=dumb` | One line, when `done` reaches `total` |
+
+⚠️ Print nothing else while the bar runs, or it is written over.
 
 ## Steps
 

@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import shutil
 import subprocess
 import sys
@@ -67,6 +68,51 @@ def steps(kscript):
             assert "not reached" not in done.stdout and "\x1b" not in done.stdout, done
 
 
+PROGRESS = """for done in [0, 1, 2] { console.progress(done, 2, "Copy \\u{1b}[31m\\n") }
+console.progress(5, 0)
+console.progress(2, 2, "x"->repeat(500))
+"""
+
+
+def progress(kscript):
+    """Without a terminal only a finished bar is written, and it stays on one line."""
+    with tempfile.TemporaryDirectory() as folder:
+        app = Path(folder)
+        project(app, PROGRESS)
+        for command in commands(kscript, app):
+            done = call(app, *command)
+            assert done.returncode == 0, done
+            lines = done.stdout.splitlines()
+            assert len(lines) == 3 and "\x1b" not in done.stdout, done
+            assert lines[0].startswith("Copy [31m") and lines[0].endswith("100% (2/2)"), done
+            assert lines[1].startswith("[#") and lines[1].endswith("100%"), done
+            assert len(lines[2]) < 80 and lines[2].endswith("100% (2/2)"), done
+
+
+def drawn(kscript):
+    """At a terminal the bar is drawn again in place, and the last one stays."""
+    import pty
+
+    with tempfile.TemporaryDirectory() as folder:
+        app = Path(folder)
+        project(app, "console.progress(1, 2)\nconsole.progress(2, 2)\n")
+        for command in commands(kscript, app):
+            main, side = pty.openpty()
+            env = {**os.environ, "TERM": "xterm"}
+            child = subprocess.Popen(command, cwd=app, env=env, stdin=side, stdout=side, stderr=side)
+            shown = b""
+            while child.poll() is None or select.select([main], [], [], 0.1)[0]:
+                if select.select([main], [], [], 0.05)[0]:
+                    shown += os.read(main, 65536)
+            os.close(main)
+            os.close(side)
+            text = shown.decode()
+            assert child.returncode == 0, text
+            half = "\x1b[2K[##########          ] 50% (1/2)\x1b[1A\r\n"
+            full = "\x1b[2K[####################] 100% (2/2)\r\n"
+            assert text == half + full, repr(text)
+
+
 def rights(kscript):
     """A step that uses a right needs `handlers`, as any function a library calls."""
     with tempfile.TemporaryDirectory() as folder:
@@ -100,6 +146,9 @@ def main():
     cases(kscript)
     steps(kscript)
     rights(kscript)
+    progress(kscript)
+    if os.name != "nt":
+        drawn(kscript)
     print("console ok")
 
 

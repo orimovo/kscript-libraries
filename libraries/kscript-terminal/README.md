@@ -117,6 +117,7 @@ terminal.print(terminal.lines([title, terminal.lines(steps)]))
 | `print(text)` | Prints it |
 | `printError(text)` | Prints it on standard error, apart from the result of the script |
 | `width()` | How many characters fit on a line. 80 when that is not known |
+| `live()` | True when a line that `echo` printed can be drawn again: a terminal, not a file or a pipe, and not `TERM=dumb` |
 | `text.shown`, `text.plain` | The text with and without its colours. Write `plain` to a file or a log |
 
 Colours: `black`, `red`, `green`, `yellow`, `blue`, `magenta`, `cyan`, `white`, `grey`.

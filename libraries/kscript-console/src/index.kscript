@@ -348,3 +348,30 @@ export fn step<T>(name: string, run: fn(): T): T {
         ]))
     }
 }
+
+// ---- Progress ----
+
+/// A progress bar for `done` of `total`. Call it again with a higher `done`: at
+/// a terminal the bar is drawn again in place, and in a file or a pipe only the
+/// finished one is written, on one line. Print nothing else in between.
+export fn progress(done: int, total: int, label: string = "") {
+    let whole = total->max(1)
+    let so = total <= 0 ? 1 : done->max(0)->min(whole)
+    let finished = so == whole
+    if not finished and not terminal.live() => return
+    let bar = "#"->repeat((so * 20)->divFloor(whole))
+    let counted = total <= 0 ? "" : " ({done->max(0)->min(total)}/{total})"
+    let end = "[{bar}{" "->repeat(20 - bar.length)}] {(so * 100)->divFloor(whole)}%{counted}"
+    // A line that wraps cannot be drawn again, so the label gives way.
+    var start = terminal.text(label->replace("\n", " ")->replace("\t", " ")).plain
+    let room = (terminal.width() - end.length - 2)->max(0)
+    start = start->slice(0, room->min(start.length))
+    while width(start) > room { start = start->slice(0, -1) }
+    let line = start == "" ? end : "{start} {end}"
+    if not terminal.live() {
+        echo line
+        return
+    }
+    // Clear the line, and while there is more to come go back up to it.
+    echo "\u{1b}[2K" + line + (finished ? "" : "\u{1b}[1A")
+}
