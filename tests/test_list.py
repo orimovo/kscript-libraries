@@ -50,6 +50,36 @@ class Lists(unittest.TestCase):
         self.assertCountEqual(sum(parts.values(), []), names)
         self.assertEqual(self.run_list(lines), (0, names))
 
+    def test_packages_overlap_and_both_times_are_kept(self):
+        for name, peer in (("build", "web"), ("web", "build")):
+            (self.root / f"tests/{name}.py").write_text(f"""
+from pathlib import Path
+import time
+Path("{name}").touch()
+for _ in range(500):
+    if Path("{peer}").exists():
+        break
+    time.sleep(0.01)
+else:
+    raise SystemExit(8)
+""", encoding="utf-8")
+        said = []
+        self.assertEqual(self.run_list("list_packages cli tests/build.py tests/web.py", said=said), (0, []))
+        slowest = said[0].split("The slowest tests:")[1]
+        for name in ("web", "build"):
+            self.assertIn(f"tests/{name}.py", slowest)
+
+    def test_either_package_can_fail_and_carry_on_still_reports_both(self):
+        for pair in ("bad other", "other bad", "bad bad"):
+            lines = "list_packages cli " + " ".join(f"tests/{name}.py" for name in pair.split())
+            self.assertEqual(self.run_list(lines)[0], 7)
+        said = []
+        lines = "list_packages cli tests/bad.py tests/bad.py tests/other.py"
+        self.assertEqual(self.run_list(lines, carry="1", said=said), (1, ["tests/other.py"]))
+        self.assertEqual(said[0].split("Failed tests:\n")[1].split(), ["tests/bad.py"] * 2)
+        self.assertEqual(self.run_list("ECOSYSTEM_OUTPUT=. list_packages cli tests/other.py tests/workers.py"),
+                         (0, ["tests/workers.py", "tests/other.py"]))
+
     def test_a_failure_ends_the_list_with_its_status(self):
         self.assertEqual(self.run_list("python3 -B tests/bad.py\npython3 -B tests/other.py"), (7, []))
 

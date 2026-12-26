@@ -69,6 +69,32 @@ list_python() {
 python3() { list_python "$@"; }
 python() { list_python "$@"; }
 
+# Run one long build alongside a group of independent package checks. The
+# ecosystem wrapper reads earlier results before each check, so keep its order.
+list_packages() {
+  local cli=$1 build=$2 test note pid failed=0 built=0
+  shift 2
+  if [[ -n "${ECOSYSTEM_OUTPUT:-}${KSCRIPT_TEST_PART:-}" ]]; then
+    for test in "$@" "$build"; do list_python -B "$test" "$cli"; done
+    return
+  fi
+  note=$(mktemp)
+  (
+    previous=$list_times
+    list_python -B "$build" "$cli" || exit $?
+    printf '%s' "${list_times#"$previous"}" > "$note"
+  ) & pid=$!
+  for test in "$@"; do
+    list_python -B "$test" "$cli" || { failed=$?; break; }
+  done
+  # Join even when a foreground check failed. A subshell keeps its own times.
+  wait "$pid" || built=$?
+  list_times+=$(< "$note")$'\n'
+  rm -f "$note"
+  if ((failed)); then return "$failed"; fi
+  return "$built"
+}
+
 # No trap on EXIT: with one, the bash 3.2 of macOS ends a list that it cannot
 # finish, such as at an unset variable, with success.
 list_slowest() {

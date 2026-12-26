@@ -10,19 +10,12 @@ if [[ "$RUNNER_OS" == Windows ]]; then
   runner=python
   cli=$cli.exe
 fi
-"$runner" -B tests/web.py "$cli"
-"$runner" -B tests/http_policy.py "$cli"
-"$runner" -B tests/error_answers.py "$cli"
-"$runner" -B tests/http_answers.py "$cli"
-"$runner" -B tests/http_requests.py "$cli"
-"$runner" -B tests/socket_server.py "$cli"
-"$runner" -B tests/middleware.py "$cli"
-"$runner" -B tests/typed_input.py "$cli"
-"$runner" -B tests/router.py "$cli"
-"$runner" -B tests/website.py "$cli"
-"$runner" -B tests/written_sql.py "$cli"
-"$runner" -B tests/test_app.py "$cli"
-"$runner" -B tests/failure_log.py "$cli"
+# failure_log builds a native executable. Each site has its own temporary
+# project, config directory and loopback port.
+list_packages "$cli" tests/failure_log.py \
+  tests/web.py tests/http_policy.py tests/error_answers.py tests/http_answers.py \
+  tests/http_requests.py tests/socket_server.py tests/middleware.py tests/typed_input.py \
+  tests/router.py tests/website.py tests/written_sql.py tests/test_app.py
 "$runner" -B tests/reload.py "$cli"
 "$runner" -B tests/i18n.py "$cli"
 "$runner" -B tests/localized.py "$cli"
