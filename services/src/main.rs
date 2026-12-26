@@ -386,11 +386,7 @@ impl Services {
             }
             _ => None,
         };
-        let notices = c
-            .password_minimum
-            .map(|minimum| format!("passwordMinimum is {minimum}. The default is 15."))
-            .into_iter()
-            .collect();
+        let notices = notices(c.password_minimum);
         Ok(Self {
             notices,
             databases,
@@ -678,6 +674,49 @@ fn check(services: &mut Services, mut output: impl Write) -> Result<(), &'static
     found
 }
 
+/// The lines for the start log of a site.
+fn notices(password_minimum: Option<usize>) -> Vec<String> {
+    password_minimum
+        .map(|minimum| format!("passwordMinimum is {minimum}. The default is 15."))
+        .into_iter()
+        .collect()
+}
+
+/// Keeps what was read, so that it can be read again.
+struct Kept<R>(R, Vec<u8>);
+
+impl<R: Read> Read for Kept<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let count = self.0.read(buffer)?;
+        self.1.extend_from_slice(&buffer[..count]);
+        Ok(count)
+    }
+}
+
+/// A host asks `features` when its site starts, and waits for the lines for the
+/// start log, not for a store. So the stores are opened after the first frame:
+/// `features` is answered from the settings, and any other frame is read again
+/// once they are open. Without a frame they are opened too, so that what is
+/// wrong with them shows.
+fn start(
+    input: impl Read + Send + 'static,
+    mut output: impl Write,
+    settings: Config,
+) -> Result<(), &'static str> {
+    let mut kept = Kept(input, Vec::new());
+    if let Ok(Some((fields, data))) = wire::read(&mut kept)
+        && fields.first().is_some_and(|op| op == "features")
+        && let flight::Job::Answer(reply) =
+            flight::Intake::saying(notices(settings.password_minimum)).accept(fields, data)
+    {
+        wire::write(&mut output, reply.map(|values| (values, None)))?;
+        kept.1.clear();
+    }
+    let mut services = Services::open(settings)?;
+    let Kept(input, first) = kept;
+    serve(io::Cursor::new(first).chain(input), output, &mut services)
+}
+
 fn run() -> Result<(), &'static str> {
     let mut args = std::env::args_os().skip(1);
     let checks = match (args.next(), args.next()) {
@@ -695,14 +734,13 @@ fn run() -> Result<(), &'static str> {
     let visits = &mut settings.visits;
     visits.get_or_insert_with(|| beside("kscript-services-visits.sqlite"));
     settings.database_log = beside("kscript-services-database.log");
-    let mut services = Services::open(settings)?;
-    for notice in &services.notices {
+    for notice in notices(settings.password_minimum) {
         eprintln!("KScript service: {notice}");
     }
     if checks {
-        return check(&mut services, io::stdout().lock());
+        return check(&mut Services::open(settings)?, io::stdout().lock());
     }
-    serve(io::stdin(), io::stdout().lock(), &mut services)
+    start(io::stdin(), io::stdout().lock(), settings)
 }
 
 fn main() {
@@ -721,3 +759,6 @@ mod cancel;
 #[cfg(test)]
 #[path = "../../tests/service_reads.rs"]
 mod reads;
+#[cfg(test)]
+#[path = "../../tests/service_start.rs"]
+mod starts;
