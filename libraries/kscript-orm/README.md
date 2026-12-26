@@ -105,6 +105,22 @@ It prints `[milk]` and `ann null 2`.
 | ⚠️ Written SQL | `sql.query` knows no owner. `fromSql` needs `anyOwner()` alone |
 | Unique values | Unique among all owners. `unique: [["owner", "slug"]]` makes them unique for each owner |
 
+A guest needs no table of its own: keep `guestId` of [kscript/auth](../kscript-auth/README.md) as the owner, and move the rows at sign-up.
+
+```kscript fragment
+let guest = auth.guestId(request)
+let cart = Note->ownedBy(guest.id)
+// after the person signed up
+cart->handOver(user.subject)
+```
+
+| `handOver(to)` | |
+| --- | --- |
+| What moves | Every row of the owner, or those that `where` keeps. Deleted rows too after `withDeleted()` |
+| Refused | Without `ownedBy`, after `anyOwner()`, or to the same owner |
+| Clash | A second row of a `unique:` set of the new owner throws `Conflict`, and nothing moves |
+| ⚠️ Several models | Hand each one over, in one `->atomic()` change |
+
 ## Save
 
 | Call | Result |
@@ -301,6 +317,7 @@ It prints `Dune`, `[Ben]`, `[2, 0]`, `new: 1`, `old: 1`, `1`, `[Dune, Emma]` and
 | `Author->notHaving(.books)` | Only rows without one |
 | `Book->pluck(.title, limit: 20)` | One column, so long texts are not read |
 | `Book->distinct(.shelf)` | Each value once, sorted |
+| `Book->pick([.title, .pages], limit: 20)` | Several columns, one map for each row. `unique: true` gives each combination once, sorted by those fields |
 | `Book->random()`, `Book->sample(3)` | One row, or some, picked at random without sorting the table |
 | `Book->fake(3, values: {shelf: "new"})` | [Made-up rows](#made-up-records) for tests and seeders |
 | `Book->where(…)->toSql()` | The SQL and its values that `rows` would send. Nothing runs |
@@ -318,6 +335,32 @@ It prints `Dune`, `[Ben]`, `[2, 0]`, `new: 1`, `old: 1`, `1`, `[Dune, Emma]` and
 | Through another relation | `Note->having(.book, Book->where(author_id: ada.id))` reads the notes of an author. `with([.books], from: Book->where(…))` limits what is loaded |
 | A hidden field | `distinct` and grouping by it are refused, and `toSql` shows `[hidden]` |
 | Limits | 1,000 groups or distinct values, 200 links in one `sync`, 4 relation conditions inside each other |
+
+## Take rows for one worker
+
+```kscript
+import "kscript/orm" as orm
+import "kscript/database" as database
+
+orm Order { id: orm.Id, state: string = "new" }
+database.migrate([database.tables([Order])])
+for n in 0..5 { let made = Order->create({}) }
+
+let mine = Order->where(state: "new")->oldest(.id)->claim(2, state: "packing")
+echo mine.length
+echo Order->where(state: "new")->count()
+```
+
+It prints `2` and `3`.
+
+| `claim(limit, changes)` | |
+| --- | --- |
+| What it does | Changes up to 100 matching rows and gives them back, in one statement |
+| Many callers | No two get the same row. PostgreSQL skips rows that another caller holds, so nobody waits |
+| `orderBy` | Says which rows are taken first. The rows come back in no fixed order |
+| `where` | Needed. ⚠️ Change a field that it reads, or the next call takes the same rows |
+| Read, then decide | For a change that depends on what you read, use `->atomic()` of [kscript/sql](../kscript-sql/README.md#read-decide-and-write-as-one-change) |
+| Jobs | For work that needs retries and waits, use [kscript/queue](../kscript-queue/README.md) |
 
 ## Search by words
 

@@ -9,6 +9,8 @@ orm Tag { id: orm.Id, name: string, books: orm.ManyToMany<Book> }
 orm Note { id: orm.Id, author_id: Author.Id, text: string }
 orm Post with [orm.Timestamps, orm.SoftDeletes] { id: orm.Id, author_id: Author.Id, title: string }
 orm Span { id: orm.Id, starts: int, ends: int, rule starts < ends }
+orm Draft(unique: [["owner", "title"]]) with [orm.Owned] { id: orm.Id, title: string }
+orm Job { id: orm.Id, rank: int, state: string = "new", note: string? = null, secret: hidden string? = null, batch: string?(unique) = null }
 orm Video { id: orm.Id, title: string, notes: orm.HasMany<Comment>(by: .target) }
 orm Clip { id: orm.Id, title: string, notes: orm.HasMany<Comment>(by: .target) }
 orm Comment { id: orm.Id, target: Video.Id | Clip.Id, text: string }
@@ -24,7 +26,7 @@ orm Box(table: "h1") { id: orm.Id, name: string, items: orm.HasMany<Item>(by: .b
 orm Item { id: orm.Id, box_id: Box.Id }
 orm Crate(table: "l1") { id: orm.Id, name: string, tags: orm.ManyToMany<Tag> }
 
-let plan = [database.tables([Author, Book, Tag, Note, Post, Span, Video, Clip, Comment, Club, Person, Seat, Topic, Entry, Reply, Box, Item, Crate])]
+let plan = [database.tables([Author, Book, Tag, Note, Post, Span, Video, Clip, Comment, Club, Person, Seat, Topic, Entry, Reply, Box, Item, Crate, Job, Draft])]
 assert(database.migrate(plan) == 1)
 
 let ada = Author->create(name: "Ada")
@@ -279,6 +281,74 @@ let secret = "sent-values-stay-out"
 let found = Book->where(title: secret)->count()
 assert(found == 0 and sql.sent().texts->count(fn(text) => text->contains(secret)) == 0)
 assert(sql.sent().texts.length <= 100)
+
+// Some columns at once, and each combination once.
+for row in [[3, "c"], [1, "a"], [2, "b"], [4, "a"]] {
+    let made = Job->create(rank: row[0]->toString()->toInt(), note: row[1]->toString(), secret: "s")
+}
+let two = Job->orderBy(.rank)->pick([.rank, .note], limit: 2)
+assert(two.length == 2 and two[0].rank == 1 and two[0].note == "a" and two[1].rank == 2)
+assert(two[0]->keys().length == 2 and not two[0]->has("state"))
+assert(Job->pick([.note], unique: true)->map(fn(row) => "{row.note}") == ["a", "b", "c"])
+assert(Job->where(.rank > 1)->pick([.note, .state], unique: true).length == 3)
+assert(Job->pick([.secret])[0].secret->isHidden())
+fn pickRefused(what: string): bool {
+    if what == "none" { let x = Job->pick([]) catch ModelError => return true }
+    if what == "twice" { let x = Job->pick([.note, .note]) catch ModelError => return true }
+    if what == "hidden" { let x = Job->pick([.secret], unique: true) catch ModelError => return true }
+    return false
+}
+for what in ["none", "twice", "hidden"] { assert(pickRefused(what)) }
+
+// A claim changes and reads in one statement, so a row is taken once.
+let first = Job->where(state: "new")->orderBy(.rank)->claim(2, state: "taken")
+assert(first->map(fn(job) => job.rank)->sortBy(fn(rank) => rank) == [1, 2])
+assert(first->count(fn(job) => job.state == "taken") == 2)
+let second = Job->where(state: "new")->orderBy(.rank)->claim(5, state: "taken")
+assert(second->map(fn(job) => job.rank)->sortBy(fn(rank) => rank) == [3, 4])
+assert(Job->where(state: "new")->claim(5, state: "taken")->isEmpty())
+assert(Job->count() == 4)
+// Without a where every caller would take the same rows.
+fn claimsAll(): bool {
+    let taken = Job->claim(1, state: "x") catch ModelError => return false
+    return true
+}
+assert(not claimsAll() and Job->where(state: "x")->count() == 0)
+// A value that two rows may not share changes nothing.
+fn clash(): bool {
+    let taken = Job->where(state: "taken")->claim(2, batch: "one") catch Validation => return true
+    return false
+}
+assert(clash() and Job->where(batch: "one")->count() == 0)
+// A deleted row is not there to take.
+let binned = Post->create(author_id: ada.id, title: "binned")
+assert(Post->delete(binned.id))
+assert(Post->where(title: "binned")->claim(5, title: "taken")->isEmpty())
+assert(Post->withDeleted()->where(title: "binned")->count() == 1)
+
+// What a guest made goes to the account in one statement.
+let guest = Draft->ownedBy("guest-1")
+let account = Draft->ownedBy("user-1")
+for title in ["one", "two"] { let made = guest->create(title: title) }
+let kept = account->create(title: "mine")
+let other = Draft->ownedBy("guest-2")->create(title: "theirs")
+assert(guest->where(title: "one")->handOver("user-1") == 1 and account->count() == 2 and guest->count() == 1)
+assert(guest->handOver("user-1") == 1 and account->count() == 3 and guest->count() == 0)
+assert(guest->handOver("user-1") == 0)
+assert(Draft->ownedBy("guest-2")->count() == 1)
+// A value the new owner has already moves nothing.
+let again = guest->create(title: "mine")
+fn moves(rows: orm.Model, to: string): bool {
+    let moved = rows->handOver(to) catch Conflict => return false
+    return true
+}
+assert(not moves(guest, "user-1") and guest->count() == 1 and account->count() == 3)
+fn refusedOwner(rows: orm.Model, to: string): bool {
+    let moved = rows->handOver(to) catch ModelError => return true
+    return false
+}
+assert(refusedOwner(Draft->anyOwner(), "user-1") and refusedOwner(Draft, "user-1"))
+assert(refusedOwner(guest, "") and refusedOwner(guest, "guest-1") and refusedOwner(Job->where(rank: 1), "user-1"))
 
 assert(sql.rollback(migration.plan(plan, sql.dialect())).ok)
 echo "storage passed"

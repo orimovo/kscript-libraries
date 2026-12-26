@@ -199,6 +199,22 @@ export fn anyOwner(self: Model): Model {
     return item->remove("acting")->set("everyone", true)
 }
 
+/// Moves this owner's rows to another one, in one statement, and says how many there were: what a guest made goes to the account at sign-up, `Note->ownedBy(guest.id)->handOver(user.subject)`. `where` narrows it, and deleted rows stay unless you say `withDeleted()`. A row that would be the second of a `unique:` set of the new owner throws Conflict and changes nothing.
+export fn handOver(self: Model, owner: string): int {
+    let item = checked(self)
+    let name: string = ownerField(item) ?? throw ModelError "This model has no owner. Add with [orm.Owned]"
+    if item.acting == null => throw ModelError "Say whose rows move: ownedBy(who)->handOver(to)"
+    if owner == "" or owner == item.acting => throw ModelError "Name the new owner"
+    let row = cells(item, timed(item, {}->set(name, owner), ["updated"], moment()))
+    var updates = []
+    for column in row->keys() { updates = updates->push(quoted(column) + " = $" + (updates.length + 1)->toString()) }
+    let clause = matching(item, "", row->values())
+    let result = sql.execute("UPDATE " + quoted(item.table) + " SET " + updates->join(", ") + clause.text, params: clause.params)
+    if not result.ok and result.code == "sql_constraint" => throw bulkRefused(item, row)
+    if not result.ok => throw unavailable(result.code)
+    return result.affected
+}
+
 // The test that keeps to the owner's rows, after `params`. A model that is
 // owned and was told neither an owner nor anyOwner() is refused.
 fn kept_to(item: Model, prefix: string, params: list): Clause {
@@ -956,6 +972,20 @@ fn narrowed(item: Model, everyRow: bool): Model {
 /// Changes the named fields of every row that matches, in one statement, and says how many there were: `Book->where(shelf: "new")->updateAll(shelf: "old")`. It needs a `where`, or `everyRow: true`. A change that reads only part of a `rule` of the model is refused, so name every field of the rule. A value that another row must not repeat, or an ID that leads to no row or to a deleted one, throws Validation and changes nothing. The times are left out, as by [update].
 export fn updateAll(self: Model, changes: Self.Partial, everyRow: bool = false): int {
     let item = narrowed(checked(self), everyRow)
+    let change = changing(item, changes)
+    let clause = change.clause
+    let result = sql.execute("UPDATE " + quoted(item.table) + " SET " + change.updates + clause.text, params: clause.params)
+    if not result.ok and result.code == "sql_constraint" => throw bulkRefused(item, change.values)
+    if not result.ok => throw unavailable(result.code)
+    if result.affected == 0 {
+        let gone = lost(item, change.values)
+        if gone != null => throw refusal(gone, "reference")
+    }
+    return result.affected
+}
+
+// What one statement that changes many rows writes, and which rows it takes.
+fn changing(item: Model, changes: map): map {
     for name in changes->keys() { if not item.fields->has(name) => throw ModelError "Not a stored field" }
     var values = disowned(item, stored(item, untimed(item, changes)))
     if values->has(item.key) => throw ModelError "The key of a row cannot change"
@@ -973,14 +1003,25 @@ export fn updateAll(self: Model, changes: Self.Partial, everyRow: bool = false):
         let test = nameable(item, name, value, "$" + place->toString(), clause.params)
         if test.text != "" { clause = {text: clause.text + (clause.text == "" ? " WHERE " : " AND ") + test.text, params: test.params} }
     }
-    let result = sql.execute("UPDATE " + quoted(item.table) + " SET " + updates->join(", ") + clause.text, params: clause.params)
-    if not result.ok and result.code == "sql_constraint" => throw bulkRefused(item, values)
-    if not result.ok => throw unavailable(result.code)
-    if result.affected == 0 {
-        let gone = lost(item, values)
+    return {values: values, updates: updates->join(", "), clause: clause}
+}
+
+/// Takes rows for one worker: changes the named fields of up to `limit` matching rows and gives those rows back, in one statement, so two callers never get the same row: `Task->where(state: "new")->oldest()->claim(10, state: "taken")`. On PostgreSQL a row that another caller holds is skipped and not waited for. It needs a `where`, and the change should take the row out of it. The rows come in no fixed order.
+export fn claim(self: Model, limit: PageSize, changes: Self.Partial): list<Self> {
+    let item = narrowed(checked(self), false)
+    let change = changing(item, changes)
+    let clause = change.clause
+    // SQLite writes one at a time, so only PostgreSQL has rows to skip.
+    let skip = sql.dialect() == "postgres" ? " FOR UPDATE SKIP LOCKED" : ""
+    let key = quoted(item.key)
+    let chosen = "SELECT " + key + " FROM " + quoted(item.table) + clause.text + ranked(item, clause.rank ?? "") + " LIMIT " + limit->toString() + skip
+    let claimed = written(item, "UPDATE " + quoted(item.table) + " SET " + change.updates + " WHERE " + key + " IN (" + chosen + ")", clause.params)
+    if claimed == null => throw bulkRefused(item, change.values)
+    if claimed.rows->isEmpty() {
+        let gone = lost(item, change.values)
         if gone != null => throw refusal(gone, "reference")
     }
-    return result.affected
+    return claimed.rows
 }
 
 // Why the database refused a change of many rows. Nothing of its own message
@@ -1126,6 +1167,38 @@ export fn distinct(self: Model, column: Self.Field): list {
 }
 
 fn mostGroups(): int => 1000
+
+/// Some columns of the rows that match, without the rest, as one map for each row: `Book->latest()->pick([.title, .pages], limit: 20)`. The order is that of `orderBy` and then the key. `unique: true` gives each combination once, sorted by the named fields.
+export fn pick(self: Model, fields: list<Self.Field>, limit: PageSize = 100, unique: bool = false): list<map> {
+    let item = checked(self)
+    if fields.length == 0 or fields.length > 16 => throw ModelError "pick takes 1 to 16 fields"
+    var named = []
+    var kinds = {}
+    for column in fields {
+        if kinds->has(column) => throw ModelError "A field stands twice"
+        let kind = readable(item, column)
+        // Combinations of hidden values would tell how they differ.
+        if unique and column in (item.hidden ?? []) => throw ModelError "A hidden field has no distinct values"
+        if unique and kind == Field.json => throw ModelError "A list or map field has no distinct values"
+        kinds = kinds->set(column, true)
+        named = named->push(quoted(column))
+    }
+    let clause = matching(item, "", [])
+    let list = named->join(", ")
+    var tail = ranked(item, clause.rank ?? "")
+    if unique {
+        tail = " GROUP BY " + list + " ORDER BY " + fields->map(fn(column) => quoted(column) + (column in item.nullable ? " NULLS LAST" : ""))->join(", ")
+    }
+    let result = answered(sql.query("SELECT " + list + " FROM " + quoted(item.table) + clause.text + tail + " LIMIT " + limit->toString(), params: clause.params))
+    return result->map(fn(row) {
+        var found = {}
+        for column in fields {
+            let value = loaded(item, column, row[column])
+            found = found->set(column, column in (item.hidden ?? []) and value != null ? value->hide() : value)
+        }
+        return found
+    })
+}
 
 // One value for each value of `by`, worked out by the database.
 fn grouped(self: Model, by: string, what: string, of: string?): list<Group> {
