@@ -1,6 +1,7 @@
-"""Hashes on the locked VM and standalone."""
+"""Hashes and sealed values on the locked VM and standalone."""
 
 import argparse
+import base64
 import json
 import os
 from pathlib import Path
@@ -51,6 +52,19 @@ def check(kscript, service, root):
     run(kscript, "build", source.name, "--out", executable, "--locked")
     assert run(executable, "--service", binary) == "crypto passed\n"
 
+    # An error that nobody catches shows no key and no sealed value.
+    marker = "SYNTHETICKEYMATERIAL"
+    held = base64.urlsafe_b64encode(marker.encode().ljust(32, b"A")).decode().rstrip("=")
+    for call in (f'crypto.decrypt("{held}", "v1.AAAA")',
+                 f'crypto.decrypt(["{held}", "{marker}"], "v1.AAAA")',
+                 f'crypto.encrypt("{marker}", "text")'):
+        source.write_text(f'import "kscript/crypto" as crypto\necho {call}\n', encoding="utf-8")
+        run(kscript, "lock", source.name)
+        proc = subprocess.run([kscript, "run", source.name, "--service", binary, "--locked"],
+                              cwd=app, capture_output=True, env=env, timeout=120)
+        said = proc.stdout + proc.stderr
+        assert proc.returncode != 0 and marker.encode() not in said and held.encode() not in said, proc
+
 
 if __name__ == "__main__":
     if not __debug__:
@@ -61,4 +75,4 @@ if __name__ == "__main__":
     options = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         check(options.kscript.resolve(), options.service.resolve(), Path(tmp).resolve())
-    print("Hashes passed on locked VM and standalone.")
+    print("Hashes and sealed values passed on locked VM and standalone.")

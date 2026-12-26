@@ -27,7 +27,7 @@ pub(super) fn crypto(fields: &[String]) -> Reply {
             u8::from(tag.is_some_and(|tag| hmac::verify(&key, message.as_bytes(), &tag).is_ok()))
                 .to_string()
         }
-        _ => return Err("operation"),
+        _ => return super::seal::crypto(fields),
     };
     Ok(vec![value])
 }

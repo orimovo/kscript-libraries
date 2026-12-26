@@ -15,4 +15,28 @@ assert(crypto.verifyHmac("Jefe", message, signed, base64: true))
 assert(not crypto.verifyHmac("Jefe", message + " ", signed, base64: true))
 assert(crypto.verifyHmac("Jefe", message, "effcdf6ae5eb2fa2d27416d5f184df9c259a7c79", hash: crypto.Hash.sha1))
 
+// A stored token is sealed, and only its own key and place open it.
+let key = crypto.encryptionKey()
+let sealed = crypto.encrypt(key, "token of £ and 漢字", context: "user:7")
+assert(not sealed->contains("token"))
+assert(crypto.decrypt(key, sealed, context: "user:7") == "token of £ and 漢字")
+fn refusal(keys: string|list<string>, sealed: string, context: string): string {
+    try { return "opened {crypto.decrypt(keys, sealed, context: context)}" }
+    catch CryptoDecrypt { return err.message }
+}
+let other = crypto.encryptionKey()
+let no = refusal(key, sealed, "user:8")
+assert(not no->startsWith("opened"))
+assert(refusal(other, sealed, "user:7") == no and refusal(key, sealed + "A", "user:7") == no)
+assert(refusal(key, "not sealed", "") == no)
+// After a change of key the older one still opens what it sealed.
+assert(crypto.decrypt([other, key], sealed, context: "user:7") == "token of £ and 漢字")
+// The key stands in the settings as hidden, so it stays out of output and JSON.
+struct Kept { key: hidden string }
+let kept: Kept = {key: key}
+assert(not "{kept->toJson()}"->contains(key))
+assert(crypto.decrypt(kept.key->reveal(), sealed, context: "user:7") == "token of £ and 漢字")
+let weak = crypto.encrypt("password", "text") catch CryptoService => "refused"
+assert(weak == "refused")
+
 echo "crypto passed"

@@ -29,6 +29,7 @@ mod guests;
 mod hashes;
 mod mailer;
 mod passkeys;
+mod seal;
 mod tokens;
 mod values;
 

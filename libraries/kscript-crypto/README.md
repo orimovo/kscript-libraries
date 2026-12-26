@@ -42,7 +42,26 @@ echo crypto.legacyMd5("ann@example.org")
 
 ⚠️ `legacyMd5`, `legacySha1` and `Hash.sha1` are only to talk to old systems, never for passwords or signatures of your own.
 
-These need `kscript-services` 0.1.0-rc.34 or later.
+## Encrypt a value you must read again
+
+```kscript fragment
+import "kscript/crypto" as crypto
+
+settings Shop { secretKey: hidden string }
+
+let sealed = crypto.encrypt(Shop.secretKey->reveal(), token, context: "user:{user.id}")
+let again = crypto.decrypt(Shop.secretKey->reveal(), sealed, context: "user:{user.id}")
+```
+
+| Function | Does |
+| --- | --- |
+| `encryptionKey()` | A new key: 43 characters. Put it in `.env` and keep a copy, as without it nothing opens again |
+| `encrypt(key, value, context: "")` | `v1.` and the value under AES-256-GCM, with a fresh random nonce |
+| `decrypt(key, sealed, context: "")` | The value. `key` is one key or a list of up to 8, newest first, while you change keys |
+
+`context` says where the value belongs, such as `"user:7:token"`: a copy in another place does not open. A changed value, another key and another context all throw the same `CryptoDecrypt`. A value holds up to 65,536 bytes and a context 1,024. Change the key long before it has sealed 4,000 million values. For passwords use `hashPassword`, which nobody can turn back.
+
+Sealed values need `kscript-services` 0.1.0-rc.34 or later.
 
 ## Ed25519 signatures
 

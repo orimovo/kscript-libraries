@@ -59,6 +59,28 @@ export fn verifyHmac(key: string, message: string, mac: string, hash: Hash = Has
     return holds(["crypto.verifyHmac", "{hash}", written(base64), key, message, mac])
 }
 
+/// A new key for `encrypt`. Keep it in your settings: without it nothing sealed with it opens again.
+export fn encryptionKey(): string => request(["crypto.encryptionKey"])
+
+/// Seals a value with AES-256-GCM, so that it can be stored and read again. `context`
+/// binds it to its place, such as `"user:7:token"`: it opens with the same one only.
+export fn encrypt(key: string, value: string, context: string = ""): string {
+    return request(["crypto.encrypt", key, context, value])
+}
+
+/// The value that `encrypt` sealed. While you change keys, `key` is a list: the new
+/// one, then the ones before it, up to 8. A changed value, another key and another
+/// context all throw the same `CryptoDecrypt`.
+export fn decrypt(key: string|list<string>, sealed: string, context: string = ""): string {
+    var fields: list<string> = ["crypto.decrypt", context, sealed]
+    let keys: list<string> = key->type() == "list" ? key : [key]
+    for each in keys { fields->push(each) }
+    let reply = service.call(fields)
+    if not reply.ok or reply.values.length != 2 or not (reply.values[0] in ["0", "1"]) => throw CryptoService "Invalid decryption result"
+    if reply.values[0] == "0" => throw CryptoDecrypt "The value does not open with this key and context"
+    return reply.values[1]
+}
+
 // Re-encodes the service's 64 hex digits. `toBase64Url` reads text, so it
 // cannot carry raw bytes. Three digits (12 bits) make two characters and the
 // last digit, padded with two zero bits, makes one.
