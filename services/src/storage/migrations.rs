@@ -1,5 +1,5 @@
 use super::adopt::words;
-use super::{Driver, INVALID, Iter, Result, UNAVAILABLE, Value, count, sql};
+use super::{Driver, INVALID, Iter, Result, UNAVAILABLE, Value, count, sql, step};
 use sha2::{Digest, Sha256};
 
 const STALE: &str = "stale_schema";
@@ -108,7 +108,7 @@ fn statements<'a>(fields: &mut Iter<'a, String>) -> Result<Vec<&'a str>> {
             if rebuilt(source).is_some() {
                 return Ok(source.as_str());
             }
-            sql(
+            step(
                 source,
                 &["CREATE", "ALTER", "DROP", "INSERT", "UPDATE", "DELETE"],
             )
@@ -307,12 +307,18 @@ impl<'a> Plan<'a> {
         )?;
         let mut refused = vec![];
         if change.action == Action::Fresh {
-            for name in tables(db)? {
-                let text = format!("SELECT 1 AS row FROM {} LIMIT 1", quoted(&name));
+            let names = tables(db)?;
+            // All are asked first: a search table may read the rows of another.
+            for name in &names {
+                let text = format!("SELECT 1 AS row FROM {} LIMIT 1", quoted(name));
                 if change.take == 0 && !db.query(&text, &[])?.cells().is_empty() {
                     refused.push(name.clone());
                 }
-                db.drop_table(&quoted(&name))?;
+            }
+            let up: Vec<_> = self.steps.iter().flat_map(|step| &step.up).copied().collect();
+            db.drop_views(&up)?;
+            for name in &names {
+                db.drop_table(&quoted(name))?;
             }
             db.execute("DELETE FROM _kscript_migrations", &[])?;
         }
@@ -337,18 +343,26 @@ impl<'a> Plan<'a> {
                     record(db, 0, "")?;
                 }
                 let from = current.unwrap_or(0);
-                // Somebody undid one that this person thinks is there.
-                if from < change.from {
+                // A fresh start may stop early, at a seeder. It still knows the
+                // views that the later migrations make.
+                let mut upto = self.steps.len();
+                if change.action == Action::Fresh {
+                    // `from` is one more than the number to run, and 0 is all.
+                    if change.from > 0 {
+                        upto = (change.from - 1).min(upto);
+                    }
+                } else if from < change.from {
+                    // Somebody undid one that this person thinks is there.
                     return Err(STALE);
                 }
-                for (index, step) in self.steps.iter().enumerate().skip(from) {
+                for (index, step) in self.steps.iter().enumerate().take(upto).skip(from) {
                     lose(db, index + 1)?;
                     if let Err(stopped) = run(db, &step.up) {
                         return change.stopped(index + 1, stopped);
                     }
                     record(db, index + 1, &step.checksum())?;
                 }
-                current = Some(self.steps.len());
+                current = Some(upto);
             }
             Action::Down => {
                 let from = current.unwrap_or(0);

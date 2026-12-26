@@ -84,6 +84,14 @@ impl Storage {
         Self::open_with(url, None, false)
     }
 
+    /// As the host marks the provider of `kscript db`.
+    #[cfg(test)]
+    fn by_operator(&mut self) {
+        if let Backend::Sqlite(db) = &mut self.backend {
+            db.operator = true;
+        }
+    }
+
     /// `ca` names the only authority to trust for a PostgreSQL TLS connection.
     pub fn open_with(url: &str, ca: Option<&str>, private: bool) -> Result<Self> {
         Self::open_logged(url, ca, private, None)
@@ -452,6 +460,9 @@ trait Driver {
         rename: &str,
     ) -> Result<()>;
     fn drop_table(&mut self, quoted: &str) -> Result<()>;
+    /// Drops the views that one of these statements makes, before a fresh
+    /// start makes them again. A view of somebody else stays.
+    fn drop_views(&mut self, statements: &[&str]) -> Result<()>;
     /// Every table in detail.
     fn describe(&mut self) -> Result<Vec<String>>;
     /// The tables that would not be as they are now if these statements had
@@ -486,12 +497,87 @@ fn count(fields: &mut Iter<'_, String>, max: usize) -> Result<usize> {
 
 // Accept one application-authored statement. Neither SQL comments nor a quoted
 // literal can be used to smuggle in a second statement. Bind all data separately.
+/// The next word, name in quotes or sign of a statement, without its quotes,
+/// and the text after it. Comments are no words.
+fn word(mut text: &str) -> (String, &str) {
+    loop {
+        text = text.trim_start();
+        let (end, skip) = match text.get(..2) {
+            Some("--") => ('\n'.to_string(), 2),
+            Some("/*") => ("*/".into(), 2),
+            _ => break,
+        };
+        let rest = &text[skip..];
+        text = rest.find(&end).map_or("", |at| &rest[at + end.len()..]);
+    }
+    let Some(first) = text.chars().next() else {
+        return (String::new(), "");
+    };
+    let close = match first {
+        '"' | '\'' | '`' => first,
+        '[' => ']',
+        _ => {
+            let plain = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+            let end = text.find(|c| !plain(c)).unwrap_or(text.len());
+            let end = if end == 0 { first.len_utf8() } else { end };
+            return (text[..end].into(), &text[end..]);
+        }
+    };
+    let mut name = String::new();
+    let mut rest = text[1..].chars();
+    while let Some(c) = rest.next() {
+        // Twice is the sign itself.
+        if c == close && (close == ']' || !rest.as_str().starts_with(close)) {
+            break;
+        }
+        if c == close {
+            rest.next();
+        }
+        name.push(c);
+    }
+    (name, rest.as_str())
+}
+
+/// Whether the statement is `CREATE VIEW` of this name, in any schema.
+fn makes_view(text: &str, name: &str) -> bool {
+    let (create, rest) = word(text);
+    let (view, mut rest) = word(rest);
+    if !create.eq_ignore_ascii_case("CREATE") || !view.eq_ignore_ascii_case("VIEW") {
+        return false;
+    }
+    let (mut made, mut after) = word(rest);
+    if made.eq_ignore_ascii_case("IF") && word(after).0.eq_ignore_ascii_case("NOT") {
+        rest = word(word(after).1).1;
+        (made, after) = word(rest);
+    }
+    let (dot, after) = word(after);
+    if dot == "." {
+        made = word(after).0;
+    }
+    made.eq_ignore_ascii_case(name)
+}
+
 fn sql<'a>(source: &'a str, allowed: &[&str]) -> Result<&'a str> {
     let text = source.trim().strip_suffix(';').unwrap_or(source.trim());
+    checked(text, allowed, false)
+}
+
+/// A statement of a migration. The body of a trigger has `;` inside. Only
+/// SQLite runs one, and it refuses text after the first statement.
+fn step<'a>(source: &'a str, allowed: &[&str]) -> Result<&'a str> {
+    let mut words = source.split_ascii_whitespace();
+    let trigger = words.next().is_some_and(|w| w.eq_ignore_ascii_case("CREATE"))
+        && words.next().is_some_and(|w| w.eq_ignore_ascii_case("TRIGGER"));
+    let text = source.trim().strip_suffix(';').unwrap_or(source.trim());
+    checked(text, allowed, trigger)
+}
+
+fn checked<'a>(text: &'a str, allowed: &[&str], body: bool) -> Result<&'a str> {
     let verb = text.split_ascii_whitespace().next().ok_or(INVALID)?;
     let lower = text.to_ascii_lowercase();
     if text.len() > MAX_SQL
-        || text.contains([';', '\0'])
+        || text.contains('\0')
+        || (!body && text.contains(';'))
         || !allowed.iter().any(|v| verb.eq_ignore_ascii_case(v))
         || lower.contains("_kscript_migrations")
         // PostgreSQL's escaped identifiers can spell any name.

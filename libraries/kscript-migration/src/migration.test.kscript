@@ -42,6 +42,34 @@ fn testAlterReversesInOppositeOrder() {
     ])
 }
 
+fn testLowerCaseIndexes() {
+    migration people {
+        create("people") {
+            id()
+            string("address")
+            integer("team")
+            unique(["team", "address"], lower: ["address"])
+        }
+    }
+    migration renamed {
+        table("people") {
+            renameColumn("address", "mail")
+            index(["mail"], lower: ["mail"])
+        }
+    }
+    for dialect in ["sqlite", "postgres"] {
+        let steps = migration.plan([people, renamed], dialect)
+        assert(steps[0].up[1] == 'CREATE UNIQUE INDEX "people_team_address_lower_unique" ON "people" ("team", lower("address"))')
+        assert(steps[1].up[1] == 'CREATE INDEX "people_mail_lower_index" ON "people" (lower("mail"))')
+    }
+    // A renamed column stays in lower case for every later step.
+    let state = migration.replay([people, renamed])
+    let found: list = state["people"]["indexes"]
+    assert(found->count(fn(index: map): bool => index["lower"] == ["mail"]) == 2)
+    let table = migration.block("bad")->create("other")->string("a")
+    assert(rejected(table->unique(["a"], lower: ["b"]) catch => null))
+}
+
 fn testExplicitDirections() {
     migration dropLegacy {
         up() {

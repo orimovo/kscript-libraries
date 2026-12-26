@@ -7,6 +7,8 @@ mod atomic;
 mod change;
 #[path = "tests_log.rs"]
 mod log;
+#[path = "tests_schema.rs"]
+mod schema_objects;
 
 struct Scratch(PathBuf);
 
@@ -292,7 +294,8 @@ fn malformed_or_unsafe_requests_are_rejected() {
             "sql.migrate",
             "1",
             "1",
-            "CREATE VIRTUAL TABLE blocked USING fts5(a)",
+            // fts5 is the one kind a migration makes: tests_schema.rs.
+            "CREATE VIRTUAL TABLE blocked USING fts4(a)",
             "1",
             DOWN,
         ],
