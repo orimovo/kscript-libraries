@@ -158,6 +158,8 @@ Starting with `kscript-services` 0.1.0-rc.11, the provider can act as a relying 
 - Applications sharing an identity database keep separate sessions by `clientId`.
 - Key your own records on the account `subject`. The email address is only for display.
 
+⚠️ Update to 0.1.0-rc.37 on all workers that share the identity file at the same time, and do not go back. The update adds a column to the sign-in sessions, so an older service fails to sign anyone in with the file. A claim that `parseJson` cannot read, such as a number above 9223372036854775807 or more than 32 levels of lists, is left out.
+
 ## A shorter password minimum
 
 A new password has at least 15 characters. A project can lower that for itself, never below 8:
@@ -169,7 +171,7 @@ A new password has at least 15 characters. A project can lower that for itself, 
 | What | How it works |
 | --- | --- |
 | Range | 8 to 15. Another value stops the service at the start with `configuration` |
-| Log | The service says the value when it starts |
+| Log | The service says the value when it starts. A site of a KScript after 0.17.0 also prints it in its start log, as `Service  passwordMinimum is 10. The default is 15.` |
 | Covers | Registration, password changes and resets, and accounts that you import |
 | Your form | A rule of its own, such as `hidden string with { min: 15, max: 1024 }`, still applies: change it too |
 

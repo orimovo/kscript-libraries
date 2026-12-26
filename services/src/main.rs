@@ -161,6 +161,8 @@ fn object<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(
 }
 
 struct Services {
+    /// What the site of a host says when it starts.
+    notices: Vec<String>,
     database: Option<storage::Storage>,
     databases: BTreeMap<String, storage::Storage>,
     redis_named: BTreeMap<String, redis::Keys>,
@@ -384,7 +386,13 @@ impl Services {
             }
             _ => None,
         };
+        let notices = c
+            .password_minimum
+            .map(|minimum| format!("passwordMinimum is {minimum}. The default is 15."))
+            .into_iter()
+            .collect();
         Ok(Self {
+            notices,
             databases,
             redis_named,
             jobs_named,
@@ -591,9 +599,10 @@ fn serve(
     services: &mut Services,
 ) -> Result<(), &'static str> {
     let (jobs, next) = mpsc::sync_channel(0);
+    let notices = services.notices.clone();
     thread::Builder::new()
         .spawn(move || {
-            let mut intake = flight::Intake::default();
+            let mut intake = flight::Intake::saying(notices);
             let broken = loop {
                 match wire::read(&mut input) {
                     Ok(Some((fields, data))) => {
@@ -686,10 +695,9 @@ fn run() -> Result<(), &'static str> {
     let visits = &mut settings.visits;
     visits.get_or_insert_with(|| beside("kscript-services-visits.sqlite"));
     settings.database_log = beside("kscript-services-database.log");
-    let minimum = settings.password_minimum;
     let mut services = Services::open(settings)?;
-    if let Some(minimum) = minimum {
-        eprintln!("KScript service: passwordMinimum is {minimum}. The default is 15.");
+    for notice in &services.notices {
+        eprintln!("KScript service: {notice}");
     }
     if checks {
         return check(&mut services, io::stdout().lock());

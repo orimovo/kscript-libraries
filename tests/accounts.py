@@ -18,6 +18,7 @@ import re
 import secrets
 import shutil
 import sqlite3
+import struct
 import subprocess
 import tempfile
 import threading
@@ -173,6 +174,10 @@ def password_minimum(provider, root):
             assert result.returncode == 1 and f"({code})" in result.stderr, (result.returncode, result.stderr)
         else:
             assert result.returncode == 0 and f"passwordMinimum is {minimum}" in result.stderr, result.stderr
+    # A host does not show what the provider prints, so its features say it.
+    features = struct.pack("<II", 12, 8) + b"features"
+    result = subprocess.run([exe], input=features, capture_output=True, timeout=60)
+    assert b"say:passwordMinimum is 8" in result.stdout, result.stdout
 
 
 def open_from_webmail(address, folder, file, person, mail):
