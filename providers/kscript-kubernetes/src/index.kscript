@@ -92,6 +92,75 @@ fn checkService(name: string, service: map) {
     }
 }
 
+// A folder of a service of `provide(..)`, such as /data or /run/postgresql.
+fn checkFolder(path: any) {
+    if not (path->type() == "string" and path.length <= 240 and path->startsWith("/") and path != "/") => throw Deployment "Use an absolute folder of at most 240 characters"
+    for part in path->split("/")->skip(1) {
+        if part in ["", ".", ".."] or not part->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.") => throw Deployment "Invalid folder of a service"
+    }
+}
+
+fn checkWords(words: any) {
+    if not (words->type() == "list" and words.length >= 1 and words.length <= 128) => throw Deployment "A command needs 1 to 128 words"
+    for word in words {
+        if not (word->type() == "string" and word.length > 0 and word.length <= 4096) => throw Deployment "A command needs words of 1 to 4096 characters"
+    }
+}
+
+fn number(text: string, most: int): int {
+    positive(text)
+    if text->toInt() > most => throw Deployment "A number of a service is too large"
+    return text->toInt()
+}
+
+// What `provide(..)` of kscript/run gives, and nothing else.
+fn checkProvided(target: Environment, name: string, spec: any) {
+    serviceName(name)
+    if name == target.app or target.services->has(name) => throw Deployment "{name} is the name of another service or of the application"
+    if spec->type() != "map" => throw Deployment "Specify a service map for {name}"
+    for key in spec->keys() {
+        if not (key in ["command", "data", "image", "memory", "ports", "readOnly", "ready", "secretFiles", "temp", "user", "variables"]) => throw Deployment "Unknown field {key} of a service"
+    }
+    if not (spec->get("image")->type() == "string" and spec->get("user")->type() == "string") => throw Deployment "A service needs an image and a user"
+    checkImage(spec.image)
+    let ids = spec.user->split(":")
+    if ids.length != 2 => throw Deployment "Give the user of a service as UID:GID, and never root"
+    for id in ids { let _ = number(id, 999999) }
+    let ports = spec->get("ports") ?? []
+    if not (ports->type() == "list" and ports.length >= 1 and ports.length <= 32) => throw Deployment "A service needs 1 to 32 ports"
+    for pair in ports {
+        if pair->type() != "string" or pair->split(":").length != 2 => throw Deployment "Expected host:container port mapping"
+        for end in pair->split(":") { let _ = number(end, 65535) }
+    }
+    let variables = spec->get("variables") ?? {}
+    let secretFiles = spec->get("secretFiles") ?? {}
+    if not (variables->type() == "map" and variables.length <= 64 and secretFiles->type() == "map" and secretFiles.length <= 64) => throw Deployment "Supply at most 64 variables and 64 secret files"
+    for key, text in variables {
+        variableName(key)
+        if not (text->type() == "string" and text.length <= 4096) => throw Deployment "Environment values must be text"
+        for end in ["PASSWORD", "SECRET", "TOKEN", "KEY"] {
+            if key->endsWith(end) => throw Deployment "{key} would stand in the manifest. Name it in secretFiles:"
+        }
+    }
+    for key, secret in secretFiles {
+        variableName(key)
+        if variables->has(key) => throw Deployment "{key} has a value and is also in secretFiles:"
+        if secret->type() != "string" => throw Deployment "Give each secret file the name of a setting"
+        variableName(secret)
+    }
+    if spec->has("command") { checkWords(spec.command) }
+    if spec->has("ready") { checkWords(spec.ready) }
+    if spec->has("data") { checkFolder(spec.data) }
+    let temp = spec->get("temp") ?? []
+    if not (temp->type() == "list" and temp.length <= 16) => throw Deployment "Expected at most 16 temporary folders"
+    for path in temp { checkFolder(path) }
+    if spec->has("readOnly") and spec.readOnly->type() != "bool" => throw Deployment "readOnly is true or false"
+    if spec->has("memory") {
+        if spec.memory->type() != "string" => throw Deployment "Service memory must be text"
+        let _ = memoryLimit(spec.memory)
+    }
+}
+
 fn checked(target: Environment): Environment {
     if target->keys() != [
         "action", "app", "command", "context", "cpu", "every", "health", "host", "image", "ingressClass",
@@ -265,28 +334,139 @@ export fn manifests(target: Environment): map {
     return {apiVersion: "v1", kind: "List", items: items}
 }
 
+// Only the application reaches a service of `provide(..)`: a Service alone is open to the whole cluster.
+fn closed(target: Environment, name: string, ports: list): map {
+    return resource(target, "networking.k8s.io/v1", "NetworkPolicy", name, {
+        podSelector: {matchLabels: labels(name)}, policyTypes: ["Ingress"],
+        ingress: [{
+            from: [{podSelector: {matchLabels: labels(target.app)}}],
+            ports: ports->map(fn(port) => {protocol: "TCP", port: port})
+        }]
+    })
+}
+
+// Kubernetes would read $(NAME) in a value or a command as another variable.
+fn literal(text: string): string => text->replace("$", "$$")
+
+// The container that `kscript run` starts, with its user, its folders and its check.
+fn started(target: Environment, name: string, spec: map): list {
+    let ports = (spec->get("ports") ?? [])->map(fn(pair) => pair->split(":")[1]->toInt())
+    let ids = spec.user->split(":")->map(fn(id) => id->toInt())
+    var worker = container(name, spec.image, ports[0], spec->get("memory") ?? "", "")
+    worker = worker->set("ports", ports->map(fn(port) => {containerPort: port}))
+    var security = worker.securityContext->merge({runAsUser: ids[0], runAsGroup: ids[1]})
+    if spec->get("readOnly") != true { security = security->remove("readOnlyRootFilesystem") }
+    worker = worker->set("securityContext", security)
+    var variables = spec->get("variables") ?? {}
+    var files = []
+    for key, secret in spec->get("secretFiles") ?? {} {
+        variables = variables->set(key, "/run/secrets/" + secret)
+        if not (secret in files) { files = files->push(secret) }
+    }
+    var mounts = []
+    var volumes = []
+    var items = [closed(target, name, ports)]
+    if spec->has("data") {
+        let claim = name + "-data"
+        items = items->push(resource(target, "v1", "PersistentVolumeClaim", claim, {
+            accessModes: ["ReadWriteOnce"], resources: {requests: {storage: "1Gi"}}
+        }))
+        var mount = {name: "data", mountPath: spec.data}
+        // A new disk holds lost+found. MySQL and MariaDB start in an empty folder only, and PostgreSQL
+        // in a folder that it made itself.
+        if name in ["mysql", "mariadb"] { mount = mount->set("subPath", "data") }
+        if name == "postgres" { variables = variables->set("PGDATA", spec.data + "/pgdata") }
+        mounts = mounts->push(mount)
+        volumes = volumes->push({name: "data", persistentVolumeClaim: {claimName: claim}})
+    }
+    var folder = 0
+    for path in spec->get("temp") ?? [] {
+        let volume = "temp-" + folder->toString()
+        mounts = mounts->push({name: volume, mountPath: path})
+        volumes = volumes->push({name: volume, emptyDir: {}})
+        folder += 1
+    }
+    if files.length > 0 {
+        mounts = mounts->push({name: "secrets", mountPath: "/run/secrets", readOnly: true})
+        // 288 is 0440: the user of the service reads them through its group.
+        volumes = volumes->push({name: "secrets", secret: {
+            secretName: target.app + "-secrets", defaultMode: 288, items: files->map(fn(file) => {key: file, path: file})
+        }})
+    }
+    if mounts.length > 0 { worker = worker->set("volumeMounts", mounts) }
+    if variables.length > 0 {
+        worker = worker->set("env", variables->keys()->map(fn(key) => {name: key, value: literal(variables[key])}))
+    }
+    // `args` keeps the entrypoint of the image, as `command` does in Compose.
+    if spec->has("command") { worker = worker->set("args", spec.command->map(literal)) }
+    let check = spec->has("ready") ? {exec: {command: spec.ready}, timeoutSeconds: 5} : {tcpSocket: {port: ports[0]}}
+    worker = worker->set("readinessProbe", check->merge({periodSeconds: 2, failureThreshold: 60}))
+    var pod = deployment(target, name, worker, volumes, false)
+    pod.spec.template.spec = pod.spec.template.spec->set("securityContext", {fsGroup: ids[1]})
+    items = items->push(pod)
+    let open = ports->map(fn(port) => {name: "port-" + port->toString(), port: port, targetPort: port})
+    return items->push(resource(target, "v1", "Service", name, {selector: labels(name), ports: open}))
+}
+
+// The Secrets that are made by hand are read first. A Secret, or a key, that is not there stops
+// the plan before anything changes. The templates print nothing.
+fn checks(target: Environment, provided: map, options: list): list {
+    var keys = target.secrets
+    for _, spec in provided {
+        for _, secret in spec->get("secretFiles") ?? {} {
+            if not (secret in keys) { keys = keys->push(secret) }
+        }
+    }
+    var found = []
+    if target.pullSecret != "" {
+        found = found->push(options->push("get", "secret")->push(target.pullSecret, "--output=name"))
+    }
+    if keys.length > 0 {
+        let template = keys->map(fn(key) => "\{\{if .data." + key + "}}\{\{end}}")->join("")
+        found = found->push(options->push("get", "secret")->push(target.app + "-secrets", "--allow-missing-template-keys=false")->push("--output=go-template=" + template))
+    }
+    return found->map(fn(args) => {program: "kubectl", args: args, input: "", required: ["KUBECONFIG"]})
+}
+
 // Encode only the bounded, validated tree above. No caller-supplied maps pass through.
-// Only the value of a variable may hold any text.
-fn encode(value: any): string {
+// The value of a variable may hold any text, as may the command and the check of a service of
+// `provide(..)`, whose names `open` lists.
+fn encode(value: any, open: list<string>, free: bool): string {
     let kind = value->type()
     if kind == "bool" or kind == "int" { return value->toString() }
     if kind == "string" {
         if not value->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.@:/") => throw Deployment "Invalid manifest value"
         return '"' + value + '"'
     }
-    if kind == "list" { return '[' + value->map(encode)->join(",") + ']' }
+    if kind == "list" { return '[' + value->map(fn(item) => encode(item, open, free))->join(",") + ']' }
     if kind != "map" => throw Deployment "Unsupported configuration value"
-    let fields = value->keys()->map(fn(key) => encode(key) + ":" + (key == "value" ? value[key]->toJson() : encode(value[key])))
+    let inside = free or value->has("metadata") and (value.metadata->get("name") ?? "") in open
+    let fields = value->keys()->map(fn(key) {
+        let text = key == "value" or inside and key in ["args", "command"]
+        return encode(key, open, false) + ":" + (text ? value[key]->toJson() : encode(value[key], open, inside))
+    })
     return '{' + fields->join(",") + '}'
 }
 
-export fn deploy(name: string, target: Environment): map {
+fn planned(name: string, target: Environment, provided: map): map {
     if not (name === target.name) => throw Deployment "Selected name does not match deployment target"
     let options = ["--context", target.context, "--namespace", target.namespace]
     var args = options
     var input = ""
+    var before = []
     if target.action == "deploy" {
-        input = encode(manifests(target))
+        var document = manifests(target)
+        if provided.length > 0 {
+            if target.services.length + provided.length > 32 => throw Deployment "At most 32 companion services are supported"
+            for service, spec in provided { checkProvided(target, service, spec) }
+            var items = document.items
+            for service, spec in provided {
+                for item in started(target, service, spec) { items = items->push(item) }
+            }
+            document = document->set("items", items)
+            before = checks(target, provided, options)
+        }
+        input = encode(document, provided->keys(), false)
         args = options->push("apply", "--filename")->push("-")
     } else {
         let spec = checked(target)
@@ -297,11 +477,14 @@ export fn deploy(name: string, target: Environment): map {
             args = options->push("rollout", "undo")->push(resourceName)
         }
     }
-    return {program: "kubectl", args: args, input: input, required: ["KUBECONFIG"]}
+    let last = {program: "kubectl", args: args, input: input, required: ["KUBECONFIG"]}
+    return before.length == 0 ? last : {steps: before->push(last)}
 }
 
+export fn deploy(name: string, target: Environment): map => planned(name, target, {})
+
 // In an environment block, `deploy(to: kubernetes(...))` lowers to this hook with the setup built so far.
-export interface Source { name: string, kind: string, port: int, required?: list, variables?: map, services?: map }
+export interface Source { name: string, kind: string, port: int, required?: list, variables?: map, services?: map, images?: map, runtime?: string }
 
 export fn destination(
     setup: Source, image: string, context: string, namespace: string = "default",
@@ -312,8 +495,13 @@ export fn destination(
     cpu: string = "", keep: HistoryLimit = 3, wait: WaitSeconds = 120, services: map? = null,
     action: Action = Action.deploy, command: list<string>? = null
 ): map {
-    for name, _ in setup.services ?? {} {
-        throw Deployment "{name} does not run beside the application here. Run it elsewhere and write provide({name}, external: true)"
+    // What `provide(..)` starts has an image here. A rollback and a status concern the application alone.
+    var provided = {}
+    for name, spec in setup.services ?? {} {
+        if not (name in (setup.images ?? {})) => throw Deployment "{name} does not run beside the application here. Run it elsewhere and write provide({name}, external: true)"
+        if action != Action.deploy => continue
+        if setup.runtime != "docker" => throw Deployment "Write run(in: environment.docker), so that the application finds {name} by its name"
+        provided = provided->set(name, spec)
     }
     let variables = setup.variables ?? {}
     // A rollback starts what ran before, with what it had.
@@ -322,11 +510,11 @@ export fn destination(
         throw Deployment "The app requires {key}. Put it in the Secret of the app and name it in secrets:"
     }
     let listen: ServicePort = port ?? (setup.kind == "site" ? setup.port : 8080)
-    return deploy(setup.name, block(
+    return planned(setup.name, block(
         name: setup.name, image: image, context: context, namespace: namespace,
         app: app, replicas: replicas, port: listen, host: host, ingressClass: ingressClass,
         tlsSecret: tlsSecret, pullSecret: pullSecret, secrets: secrets, health: health,
         every: every, timeout: timeout, tries: tries, memory: memory, cpu: cpu,
         keep: keep, wait: wait, services: services, action: action, variables: variables, command: command
-    ))
+    ), provided)
 }

@@ -11,6 +11,14 @@ import tempfile
 PACKAGE = Path(__file__).resolve().parents[1]
 
 
+def provided(fields="", name="mailpit"):
+    """A service as a destination gets it, in a plan of its own."""
+    spec = ('{image: "example.org/team/mail@sha256:" + "a"->repeat(64), user: "65532:65532", ports: ["1025:1025"]}'
+            f'->merge({{{fields}}})')
+    return ('environment.destination(setup: {name: "shop", kind: "site", port: 8080, runtime: "docker", '
+            f'services: {{}}->set("{name}", {spec}), images: {{}}->set("{name}", "x")}}, image: target.image, context: "lab")')
+
+
 def check(cli, root):
     manifest = json.loads((PACKAGE / "kscript.json").read_text(encoding="utf-8"))
     deps = {manifest["name"]: {"path": PACKAGE.name, "labels": ["dev", "ci"]}}
@@ -63,7 +71,7 @@ assert(status.program == "kubectl" and status.input == "" and status.required ==
 let undo = environment.deploy("staging", target->set("action", environment.Action.rollback))
 assert(undo.args == options->push("rollout", "undo")->push("deployment/shop"))
 assert(undo.input == "" and undo.required == status.required and undo.program == status.program)
-''', encoding="utf-8")
+''' + "assert(" + provided() + ".program == \"kubectl\")\n", encoding="utf-8")
     invoke("lock")
     assert invoke("tree", "--why", manifest["name"])["effectiveGrants"] == []
     invoke("check")
@@ -144,6 +152,14 @@ assert(undo.input == "" and undo.required == status.required and undo.program ==
                        ("image", "db:latest"), ("port", "80"), ("data", "/etc"), ("data", "/var/lib/../etc"),
                        ("memory", "1.2Gi")]:
         services.append({"db": {**companion, key: value}})
+    # A service of `provide(..)` reaches the cluster only in the closed shape that kscript/run makes.
+    for fields in ['command: "id"', 'command: [1]', 'ready: [""]', 'user: "0:0"', 'user: "app"', 'ports: ["1025"]',
+                   'ports: ["0:0"]', 'ports: []', 'data: "data"', 'data: "/var/../etc"', 'temp: ["tmp"]', 'memory: "1.5m"',
+                   'variables: {API_TOKEN: "x"}', 'variables: {NAME: 1}', 'secretFiles: {A_FILE: "a b"}',
+                   'variables: {A: "x"}, secretFiles: {A: "B"}', 'privileged: true', 'readOnly: "yes"',
+                   'image: "db:latest"']:
+        bad.append(provided(fields))
+    bad.append(provided(name="--help"))
     errors = {}
     for key, values in {
         "app": ["--help", "1abc", "x" * 64, "k;id"],

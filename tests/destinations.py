@@ -24,7 +24,7 @@ CARRIES = {"docker", "fly", "kubernetes"}
 # Docker reads the restart policy and the required names from the run setup.
 EXTRA = {"docker": ', restart: "unless-stopped", require: ["APP_KEY"]'}
 PORT = {"docker": "port", "fly": "port", "kubernetes": "port", "server": "sitePort", "systemd": "sitePort"}
-# These targets run the application alone, and never leave a service out without a word.
+# Fly and systemd run the application alone, and never leave a service out without a word.
 BESIDE = "provide(mailpit)"
 PROGRAMS = {"server": "ssh", "systemd": "ssh", "fly": "flyctl", "kubernetes": "kubectl", "docker": "docker"}
 
@@ -164,6 +164,146 @@ def beside(run, project):
         deployed(f"server-wrong-{number}", "provide(postgres)", services, more, error="KS_THROW")
 
 
+def beside_kubernetes(root, env, run, project):
+    """What `provide(..)` starts runs in the cluster too, closed to everything but the application."""
+    pin = '"ghcr.io/acme/shop@sha256:" + "b"->repeat(64)'
+    target = f'context: "test-cluster", namespace: "acme", image: {pin}'
+
+    def listed(name, declared, settings, runtime=", in: environment.docker", **expect):
+        folder = project(name, ["kscript/run", "kscript/kubernetes"], (
+            'import "kscript/run" as environment\nimport "kscript/kubernetes" as target\n'
+            f'environment shop {{\n    run(as: site, entry: "web.kscript", port: 8080{runtime})\n    {declared}\n'
+            f'    deploy(to: target({target}{settings}))\n}}\n'))
+        return folder, run(folder, "deploy", "--env", "shop", "--plan", **expect)
+
+    provided = 'provide([environment.postgres, environment.redis, environment.mailpit], database: "shop")'
+    secrets = ', secrets: ["DATABASE_PASSWORD", "REDIS_PASSWORD"]'
+    folder, found = listed("kubernetes-beside", provided, secrets)
+    assert found["passEnv"] == ["KUBECONFIG"] and found["exec"] == ["kubectl"] and "program" not in found, found
+    check, apply = found["steps"]
+    options = ["--context", "test-cluster", "--namespace", "acme"]
+    assert [step["program"] for step in found["steps"]] == ["kubectl"] * 2, found
+    assert all(step["required"] == ["KUBECONFIG"] for step in found["steps"]), found
+    # The first step reads and changes nothing. It fails for a Secret or a key that is not there.
+    assert check["args"] == options + [
+        "get", "secret", "shop-secrets", "--allow-missing-template-keys=false",
+        "--output=go-template={{if .data.DATABASE_PASSWORD}}{{end}}{{if .data.REDIS_PASSWORD}}{{end}}"], check
+    assert check["input"] == ""
+    assert apply["args"] == options + ["apply", "--filename", "-"], apply
+    for word in ("delete", "replace", "--prune", "--force"):
+        assert all(word not in step["args"] for step in found["steps"]), found
+    items = json.loads(apply["input"])["items"]
+    order = [(item["kind"], item["metadata"]["name"]) for item in items]
+    assert order == [
+        ("Deployment", "shop"), ("Service", "shop"),
+        ("NetworkPolicy", "mailpit"), ("Deployment", "mailpit"), ("Service", "mailpit"),
+        ("NetworkPolicy", "postgres"), ("PersistentVolumeClaim", "postgres-data"), ("Deployment", "postgres"), ("Service", "postgres"),
+        ("NetworkPolicy", "redis"), ("PersistentVolumeClaim", "redis-data"), ("Deployment", "redis"), ("Service", "redis"),
+    ], order
+    by = {key: item["spec"] for key, item in zip(order, items)}
+    app = by[("Deployment", "shop")]["template"]["metadata"]["labels"]
+    for name, ports in (("postgres", [5432]), ("redis", [6379]), ("mailpit", [1025, 8025])):
+        policy = by[("NetworkPolicy", name)]
+        deployment = by[("Deployment", name)]
+        labels = deployment["template"]["metadata"]["labels"]
+        assert policy == {
+            "podSelector": {"matchLabels": labels}, "policyTypes": ["Ingress"],
+            "ingress": [{"from": [{"podSelector": {"matchLabels": app}}],
+                         "ports": [{"protocol": "TCP", "port": port} for port in ports]}],
+        }, policy
+        assert labels != app
+        # Never two copies on one volume.
+        assert deployment["replicas"] == 1 and deployment["strategy"] == {"type": "Recreate"}, deployment
+        service = by[("Service", name)]
+        assert service["selector"] == labels and [port["port"] for port in service["ports"]] == ports, service
+        assert "type" not in service
+        pod = deployment["template"]["spec"]
+        [worker] = pod["containers"]
+        security = worker["securityContext"]
+        assert security["runAsNonRoot"] and security["readOnlyRootFilesystem"] and security["runAsUser"] > 0, security
+        assert security["capabilities"] == {"drop": ["ALL"]} and not security["allowPrivilegeEscalation"]
+        assert pod["automountServiceAccountToken"] is False and pod["securityContext"] == {"fsGroup": security["runAsGroup"]}
+        assert worker["readinessProbe"]["exec"]["command"], worker
+        assert "command" not in worker, "the entrypoint of the image stays"
+
+    def parts(name):
+        pod = by[("Deployment", name)]["template"]["spec"]
+        [worker] = pod["containers"]
+        return worker, {volume["name"]: volume for volume in pod["volumes"]}, {
+            mount["mountPath"]: mount for mount in worker["volumeMounts"]}, {
+            item["name"]: item["value"] for item in worker.get("env", [])}
+
+    worker, volumes, mounts, variables = parts("postgres")
+    assert variables == {
+        "POSTGRES_DB": "shop", "POSTGRES_USER": "app", "POSTGRES_PASSWORD_FILE": "/run/secrets/DATABASE_PASSWORD",
+        "PGDATA": "/var/lib/postgresql/data/pgdata"}, variables
+    assert volumes["secrets"]["secret"] == {
+        "secretName": "shop-secrets", "defaultMode": 0o440, "items": [{"key": "DATABASE_PASSWORD", "path": "DATABASE_PASSWORD"}]}
+    assert mounts["/run/secrets"]["readOnly"] is True
+    assert mounts["/var/lib/postgresql/data"] == {"name": "data", "mountPath": "/var/lib/postgresql/data"}
+    assert volumes["data"] == {"name": "data", "persistentVolumeClaim": {"claimName": "postgres-data"}}
+    assert {"/tmp", "/run/postgresql"} <= set(mounts)
+    worker, volumes, mounts, variables = parts("redis")
+    # The command of the container keeps the entrypoint, and Kubernetes takes no `$(..)` out of it.
+    assert worker["args"][:2] == ["sh", "-c"] and "/run/secrets/REDIS_PASSWORD" in worker["args"][2], worker
+    assert worker["readinessProbe"]["exec"]["command"][2].count("$(") == 2, worker
+    worker, volumes, mounts, variables = parts("mailpit")
+    assert "data" not in volumes and "secrets" not in volumes and variables["MP_UI_BIND_ADDR"] == "0.0.0.0:8025"
+    assert worker["resources"]["limits"] == {"memory": "64Mi"}
+    # The application reads its passwords as before, from the same Secret.
+    worker = by[("Deployment", "shop")]["template"]["spec"]["containers"][0]
+    assert {item["name"] for item in worker["env"] if "valueFrom" in item} == {"DATABASE_PASSWORD", "REDIS_PASSWORD"}
+
+    # A check that fails stops the plan before anything changes.
+    log, broken = root / "kubectl.log", root / "kubectl.broken"
+    mock = root / "kubernetes-beside-mock" / "kubectl"
+    mock.parent.mkdir()
+    mock.write_text(
+        "#!/usr/bin/python3 -I\nimport os, sys\nsys.stdin.read()\n"
+        f"open({str(log)!r}, 'a').write(sys.argv[5] + '\\n')\n"
+        f"sys.exit(1 if sys.argv[5] == 'get' and os.path.exists({str(broken)!r}) else 0)\n", encoding="utf-8")
+    mock.chmod(0o700)
+    env["KUBECONFIG"] = "fixture"
+    grants = ["--exec", str(mock), "--pass-env", "KUBECONFIG"]
+    if os.name != "nt":
+        broken.write_text("")
+        run(folder, "deploy", "--env", "shop", *grants, error="KS_COMMAND_EXIT")
+        assert log.read_text().split() == ["get"], log.read_text()
+        broken.unlink()
+        log.unlink()
+        assert run(folder, "deploy", "--env", "shop", *grants)["code"] == 0
+        assert log.read_text().split() == ["get", "apply"], log.read_text()
+
+    _, found = listed("kubernetes-pull", "provide(environment.mySql)",
+                      ', secrets: ["DATABASE_PASSWORD"], pullSecret: "registry"')
+    pull, check, apply = found["steps"]
+    assert pull["args"][4:] == ["get", "secret", "registry", "--output=name"], pull
+    assert "{{if .data.DATABASE_ROOT_PASSWORD}}" in check["args"][-1], check
+    items = json.loads(apply["input"])["items"]
+    [database] = [item["spec"]["template"]["spec"] for item in items if item["kind"] == "Deployment" and item["metadata"]["name"] == "mysql"]
+    assert database["imagePullSecrets"] == [{"name": "registry"}]
+    # A new disk holds a folder of its own, which this database will not start in.
+    assert {"name": "data", "mountPath": "/var/lib/mysql", "subPath": "data"} in database["containers"][0]["volumeMounts"]
+
+    # Only an application with a Secret to read needs the first step.
+    _, found = listed("kubernetes-mail", "provide(environment.mailpit)", "")
+    assert found["program"] == "kubectl" and "steps" not in found, found
+    # A rollback and a status concern the application alone.
+    _, found = listed("kubernetes-undo", provided, secrets + ', action: "rollback"')
+    assert found["args"][4:6] == ["rollout", "undo"], found
+
+    for name, declared, settings, runtime, named in (
+            ("loopback", provided, secrets, "", "mailpit"),
+            ("own-service", 'service("search", image: "docker.io/acme/search@sha256:" + "e"->repeat(64))', "", ", in: environment.docker", "search"),
+            ("own-postgres", 'provide(environment.postgres, external: true)\n    service("postgres", image: "docker.io/acme/db@sha256:" + "e"->repeat(64))',
+             ', secrets: ["DATABASE_PASSWORD"]', ", in: environment.docker", "postgres"),
+            ("no-secret", provided, ', secrets: ["REDIS_PASSWORD"]', ", in: environment.docker", "DATABASE_PASSWORD"),
+            ("same-name", "provide(environment.mailpit)", ', app: "mailpit"', ", in: environment.docker", "mailpit"),
+            ("twice", "provide(environment.mailpit)",
+             ', services: {mailpit: {image: "docker.io/acme/mail@sha256:" + "e"->repeat(64), port: 1025}}', ", in: environment.docker", "mailpit")):
+        listed(f"kubernetes-{name}", declared, settings, runtime, error="KS_THROW", names=named)
+
+
 def check(cli, root):
     env = dict(os.environ, KSCRIPT_HOME=str(root / "home"), KSCRIPT_ENV="ci")
     # A compiler up to 0.16.0 stops at the same place, and does not repeat what a package says.
@@ -232,7 +372,7 @@ def check(cli, root):
     for slug, declared in (
             ("fly", 'require: ["LOST_KEY"]'), ("kubernetes", 'require: ["LOST_KEY"]'),
             ("systemd", 'require: ["LOST_KEY"]'), ("systemd", 'set: {LOST_KEY: "one"}'),
-            ("fly", BESIDE), ("kubernetes", BESIDE), ("systemd", BESIDE),
+            ("fly", BESIDE), ("systemd", BESIDE),
             ("server", 'require: ["LOST_KEY"]'), ("server", 'set: {LOST_KEY: "one"}')):
         folder = root / f"{slug}-listed"
         before = (folder / "environments.kscript").read_text(encoding="utf-8")
@@ -245,6 +385,7 @@ def check(cli, root):
         (folder / "environments.kscript").write_text(before, encoding="utf-8")
     allowed(run, project)
     beside(run, project)
+    beside_kubernetes(root, env, run, project)
     print(f"{len(SETTINGS)} destinations matched their registrations and dispatched to mocks.")
 
 

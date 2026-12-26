@@ -533,11 +533,28 @@ fn checkedStep(name: string, step: map) {
     }
     let command: Plan = {program: step.program, args: step.args, input: step.input, required: step.required}
     let args = command.args
-    if not (args.length > 0 and args.length <= 128 and command.required == []) => throw Validation "Expected 1 to 128 step arguments and no forwarded variables"
+    let cluster = command.program == "kubectl"
+    if not (args.length > 0 and args.length <= 128 and command.required == (cluster ? ["KUBECONFIG"] : [])) => throw Validation "Expected 1 to 128 step arguments and no forwarded variables, or the configuration of kubectl"
     for arg in args {
         if arg->type() != "string" => throw Validation "Deployment arguments must be strings"
     }
-    if not (command.program in ["docker", "rsync", "ssh"]) => throw Validation "Unsupported deployment program"
+    if not (command.program in ["docker", "kubectl", "rsync", "ssh"]) => throw Validation "Unsupported deployment program"
+    // A step of kubectl reads one Secret, or applies what stands in the plan.
+    if cluster {
+        if not (args.length >= 7 and args[0] == "--context" and args[2] == "--namespace") => throw Validation "Expected kubectl with a context and a namespace"
+        for text in [args[1], args[3]] {
+            if text->startsWith("-") => throw Validation "Invalid Kubernetes context or namespace"
+        }
+        let rest = args->skip(4)
+        if rest != ["apply", "--filename", "-"] {
+            if not (rest.length >= 4 and rest[0] == "get" and rest[1] == "secret" and command.input == "") => throw Validation "Unsupported kubectl step"
+            let secret = rest[2]
+            if not (secret.length > 0 and secret.length <= 253 and not secret->startsWith("-") and secret->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789-.")) => throw Validation "Invalid Secret name"
+            for flag in rest->skip(3) {
+                if not (flag == "--output=name" or flag == "--allow-missing-template-keys=false" or flag->startsWith("--output=go-template=")) => throw Validation "Unsupported kubectl step"
+            }
+        }
+    }
     if command.program == "docker" {
         // A folder of its own: no login or plugin setting of this machine takes part.
         if not (args.length >= 4 and args[0] == "--config" and args[1]->startsWith('${temp:')) => throw Validation "Expected Docker with settings of its own"
