@@ -132,7 +132,7 @@ This makes `Notes.app`, or a folder with `Notes.exe` or the Linux program `Notes
 | `button` | `primary`, `disabled`, `tooltip` |
 | `field`, `area` | `onChange` gets every letter. `onLeave` gets the trimmed text once the person leaves the field or presses Enter. `field` has `onEnter` too |
 | `number` | `min`, `max` and `step`. The handler only gets numbers that fit, and the field says what is wrong with others. A whole `step` gives an `int` |
-| `select` | Takes texts, or `ui.choice(label, value)` |
+| `select` | Takes texts, or `ui.choice(label, value)`. Two choices may share a label |
 | `checkbox`, `slider` | `onChange` takes the new value |
 | `box` | A background, a border or padding around one element. With `onClick` all of it is a button |
 | `tip(element, text)` | Words that show when the pointer rests on any element |

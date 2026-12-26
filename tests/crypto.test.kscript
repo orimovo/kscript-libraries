@@ -1,0 +1,69 @@
+import "kscript/crypto" as crypto
+
+assert(crypto.legacyMd5("abc") == "900150983cd24fb0d6963f7d28e17f72")
+assert(crypto.legacySha1("abc") == "a9993e364706816aba3e25717850c26c9cd0d89d")
+assert(crypto.sha512("abc")->startsWith("ddaf35a193617aba") and crypto.sha512("abc").length == 128)
+
+// RFC 2202 and RFC 4231, in hexadecimal and in base64.
+let message = "what do ya want for nothing?"
+assert(crypto.hmac("Jefe", message, hash: crypto.Hash.sha1) == "effcdf6ae5eb2fa2d27416d5f184df9c259a7c79")
+assert(crypto.hmac("Jefe", message, hash: crypto.Hash.sha512)->startsWith("164b7a7bfcf819e2"))
+assert(crypto.hmac("Jefe", message) == crypto.hmacSha256("Jefe", message))
+let signed = crypto.hmac("Jefe", message, base64: true)
+assert(signed == "W9zBRr9gdU5qBCQmCJV1x1oAPwidJzmDnexYuWTsOEM=")
+assert(crypto.verifyHmac("Jefe", message, signed, base64: true))
+assert(not crypto.verifyHmac("Jefe", message + " ", signed, base64: true))
+assert(crypto.verifyHmac("Jefe", message, "effcdf6ae5eb2fa2d27416d5f184df9c259a7c79", hash: crypto.Hash.sha1))
+
+// A stored token is sealed, and only its own key and place open it.
+let key = crypto.encryptionKey()
+// A new key stays out of output, also inside an object that holds it.
+assert(not {made: key}->toJson()->contains(key->reveal()))
+let sealed = crypto.encrypt(key, "token of £ and 漢字", context: "user:7")
+assert(not sealed->contains("token"))
+assert(crypto.decrypt(key, sealed, context: "user:7") == "token of £ and 漢字")
+fn refusal(keys: any, sealed: string, context: string): string {
+    try { return "opened {crypto.decrypt(keys, sealed, context: context)}" }
+    catch CryptoDecrypt { return err.message }
+}
+let other = crypto.encryptionKey()
+let no = refusal(key, sealed, "user:8")
+assert(not no->startsWith("opened"))
+assert(refusal(other, sealed, "user:7") == no and refusal(key, sealed + "A", "user:7") == no)
+assert(refusal(key, "not sealed", "") == no)
+// After a change of key the older one still opens what it sealed.
+assert(crypto.decrypt([other, key], sealed, context: "user:7") == "token of £ and 漢字")
+assert(crypto.decrypt([other->reveal(), key->reveal()], sealed, context: "user:7") == "token of £ and 漢字")
+// The key stands in the settings as hidden, so it stays out of output and JSON.
+struct Kept { key: hidden string }
+let kept: Kept = {key: key}
+assert(not "{kept->toJson()}"->contains(key->reveal()))
+assert(crypto.decrypt(kept.key, sealed, context: "user:7") == "token of £ and 漢字")
+let weak = crypto.encrypt("password", "text") catch CryptoService => "refused"
+assert(weak == "refused")
+
+// ES256, its JSON web key and its thumbprint.
+let pair = crypto.keyPair()
+let private = pair.privateKey->reveal()
+assert(not pair->toJson()->contains("PRIVATE"))
+let signature = crypto.sign(private, "header.claims")
+assert(signature.length == 86 and crypto.verify(pair.publicKey, "header.claims", signature))
+assert(not crypto.verify(pair.publicKey, "header.claim", signature))
+assert(crypto.publicKey(private) == pair.publicKey)
+let jwk = crypto.jwk(pair.publicKey)
+assert(jwk->get("kty") == "EC" and jwk->get("crv") == "P-256")
+assert(crypto.publicKeyFromJwk(jwk) == pair.publicKey)
+// A JWKS says what a key is for. One for encryption checks no signature.
+var named = jwk
+named["use"] = "sig"
+assert(crypto.publicKeyFromJwk(named) == pair.publicKey)
+named["use"] = "enc"
+assert((crypto.publicKeyFromJwk(named) catch CryptoService => "refused") == "refused")
+assert(crypto.thumbprint(pair.publicKey).length == 43)
+assert(crypto.jwk("11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=")->get("kty") == "OKP")
+
+let request = crypto.certificateRequest(private, ["shop.example", "www.shop.example"])
+assert(request->startsWith("-----BEGIN CERTIFICATE REQUEST-----"))
+let refused = crypto.certificateRequest(private, []) catch CryptoService => "refused"
+assert(refused == "refused")
+echo "crypto passed"

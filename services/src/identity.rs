@@ -26,8 +26,11 @@ macro_rules! live {
 mod accounts;
 mod codes;
 mod guests;
+mod hashes;
+mod keys;
 mod mailer;
 mod passkeys;
+mod seal;
 mod tokens;
 mod values;
 
@@ -406,7 +409,7 @@ fn crypto_basic(fields: &[String]) -> Reply {
         [op, key, message, mac] if op == "crypto.verifyHmacSha256" => {
             u8::from(verify_mac(key.as_bytes(), message.as_bytes(), mac)?).to_string()
         }
-        _ => return Err("operation"),
+        _ => return hashes::crypto(fields),
     };
     Ok(vec![value])
 }

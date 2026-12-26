@@ -6,3 +6,7 @@ export type Ed25519PrivateKey with [string] { min: 44, max: 44, pattern: '[A-Za-
 export type Ed25519Signature with [string] { max: 128 }
 /// A fresh key pair. Never log `privateKey`.
 export interface Ed25519KeyPair { publicKey: Ed25519PublicKey, privateKey: Ed25519PrivateKey }
+/// The hash of an HMAC. `sha1` is for systems that know no other.
+export enum Hash { sha1, sha256, sha512 }
+/// An ES256 key pair, both as PEM. `privateKey` stays out of output and JSON: `->reveal()` reads it.
+export interface KeyPair { publicKey: string, privateKey: hidden string }
