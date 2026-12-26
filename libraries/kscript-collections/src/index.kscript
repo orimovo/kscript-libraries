@@ -180,3 +180,176 @@ export fn bitAnd(self: int, other: int): int => bits(self, other, false)
 
 /// Bitwise OR of two numbers that are not negative.
 export fn bitOr(self: int, other: int): int => bits(self, other, true)
+
+fn isUpper(char: string): bool => char != char->lower()
+
+fn isLower(char: string): bool => char != char->upper()
+
+// The words of a name. Spaces and punctuation part them, and so does a capital
+// after a small letter or a digit, or the last capital of a run before a small
+// one. The `s` of a plural, as in `userIDs`, is not such a small one.
+fn words(text: string): list<string> {
+    var out: list<string> = []
+    var word = ""
+    let chars = text->chars()
+    for at in 0..chars.length {
+        let char = chars[at]
+        if char == "'" or char == "’" { continue }
+        if char->isBlank() or '_-./\\:,;!?()[]{}<>"#$%&*+=@^`|~'->contains(char) {
+            if word != "" { out = out->push(word) }
+            word = ""
+            continue
+        }
+        if word != "" and isUpper(char) {
+            let last = word->slice(-1)
+            let next = at + 1 < chars.length ? chars[at + 1] : ""
+            let plural = next == "s" and (at + 2 >= chars.length or not isLower(chars[at + 2]))
+            if isLower(last) or "0123456789"->contains(last) or (isUpper(last) and isLower(next) and not plural) {
+                out = out->push(word)
+                word = ""
+            }
+        }
+        word += char
+    }
+    if word != "" { out = out->push(word) }
+    return out
+}
+
+fn capitalised(word: string): string => word->slice(0, 1)->upper() + word->slice(1)->lower()
+
+/// The words of a name in small letters with `_` between them: `HTMLParser` gives `html_parser`.
+export fn snakeCase(self: string): string => words(self)->map(->lower())->join("_")
+
+/// The words of a name in small letters with `-` between them.
+export fn kebabCase(self: string): string => words(self)->map(->lower())->join("-")
+
+/// The words of a name joined, each with a capital first.
+export fn pascalCase(self: string): string => words(self)->map(fn(word) => capitalised(word))->join("")
+
+/// As `pascalCase`, with the first word in small letters.
+export fn camelCase(self: string): string {
+    let parts = words(self)
+    if parts.length == 0 { return "" }
+    return parts[0]->lower() + parts->skip(1)->map(fn(word) => capitalised(word))->join("")
+}
+
+/// Every way to pick `size` items, each in the order of the list.
+export fn combinations(self: list, size: int): list {
+    if size < 0 {
+        throw CollectionError "The number of items to pick is negative"
+    }
+    var out = []
+    if size > self.length { return out }
+    // The places of the items in the present pick.
+    var places = (0..size)->map(fn(at) => at)
+    while true {
+        out = out->push(places->map(fn(at) => self[at]))
+        var last = size - 1
+        while last >= 0 and places[last] == self.length - size + last { last -= 1 }
+        if last < 0 { return out }
+        places[last] += 1
+        for next in last + 1..size { places[next] = places[next - 1] + 1 }
+    }
+    return out
+}
+
+/// Every order of the items, sorted by their places in the list.
+export fn permutations(self: list): list {
+    var out = []
+    var places = (0..self.length)->map(fn(at) => at)
+    while true {
+        out = out->push(places->map(fn(at) => self[at]))
+        var pivot = places.length - 2
+        while pivot >= 0 and places[pivot] > places[pivot + 1] { pivot -= 1 }
+        if pivot < 0 { return out }
+        var other = places.length - 1
+        while places[other] < places[pivot] { other -= 1 }
+        let held = places[pivot]
+        places[pivot] = places[other]
+        places[other] = held
+        var low = pivot + 1
+        var high = places.length - 1
+        while low < high {
+            let swapped = places[low]
+            places[low] = places[high]
+            places[high] = swapped
+            low += 1
+            high -= 1
+        }
+    }
+    return out
+}
+
+/// This map with `more` laid over it. Maps inside maps are merged too; any other value of `more` replaces the old one.
+export fn deepMerge(self: map, more: map): map {
+    var out = self
+    for key, value in more {
+        let old = out->get(key)
+        if old != null and value != null and old->type() == "map" and value->type() == "map" {
+            out[key] = deepMerge(old, value)
+        } else {
+            out[key] = value
+        }
+    }
+    return out
+}
+
+/// The value below which `percent` of the numbers lie, between two of them when it falls there. Null for an empty list.
+export fn percentile(self: list, percent: int|float): float? {
+    if percent < 0 or percent > 100 {
+        throw CollectionError "A percentile is from 0 to 100"
+    }
+    if self.length == 0 { return null }
+    let sorted = self->sortBy(fn(n) => n)
+    let rank = percent * 1.0 * (sorted.length - 1) / 100
+    let low = rank->floor()
+    let high = rank->ceil()
+    return sorted[low] * 1.0 + (sorted[high] - sorted[low]) * (rank - low)
+}
+
+export struct Step { keeps: bool, run: function }
+
+export struct Lazy { items: list, from: int, until: int, steps: list<Step> }
+
+/// A pipeline over a list that works on an item only when a result needs it.
+export fn lazy(items: list): Lazy => Lazy(items: items, from: 0, until: items.length, steps: [])
+
+/// A pipeline over the whole numbers from `from` up to, but not with, `until`. No list of them is made.
+export fn numbers(from: int, until: int): Lazy => Lazy(items: [], from: from, until: until, steps: [])
+
+fn then(source: Lazy, keeps: bool, run: function): Lazy => Lazy(items: source.items, from: source.from, until: source.until, steps: source.steps->push(Step(keeps: keeps, run: run)))
+
+/// Keeps the items the test accepts.
+export fn filter(self: Lazy, test: function): Lazy => then(self, true, test)
+
+/// Changes each item.
+export fn map(self: Lazy, change: function): Lazy => then(self, false, change)
+
+/// The first `count` results. Items after the last one needed are never read.
+export fn take(self: Lazy, count: int): list {
+    var out = []
+    if count <= 0 { return out }
+    for at in self.from..self.until {
+        var item = self.items.length > 0 ? self.items[at] : at
+        var kept = true
+        for step in self.steps {
+            if not step.keeps {
+                item = step.run(item)
+            } else if not step.run(item) {
+                kept = false
+                break
+            }
+        }
+        if kept {
+            out = out->push(item)
+            if out.length == count { return out }
+        }
+    }
+    return out
+}
+
+/// The first result, or null.
+export fn first(self: Lazy): any => take(self, 1)->first()
+
+/// Every result, as a list.
+export fn toList(self: Lazy): list => take(self, 9223372036854775807)

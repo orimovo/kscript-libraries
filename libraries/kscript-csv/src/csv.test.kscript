@@ -125,3 +125,47 @@ fn testLimits() {
     let marks = csv.decode('"'->repeat(100000))
     assert(marks.rows[0][0].length == 49999)
 }
+
+fn testSpaces() {
+    let text = "1  2 3\n  4 5    6  \n"
+    assert(csv.separatorOf(text, spaces: true) == csv.Separator.space)
+    assert(csv.decode(text, separator: space).rows == [["1", "2", "3"], ["4", "5", "6"]])
+    assert(csv.decode("x y\r\n-1.5 2e3\r\n", separator: space).rows == [["x", "y"], ["-1.5", "2e3"]])
+    // A header of names over rows of numbers is found too.
+    assert(csv.separatorOf("width height\n1 2\n", spaces: true) == csv.Separator.space)
+    // Words with spaces are one cell, not numbers.
+    assert(csv.separatorOf("first name\nAda Lovelace\n", spaces: true) == csv.Separator.comma)
+    assert(csv.separatorOf("12\n34\n", spaces: true) == csv.Separator.comma)
+    assert(csv.separatorOf("a, b\n1, 2\n", spaces: true) == csv.Separator.comma)
+    // Unless asked for, spaces part nothing: numbers written with them stay one cell.
+    for old in ["phone\n0161 4960000\n", "amount\n1 000\n20\n", "1 000\n2 500\n999\n", "12 34\n"] {
+        assert(csv.separatorOf(old) == csv.Separator.comma)
+        assert(csv.decode(old, separator: csv.separatorOf(old)).error == null)
+    }
+    // Spaces inside quotes stay.
+    assert(csv.decode("\"a  b\"   2\n", separator: space).rows == [["a  b", "2"]])
+    let written = csv.encode([["a b", "2"], ["", "4"]], separator: space)
+    assert(written.text == "\"a b\" 2\r\n\"\" 4")
+    assert(csv.decode(written.text, separator: space).rows == [["a b", "2"], ["", "4"]])
+}
+
+fn testManySpacedQuotes() {
+    // More quote marks than a list holds pieces: spaces are still counted as one.
+    let many = csv.decode("\"a  a\"   \"b\"  \n"->repeat(6000), separator: space)
+    assert(many.error == null and many.rows.length == 6000)
+    assert(many.rows[0] == ["a  a", "b"] and many.rows[5999] == ["a  a", "b"])
+    // A quoted cell keeps its spaces and line breaks, and a mark written twice.
+    assert(csv.decode("  \"x \"\" y\n  z \"  1  \r\n  2 3 \r\n", separator: space).rows == [["x \" y\n  z ", "1"], ["2", "3"]])
+    assert(csv.decode("\ufeff  1 2\n", separator: space).rows == [["1", "2"]])
+    assert(csv.decode("1 2 \r", separator: space).error == csv.Error.lineBreak)
+}
+
+fn testHeader() {
+    assert(csv.hasHeader([["name", "age"], ["Ada", "36"]]))
+    assert(not csv.hasHeader([["Ada", "36"], ["Alan", "41"]]))
+    assert(not csv.hasHeader([["1.5", "-2"], ["3", "4"]]))
+    assert(not csv.hasHeader([["a", "a"], ["b", "c"]]))
+    assert(csv.hasHeader([["q1 2026", "v2"]]))
+    assert(csv.hasHeader([["name", ""], ["Ada", "36"]]))
+    assert(not csv.hasHeader([]))
+}

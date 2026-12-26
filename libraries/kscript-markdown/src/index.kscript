@@ -1831,3 +1831,67 @@ export fn render(source: string, headingIds: bool = false, most: int = 65536, an
 
 /// Renders doc comment text with render.
 export fn docblock(source: string): string => render(source)
+
+/// Text as Markdown that shows it as typed: no mark in it works, and each line stays a line.
+export fn escape(text: string): string {
+    let lines = text->replace("\r\n", "\n")->replace("\r", "\n")->split("\n")->map(fn(line) => line->trim()->replace(/[!-\/:-@\[-`{-~]/, fn(mark) => "\\" + mark.text))
+    var out = ""
+    for at in 0..lines.length {
+        out += lines[at]
+        if at + 1 < lines.length {
+            // A backslash at the end of a line breaks it inside a paragraph.
+            out += lines[at] != "" and lines[at + 1] != "" ? "\\\n" : "\n"
+        }
+    }
+    return out
+}
+
+// What `highlight` marks in each language. Comments and strings come first, so
+// that a word inside them is not marked again.
+fn marksOf(code: string, language: string): list => match {javascript: "js", ts: "js", typescript: "js", shell: "sh", bash: "sh", python: "py"}->get(language) ?? language {
+    "kscript" => code->findAll(/\/\/[^\n]*|\/\*[\s\S]*?(\*\/|$)|"(\\.|[^"\\\n])*"|'(\\.|[^'\\\n])*'|\b(any|async|await|break|case|catch|const|continue|echo|else|enum|error|export|false|finally|fn|for|if|import|in|interface|let|match|not|null|or|and|return|struct|throw|true|try|type|var|view|while)\b|\b\d[\w.]*/),
+    "js" => code->findAll(/\/\/[^\n]*|\/\*[\s\S]*?(\*\/|$)|"(\\.|[^"\\\n])*"|'(\\.|[^'\\\n])*'|`(\\[\s\S]|[^`\\])*`|\b(async|await|break|case|catch|class|const|continue|default|delete|else|export|extends|false|finally|for|from|function|if|import|in|instanceof|interface|let|new|null|of|return|static|switch|this|throw|true|try|type|typeof|undefined|var|void|while|yield)\b|\b\d[\w.]*/),
+    "json" => code->findAll(/"(\\.|[^"\\\n])*"|\b(true|false|null)\b|\b\d[\w.+-]*/),
+    "sql" => code->findAll(/--[^\n]*|\/\*[\s\S]*?(\*\/|$)|'(''|[^'])*'|"[^"\n]*"|\b(add|all|alter|and|as|asc|begin|between|by|case|check|column|commit|constraint|create|default|delete|desc|distinct|drop|else|end|exists|foreign|from|full|group|having|in|index|inner|insert|into|is|join|key|left|like|limit|not|null|offset|on|or|order|outer|primary|references|returning|right|rollback|select|set|table|then|union|unique|update|values|view|when|where|with)\b|\b\d[\w.]*/i),
+    "sh" => code->findAll(/[^\s"']#|#[^\n]*|"(\\[\s\S]|[^"\\])*"|'[^']*'|\b(case|do|done|echo|elif|else|esac|exit|export|fi|for|function|if|in|local|return|set|then|until|while)\b|\b\d[\w.]*/),
+    "py" => code->findAll(/#[^\n]*|"""[\s\S]*?("""|$)|'''[\s\S]*?('''|$)|"(\\.|[^"\\\n])*"|'(\\.|[^'\\\n])*'|\b(and|as|assert|async|await|break|class|continue|def|del|elif|else|except|False|finally|for|from|global|if|import|in|is|lambda|None|nonlocal|not|or|pass|raise|return|True|try|while|with|yield)\b|\b\d[\w.]*/),
+    any => [],
+}
+
+fn markKind(text: string): string {
+    if text->startsWith("//") or text->startsWith("/*") or text->startsWith("--") or text->startsWith("#") => return "comment"
+    if text->endsWith("#") and text.length == 2 => return "text"
+    let first = text->slice(0, 1)
+    if first == '"' or first == "'" or first == "`" => return "string"
+    return "0123456789"->contains(first) ? "number" : "keyword"
+}
+
+view Marked(pieces: list<Piece>) {
+    ```html
+    <k:for piece in pieces><k:if (piece.kind == "text")>{piece.text}<k:else /><span class="{piece.kind}">{piece.text}</span></k:if></k:for>
+    ```
+}
+
+view Highlighted(language: string, pieces: list<Piece>) {
+    ```html
+    <pre><k:if (language == "")><code>{Marked(pieces)}</code><k:else /><code class="language-{language}">{Marked(pieces)}</code></k:if></pre>
+    ```
+}
+
+/// Source code as markup a view takes, with `keyword`, `string`, `number` and `comment` spans. It knows kscript, js, ts, json,
+/// sql, sh and python; another language is shown with no spans. Throws MarkdownError from 20,000 characters or 5,000 marks.
+export fn highlight(code: string, language: string): view.Html {
+    if code.length > 19999 => throw MarkdownError "Expected at most 19,999 characters of code"
+    let name = language->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789+#-") ? language : ""
+    let marks = marksOf(code, name)
+    if marks.length > 4999 => throw MarkdownError "Expected shorter code: this has more than 4,999 marks"
+    var pieces: list<Piece> = []
+    var at = 0
+    for mark in marks {
+        if mark.start > at { pieces = pieces->push(Piece(kind: "text", text: code->slice(at, mark.start))) }
+        pieces = pieces->push(Piece(kind: markKind(mark.text), text: mark.text))
+        at = mark.end
+    }
+    if at < code.length { pieces = pieces->push(Piece(kind: "text", text: code->slice(at))) }
+    return Highlighted(name, pieces)
+}
