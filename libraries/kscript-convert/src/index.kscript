@@ -3,6 +3,9 @@ import "kscript/csv" as records
 /// Text formats that convert can read and encode can write.
 export enum Format { json, yaml, csv }
 
+/// The name of a file does not end in a format that encodeFor knows.
+export error FileFormat { name: string }
+
 // One value of the host holds at most 1 MiB, 10,000 items and, as JSON, 48
 // levels. What a result is wrapped in takes a few bytes too.
 fn maxBytes(): int => 1048320
@@ -782,4 +785,85 @@ export fn encode(value: any, to: Format, indented: bool = false, separator: reco
     let text = data->type() == "string" ? guarded(data) : outline(data, "")
     let _ = grown(0, text, 1)
     return text + "\n"
+}
+
+/// The text that a list or a map is for a file of this name: `.json`, `.yaml` or `.yml`, `.csv`, or `.tsv` with tabs, in any case. Throws FileFormat for another name, and what encode throws.
+export fn encodeFor(value: any, name: string, indented: bool = false): string {
+    let file = name->split("/")->last()->lower()
+    let ending = file->contains(".") ? file->split(".")->last() : ""
+    return match ending {
+        "json" => encode(value, to: json, indented: indented),
+        "yaml" => encode(value, to: yaml),
+        "yml" => encode(value, to: yaml),
+        "csv" => encode(value, to: csv),
+        "tsv" => encode(value, to: csv, separator: tab),
+        any => throw FileFormat(message: "The name of the file must end in .json, .yaml, .yml, .csv or .tsv", name: name)
+    }
+}
+
+// ---- Bytes of a file as text ----
+
+// The number that each letter of base64 stands for.
+fn sextets(): map {
+    var found = {"=": 0}
+    let letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"->chars()
+    for i in 0..letters.length { found = found->set(letters[i], i) }
+    return found
+}
+
+// UTF-16 of an even number of bytes, or null for half a pair. A byte of a
+// `bytes` value cannot be read as a number, so they come by way of base64.
+fn utf16(data: bytes, little: bool): string? {
+    if data.length % 2 == 1 => return null
+    let values = sextets()
+    let code = data->toBase64()
+    var text = ""
+    var left = data.length->divFloor(2)
+    var high = 0
+    var at = 0
+    while at < code.length {
+        // 8,000 letters are 3,000 units, which one list can hold.
+        let letters = code->slice(at, at + 8000)->chars()
+        at += 8000
+        var parts: list<string> = []
+        var i = 0
+        while i < letters.length {
+            let one: int = values[letters[i]] * 262144 + values[letters[i + 1]] * 4096 + values[letters[i + 2]] * 64 + values[letters[i + 3]]
+            var two = 0
+            if i + 4 < letters.length { two = values[letters[i + 4]] * 262144 + values[letters[i + 5]] * 4096 + values[letters[i + 6]] * 64 + values[letters[i + 7]] }
+            i += 8
+            // Six bytes are three units, each with its two bytes in file order.
+            for pair in [one->divFloor(256), one % 256 * 256 + two->divFloor(65536), two % 65536] {
+                if left == 0 { break }
+                left -= 1
+                let unit = little ? pair % 256 * 256 + pair->divFloor(256) : pair
+                if unit >= 55296 and unit < 57344 {
+                    if unit < 56320 {
+                        if high != 0 => return null
+                        high = unit
+                        continue
+                    }
+                    if high == 0 => return null
+                    parts->push(unicode(65536 + (high - 55296) * 1024 + unit - 56320) ?? "")
+                    high = 0
+                } else {
+                    if high != 0 => return null
+                    parts->push(unicode(unit) ?? "")
+                }
+            }
+        }
+        text += parts->join("")
+    }
+    return high == 0 ? text : null
+}
+
+/// The text of a file from its bytes, as Excel and Windows tools write them: UTF-8 with or without a byte order mark, or UTF-16 that begins with one. The mark is left out. Null for other bytes. `decodeText(io.readBytes("export.csv"))`. Throws Limit for UTF-16 of more than 512 KiB.
+export fn decodeText(data: bytes): string? {
+    let mark = data->slice(0, 2)->toBase64()
+    if mark == "//4=" or mark == "/v8=" {
+        if data.length > 524290 => throw Limit(message: "UTF-16 of more than 512 KiB", line: null, row: null)
+        return utf16(data->slice(2), mark == "//4=")
+    }
+    let text = data->utf8Text()
+    return text != null and text->startsWith("\ufeff") ? text->slice(1) : text
 }

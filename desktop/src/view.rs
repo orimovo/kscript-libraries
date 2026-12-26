@@ -67,9 +67,11 @@ pub enum Event {
         path: Vec<Step>,
         on: bool,
     },
+    /// The line's label and its place, which tells two lines of one label apart.
     Choose {
         path: Vec<Step>,
         value: String,
+        at: usize,
     },
     Slide {
         path: Vec<Step>,
@@ -985,14 +987,14 @@ impl View {
                     for (at, option) in node.options.iter().enumerate() {
                         let id = place.widget().with((at, option));
                         if item(ui, look, option, node.chosen == Some(at), id).clicked() {
-                            picked = Some(option.clone());
+                            picked = Some((at, option.clone()));
                         }
                     }
                 });
             });
-        if let Some(value) = picked {
+        if let Some((at, value)) = picked {
             let path = place.path();
-            self.send(Event::Choose { path, value });
+            self.send(Event::Choose { path, value, at });
         }
         (response, size)
     }

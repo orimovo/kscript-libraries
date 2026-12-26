@@ -105,6 +105,26 @@ It prints `[milk]` and `ann null 2`.
 | ⚠️ Written SQL | `sql.query` knows no owner. `fromSql` needs `anyOwner()` alone |
 | Unique values | Unique among all owners. `unique: [["owner", "slug"]]` makes them unique for each owner |
 
+A guest needs no table of its own: keep `guestId` of [kscript/auth](../kscript-auth/README.md) as the owner, and move the rows at sign-up.
+
+```kscript fragment
+let guest = auth.guestId(request)
+let cart = Note->ownedBy(guest.id)
+// only after the sign-in was checked
+cart->handOver(user.subject)
+http.redirect("/")->addCookie(auth.forgetGuest())
+```
+
+| `handOver(to)` | |
+| --- | --- |
+| ⚠️ When | Only after the sign-in is checked. `to` comes from the checked session, never from the request |
+| ⚠️ The guest id | Forget it afterwards, so the next person at this browser starts with none |
+| How | One statement, so one transaction. It gives the number of rows that moved |
+| What moves | Every row of the owner, or those that `where` keeps. Deleted rows too after `withDeleted()` |
+| Refused | Without `ownedBy`, after `anyOwner()`, or to the same owner |
+| Clash | A second row of a `unique:` set of the new owner throws `Conflict`, and nothing moves |
+| ⚠️ Several models | Hand each one over, in one `->atomic()` change |
+
 ## Save
 
 | Call | Result |
@@ -197,6 +217,21 @@ It prints `true`, `0 1` and `1`.
 | A table that is there | `timestamps()` and `softDeletes()` of [kscript/migration](../kscript-migration/README.md) add the columns. Old rows hold `null` |
 | Your own fields | `made: orm.CreatedAt?`, `changed: orm.UpdatedAt?` and `gone: orm.DeletedAt?` work without `with` |
 | ⚠️ The name `deleted_at` | Belongs to soft delete. A model that has it without soft delete is refused where it is declared. Add `with [orm.SoftDeletes]` and leave the field out, or name yours otherwise, such as `removed_at` |
+
+## Dates and times
+
+A field may be a `date` or a `datetime`. It needs a KScript release that has these types.
+
+```kscript fragment
+orm Book { id: orm.Id, title: string, published: date, sold: datetime? = null }
+
+Book->create(title: "Dune", published: "2026-03-01")
+Book->where(.published > "2026-01-01")->count()
+```
+
+The column holds the text, `2026-03-01` or `2026-12-25T10:00:00Z`, so it sorts by time. Every read gives the type back, also `max`, `min`, `pluck` and the groups. A value that is no date is refused. A stored text that is no date throws `Type`, and the error names the field and the row.
+
+⚠️ A `string` column that you turn into `datetime` keeps its old text, so `where`, `orderBy` and `after` compare that raw text for old rows.
 
 ## Find and filter
 
@@ -301,7 +336,9 @@ It prints `Dune`, `[Ben]`, `[2, 0]`, `new: 1`, `old: 1`, `1`, `[Dune, Emma]` and
 | `Author->notHaving(.books)` | Only rows without one |
 | `Book->pluck(.title, limit: 20)` | One column, so long texts are not read |
 | `Book->distinct(.shelf)` | Each value once, sorted |
+| `Book->pick([.title, .pages], limit: 20)` | Several columns, one map for each row. `unique: true` gives each combination once, sorted by those fields |
 | `Book->random()`, `Book->sample(3)` | One row, or some, picked at random without sorting the table |
+| `Book->fake(3, values: {shelf: "new"})` | [Made-up rows](#made-up-records) for tests and seeders |
 | `Book->where(…)->toSql()` | The SQL and its values that `rows` would send. Nothing runs |
 | `Book->dirty(book)` | The fields of a changed record that differ from the stored row |
 | `Book->fresh(book)` | The stored row again |
@@ -317,6 +354,32 @@ It prints `Dune`, `[Ben]`, `[2, 0]`, `new: 1`, `old: 1`, `1`, `[Dune, Emma]` and
 | Through another relation | `Note->having(.book, Book->where(author_id: ada.id))` reads the notes of an author. `with([.books], from: Book->where(…))` limits what is loaded |
 | A hidden field | `distinct` and grouping by it are refused, and `toSql` shows `[hidden]` |
 | Limits | 1,000 groups or distinct values, 200 links in one `sync`, 4 relation conditions inside each other |
+
+## Take rows for one worker
+
+```kscript
+import "kscript/orm" as orm
+import "kscript/database" as database
+
+orm Order { id: orm.Id, state: string = "new" }
+database.migrate([database.tables([Order])])
+for n in 0..5 { let made = Order->create({}) }
+
+let mine = Order->where(state: "new")->oldest(.id)->claim(2, state: "packing")
+echo mine.length
+echo Order->where(state: "new")->count()
+```
+
+It prints `2` and `3`.
+
+| `claim(limit, changes)` | |
+| --- | --- |
+| What it does | Changes up to 100 matching rows and gives them back, in one statement |
+| Many callers | No two get the same row. PostgreSQL skips rows that another caller holds, so nobody waits |
+| `orderBy` | Says which rows are taken first. The rows come back in no fixed order |
+| `where` | Needed. ⚠️ Change a field that it reads, or the next call takes the same rows |
+| Read, then decide | For a change that depends on what you read, use `->atomic()` of [kscript/sql](../kscript-sql/README.md#read-decide-and-write-as-one-change) |
+| Jobs | For work that needs retries and waits, use [kscript/queue](../kscript-queue/README.md) |
 
 ## Search by words
 
@@ -447,4 +510,21 @@ It is stored in the columns `target_type` and `target_id`. ⚠️ One column can
 
 MySQL and MariaDB are not supported: `kscript-services` has no driver for them.
 
-Tested on SQLite and PostgreSQL 17 with `python3 -B tests/storage.py KSCRIPT SERVICES --entry storage-NAME.test.kscript` for `everyday`, `where`, `relations`, `many`, `targets`, `tables`, `model`, `plans`, `queries`, `fields` and `search`. `python3 -B tests/orm_queries.py KSCRIPT SERVICES` counts the queries.
+Tested on SQLite and PostgreSQL 17 with `python3 -B tests/storage.py KSCRIPT SERVICES --entry storage-NAME.test.kscript` for `everyday`, `where`, `relations`, `many`, `targets`, `tables`, `model`, `plans`, `queries`, `fields`, `search` and `fake`. `python3 -B tests/orm_queries.py KSCRIPT SERVICES` counts the queries.
+
+## Made-up records
+
+`Book->fake(20)` saves 20 rows whose values follow the rules of the fields, and gives them back.
+
+| Field | Value |
+| --- | --- |
+| In `values` | That one, in every row |
+| With a default | The default |
+| `oneOf`, an enum | One of them |
+| Bounds of a number or a text | Inside them |
+| `email`, `uuid`, `slug` | A well formed one |
+| A link that must be there | A new row of the other model with `orm.BelongsTo`, else a row that is there |
+| A link that may be null | Null |
+| `pattern`, a list or a map, or a link to one of several models | Null where it may be, else give it in `values` |
+
+⚠️ A type with a check of its own (`fn valid`) and a rule between two fields are not met by chance: give those values.

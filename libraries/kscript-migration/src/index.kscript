@@ -171,6 +171,20 @@ fn altering(self: Migration): Migration {
     return flush(self)
 }
 
+/// Run the seeder of `database/seeders/NAME.kscript` at this place: `seed("2_titles")`. `kscript/database` runs it
+/// when the migration runs. Give it a migration of its own.
+export fn seed(self: Migration, name: string): Migration {
+    top(self, false)
+    if name.length == 0 or name.length > 63 or not name->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789_") => throw MigrationError "Name a seeder by its file: small letters, digits and _"
+    return record(self, {kind: "seed", name: name})
+}
+
+/// The seeder that a migration runs, or null.
+export fn seeded(step: Migration): string? {
+    let found = step.up->filter(fn(op) => op.kind == "seed")
+    return found->isEmpty() ? null : "{found[0].name}"
+}
+
 /// Record a step that drops a column. Only valid inside table().
 export fn dropColumn(self: Migration, column: string): Migration {
     let _ = quoted(column)
@@ -251,6 +265,26 @@ export fn bigInteger(self: Migration, name: string): Migration => add(self, name
 export fn boolean(self: Migration, name: string): Migration => add(self, name, "boolean")
 /// Add a floating point column.
 export fn float(self: Migration, name: string): Migration => add(self, name, "float")
+
+// The columns of a model's fields are text, as `kscript db make` writes them.
+/// Add a column for an `email` field.
+export fn email(self: Migration, name: string): Migration => text(self, name)
+/// Add a column for a `uuid` field.
+export fn uuid(self: Migration, name: string): Migration => text(self, name)
+/// Add a column for a password hash.
+export fn password(self: Migration, name: string): Migration => text(self, name)
+/// Add a column for JSON text.
+export fn json(self: Migration, name: string): Migration => text(self, name)
+/// Add a column for a `date`, such as `2026-03-01`.
+export fn date(self: Migration, name: string): Migration => text(self, name)
+/// Add a column for a `datetime`, such as `2026-12-25T10:00:00Z`.
+export fn datetime(self: Migration, name: string): Migration => text(self, name)
+/// Add a text column that holds only these values: `enum("state", ["draft", "done"])`. The database checks them.
+export fn enum(self: Migration, name: string, values: list<string>): Migration {
+    if values->isEmpty() => throw MigrationError "enum() needs at least one value"
+    let items = values->map(fn(value) => literal(value))->join(", ")
+    return amend(text(self, name), "check", "{quoted(name)} IN ({items})")
+}
 
 /// Add a column that references the id of another table. Both names are validated.
 export fn foreignId(self: Migration, name: string, references: string): Migration {
@@ -500,6 +534,7 @@ export fn reversed(state: map, op: map): list => undone(op, state)
 fn applied(state: map, op: map, dialect: Dialect): map {
     var next = state
     let kind = op.kind
+    if kind == "seed" { return next }
     if kind == "create" {
         next = next->set(op.table, {
             columns: op.columns->map(fn(column: map): map => made(op.table, column)), keys: op->get("keys", []),
@@ -755,6 +790,8 @@ fn render(op: map, dialect: Dialect, state: map, next: map, up: bool): list {
     if op.kind == "change" { return changing(op, dialect, state, next) }
     if op.kind == "dropColumn" { return dropping(op, dialect, state, next, up) }
     if op.kind == "statement" { return [op.text] }
+    // Changes nothing. The name stands in it, so another seeder is another plan.
+    if op.kind == "seed" { return ["DROP INDEX IF EXISTS \"kscript_seed_{op.name}\""] }
     if op.kind == "index" { return [createIndex(op)] }
     if op.kind == "addUnique" {
         if dialect == "sqlite" { return [createIndex(uniqueIndex(op.table, op.column))] }
@@ -802,14 +839,19 @@ fn render(op: map, dialect: Dialect, state: map, next: map, up: bool): list {
 fn inverse(ops: list, start: map, dialect: Dialect): list {
     var state = start
     var groups = []
+    var number = 0
     for op in ops {
-        groups = groups->push(undone(op, state))
-        state = applied(state, op, dialect)
+        number += 1
+        try {
+            groups = groups->push(undone(op, state))
+            state = applied(state, op, dialect)
+        } catch MigrationError as why { throw MigrationError "{placed(number, op)}: {why.message}" }
     }
     return groups->reverse()->flatten()
 }
 
 fn undone(op: map, state: map): list {
+    if op.kind == "seed" { return [op] }
     if op.kind == "create" { return [{kind: "drop", table: op.table, exists: false}] }
     if op.kind == "add" {
         var result = []
@@ -861,11 +903,23 @@ fn undone(op: map, state: map): list {
 }
 
 // Both directions of one migration as steps, and what it leaves behind.
+// Which step of the list it was, for a message.
+fn placed(number: int, op: map): string {
+    let table = op->get("table", "")
+    let column = op->get("column", "")
+    return "step {number}, {op.kind}{table == "" ? "" : " " + table}{column == "" ? "" : " " + column}"
+}
+
 fn directions(step: Migration, state: map, dialect: Dialect): map {
     if step.group != "" or step.inside => throw MigrationError "Unfinished migration"
     if step.up.length == 0 => throw MigrationError "Expected at least one step"
+    if seeded(step) != null and step.up.length > 1 => throw MigrationError "Give seed() a migration of its own"
     var after = state
-    for op in step.up { after = applied(after, op, dialect) }
+    var number = 0
+    for op in step.up {
+        number += 1
+        try { after = applied(after, op, dialect) } catch MigrationError as why { throw MigrationError "{placed(number, op)}: {why.message}" }
+    }
     let down = step.explicit ? step.down : inverse(step.up, state, dialect)
     if down.length == 0 => throw MigrationError "Expected at least one down step"
     return {down: down, after: after}
@@ -874,10 +928,14 @@ fn directions(step: Migration, state: map, dialect: Dialect): map {
 fn statements(ops: list, dialect: Dialect, start: map, up: bool): list<string> {
     var steps = []
     var state = start
+    var number = 0
     for op in ops {
-        let next = applied(state, op, dialect)
-        steps = append(steps, render(op, dialect, state, next, up))
-        state = next
+        number += 1
+        try {
+            let next = applied(state, op, dialect)
+            steps = append(steps, render(op, dialect, state, next, up))
+            state = next
+        } catch MigrationError as why { throw MigrationError "{up ? "" : "down "}{placed(number, op)}: {why.message}" }
     }
     var result: list<string> = []
     for step in joined(steps) {
@@ -952,9 +1010,12 @@ export fn plan(migrations: list, dialect: Dialect): list {
     var state = {}
     for item in migrations {
         let step: Migration = item
-        let both = directions(step, state, dialect)
-        result = result->push({version: version, up: statements(step.up, dialect, state, true), down: statements(both.down, dialect, both.after, false)})
-        state = both.after
+        if version == 1 and seeded(step) != null => throw MigrationError "Migration {step.name}: a seeder needs tables, so seed() cannot come first"
+        try {
+            let both = directions(step, state, dialect)
+            result = result->push({version: version, up: statements(step.up, dialect, state, true), down: statements(both.down, dialect, both.after, false)})
+            state = both.after
+        } catch MigrationError as why { throw MigrationError "Migration {step.name}, {why.message}" }
         version += 1
     }
     return result

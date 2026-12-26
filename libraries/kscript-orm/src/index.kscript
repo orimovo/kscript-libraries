@@ -105,6 +105,8 @@ fn kind(type: FieldType): Field {
     if type.name == "email" { return Field.email }
     if type.name == "uuid" { return Field.uuid }
     if type.name == "slug" { return Field.slug }
+    if type.name == "date" { return Field.date }
+    if type.name == "datetime" { return Field.datetime }
     // A list, a map or a record is kept as JSON text.
     if type.name == "map" or type.name->endsWith("[]") { return Field.json }
     throw ModelError "Unsupported field type"
@@ -203,6 +205,22 @@ export fn anyOwner(self: Model): Model {
     return item->remove("acting")->set("everyone", true)
 }
 
+/// Moves this owner's rows to another one, in one statement, and says how many there were: what a guest made goes to the account at sign-up, `Note->ownedBy(guest.id)->handOver(user.subject)`. `where` narrows it, and deleted rows stay unless you say `withDeleted()`. A row that would be the second of a `unique:` set of the new owner throws Conflict and changes nothing.
+export fn handOver(self: Model, owner: string): int {
+    let item = checked(self)
+    let name: string = ownerField(item) ?? throw ModelError "This model has no owner. Add with [orm.Owned]"
+    if item.acting == null => throw ModelError "Say whose rows move: ownedBy(who)->handOver(to)"
+    if owner == "" or owner == item.acting => throw ModelError "Name the new owner"
+    let row = cells(item, timed(item, {}->set(name, owner), ["updated"], moment()))
+    var updates = []
+    for column in row->keys() { updates = updates->push(quoted(column) + " = $" + (updates.length + 1)->toString()) }
+    let clause = matching(item, "", row->values())
+    let result = sql.execute("UPDATE " + quoted(item.table) + " SET " + updates->join(", ") + clause.text, params: clause.params)
+    if not result.ok and result.code == "sql_constraint" => throw bulkRefused(item, row)
+    if not result.ok => throw unavailable(result.code)
+    return result.affected
+}
+
 // The test that keeps to the owner's rows, after `params`. A model that is
 // owned and was told neither an owner nor anyOwner() is refused.
 fn kept_to(item: Model, prefix: string, params: list): Clause {
@@ -286,6 +304,8 @@ fn scalar(item: Model, name: string, value: any): bool {
     if field == Field.real { return kind == "float" }
     if field == Field.boolean { return kind == "bool" }
     if field == Field.text { return kind == "string" }
+    // A stored date is text until the record type reads it, which checks it.
+    if (field == Field.date or field == Field.datetime) and kind == "string" { return true }
     return kind == field
 }
 
@@ -316,7 +336,7 @@ fn shaped(shape: string, value: any): any {
         let number: float = value
         return number
     }
-    let field = {email: Field.email, uuid: Field.uuid, slug: Field.slug}->get(shape, null)
+    let field = {email: Field.email, uuid: Field.uuid, slug: Field.slug, date: Field.date, datetime: Field.datetime}->get(shape, null)
     return field == null ? value : native(field, value)
 }
 
@@ -340,13 +360,40 @@ fn readBack(item: Model, name: string, value: any): bool {
     return check(value)
 }
 
-// A stored column as the value of its field.
-fn loaded(item: Model, name: string, value: any): any {
+// A stored column as the value of its field. `key` is that of the row, where
+// the read has the row.
+fn loaded(item: Model, name: string, value: any, key: any = null): any {
     let field: Field = item.fields[name]
-    if field != Field.json { return hydrate(field, value) }
+    if field != Field.json {
+        let held = hydrate(field, value)
+        if (field == Field.date or field == Field.datetime) and held->type() == "string" => throw undated(item, name, value, key)
+        return held
+    }
     if value->type() != "string" { return value }
-    let found = value->parseJson() catch Type => return value
-    return shaped((item.shapes ?? {})->get(name, "map"), found)
+    // Text that is no JSON stays text, which no shape takes.
+    let found: any = value->parseJson() catch Type => value
+    let shape: string = (item.shapes ?? {})->get(name, "map")
+    let typed = shaped(shape, found)
+    // Only the shape of a list of dates starts so: `date[]`, `datetime[][]`.
+    if shape->startsWith("date") and not fits(shape, typed) => throw undated(item, name, value, key)
+    return typed
+}
+
+// A stored text in a date column that is no date. The error names the row and
+// the field, and not the text, as the field may be hidden.
+fn undated(item: Model, column: string, stored: any, key: any): map {
+    var row = key
+    // One column read on its own has no key. The row is looked for under the
+    // same conditions as the column was. A row that was read is never looked
+    // for: the read may be narrower than the model, by a key or by your SQL.
+    if row == null {
+        let clause = matching(item, quoted(column) + " = $1", [stored])
+        let rows = answered(sql.query("SELECT " + quoted(item.key) + " AS n FROM " + quoted(item.table) + clause.text + " LIMIT 1", params: clause.params))
+        if not rows->isEmpty() { row = rows[0].n }
+    }
+    if item.key in (item.hidden ?? []) { row = null }
+    let place = "field " + column + " of table " + item.table + (row == null ? "" : ", row {row}")
+    return {type: "Type", message: "A stored text is no date: " + place, path: column, row: row}
 }
 
 // Text for an email, UUID or slug column as that type. `valid` refuses what
@@ -364,6 +411,15 @@ fn native(field: Field, value: any): any {
     if field == Field.slug {
         let label: slug = value catch Type => return value
         return label
+    }
+    // Both need a compiler with these types, and no older one gets here.
+    if field == Field.date {
+        let day = value->toDate() catch Type => return value
+        return day
+    }
+    if field == Field.datetime {
+        let time = value->toDateTime() catch Type => return value
+        return time
     }
     return value
 }
@@ -980,6 +1036,20 @@ fn narrowed(item: Model, everyRow: bool): Model {
 /// Changes the named fields of every row that matches, in one statement, and says how many there were: `Book->where(shelf: "new")->updateAll(shelf: "old")`. It needs a `where`, or `everyRow: true`. A change that reads only part of a `rule` of the model is refused, so name every field of the rule. A value that another row must not repeat, or an ID that leads to no row or to a deleted one, throws Validation and changes nothing. The times are left out, as by [update].
 export fn updateAll(self: Model, changes: Self.Partial, everyRow: bool = false): int {
     let item = narrowed(checked(self), everyRow)
+    let change = changing(item, changes)
+    let clause = change.clause
+    let result = sql.execute("UPDATE " + quoted(item.table) + " SET " + change.updates + clause.text, params: clause.params)
+    if not result.ok and result.code == "sql_constraint" => throw bulkRefused(item, change.values)
+    if not result.ok => throw unavailable(result.code)
+    if result.affected == 0 {
+        let gone = lost(item, change.values)
+        if gone != null => throw refusal(gone, "reference")
+    }
+    return result.affected
+}
+
+// What one statement that changes many rows writes, and which rows it takes.
+fn changing(item: Model, changes: map): map {
     for name in changes->keys() { if not item.fields->has(name) => throw ModelError "Not a stored field" }
     var values = disowned(item, stored(item, untimed(item, changes)))
     if values->has(item.key) => throw ModelError "The key of a row cannot change"
@@ -997,14 +1067,28 @@ export fn updateAll(self: Model, changes: Self.Partial, everyRow: bool = false):
         let test = nameable(item, name, value, "$" + place->toString(), clause.params)
         if test.text != "" { clause = {text: clause.text + (clause.text == "" ? " WHERE " : " AND ") + test.text, params: test.params} }
     }
-    let result = sql.execute("UPDATE " + quoted(item.table) + " SET " + updates->join(", ") + clause.text, params: clause.params)
-    if not result.ok and result.code == "sql_constraint" => throw bulkRefused(item, values)
-    if not result.ok => throw unavailable(result.code)
-    if result.affected == 0 {
-        let gone = lost(item, values)
+    return {values: values, updates: updates->join(", "), clause: clause}
+}
+
+/// Takes rows for one worker: changes the named fields of up to `limit` matching rows and gives those rows back, in one statement, so two callers never get the same row: `Task->where(state: "new")->oldest()->claim(10, state: "taken")`. On PostgreSQL a row that another caller holds is skipped and not waited for. It needs a `where`, and the change should take the row out of it. The rows come in no fixed order.
+export fn claim(self: Model, limit: PageSize, changes: Self.Partial): list<Self> {
+    let item = narrowed(checked(self), false)
+    let change = changing(item, changes)
+    let clause = change.clause
+    // SQLite writes one at a time, so only PostgreSQL has rows to skip.
+    let postgres = sql.dialect() == "postgres"
+    let key = quoted(item.key)
+    let chosen = "SELECT " + key + " FROM " + quoted(item.table) + clause.text + ranked(item, clause.rank ?? "") + " LIMIT " + limit->toString() + (postgres ? " FOR UPDATE SKIP LOCKED" : "")
+    // PostgreSQL may run a subquery after `IN` once for each row and then takes
+    // more than the limit. An array is read once.
+    let among = postgres ? " = ANY(ARRAY(" + chosen + "))" : " IN (" + chosen + ")"
+    let claimed = written(item, "UPDATE " + quoted(item.table) + " SET " + change.updates + " WHERE " + key + among, clause.params)
+    if claimed == null => throw bulkRefused(item, change.values)
+    if claimed.rows->isEmpty() {
+        let gone = lost(item, change.values)
         if gone != null => throw refusal(gone, "reference")
     }
-    return result.affected
+    return claimed.rows
 }
 
 // Why the database refused a change of many rows. Nothing of its own message
@@ -1129,7 +1213,7 @@ export fn pluck(self: Model, column: Self.Field, limit: PageSize = 100): list {
     let result = answered(sql.query("SELECT " + quoted(column) + " AS n, " + quoted(item.key) + " AS k FROM " + quoted(item.table) + clause.text + ranked(item, clause.rank ?? "") + " LIMIT " + limit->toString(), params: clause.params))
     let secret = column in (item.hidden ?? [])
     return result->map(fn(row) {
-        let value = loaded(item, column, row.n)
+        let value = loaded(item, column, row.n, row.k)
         if not readBack(item, column, value) => throw mismatched(item, column, row.k)
         return secret and value != null ? value->hide() : value
     })
@@ -1147,10 +1231,47 @@ export fn distinct(self: Model, column: Self.Field): list {
     let tail = " GROUP BY " + name + " ORDER BY " + name + (column in item.nullable ? " NULLS LAST" : "") + " LIMIT " + (mostGroups() + 1)->toString()
     let result = answered(sql.query("SELECT " + name + " AS n FROM " + quoted(item.table) + clause.text + tail, params: clause.params))
     if result.length > mostGroups() => throw ModelError "More than 1000 values. Narrow them with where"
-    return result->map(fn(row) => hydrate(kind, row.n))
+    return result->map(fn(row) {
+        let value = loaded(item, column, row.n)
+        if not readBack(item, column, value) => throw mismatched(item, column, null)
+        return value
+    })
 }
 
 fn mostGroups(): int => 1000
+
+/// Some columns of the rows that match, without the rest, as one map for each row: `Book->latest()->pick([.title, .pages], limit: 20)`. The order is that of `orderBy` and then the key. `unique: true` gives each combination once, sorted by the named fields.
+export fn pick(self: Model, fields: list<Self.Field>, limit: PageSize = 100, unique: bool = false): list<map> {
+    let item = checked(self)
+    if fields.length == 0 or fields.length > 16 => throw ModelError "pick takes 1 to 16 fields"
+    var named = []
+    var kinds = {}
+    for column in fields {
+        if kinds->has(column) => throw ModelError "A field stands twice"
+        let kind = readable(item, column)
+        // Combinations of hidden values would tell how they differ.
+        if unique and column in (item.hidden ?? []) => throw ModelError "A hidden field has no distinct values"
+        if unique and kind == Field.json => throw ModelError "A list or map field has no distinct values"
+        kinds = kinds->set(column, true)
+        named = named->push(quoted(column))
+    }
+    let clause = matching(item, "", [])
+    let list = named->join(", ")
+    var tail = ranked(item, clause.rank ?? "")
+    if unique {
+        tail = " GROUP BY " + list + " ORDER BY " + fields->map(fn(column) => quoted(column) + (column in item.nullable ? " NULLS LAST" : ""))->join(", ")
+    }
+    let result = answered(sql.query("SELECT " + list + " FROM " + quoted(item.table) + clause.text + tail + " LIMIT " + limit->toString(), params: clause.params))
+    return result->map(fn(row) {
+        var found = {}
+        for column in fields {
+            let value = loaded(item, column, row[column])
+            if not readBack(item, column, value) => throw mismatched(item, column, null)
+            found = found->set(column, column in (item.hidden ?? []) and value != null ? value->hide() : value)
+        }
+        return found
+    })
+}
 
 // One value for each value of `by`, worked out by the database.
 fn grouped(self: Model, by: string, what: string, of: string?): list<Group> {
@@ -1181,8 +1302,10 @@ fn grouped(self: Model, by: string, what: string, of: string?): list<Group> {
     var groups: list<Group> = []
     for row in found {
         var value: any = hydrate(result, row.n)
+        // The smallest or largest date is read as its column is.
+        if result == Field.date or result == Field.datetime { value = loaded(item, of ?? by, row.n) }
         if secret and value != null { value = value->hide() }
-        groups = groups->push(Group(key: hydrate(kind, row.k), value: value))
+        groups = groups->push(Group(key: loaded(item, by, row.k), value: value))
     }
     return groups
 }
@@ -1309,6 +1432,101 @@ fn at(item: Model, place: int): map? {
 fn below(count: int): int {
     let bytes: hex = "0x" + hostRandom(7)
     return bytes->toNumber() % count
+}
+
+// --- Made-up records ---
+
+/// Saves `count` rows with made-up values that follow the rules of their fields, for tests and seeders:
+/// `Book->fake(3, values: {shelf: "new"})`. A field in `values` has that value in every row, and a field
+/// with a default keeps it. A required link to another model gets a new row there.
+export fn fake(self: Model, count: PageSize = 1, values?: Self.Partial): list<Self> {
+    let item = unfiltered(self)
+    var made: list = []
+    for i in 0..count { made = made->push(create(item, invented(item, values ?? {}, 0))) }
+    return made
+}
+
+fn invented(item: Model, given: map, depth: int): map {
+    if depth > 8 => throw ModelError "fake() made too many linked rows. Give one in values"
+    var row: map = given
+    let times = (item.stamps ?? {})->values()
+    for name, kind in item.fields {
+        if given->has(name) or (name == item.key and item.numbered == true) or name in times { continue }
+        if (item.defaults ?? {})->has(name) { continue }
+        let empty = name in item.nullable
+        if (item.references ?? {})->has(name) {
+            if not empty { row = row->set(name, linked(item, name, depth)) }
+            continue
+        }
+        let rule: list? = (item.rules ?? {})->get(name, null)
+        // A pattern, a shape of JSON or a choice between several models is the caller's to meet.
+        if (item.targets ?? {})->has(name) or kind == Field.json or (rule != null and rule[4] != null) {
+            if empty { continue }
+            throw ModelError "fake() cannot make up `{name}`. Give it in values"
+        }
+        row = row->set(name, invention(name, kind, rule))
+    }
+    return row
+}
+
+// The row that a required link names: a new one where the models say which model that is.
+fn linked(item: Model, name: string, depth: int): any {
+    for _, entry in item.relations ?? {} {
+        let relation: Relation = entry
+        let target = relation.model
+        if relation.kind == "BelongsTo" and relation.by == name and target != null {
+            // The linked row has the same owner.
+            let other = inherited(item, target)
+            let saved: map = create(other, invented(other, {}, depth + 1))
+            return saved[other.key]
+        }
+    }
+    let to: map = (item.references ?? {})[name]
+    let table: string = to.table
+    let key: string = to.key
+    let found = answered(sql.query("SELECT " + quoted(key) + " FROM " + quoted(table) + " LIMIT 1"))
+    if found.length == 0 => throw ModelError "fake() needs a row in {table} first, or `{name}` in values"
+    return found[0][key]
+}
+
+fn invention(name: string, kind: Field, rule: list?): any {
+    if kind == Field.boolean { return below(2) == 1 }
+    if kind == Field.date { return madeDate() }
+    if kind == Field.datetime { return "{madeDate()}T1{below(10)}:{10 + below(50)}:00Z" }
+    if kind == Field.real {
+        let cents: float = below(100000)
+        return cents / 100.0
+    }
+    // One of the values the field allows.
+    if rule != null and rule.length > 5 and rule[2] == true { return rule[5 + below(rule.length - 5)] }
+    let low: int? = rule == null ? null : rule[0]
+    let high: int? = rule == null ? null : rule[1]
+    if kind == Field.integer {
+        let from = low ?? (high == null ? 1 : high - 1000)
+        return from + below((high ?? from + 1000000) - from + 1)
+    }
+    let number = below(1000000000)
+    if kind == Field.email { return "person-{number}@example.com" }
+    if kind == Field.uuid { return madeUuid() }
+    if kind == Field.slug { return "{name->lower()->replace("_", "-")}-{number}" }
+    var text = "{name} {number}"
+    while text.length < (low ?? 0) { text = text + " {below(1000000000)}" }
+    // The number is what differs between rows, so a short field keeps its end.
+    if high != null and text.length > high { text = text->slice(text.length - high, text.length) }
+    return folding(rule ?? [null, null, false, 0, null], text)
+}
+
+// Months and days of two digits each, and no day that a month lacks.
+fn madeDate(): string => "20{20 + below(7)}-0{1 + below(9)}-{10 + below(19)}"
+
+fn madeUuid(): string {
+    var out = ""
+    for i in 0..32 {
+        if i in [8, 12, 16, 20] { out = out + "-" }
+        // The version of a random one, and its variant.
+        if i == 12 { out = out + "4" } else if i == 16 { out = out + "89ab"[below(4)] } else { out = out + "0123456789abcdef"[below(16)] }
+    }
+    return out
 }
 
 /// The fields of this record that differ from the stored row: `Book->dirty(book->set("title", "Emma"))` is `[title]`. The times that the package writes do not count. No row with that key throws NotFound. Save them with [save].
@@ -1823,7 +2041,7 @@ fn taken(item: Model, found: list, linked: bool = false): list {
     return found->map(fn(row) {
         var record = empty
         for name, field in item.fields {
-            let value: any = isTarget(item, name) ? {type: row[name + "_type"], id: hydrate(field, row[name + "_id"])} : loaded(item, name, row[name])
+            let value: any = isTarget(item, name) ? {type: row[name + "_type"], id: hydrate(field, row[name + "_id"])} : loaded(item, name, row[name], row[item.key])
             if not readBack(item, name, value) => throw mismatched(item, name, row[item.key])
             record = record->set(name, name in (item.hidden ?? []) ? value->hide() : value)
         }
@@ -2264,7 +2482,7 @@ fn measured(self: Model, column: string, name: string): any {
     var what = name + "(" + quoted(column) + ")"
     if name == "SUM" { what = "COALESCE(" + what + ", 0)" }
     if number { what = "CAST(" + what + " AS " + (name == "AVG" or kind == Field.real ? "DOUBLE PRECISION" : "BIGINT") + ")" }
-    let value = hydrate(kind, figure(item, what))
+    let value = loaded(item, column, figure(item, what))
     return value != null and column in (item.hidden ?? []) ? value->hide() : value
 }
 

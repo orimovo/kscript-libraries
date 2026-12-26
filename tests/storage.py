@@ -11,6 +11,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import urllib.parse
 
 import newer
 
@@ -28,7 +29,7 @@ def written(source):
     return source
 
 
-def check(cli, provider, work, name="storage.test.kscript"):
+def check(cli, provider, work, name="storage.test.kscript", nested=False):
     deps = {}
     for slug in ("service", "sql", "orm", "migration", "database"):
         folder = f"kscript-{slug}"
@@ -87,6 +88,10 @@ def check(cli, provider, work, name="storage.test.kscript"):
 
     databases = {"SQLite": str(work / "storage.db")}
     if postgres:
+        if nested:
+            # A planner that reads a subquery again for every row it looks at.
+            off = " ".join(f"-c enable_{plan}=off" for plan in ("hashjoin", "hashagg", "mergejoin", "sort", "material"))
+            postgres += ("&" if "?" in postgres else "?") + "options=" + urllib.parse.quote(off, safe="")
         databases["PostgreSQL"] = postgres
     for name, database in databases.items():
         config.write_text(json.dumps({"database": database}), encoding="utf-8")
@@ -138,10 +143,11 @@ if __name__ == "__main__":
     parser.add_argument("kscript", type=Path)
     parser.add_argument("provider", type=Path)
     parser.add_argument("--entry", default="storage.test.kscript")
+    parser.add_argument("--nested-loops", action="store_true", help="PostgreSQL plans without hash, merge, sort and material")
     args = parser.parse_args()
     if not newer.understands(args.kscript.resolve(strict=True)):
         raise SystemExit
     if args.entry == "storage-checked.test.kscript" and not newer.checks(args.kscript.resolve(strict=True)):
         raise SystemExit
     with tempfile.TemporaryDirectory() as tmp:
-        check(args.kscript.resolve(strict=True), args.provider.resolve(strict=True), Path(tmp).resolve(), args.entry)
+        check(args.kscript.resolve(strict=True), args.provider.resolve(strict=True), Path(tmp).resolve(), args.entry, args.nested_loops)

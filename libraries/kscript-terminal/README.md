@@ -69,6 +69,23 @@ How old are you? 21
 | The function returns `Guest(name: typed, …)` | ⚠️ A wrong field ends the script. Write the record as `{name: typed, …}`. One with a hidden or private field, a function or the bare word of an enum ends it too |
 | The function is a named one: `askAs("Age?", readAge)` | ⚠️ A result that breaks its type ends the script. Write `fn(typed): Age => readAge(typed)` and let `readAge` return an `int` |
 
+### A file or a folder
+
+`askAs` asks until the name is there. Run it with `--read .`; names are taken from that folder, and nothing outside it can be picked.
+
+```text
+import "kscript/io" as io
+import "kscript/terminal" as terminal
+
+fn named(typed: string, folder: bool): string {
+    if io.info(typed)?.folder != folder => throw Validation "Nothing has that name"
+    return typed
+}
+
+let file = terminal.askAs("Which file?", fn(typed): string => named(typed, false))
+let reports = terminal.askAs("Which folder?", fn(typed): string => named(typed, true))
+```
+
 ### Where a question is refused
 
 | Where | Result |

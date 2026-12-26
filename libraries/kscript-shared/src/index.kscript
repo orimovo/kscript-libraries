@@ -3,6 +3,9 @@ import "kscript/service" as service
 // Waits and lifetimes are checked again by the provider, which owns the clock.
 fn request(fields: list<string>): list<string> {
     let reply = service.call(fields)
+    // A group came with 0.1.0-rc.35, and nothing else is a put or an add of five fields.
+    let grouped = fields[0] == "shared.keys" or fields.length == 5 and fields[0] in ["shared.put", "shared.add"]
+    if not reply.ok and reply.code == "operation" and grouped => throw SharedError "A group needs kscript-services 0.1.0-rc.35"
     if not reply.ok and reply.code == "operation" => throw SharedError "This needs kscript-services 0.1.0-rc.34"
     // An older service takes no lease over a minute.
     if not reply.ok and reply.code == "input" and fields[0] == "shared.extend" and fields[3]->toInt(0) > 60000 => throw SharedError "A lease over 60 seconds needs kscript-services 0.1.0-rc.34"
@@ -36,15 +39,30 @@ export fn get(key: Key): string? {
     return values.length == 0 ? null : stored(values)
 }
 
-/// Stores a value for every worker and returns it.
-export fn put(key: Key, value: string, ttl: duration): string {
-    return stored(request(["shared.put", "{key}", value, lifetime(ttl)]))
+// A write with a group has one field more.
+fn written(fields: list<string>, group: Key?): list<string> => group == null ? fields : fields->push("{group}")
+
+/// Stores a value for every worker and returns it. With a `group` the key stays readable in the
+/// store, so that `keys(group)` can list it. Without one only its digest is kept.
+export fn put(key: Key, value: string, ttl: duration, group: Key? = null): string {
+    return stored(request(written(["shared.put", "{key}", value, lifetime(ttl)], group)))
 }
 
 /// Stores a value only when the key has no live one. Returns the value the key holds, so
 /// workers that computed it at the same time agree on one.
-export fn add(key: Key, value: string, ttl: duration): string {
-    return stored(request(["shared.add", "{key}", value, lifetime(ttl)]))
+export fn add(key: Key, value: string, ttl: duration, group: Key? = null): string {
+    return stored(request(written(["shared.add", "{key}", value, lifetime(ttl)], group)))
+}
+
+/// The keys of the live values that were stored with this group, in the order of their bytes.
+/// For the next page give the last key as `after`.
+///
+/// ```kscript fragment
+/// shared.put("book:12", title, ttl: 1h, group: "books")
+/// for key in shared.keys("books") { echo shared.get(key) ?? "" }
+/// ```
+export fn keys(group: Key, after: string = "", limit: PageSize = 100): list<Key> {
+    return request(["shared.keys", "{group}", after, "{limit}"])->map(fn(key: string): Key => key)
 }
 
 /// Removes a value. Returns true if a live one was removed.

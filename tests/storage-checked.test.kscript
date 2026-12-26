@@ -28,6 +28,14 @@ fn named(read: string, column: string, id: int): string {
         if read == "find" { let found = Bag->find(id) }
         if read == "rows" { let found = Bag->rows(5) }
         if read == "raw" { let found = Bag->fromSql("SELECT * FROM bags") }
+        if read == "pick" {
+            match column {
+                "stickers" => { let found = Bag->pick([.stickers]) }
+                "shades" => { let found = Bag->pick([.shades]) }
+                "marks" => { let found = Bag->pick([.marks]) }
+                any => { let found = Bag->pick([.pin]) }
+            }
+        }
         if read == "pluck" {
             match column {
                 "stickers" => { let found = Bag->pluck(.stickers) }
@@ -61,7 +69,7 @@ for case in wrong {
         any => "UPDATE bags SET pin = $1",
     }
     assert(sql.execute(change, params: [case[1]]).ok)
-    for read in ["find", "rows", "pluck", "raw"] { assert(named(read, column, bag.id) == "schema_mismatch {column} {bag.id}") }
+    for read in ["find", "rows", "pluck", "raw", "pick"] { assert(named(read, column, bag.id) == "schema_mismatch {column} {read == "pick" ? null : bag.id}") }
 }
 
 assert(sql.rollback(migration.plan(plan, sql.dialect())).ok)

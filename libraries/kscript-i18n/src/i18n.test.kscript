@@ -365,3 +365,30 @@ fn testUnknownLanguage() {
         }
     }
 }
+
+fn testMessagesFromFiles() {
+    let words = i18n.messages({
+        en: '{"hello": "Hello {name}", "cart": {"title": "Basket", "items": {"one": "{count} item", "other": "{count} items"}}}',
+        fr: {hello: 'Bonjour {name}', cart: {items: {one: '{count} article', other: '{count} articles'}}},
+        "pt-BR": '{"hello": "Oi {name}"}'
+    })
+    assert(words->text("hello", "fr", values: {name: "Ada"}) == "Bonjour Ada")
+    assert(words->text("cart.items", "en", count: 1) == "1 item" and words->text("cart.items", "fr", count: 2) == "2 articles")
+    // A related locale, then the fallback, then the key.
+    assert(words->text("hello", "fr-CA", values: {name: "Ada"}) == "Bonjour Ada")
+    assert(words->text("hello", "pt", values: {name: "Ada"}) == "Oi Ada")
+    assert(words->text("cart.title", "fr") == "Basket" and words->text("cart.total", "fr") == "cart.total")
+    assert(words->missing("fr") == ["cart.title"])
+    assert(words->missing("pt-BR") == ["cart.items", "cart.title"])
+    assert(words->missing("en") == [] and words->missing("de") == ["cart.items", "cart.title", "hello"])
+}
+
+fn testMessagesRefused() {
+    for files in [{en: "not json"}, {en: "[1]"}, {en: 1}, {fr: {}}, {en: {}, "../x": {}}] {
+        let given: map = files
+        let answer = i18n.messages(given) catch LocaleError => null
+        assert(answer == null)
+    }
+    let french = i18n.messages({fr: {hello: "Salut"}}, fallback: "fr")
+    assert(french->text("hello", "en") == "Salut")
+}

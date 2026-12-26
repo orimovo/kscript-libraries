@@ -90,6 +90,13 @@ fn view(now: Form): ui.Element => ui.column([
 ])
 echo ui.window("Form", Form(), view)->toJson()
 '''
+# Two choices of one label, told apart by their place.
+TWINS = '''import "kscript/desktop" as ui
+fn view(pick: int): ui.Element => ui.column([
+    ui.select("Owl", [ui.choice("Tawny", 1), ui.choice("Tawny", 2)], pick, fn(value) => value),
+])
+echo ui.window("Owls", 0, view)->toJson()
+'''
 
 
 # The first press on Pay changes what is in its place, and the second one came
@@ -475,6 +482,10 @@ def main():
     assert json.loads(output) == {"name": "", "on": True, "size": 7.0, "pick": "b", "ticks": 1, "sent": "Ann"}, output
     opened = opening(calls)
     assert opened["title"] == "Form" and "system" not in opened
+    owl = [TOP, step(0, 1, "select", "Owl")]
+    for more, chosen in (({"at": 1}, "2"), ({"at": 0}, "1"), ({}, "1"), ({"at": 7}, "1"), ({"at": -1}, "1")):
+        output = play(kscript, TWINS, [{"n": 1, "kind": "choose", "path": owl, "value": "Tawny", **more}])[0]
+        assert output == chosen, (more, output)
     # An event deep inside a nested element changes only the state it belongs to.
     right = [TOP, step(1, 2, "box"), step(0, 1, "row")]
     add, name = step(0, 2, "button", "+"), step(1, 2, "field", "Name")
