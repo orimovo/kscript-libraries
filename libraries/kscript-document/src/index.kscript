@@ -40,30 +40,6 @@ fn tooLarge(unit: string, found: int, limit: int, fix: string): TooLarge {
     throw TooLarge "The document has {found} {unit}, and at most {limit} fit. {fix}" { limit: limit, found: found, unit: unit }
 }
 
-// An accent of its own, then each letter before it and the one letter the two
-// make. Names of files on a Mac come in pieces, and a font often has no shape for
-// them. The lines stand in the order of several accents on one letter, and common
-// letters come first.
-fn accents(): list<string> => [
-    "\u031boơuưOƠUƯ",
-    "\u0327nņcçsşrŗlļtţgģkķCÇGĢKĶLĻNŅRŖSŞTŢ",
-    "\u0326sștțSȘTȚ",
-    "\u0328eęaąiįuųAĄEĘIĮUŲ",
-    "\u0323eẹaạiịoọuụyỵơợưựAẠEẸIỊOỌUỤYỴƠỢƯỰ",
-    "\u0306eĕaăiĭoŏuŭgğаӑеӗжӂийуўạặAĂEĔGĞIĬOŎUŬАӐЕӖЖӁИЙУЎẠẶ",
-    "\u0302eêaâiîoôuûyŷcĉsŝgĝhĥjĵwŵạậẹệọộAÂCĈEÊGĜHĤIÎJĴOÔSŜUÛWŴYŶẠẬẸỆỌỘ",
-    "\u0308eëaäiïoöuüyÿιϊυϋаӓеёжӝзӟиӥоӧуӱчӵыӹэӭіїәӛөӫAÄEËIÏOÖUÜYŸΙΪΥΫІЇАӒЕЁЖӜЗӞИӤОӦУӰЧӴЫӸЭӬӘӚӨӪ",
-    "\u0307eėcċzżgġCĊEĖGĠIİZŻ",
-    "\u030aaåuůAÅUŮ",
-    "\u030boőuűуӳOŐUŰУӲ",
-    "\u030ceěnňcčsšzžrřlľtťdďCČDĎEĚLĽNŇRŘSŠTŤZŽ",
-    "\u0304eēaāiīoōuūиӣуӯAĀEĒIĪOŌUŪИӢУӮ",
-    "\u0300eèaàiìoòuùyỳơờưừâầêềôồăằеѐиѝAÀEÈIÌOÒUÙYỲÂẦÊỀÔỒĂẰƠỜƯỪЕЀИЍ",
-    "\u0301eéaáiíoóuúyýnńcćsśzźrŕlĺơớưứâấêếôốăắϊΐϋΰαάεέηήιίοόυύωώгѓкќAÁCĆEÉIÍLĹNŃOÓRŔSŚUÚYÝZŹÂẤÊẾÔỐĂẮƠỚƯỨΑΆΕΈΗΉΙΊΟΌΥΎΩΏГЃКЌ",
-    "\u0309eẻaảiỉoỏuủyỷơởưửâẩêểôổăẳAẢEẺIỈOỎUỦYỶÂẨÊỂÔỔĂẲƠỞƯỬ",
-    "\u0303eẽaãiĩoõuũyỹnñơỡưữâẫêễôỗăẵAÃEẼIĨNÑOÕUŨYỸÂẪÊỄÔỖĂẴƠỠƯỮ"
-]
-
 fn composed(text: string): string {
     var whole = text
     for line in accents() {
@@ -564,42 +540,62 @@ fn amount(value: any): bool => value->type() in ["int", "float", "money"]
     let doc = document.new()->table(["Bird", "Seen"], [["Owl", 3], ["Rook", 41]])
     assert(doc->toMarkdown() == "| Bird | Seen |\n| --- | --: |\n| Owl | 3 |\n| Rook | 41 |\n")
 }
-export fn table(self: Document, head: list, rows: list, align: list<Align>? = null, widths: list<float>? = null, caption: string|list = "", id: string = "", foot: int = 0): Document {
+export fn table(self: Document, head: list, rows: list, align: list<Align>? = null, widths: list<float>? = null, caption: string|list = "", id: string = "", foot: int = 0, lines: TableLines = rules, size: float? = null): Document {
     let at = next(self)
-    let columns = head.length
+    var columns = 0
+    for value in head { columns += acrossOf(value, at) }
+    if size != null and (size < 4 or size > 72) { wrong(at, "the size {size} has to be from 4 to 72 points") }
     if columns == 0 or columns > 50 { wrong(at, "a table has from 1 to 50 columns, not {columns}") }
-    let size = (rows.length + 1) * columns
-    if size > MOST_CELLS { tooLarge("cells in a table", size, MOST_CELLS, "Make a table of each part of the rows.") }
+    let places = (rows.length + 1) * columns
+    if places > MOST_CELLS { tooLarge("cells in a table", places, MOST_CELLS, "Make a table of each part of the rows.") }
     if foot < 0 or foot > rows.length { wrong(at, "foot is {foot}, and the table has {rows.length} rows. It counts the last rows, which stand below a line") }
     if align != null and align.length != columns { wrong(at, "align has {align.length} sides for {columns} columns. Give one for each") }
     if widths != null and widths.length != columns { wrong(at, "widths has {widths.length} numbers for {columns} columns. Give one for each") }
     var cells: list<string> = []
     var marked: map = {}
+    var spans: map = {}
     var bytes = 160
     // Whether each column holds nothing but numbers so far, and one at least.
-    var numbers: list<bool> = head->map(fn(name) => true)
-    var filled: list<bool> = head->map(fn(name) => false)
+    var numbers: list<bool> = []
+    var filled: list<bool> = []
+    for column in 0..columns {
+        numbers->push(true)
+        filled->push(false)
+    }
     for r in 0..=rows.length {
         let row = r == 0 ? head : rows[r - 1]
         if row->type() != "list" { wrong(at, "row {r} of the table has to be a list of cells") }
-        if row.length != columns { wrong(at, "row {r} of the table has {row.length} cells and the head has {columns}. Give each row {columns}, with \"\" for an empty one") }
-        for c in 0..columns {
-            let value = row[c]
+        var taken = 0
+        for value in row { taken += acrossOf(value, at) }
+        if taken != columns { wrong(at, "row {r} of the table has {taken} cells and the head has {columns}. Give each row {columns}, with \"\" for an empty one") }
+        var c = 0
+        for given in row {
+            let across = acrossOf(given, at)
+            let value = isWide(given) ? given->get("words") : given
             let words = scalar(value)
             if words != null {
                 let clean = plain(words)
                 cells->push(clean)
                 bytes += weight(clean) + 4
-                if r > 0 and words != "" {
+                if r > 0 and words != "" and across == 1 {
                     if amount(value) { filled[c] = true } else { numbers[c] = false }
                 }
             } else {
-                let spans = spansOf(value, "", "", at)
-                marked = marked->set("{cells.length}", spans)
-                cells->push(said(spans))
-                bytes += weight(spans) * 2 + extra(spans) + 16
-                if r > 0 { numbers[c] = false }
+                let pieces = spansOf(value, "", "", at)
+                marked = marked->set("{cells.length}", pieces)
+                cells->push(said(pieces))
+                bytes += weight(pieces) * 2 + extra(pieces) + 16
+                if r > 0 and across == 1 { numbers[c] = false }
             }
+            if across > 1 {
+                spans["{cells.length - 1}"] = across
+                for covered in 1..across {
+                    spans["{cells.length}"] = 0
+                    cells->push("")
+                    bytes += 24
+                }
+            }
+            c += across
         }
         if self.bytes + bytes > MOST_BYTES { tooLarge("bytes", self.bytes + bytes, MOST_BYTES, "Write the rest as a second document.") }
     }
@@ -614,8 +610,28 @@ export fn table(self: Document, head: list, rows: list, align: list<Align>? = nu
     }
     if widths != null { shares = widths->map(fn(share) => share / sum) }
     let above = spansOf(caption, "", "", at)
-    return put(self, Part.table(table: Table(columns: columns, cells: cells, marked: marked, align: sides, widths: shares, caption: above, id: idOf(id, at), number: 0, foot: foot)), bytes + weight(above))
+    return put(self, Part.table(table: Table(columns: columns, cells: cells, marked: marked, align: sides, widths: shares, caption: above, id: idOf(id, at), number: 0, foot: foot, spans: spans, lines: lines, size: size ?? 0)), bytes + weight(above))
 }
+
+/// A cell of `table` over `across` columns, such as the word Total before a sum. It takes what a cell takes.
+@example {
+    let doc = document.new()->table(["Bird", "Kind", "Seen"], [[document.wideCell("Total", across: 2), 44]])
+    assert(doc->toHtml(fragment: true)->contains('<td colspan="2">Total</td>'))
+}
+export fn wideCell(words: string|list, across: int = 1): Cell => Cell(words: spansOf(words), across: across)
+
+fn isWide(value: any): bool => value->type() == "map" and value->get("across", null) != null
+
+fn acrossOf(value: any, at: int): int {
+    if not isWide(value) => return 1
+    let across: int = value->get("across")
+    if across < 1 or across > 50 { wrong(at, "a cell is from 1 to 50 columns wide, not {across}") }
+    return across
+}
+
+/// The columns that the cell at a place takes: 0 where a wide cell before it covers the place.
+@internal
+export fn spanAt(table: Table, at: int): int => table.spans->get("{at}", 1)
 
 /// The words of one cell. The head is row 0.
 @internal
@@ -2600,7 +2616,7 @@ fn doneTable(table: Table, turn: Turn, at: int): Done {
         }
     }
     let next = Turn(headings: now.headings, targets: now.targets, heading: now.heading, tables: now.tables + (counted ? 1 : 0), pictures: now.pictures, formulas: now.formulas, notes: now.notes)
-    return Done(made: Part.table(table: Table(columns: table.columns, cells: table.cells, marked: marked, align: table.align, widths: table.widths, caption: above.spans, id: table.id, number: counted ? now.tables + 1 : 0, foot: table.foot)), turn: next, notes: notes)
+    return Done(made: Part.table(table: Table(columns: table.columns, cells: table.cells, marked: marked, align: table.align, widths: table.widths, caption: above.spans, id: table.id, number: counted ? now.tables + 1 : 0, foot: table.foot, spans: table.spans, lines: table.lines, size: table.size)), turn: next, notes: notes)
 }
 
 fn donePicture(picture: Picture, turn: Turn, at: int): Done {
@@ -2874,8 +2890,11 @@ fn tableHtml(table: Table, look: Look): string {
     for row in 0..rows {
         var line = row == 0 ? "<thead><tr>" : "<tr>"
         for column in 0..table.columns {
+            let across = spanAt(table, row * table.columns + column)
+            if across == 0 { continue }
             let tag = row == 0 ? "th" : "td"
-            line += "<{tag}{sides[column]}>" + spansHtml(cell(table, row, column)) + "</{tag}>"
+            let wide = across == 1 ? "" : ' colspan="' + "{across}" + '"'
+            line += "<{tag}{wide}{sides[column]}>" + spansHtml(cell(table, row, column)) + "</{tag}>"
         }
         line += row == 0 ? "</tr></thead><{last == 0 ? "tfoot" : "tbody"}>" : row == last ? "</tr></tbody><tfoot>" : "</tr>"
         bytes = fits(bytes, line)
@@ -2884,7 +2903,9 @@ fn tableHtml(table: Table, look: Look): string {
     let words = counter(look.settings.labels.table, table.number, table.caption)
     let caption = words == "" ? "" : "<caption>{escaped(words)}{spansHtml(table.caption)}</caption>"
     let widths = table.widths.length == 0 ? "" : "<colgroup>" + table.widths->map(fn(share) => '<col style="width: ' + "{(share * 10000)->round() / 100}" + '%">')->join("") + "</colgroup>"
-    return "<table{idHtml(table.id)}>{caption}{widths}{out->join("")}</{table.foot > 0 ? "tfoot" : "tbody"}></table>"
+    var looked = table.lines == TableLines.rules ? "" : ' class="' + "{table.lines}" + '"'
+    if table.size > 0 { looked += ' style="font-size: ' + points(table.size) + '"' }
+    return "<table{idHtml(table.id)}{looked}>{caption}{widths}{out->join("")}</{table.foot > 0 ? "tfoot" : "tbody"}></table>"
 }
 
 fn pictureHtml(picture: Picture, look: Look): string {
@@ -2965,7 +2986,7 @@ fn styleOf(settings: Settings): string {
         "body \{ font: {points(settings.size)}/{settings.lineHeight} {family}; text-align: {settings.align}; max-width: {points(settings.width - around.left - around.right)}; margin: 0 auto; padding: 0 1em \}\n" + accent +
         "h1, h2, h3, h4, h5, h6 \{ line-height: 1.2; text-align: left; break-after: avoid \}\n" +
         ".top \{ text-align: center; margin: 2em 0 \} .top h1 \{ text-align: center; margin: 0 0 .3em \}\n" +
-        "table \{ border-collapse: collapse; margin: 1em 0; border-top: 1px solid; border-bottom: 1px solid \} thead \{ border-bottom: 1px solid \} tfoot \{ border-top: 1px solid; display: table-row-group \} th, td \{ padding: .2em .6em; text-align: left; vertical-align: top \} caption \{ text-align: left; padding: .3em 0 \}\n" +
+        "table \{ border-collapse: collapse; margin: 1em 0; border-top: 1px solid; border-bottom: 1px solid \} thead \{ border-bottom: 1px solid \} table.grid td, table.grid th \{ border: 1px solid \} table.none, table.none thead, table.none tfoot \{ border: 0 \} tfoot \{ border-top: 1px solid; display: table-row-group \} th, td \{ padding: .2em .6em; text-align: left; vertical-align: top \} caption \{ text-align: left; padding: .3em 0 \}\n" +
         ".left \{ text-align: left \} .right, th.right, td.right \{ text-align: right \} .center, th.center, td.center \{ text-align: center \} .justify \{ text-align: justify \}\n" +
         "figure \{ margin: 1em 0 \} img \{ max-width: 100%; height: auto \} pre \{ background: #f4f4f4; padding: .6em; overflow: auto \} code \{ font-family: 'Courier New', Courier, monospace; font-size: .9em \}\n" +
         ".formula \{ position: relative; margin: 1em 0; overflow-x: auto; overflow-y: hidden \} .formula .number \{ position: absolute; right: 0; top: 50%; transform: translateY(-50%) \}\n" +
@@ -3331,12 +3352,23 @@ fn tableText(table: Table, look: Look, width: int): string {
         for column in 0..table.columns {
             let words = spansText(cell(table, row, column))->replace("\n", " ")
             cells->push(words)
-            if words.length > widths[column] { widths[column] = words.length }
+            if words.length > widths[column] and spanAt(table, row * table.columns + column) == 1 { widths[column] = words.length }
         }
+    }
+    let grid = table.lines == TableLines.grid
+    let between = grid ? " | " : "  "
+    // The last column of a wide cell makes the room that the others leave.
+    for place, across in table.spans {
+        let count: int = across
+        if count == 0 { continue }
+        let at = place->toInt()
+        let first = at % table.columns
+        let room: int = widths->skip(first)->take(count)->sum() + between.length * (count - 1)
+        if cells[at].length > room { widths[first + count - 1] += cells[at].length - room }
     }
     let last = aboveFoot(table)
     // Every row is as long as the longest cells.
-    let size = rows * (widths->sum() + table.columns * 2)
+    let size = rows * (widths->sum() + table.columns * between.length)
     if size > MOST_BYTES { tooLarge("letters in a table as text", size, MOST_BYTES, "Make the cells shorter, or make a table of each part of the rows.") }
     let words = counter(look.settings.labels.table, table.number, table.caption)
     var out: list<string> = words == "" ? [] : wrapped(words + spansText(table.caption), width)
@@ -3345,17 +3377,21 @@ fn tableText(table: Table, look: Look, width: int): string {
     for row in 0..rows {
         var line = ""
         for column in 0..table.columns {
+            let across = spanAt(table, row * table.columns + column)
+            if across == 0 { continue }
             let text = cells[row * table.columns + column]
-            let gap = widths[column] - text.length
+            let room: int = across == 1 ? widths[column] : widths->skip(column)->take(across)->sum() + between.length * (across - 1)
+            let gap = room - text.length
             let side = table.align->slice(column, column + 1)
             let left = side == "r" ? gap : side == "c" ? gap->divFloor(2) : 0
-            line += (column == 0 ? "" : "  ") + " "->repeat(left) + text + " "->repeat(gap - left)
+            line += (column == 0 ? "" : between) + " "->repeat(left) + text + " "->repeat(gap - left)
         }
         // No spaces at the end of a line.
         line = ("|" + line)->trim()->slice(1)
         bytes = fits(bytes, line)
         out->push(line)
-        if row == 0 or row == last { out->push(widths->map(fn(size) => "-"->repeat(size))->join("  ")) }
+        if table.lines == TableLines.none { continue }
+        if row == 0 or row == last or grid and row < rows - 1 { out->push(widths->map(fn(size) => "-"->repeat(size))->join(grid ? "-+-" : "  ")) }
     }
     return joined(out, "\n")
 }
@@ -3532,28 +3568,47 @@ fn itemsTex(items: list<Item>, style: ListStyle, start: int, look: Look): string
 
 fn tableTex(table: Table, look: Look): string {
     let sides = table.align->chars()
-    var form = ""
-    for column in 0..table.columns {
-        if table.widths.length == 0 { form += sides[column] } else {
-            let ragged = sides[column] == "r" ? "\\raggedleft" : sides[column] == "c" ? "\\centering" : "\\raggedright"
-            form += ">\{" + ragged + "\\arraybackslash\}p\{" + "{(table.widths[column] * 9000)->round() / 10000}" + "\\linewidth\}"
-        }
-    }
+    let ruled = table.lines == TableLines.rules
+    let grid = table.lines == TableLines.grid
+    let bar = grid ? "|" : ""
+    var form = bar
+    for column in 0..table.columns { form += columnTex(table, sides, column, 1) + bar }
     let words = counter(look.settings.labels.table, table.number, table.caption)
     let label = table.id == "" ? "" : "\\label\{" + table.id + "\}"
-    var out = [words == "" ? "\\toprule" : "\\caption*\{" + texOf(words) + flatTex(table.caption, look) + label + "\}\\\\\n\\toprule"]
+    let top = ruled ? "\\toprule" : grid ? "\\hline" : ""
+    var out = [words == "" ? top : "\\caption*\{" + texOf(words) + flatTex(table.caption, look) + label + "\}\\\\\n" + top]
     var bytes = 0
     let rows = table.cells.length->divFloor(table.columns)
     let last = aboveFoot(table)
     for row in 0..rows {
         var cells: list<string> = []
-        for column in 0..table.columns { cells->push((row == 0 ? "\\bfseries " : "\{\}") + flatTex(cell(table, row, column), look)) }
-        let line = cells->join(" & ") + " \\\\" + (row == 0 ? "\n\\midrule\\endhead" : row == last ? "\n\\midrule" : "")
+        for column in 0..table.columns {
+            let across = spanAt(table, row * table.columns + column)
+            if across == 0 { continue }
+            let made = (row == 0 ? "\\bfseries " : "\{\}") + flatTex(cell(table, row, column), look)
+            cells->push(across == 1 ? made : "\\multicolumn\{" + "{across}" + "\}\{" + (column == 0 ? bar : "") + columnTex(table, sides, column, across) + bar + "\}\{" + made + "\}")
+        }
+        var line = cells->join(" & ") + " \\\\"
+        if grid { line += "\n\\hline" }
+        if ruled and (row == 0 or row == last) { line += "\n\\midrule" }
+        if row == 0 { line += grid or ruled ? "\\endhead" : "\n\\endhead" }
         bytes = fits(bytes, line)
         out->push(line)
     }
-    out->push("\\bottomrule")
-    return "\\begin\{longtable\}\{" + form + "\}\n" + joined(out, "\n") + "\n\\end\{longtable\}"
+    if ruled { out->push("\\bottomrule") }
+    let made = "\\begin\{longtable\}\{" + form + "\}\n" + joined(out, "\n") + "\n\\end\{longtable\}"
+    if table.size == 0 => return made
+    return "\{\\fontsize\{" + points(table.size) + "\}\{" + points(table.size * look.settings.lineHeight) + "\}\\selectfont\n" + made + "\n\}"
+}
+
+// One column of a table, or the columns of a wide cell as one.
+fn columnTex(table: Table, sides: list<string>, column: int, across: int): string {
+    if table.widths.length == 0 => return sides[column]
+    let ragged = sides[column] == "r" ? "\\raggedleft" : sides[column] == "c" ? "\\centering" : "\\raggedright"
+    let share: float = table.widths->skip(column)->take(across)->sum()
+    let width = "{(share * 9000)->round() / 10000}" + "\\linewidth"
+    let joint = across == 1 ? width : "\\dimexpr " + width + "+" + "{(across - 1) * 2}" + "\\tabcolsep\\relax"
+    return ">\{" + ragged + "\\arraybackslash\}p\{" + joint + "\}"
 }
 
 fn pictureTex(picture: Picture, look: Look): string {
@@ -3678,3 +3733,27 @@ export fn toLatex(self: Document): string {
     out->push("\\end\{document\}")
     return joined(out, "\n") + "\n"
 }
+
+// An accent of its own, then each letter before it and the one letter the two
+// make. Names of files on a Mac come in pieces, and a font often has no shape for
+// them. The lines stand in the order of several accents on one letter, and common
+// letters come first.
+fn accents(): list<string> => [
+    "\u031boơuưOƠUƯ",
+    "\u0327nņcçsşrŗlļtţgģkķCÇGĢKĶLĻNŅRŖSŞTŢ",
+    "\u0326sștțSȘTȚ",
+    "\u0328eęaąiįuųAĄEĘIĮUŲ",
+    "\u0323eẹaạiịoọuụyỵơợưựAẠEẸIỊOỌUỤYỴƠỢƯỰ",
+    "\u0306eĕaăiĭoŏuŭgğаӑеӗжӂийуўạặAĂEĔGĞIĬOŎUŬАӐЕӖЖӁИЙУЎẠẶ",
+    "\u0302eêaâiîoôuûyŷcĉsŝgĝhĥjĵwŵạậẹệọộAÂCĈEÊGĜHĤIÎJĴOÔSŜUÛWŴYŶẠẬẸỆỌỘ",
+    "\u0308eëaäiïoöuüyÿιϊυϋаӓеёжӝзӟиӥоӧуӱчӵыӹэӭіїәӛөӫAÄEËIÏOÖUÜYŸΙΪΥΫІЇАӒЕЁЖӜЗӞИӤОӦУӰЧӴЫӸЭӬӘӚӨӪ",
+    "\u0307eėcċzżgġCĊEĖGĠIİZŻ",
+    "\u030aaåuůAÅUŮ",
+    "\u030boőuűуӳOŐUŰУӲ",
+    "\u030ceěnňcčsšzžrřlľtťdďCČDĎEĚLĽNŇRŘSŠTŤZŽ",
+    "\u0304eēaāiīoōuūиӣуӯAĀEĒIĪOŌUŪИӢУӮ",
+    "\u0300eèaàiìoòuùyỳơờưừâầêềôồăằеѐиѝAÀEÈIÌOÒUÙYỲÂẦÊỀÔỒĂẰƠỜƯỪЕЀИЍ",
+    "\u0301eéaáiíoóuúyýnńcćsśzźrŕlĺơớưứâấêếôốăắϊΐϋΰαάεέηήιίοόυύωώгѓкќAÁCĆEÉIÍLĹNŃOÓRŔSŚUÚYÝZŹÂẤÊẾÔỐĂẮƠỚƯỨΑΆΕΈΗΉΙΊΟΌΥΎΩΏГЃКЌ",
+    "\u0309eẻaảiỉoỏuủyỷơởưửâẩêểôổăẳAẢEẺIỈOỎUỦYỶÂẨÊỂÔỔĂẲƠỞƯỬ",
+    "\u0303eẽaãiĩoõuũyỹnñơỡưữâẫêễôỗăẵAÃEẼIĨNÑOÕUŨYỸÂẪÊỄÔỖĂẴƠỠƯỮ"
+]
