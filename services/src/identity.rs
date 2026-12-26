@@ -55,6 +55,8 @@ pub struct Identity {
     passkeys: Option<passkeys::Passkeys>,
     /// The shortest new password, `passwordMinimum` of the settings.
     password_minimum: usize,
+    /// What a check of each kind of hash takes here. See `refusal_floor`.
+    costs: std::collections::HashMap<String, Duration>,
 }
 
 #[derive(serde::Deserialize)]
@@ -282,6 +284,18 @@ fn verify_stored(password: &str, encoded: &str) -> bool {
             && password.len() <= 1024
             && bcrypt_hash(encoded)
             && bcrypt::verify(password, encoded).unwrap_or(false))
+}
+
+// The algorithm and costs of a stored hash of another system: what its time
+// depends on.
+fn kind_of(hash: &str) -> &str {
+    if hash.starts_with("$2") {
+        return hash.get(..7).unwrap_or(hash);
+    }
+    match hash.match_indices('$').nth(3) {
+        Some((end, _)) => &hash[..=end],
+        None => hash,
+    }
 }
 
 fn own_profile(encoded: &str) -> Option<PasswordHash<'_>> {
@@ -549,7 +563,7 @@ impl Identity {
         db.execute_batch(
             "
             CREATE INDEX IF NOT EXISTS session_user ON sessions(user_id);
-            CREATE INDEX IF NOT EXISTS users_old_hash ON users(id)
+            CREATE INDEX IF NOT EXISTS users_old_hash ON users(password_hash)
                 WHERE substr(password_hash,1,31)<>'$argon2id$v=19$m=19456,t=2,p=1$' AND password_hash<>'!';
             CREATE TABLE IF NOT EXISTS browsers (
                 digest TEXT PRIMARY KEY,
@@ -583,6 +597,7 @@ impl Identity {
             tokens: None,
             passkeys: None,
             password_minimum: MINIMUM_PASSWORD,
+            costs: Default::default(),
             db,
             path: path.into(),
             throttle,
@@ -851,17 +866,58 @@ impl Identity {
         })
     }
 
-    // Whether an account still waits for its first sign-in with a hash of
-    // another system. The index of the same condition keeps this one lookup.
-    fn holds_old_hashes(&self) -> bool {
-        self.db
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM users INDEXED BY users_old_hash
-                 WHERE substr(password_hash,1,31)<>'$argon2id$v=19$m=19456,t=2,p=1$' AND password_hash<>'!')",
-                [],
-                |row| row.get(0),
+    /// One stored hash of each kind of another system that still waits for its
+    /// first sign-in, by its algorithm and costs. The index gives the next kind
+    /// without reading every account.
+    fn old_kinds(&self) -> Result<Vec<(String, String)>, &'static str> {
+        let mut next = self
+            .db
+            .prepare_cached(
+                "SELECT password_hash FROM users INDEXED BY users_old_hash
+                 WHERE substr(password_hash,1,31)<>'$argon2id$v=19$m=19456,t=2,p=1$' AND password_hash<>'!'
+                 AND password_hash>?1 ORDER BY password_hash LIMIT 1",
             )
-            .unwrap_or(true)
+            .map_err(|_| "storage")?;
+        let (mut kinds, mut after) = (Vec::new(), String::new());
+        while kinds.len() < OLD_KINDS {
+            let found: Option<String> = next
+                .query_row([&after], |row| row.get(0))
+                .optional()
+                .map_err(|_| "storage")?;
+            let Some(hash) = found else { break };
+            let kind = kind_of(&hash).to_owned();
+            // After every hash that starts the same way.
+            after = format!("{kind}\u{7f}");
+            kinds.push((kind, hash));
+        }
+        Ok(kinds)
+    }
+
+    /// How long a refused password check takes at least, so that its time does
+    /// not say whose address it was. A hash of another system takes longer to
+    /// check than ours, so while the store holds one this is half as long again
+    /// as the slowest kind held takes on this machine, measured once.
+    fn refusal_floor(&mut self) -> Result<Option<Duration>, &'static str> {
+        let held = self.old_kinds()?;
+        if held.is_empty() {
+            // One refusal also writes a mail. Hide the time that takes.
+            return Ok(self.outbox.is_some().then_some(REFUSED));
+        }
+        if !self.costs.contains_key("") {
+            let start = Instant::now();
+            hash_password("no password of anybody")?;
+            self.costs.insert(String::new(), start.elapsed());
+        }
+        let mut slowest = self.costs[""];
+        for (kind, hash) in held {
+            let cost = *self.costs.entry(kind).or_insert_with(|| {
+                let start = Instant::now();
+                verify_stored("no password of anybody", &hash);
+                start.elapsed()
+            });
+            slowest = slowest.max(cost);
+        }
+        Ok(Some(REFUSED.max(slowest * 3 / 2)))
     }
 
     /// Every way in with a password: a browser, a login for a program, or a
@@ -873,17 +929,14 @@ impl Identity {
         guest: Option<&str>,
         open: impl FnOnce(&Connection, i64) -> Reply,
     ) -> Reply {
-        let start = Instant::now();
-        let result = self.checked_password(email, password, guest, open);
-        if result == Err("credentials") {
-            // A hash of another system takes longer to check than ours. While the
-            // store holds one, a refusal does not say whose address it was.
-            if self.holds_old_hashes() {
-                pad(start, REFUSED_OLD);
-            } else if self.outbox.is_some() {
-                // One refusal also writes a mail. Hide the time that takes.
-                pad(start, REFUSED);
-            }
+        // Set once a password is about to be checked. What is refused before
+        // that says nothing about an account, and nobody waits for it.
+        let mut wait = None;
+        let result = self.checked_password(email, password, guest, &mut wait, open);
+        if result == Err("credentials")
+            && let Some((start, floor)) = wait
+        {
+            pad(start, floor);
         }
         result
     }
@@ -893,6 +946,7 @@ impl Identity {
         email: &str,
         password: &str,
         guest: Option<&str>,
+        wait: &mut Option<(Instant, Duration)>,
         open: impl FnOnce(&Connection, i64) -> Reply,
     ) -> Reply {
         if password.is_empty() || password.len() > 1024 {
@@ -901,6 +955,8 @@ impl Identity {
         let address = address(email).map_err(|_| "credentials")?;
         let key = attempt_key("verify", &address);
         let attempt = self.reserve_attempt(&key, guest)?.ok_or("credentials")?;
+        let floor = self.refusal_floor()?;
+        *wait = floor.map(|floor| (Instant::now(), floor));
         let user: Option<(i64, String)> = self
             .db
             .query_row(
@@ -919,9 +975,12 @@ impl Identity {
         if !verify_stored(password, &hash) {
             return Err("credentials");
         }
-        if password.chars().count() < self.password_minimum {
-            // Only an imported account can have one. Its owner chooses a new
-            // password through the mailbox. The attempt stays counted.
+        if password.chars().count() < self.password_minimum
+            || (password.len() > BCRYPT_READS && bcrypt_hash(&hash))
+        {
+            // Only an imported account can be here: its password is too short,
+            // or bcrypt did not read all of it, so it is not taken over. Its owner
+            // chooses a new password through the mailbox. The attempt stays counted.
             if self.outbox.is_some() {
                 codes::unseen(self.mail_reset(None, &address))?;
             }
@@ -941,14 +1000,21 @@ impl Identity {
             .map_err(|_| "storage")?;
         // An overlapping password change must also fence off a login which
         // started before revocation. Never hold a write lock during Argon2.
-        let current = tx
+        let current: Option<String> = tx
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM users WHERE id=?1 AND password_hash=?2)",
-                params![id, hash],
-                |row| row.get::<_, bool>(0),
+                "SELECT password_hash FROM users WHERE id=?1",
+                [id],
+                |row| row.get(0),
             )
+            .optional()
             .map_err(|_| "storage")?;
-        if !current {
+        if current.as_deref() != Some(hash.as_str()) {
+            drop(tx);
+            // Another first sign-in may have renewed the old hash meanwhile.
+            // Check once more against what is stored now: ours, so never again.
+            if renewed.is_some() && current.is_some_and(|now| own_profile(&now).is_some()) {
+                return self.checked_password(email, password, guest, wait, open);
+            }
             return Err("credentials");
         }
         if let Some(renewed) = renewed {
@@ -1225,8 +1291,10 @@ impl Identity {
 // Both hide how long a write took. A public endpoint still needs its own limit.
 const QUEUED: Duration = Duration::from_millis(50);
 const REFUSED: Duration = Duration::from_millis(100);
-/// Longer than the slowest hash that an import may keep.
-const REFUSED_OLD: Duration = Duration::from_millis(600);
+/// The most kinds of old hashes that are measured.
+const OLD_KINDS: usize = 64;
+/// The bytes of a password that bcrypt reads.
+const BCRYPT_READS: usize = 72;
 
 fn pad(start: Instant, floor: Duration) {
     std::thread::sleep(floor.saturating_sub(start.elapsed()));
