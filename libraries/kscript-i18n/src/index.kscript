@@ -148,6 +148,73 @@ export fn translate(messages: map, key: string, locale: string, fallback: string
     return result
 }
 
+// A table of plural forms is one message.
+fn plurals(table: map): bool {
+    return table->has("other") and table->keys()->filter(fn(form) => not (form in ["zero", "one", "two", "few", "many", "other"])).length == 0
+}
+
+// The dotted keys of a table that have a message.
+fn keysOf(table: map, before: string): list<string> {
+    var found: list<string> = []
+    for name in table->keys() {
+        let value: any = table[name]
+        if value->type() == "map" and not plurals(value) {
+            for key in keysOf(value, before + name + ".") { found->push(key) }
+        } else if value != null {
+            found->push(before + name)
+        }
+    }
+    return found
+}
+
+/// The messages of each locale, as `messages` read them.
+export struct Messages {
+    tables: private set map
+    fallback: private set string
+
+    /// The message for a key, as `translate` gives it. A locale without a table
+    /// of its own takes one of the same language, then the fallback.
+    fn text(key: string, locale: string, count: int? = null, values: map? = null): string {
+        let own = choose(locale, this.tables->keys(), false)
+        // The rules of `locale` count, also when a related table has the words.
+        var tables = this.tables
+        if own != null and own != locale { tables = tables->set(locale, tables[own]) }
+        return translate(tables, key, locale, fallback: this.fallback, values: values, count: count)
+    }
+
+    /// The keys that the fallback has and this locale lacks, sorted. A test can
+    /// ask for none: `assert(words->missing("fr") == [])`.
+    fn missing(locale: string): list<string> {
+        let own = choose(locale, this.tables->keys(), false)
+        var there = {}
+        if own != null {
+            for key in keysOf(this.tables[own], "") { there = there->set(key, true) }
+        }
+        return keysOf(this.tables[this.fallback], "")->filter(fn(key) => not there->has(key))->sortBy(fn(key) => key)
+    }
+}
+
+/// Reads the messages of every locale at once. Each entry is the text of a JSON
+/// file, or a map:
+/// `i18n.messages({en: io.readText("locales/en.json"), fr: io.readText("locales/fr.json")})`.
+/// Throws LocaleError for a locale that is no code, a file that is not a JSON
+/// object, or a fallback without messages.
+export fn messages(files: map, fallback: string = "en"): Messages {
+    checkLocales(files->keys())
+    var tables = {}
+    for code in files->keys() {
+        var table: any = files[code]
+        if table->type() == "string" {
+            let text: string = table
+            table = text->parseJson() catch => null
+        }
+        if table->type() != "map" => throw LocaleError(message: "No JSON object for {code}")
+        tables = tables->set(code, table)
+    }
+    if not tables->has(fallback) => throw LocaleError "No messages for the fallback locale"
+    return Messages(tables: tables, fallback: fallback)
+}
+
 // The primary subtag of a locale this package has rules for.
 fn known(locale: string): string {
     let language = locale->lower()->before("-")

@@ -44,6 +44,7 @@ INVENTORY = {
     "collections": 1,
     "color": 1,
     "component": 9,
+    "console": 3,
     "convert": 2,
     "country": 1,
     "crypto": 4,
@@ -59,7 +60,7 @@ INVENTORY = {
     "graph": 6,
     "html": 2,
     "http": 4,
-    "i18n": 3,
+    "i18n": 4,
     "ide": 0,
     "invoice": 2,
     "io": 6,
@@ -98,6 +99,7 @@ INVENTORY = {
     "redis-provider": 1,
     "release": 2,
     "router": 1,
+    "rooms": 1,
     "routes": 12,
     "run": 1,
     "rustfs": 1,
@@ -165,6 +167,7 @@ NEEDS_HOST = {
     "redis:1": "Redis server",
     "redis:2": "Redis server",
     "release:2": "deployed health endpoint",
+    "rooms:1": "upgraded WebSocket connection",
     "search-server:1": "Meilisearch server",
     "search-server:2": "Meilisearch server",
     "socket:1": "upgraded WebSocket connection",
@@ -183,6 +186,7 @@ DELEGATED = {
     "orm",
     "queue",
     "redis",
+    "rooms",
     "schedule",
     "search-server",
     "session",
@@ -237,7 +241,7 @@ def project(app, sources, ahead):
         if ahead:
             newer.loosen(app / path.name)
         deps[name] = {"path": path.name}
-        if slug in ("routes", "session", "socket"):
+        if slug in ("rooms", "routes", "session", "socket"):
             deps[name]["listen"] = True
         if slug in DELEGATED:
             deps[name]["service"] = True

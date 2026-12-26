@@ -205,6 +205,27 @@ def packages(kscript):
            "echo [read].length\necho terminal.askAs(\"File?\", read)")
 
 
+def paths(kscript):
+    """The recipe of the README: ask until a file or a folder is there."""
+    readme = (PACKAGE / "README.md").read_text(encoding="utf-8")
+    recipe = readme.split("### A file or a folder", 1)[1].split("```text\n", 1)[1].split("```", 1)[0]
+    with tempfile.TemporaryDirectory() as folder:
+        app = Path(folder)
+        project(app, "")
+        shutil.copytree(PACKAGE.parent / "kscript-io", app / "kscript-io")
+        manifest = json.loads((app / "kscript.json").read_text(encoding="utf-8"))
+        manifest["dependencies"]["kscript/io"] = {"path": "kscript-io"}
+        (app / "kscript.json").write_text(json.dumps(manifest), encoding="utf-8")
+        (app / "main.kscript").write_text(recipe + 'echo "{file} {reports}"\n', encoding="utf-8")
+        (app / "may.txt").write_text("x", encoding="utf-8")
+        (app / "out").mkdir()
+        subprocess.run([kscript, "lock", "main.kscript"], cwd=app, check=True, capture_output=True, timeout=30)
+        # A name that is not there, a folder for a file and the other way round.
+        typed = "june.txt\nout\nmay.txt\nmay.txt\nout\n"
+        done = subprocess.run([kscript, "main.kscript", "--read", "."], cwd=app, input=typed, capture_output=True, text=True, timeout=30)
+        assert done.returncode == 0 and done.stdout.endswith("may.txt out\n"), done
+
+
 def locked(kscript, call, host, wanted, given=None, main=""):
     """Whether a package with this call may be locked."""
     with tempfile.TemporaryDirectory() as folder:
@@ -265,6 +286,7 @@ def main():
         assert output is None and code in ("KS_PRIVATE", "KS_TYPE", "KS_FIELD"), (source, output, code)
     answers(kscript)
     packages(kscript)
+    paths(kscript)
     altered(kscript)
     if os.name != "nt":
         person(kscript)

@@ -1,7 +1,7 @@
 //! Requests that take longer than a page or a call has. Each runs once, on a
 //! thread of its own. The answer waits in the state file, so that a later
 //! request finds it, also in another worker. What was sent is never stored.
-use super::{Ask, Checked, Client, MAX_BYTES, exchange, http_client, number};
+use super::{Ask, Checked, Client, MAX_BYTES, exchange, number};
 use crate::{
     Answer,
     flight::Flight,
@@ -35,7 +35,8 @@ const KEEP_BYTES: i64 = 64 << 20;
 const BEAT: Duration = Duration::from_secs(1);
 const LOOK_AGAIN: Duration = Duration::from_millis(40);
 /// What can go wrong after the start, as `code` in the file.
-const CODES: [&str; 8] = [
+const CODES: [&str; 9] = [
+    "denied",
     "timeout",
     "network",
     "limit",
@@ -117,9 +118,11 @@ impl Later {
             url,
             headers,
             duration,
+            open,
         } = client.checked(&ask, LONGEST)?;
         let place = Place::new(&self.running)?;
-        let transport = http_client().build().map_err(|_| "unavailable")?;
+        let builder = client.builder(open)?;
+        let transport = builder.build().map_err(|_| "unavailable")?;
         let request = transport
             .request(method, url)
             .headers(headers)

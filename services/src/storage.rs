@@ -1,12 +1,15 @@
 //! Each worker owns a connection and its prepared statements. No database URL,
 //! SQL error text, transaction handle or prepared statement crosses the wire.
+//! An operator can have the error text written to a file: see `log`.
 mod adopt;
+mod log;
 mod migrations;
 mod open;
 pub(crate) mod pg;
 mod sqlite;
 
 use crate::flight::Flight;
+pub use log::Log;
 use open::{Control, Open};
 use std::collections::VecDeque;
 use std::path::Path;
@@ -38,6 +41,7 @@ pub struct Storage {
     backend: Backend,
     /// `atomic` in kscript/sql began it and nothing has ended it yet.
     open: Option<Open>,
+    log: Option<Log>,
     sent: Sent,
 }
 
@@ -90,6 +94,30 @@ impl Storage {
 
     /// `ca` names the only authority to trust for a PostgreSQL TLS connection.
     pub fn open_with(url: &str, ca: Option<&str>, private: bool) -> Result<Self> {
+        Self::open_logged(url, ca, private, None)
+    }
+
+    /// As `open_with`, with the file for what the driver says.
+    pub fn open_logged(
+        url: &str,
+        ca: Option<&str>,
+        private: bool,
+        log: Option<Log>,
+    ) -> Result<Self> {
+        said::start();
+        let backend = Self::backend(url, ca, private);
+        if let (Some(log), Err(_)) = (&log, &backend) {
+            said::heard().iter().for_each(|text| log.add("open", text));
+        }
+        Ok(Self {
+            backend: backend?,
+            open: None,
+            log,
+            sent: Sent::default(),
+        })
+    }
+
+    fn backend(url: &str, ca: Option<&str>, private: bool) -> Result<Backend> {
         let backend = if url.starts_with("postgres://") || url.starts_with("postgresql://") {
             Backend::Postgres(Box::new(pg::Postgres::open(url, ca, private)?))
         } else if ca.is_none() && Path::new(url).is_absolute() {
@@ -101,11 +129,7 @@ impl Storage {
         } else {
             return Err("invalid_database");
         };
-        Ok(Self {
-            backend,
-            open: None,
-            sent: Sent::default(),
-        })
+        Ok(backend)
     }
 
     #[cfg(test)]
@@ -146,6 +170,23 @@ impl Storage {
     }
 
     pub fn run(&mut self, fields: &[String], flight: Option<&Arc<Flight>>) -> Result<Vec<String>> {
+        said::start();
+        let reply = self.answer(fields, flight);
+        // Also the reply of a migration that stopped at a statement. What
+        // was tried again and then worked is no failure.
+        let failed = match &reply {
+            Ok(reply) => reply.first().is_some_and(|first| first == "failed"),
+            Err(_) => true,
+        };
+        if let (Some(log), true) = (&self.log, failed) {
+            said::heard()
+                .iter()
+                .for_each(|text| log.add(&fields[0], text));
+        }
+        self.tell(fields, reply)
+    }
+
+    fn answer(&mut self, fields: &[String], flight: Option<&Arc<Flight>>) -> Result<Vec<String>> {
         // It reads this worker's memory, so it needs no database.
         if fields.first().is_some_and(|op| op == "sql.sent") {
             return match fields.len() {
@@ -200,22 +241,34 @@ impl Storage {
                 }
             };
         }
-        let status = fields[0] == "sql.status";
-        let migration = matches!(request, Request::Migrations(_));
-        let (reply, about) = match &mut self.backend {
-            Backend::Closed(_) => return Err(adopt::FOREIGN),
-            Backend::Sqlite(db) => {
-                let reply = match flight {
-                    Some(flight) => db.read(request, flight),
-                    None => db.run(request),
-                };
-                (reply, ["sqlite", "local"])
+        match &mut self.backend {
+            Backend::Closed(_) => Err(adopt::FOREIGN),
+            Backend::Sqlite(db) => match flight {
+                Some(flight) => db.read(request, flight),
+                None => db.run(request),
+            },
+            Backend::Postgres(db) => db.run(request, flight.map(Arc::as_ref), None),
+        }
+    }
+
+    /// What a reply says beside what the request gave.
+    fn tell(&self, fields: &[String], reply: Result<Vec<String>>) -> Result<Vec<String>> {
+        let about = match &self.backend {
+            Backend::Closed(_) => return reply,
+            Backend::Sqlite(_) => ["sqlite", "local"],
+            Backend::Postgres(db) => {
+                ["postgres", if db.target.local { "local" } else { "remote" }]
             }
-            Backend::Postgres(db) => (
-                db.run(request, flight.map(Arc::as_ref), None),
-                ["postgres", if db.target.local { "local" } else { "remote" }],
-            ),
         };
+        let Some(op) = fields.first() else {
+            return reply;
+        };
+        let status = op == "sql.status";
+        // The names that `Request::Migrations` is made from.
+        let migration = matches!(
+            op.as_str(),
+            "sql.migrate" | "sql.rollback" | "sql.verify" | "sql.status" | "sql.change" | "sql.apply"
+        );
         let failed = |reply: &Vec<String>| reply.first().is_some_and(|first| first == "failed");
         if migration && reply.as_ref().is_ok_and(failed) {
             let developing = std::env::var_os("KSCRIPT_DEVELOPING").is_some_and(|v| v == "1");
@@ -235,9 +288,23 @@ impl Storage {
 /// can quote a row, so it is only written for a person who develops against a
 /// database on this machine.
 mod said {
-    use std::sync::Mutex;
+    use std::{cell::RefCell, sync::Mutex};
 
     static LAST: Mutex<String> = Mutex::new(String::new());
+
+    /// What the thread of this request heard, for the log.
+    const HEARD: usize = 4;
+    thread_local! {
+        static LINES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub(super) fn start() {
+        LINES.with_borrow_mut(Vec::clear);
+    }
+
+    pub(super) fn heard() -> Vec<String> {
+        LINES.with_borrow_mut(std::mem::take)
+    }
 
     /// Cleaned as the host cleans what it prints.
     pub(super) fn keep(text: &str) {
@@ -246,9 +313,14 @@ mod said {
                 || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
         };
         let text = text.chars().take(500);
-        let text = text
+        let text: String = text
             .map(|c| if hidden(c) { '\u{fffd}' } else { c })
             .collect();
+        LINES.with_borrow_mut(|lines| {
+            if !text.is_empty() && lines.len() < HEARD && lines.last() != Some(&text) {
+                lines.push(text.clone());
+            }
+        });
         *LAST.lock().unwrap_or_else(|e| e.into_inner()) = text;
     }
 

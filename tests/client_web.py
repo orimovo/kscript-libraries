@@ -224,6 +224,43 @@ def waits(kscript, app, service, server, one):
     assert sorted(server.asked) == ["/later", "/overflow"], server.asked
 
 
+def switches(kscript, app, service, config):
+    """`anyPublicOrigin` and `proxy` as an operator writes them. No request
+    leaves this machine: the refused names are local, and the proxy is a port
+    of this test that opens no tunnel."""
+    asked = []
+
+    class Proxy(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_CONNECT(self):
+            asked.append(self.path)
+            self.send_response(502)
+            self.end_headers()
+
+    proxy = ThreadingHTTPServer(("127.0.0.1", 0), Proxy)
+    threading.Thread(target=proxy.serve_forever, daemon=True).start()
+    addresses = ["https://localhost:1/", "https://169.254.169.254/", "http://example.invalid/", "https://api.example.invalid/x"]
+    script = 'import "kscript/client" as client\n' + "".join(f'echo client.get("{address}").code\n' for address in addresses)
+    (app / "switches.kscript").write_text(script, encoding="utf-8")
+    for settings, expected, through in (
+        # Nothing names an origin, so there is no HTTP client at all.
+        ({}, ["denied"] * 4, []),
+        ({"anyPublicOrigin": True}, ["denied", "denied", "denied", "network"], []),
+        ({"origins": ["https://api.example.invalid"], "proxy": f"http://127.0.0.1:{proxy.server_address[1]}"}, ["denied", "denied", "denied", "network"], ["api.example.invalid:443"]),
+    ):
+        asked.clear()
+        config.write_text(json.dumps(settings))
+        done = subprocess.run([kscript, "run", "switches.kscript", "--service", str(service)], cwd=app, capture_output=True, text=True, timeout=60)
+        lines = done.stdout.splitlines()
+        if lines and lines[0].startswith("{"):
+            lines = json.loads(lines[0])["result"]["output"].splitlines()
+        assert lines == expected, (settings, done.stdout, done.stderr)
+        assert asked == through, (settings, asked)
+    proxy.shutdown()
+
+
 def main():
     kscript, built = (str(Path(argument).resolve()) for argument in sys.argv[1:3])
     servers = [ThreadingHTTPServer(("127.0.0.1", 0), Origin) for _ in range(2)]
@@ -281,6 +318,7 @@ def main():
             assert len(busy) == 3 and busy[1] - busy[0] >= 0.05 and busy[2] - busy[1] >= 1.0, busy
             assert servers[0].down == 2 and servers[0].missing == 1
         waits(kscript, app, service, servers[0], one)
+        switches(kscript, app, service, config)
     for server in servers:
         server.shutdown()
     print("client web: VM and standalone passed")

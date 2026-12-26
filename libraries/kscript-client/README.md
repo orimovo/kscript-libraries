@@ -35,7 +35,9 @@ if reply.ok { echo reply.body }
 
 A `parallel` entry may call `get`, `getBytes` and `head`, but not `request` (also with `GET`), `post` or a download. `GET` is a read by convention only: a server that changes state on `GET` still does. `head` refuses method override headers with `read_only`. This needs KScript 0.12.0 or later and `kscript-services` 0.1.0-rc.15 or later.
 
-An origin grants the whole host, scheme and port. Configure trusted HTTPS origins without paths, queries, wildcards, credentials or fragments. Plain HTTP requires an explicitly listed numeric loopback origin. The provider checks TLS certificates and hostnames, ignores proxies and returns redirects to the caller, so see [`follow`](#redirects-and-cookies). It does not retry requests, so see [`retry`](#try-again). A failed write may already have taken effect.
+An operator can also allow [any public HTTPS address](../../services/README.md#call-any-public-address) or name a [proxy](../../services/README.md#send-requests-through-a-proxy).
+
+An origin grants the whole host, scheme and port. Configure trusted HTTPS origins without paths, queries, wildcards, credentials or fragments. Plain HTTP requires an explicitly listed numeric loopback origin. The provider checks TLS certificates and hostnames, takes no proxy from the environment and returns redirects to the caller, so see [`follow`](#redirects-and-cookies). It does not retry requests, so see [`retry`](#try-again). A failed write may already have taken effect.
 
 One deadline covers DNS through the last body chunk, from 1 ms to 15 minutes. In a web page it is at most 4 seconds. A request body is at most 1 MiB, or 64 MiB [in pieces](#forms-and-large-bodies). A response body is at most 524,288 bytes, or what `maxBytes` says, up to 917,504. Over 524,288 bytes either way needs `kscript-services` 0.1.0-rc.20. URLs use ASCII and at most 8,192 bytes. Both directions allow 64 headers, 8 KiB per name/value pair and 32 KiB total. From `kscript-services` 0.1.0-rc.19 a request without a `User-Agent` header is sent with `User-Agent: KScript`. The client rejects duplicate request headers and reserves framing, connection, encoding negotiation, host and proxy headers. GET and HEAD must have empty request bodies.
 
@@ -159,7 +161,7 @@ echo "{page.reply.status} {page.url} {page.redirects}"
 - A cookie goes back only to the host and port that set it. `Domain` is not followed.
 - A jar stops sending a cookie once its `Max-Age` or `Expires` has passed.
 - A cookie without `Path` is for the folder of the address that set it. `cookies()` shows its `path` as `""`.
-- Every address of a redirect has to be a granted origin. Another origin gets none of your headers but `Accept`, `Accept-Language` and `User-Agent`.
+- Every address of a redirect has to be a granted origin, or a public one with [`anyPublicOrigin`](../../services/README.md#call-any-public-address). ⚠️ With it, check a URL from a user: it and its redirects can name a listed origin, a private one too. Another origin gets none of your headers but `Accept`, `Accept-Language` and `User-Agent`.
 
 Forms, tries, redirects and cookies need `kscript-services` 0.1.0-rc.33. Check: `python3 -B tests/client_web.py KSCRIPT SERVICE`.
 

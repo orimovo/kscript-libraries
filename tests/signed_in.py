@@ -9,6 +9,7 @@ import argparse
 from contextlib import contextmanager
 from hashlib import sha256
 import http.client
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 from pathlib import Path
@@ -19,6 +20,7 @@ import socket
 import sqlite3
 import subprocess
 import tempfile
+import threading
 import time
 from urllib.parse import urlencode
 
@@ -86,6 +88,13 @@ class Project:
         return [exe]
 
 
+def unechoed(answer):
+    """The host of a request is compared and never copied into an answer. The
+    whole name is looked for: a random token can spell a part of it."""
+    at = answer.find("evil.example")
+    assert at < 0, answer[max(0, at - 40):at + len("evil.example") + 40]
+
+
 class Client:
     """A cookie jar and the headers of one page of `site`."""
 
@@ -109,8 +118,7 @@ class Client:
         client.close()
         assert reply.status == expected, (path, expected, reply.status, headers, text[:200])
         self.cookies = reply.headers.get_all("Set-Cookie", [])
-        # The host of a request is compared and never copied into an answer.
-        assert "evil" not in text + str(reply.headers), reply.headers
+        unechoed(text + str(reply.headers))
         return text
 
     def keep(self):
@@ -354,7 +362,39 @@ def without_a_site(address, logged):
                 assert len(logged()) == before
 
 
+def an_echo_is_caught():
+    """`send` fails on a page or a header that repeats the address, and not on
+    a token that only spells a part of it."""
+    class Echo(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            body = b'<a href="https://evil.example/">' if self.path == "/page" else b"token=Qevil-7_x"
+            self.send_response(200)
+            if self.path == "/header":
+                self.send_header("Location", "//x.evil.example")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = HTTPServer(("127.0.0.1", 0), Echo)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    client = Client(server.server_address, SITE)
+    client.send("/token")
+    for path in ("/page", "/header"):
+        try:
+            client.send(path)
+        except AssertionError as caught:
+            assert "evil.example" in str(caught), caught
+        else:
+            raise AssertionError(f"the echo of {path} passed")
+    server.shutdown()
+    server.server_close()
+
+
 def main(cli, provider, root):
+    an_echo_is_caught()
     database = root / "identity.sqlite"
     service = configure(provider, root / "provider", {"identity": str(database)})
     grants = ["--service", service, "--listen", "127.0.0.1:0", "--serve", "--workers", "2"]
