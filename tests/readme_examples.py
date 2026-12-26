@@ -64,7 +64,7 @@ INVENTORY = {
     "i18n": 4,
     "ide": 0,
     "invoice": 2,
-    "io": 7,
+    "io": 8,
     "job": 4,
     "json": 1,
     "kubernetes": 1,
@@ -368,7 +368,7 @@ def exercise(cli, version, ahead, service, root, case, code, first):
         folder.mkdir(parents=True)
         (folder / ("first.txt" if case == "storage:1" else "name.txt")).write_text("tea", encoding="utf-8")
         grants = ["--read", data, "--write", data]
-    if case in ("io:6", "io:7"):
+    if case in ("io:6", "io:7", "io:8"):
         manifest = json.loads((app / "kscript.json").read_text(encoding="utf-8"))
         (app / "kscript.json").write_text(json.dumps({**manifest, "name": "acme/notes"}), encoding="utf-8")
         grants = ["--app-data"]

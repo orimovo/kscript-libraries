@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "name": "kscript/io",
   "kind": "library",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "exports": { ".": "src/index.kscript" },
   "dependencies": {},
   "capabilities": []
