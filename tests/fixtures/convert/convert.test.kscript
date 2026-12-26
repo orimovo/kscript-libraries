@@ -263,6 +263,39 @@ testCsv()
 testWriting()
 testHidden()
 
+fn raw(code: string): bytes {
+    let data = code->fromBase64()
+    assert(data != null)
+    return data ?? ""->toBytes()
+}
+
+fn testDecodesAMarkAndUtf16() {
+    let marked = [239, 187, 191, 67, 97, 102, 195, 169]->utf8Text() ?? ""
+    assert(formats.decodeText(marked->toBytes()) == "Café")
+    assert(formats.decodeText("Café"->toBytes()) == "Café")
+    assert(formats.decodeText(""->toBytes()) == "")
+    // UTF-16, low byte first and high byte first: "A€" and a pair for 😀.
+    let little = raw("//5BAKwgPdgA3g==")
+    let big = raw("/v8AQSCs2D3eAA==")
+    assert(formats.decodeText(little) == "A€😀")
+    assert(formats.decodeText(big) == "A€😀")
+    assert(formats.decodeText(raw("//4=")) == "")
+    // Half a letter, a half of a pair on its own, and bytes of no encoding.
+    for broken in ["//5B", "//492A==", "//4A3g==", "/v/YPQBB", "gICA"] {
+        assert(formats.decodeText(raw(broken)) == null)
+    }
+}
+
+fn testDecodesALongUtf16File() {
+    // More than one list can hold: 16,384 units.
+    let line = raw("//5hAAoA")
+    var data = line
+    for i in 0..13 { data = data->join(data->slice(2)) }
+    let text = formats.decodeText(data) ?? ""
+    assert(text.length == 16384)
+    assert(text->startsWith("a\na\n") and text->endsWith("a\n"))
+}
+
 fn testEncodesForAFileName() {
     let rows = [{fruit: "apple", price: 3}]
     assert(formats.encodeFor(rows, "data.json") == formats.encode(rows, to: json))
@@ -277,4 +310,6 @@ fn testEncodesForAFileName() {
     }
 }
 
+testDecodesAMarkAndUtf16()
+testDecodesALongUtf16File()
 testEncodesForAFileName()
