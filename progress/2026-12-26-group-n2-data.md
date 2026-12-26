@@ -4,3 +4,4 @@
 | --- | --- | --- |
 | 09-131 | A fault in a migration plan names the migration and the step | `libraries/kscript-migration/src/migration.test.kscript` |
 | 09-114, 15-121 | Already built: `kscript db seed [NAME]` and `fresh --seed` | `tests/database_command.py` (`seeders`, `confirmed`) |
+| 09-097 | Columns named after field types (`email`, `uuid`, `date`, `datetime`, `json`, `password`, `enum`); text keys through `primary`. A `handle` field stays `text` (the name is taken by the compiler) | `libraries/kscript-migration/src/migration.test.kscript` |

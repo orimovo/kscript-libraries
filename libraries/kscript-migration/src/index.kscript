@@ -252,6 +252,26 @@ export fn boolean(self: Migration, name: string): Migration => add(self, name, "
 /// Add a floating point column.
 export fn float(self: Migration, name: string): Migration => add(self, name, "float")
 
+// The columns of a model's fields are text, as `kscript db make` writes them.
+/// Add a column for an `email` field.
+export fn email(self: Migration, name: string): Migration => text(self, name)
+/// Add a column for a `uuid` field.
+export fn uuid(self: Migration, name: string): Migration => text(self, name)
+/// Add a column for a password hash.
+export fn password(self: Migration, name: string): Migration => text(self, name)
+/// Add a column for JSON text.
+export fn json(self: Migration, name: string): Migration => text(self, name)
+/// Add a column for a `date`, such as `2026-03-01`.
+export fn date(self: Migration, name: string): Migration => text(self, name)
+/// Add a column for a `datetime`, such as `2026-12-25T10:00:00Z`.
+export fn datetime(self: Migration, name: string): Migration => text(self, name)
+/// Add a text column that holds only these values: `enum("state", ["draft", "done"])`. The database checks them.
+export fn enum(self: Migration, name: string, values: list<string>): Migration {
+    if values->isEmpty() => throw MigrationError "enum() needs at least one value"
+    let items = values->map(fn(value) => literal(value))->join(", ")
+    return amend(text(self, name), "check", "{quoted(name)} IN ({items})")
+}
+
 /// Add a column that references the id of another table. Both names are validated.
 export fn foreignId(self: Migration, name: string, references: string): Migration {
     let _ = quoted(references)
