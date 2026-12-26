@@ -5,6 +5,7 @@
 Set KSCRIPT_TEST_POSTGRES to a disposable empty PostgreSQL database to include it.
 """
 
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -591,6 +592,27 @@ def emails(project):
     assert project.run(both) == "2"
 
 
+def searched(project, path):
+    """On SQLite a program makes no view (09-107), and lists none of the tables that a search keeps."""
+    project.models('import "kscript/sql" as sql\norm Note { id: orm.Id, text: string }')
+    project.db("make", service=False)
+    project.db("fresh", "--lose", "all")
+    project.db("make", "view", "--empty", service=False)
+    own = max(project.files.iterdir())
+    name = own.read_text(encoding="utf-8").split("export migration ")[1].split()[0]
+    own.write_text(f'import "kscript/migration" as migration\n\nexport migration {name} {{\n'
+                   '    up() { statement("CREATE VIEW texts AS SELECT text FROM notes") }\n'
+                   '    down() { statement("DROP VIEW texts") }\n}\n', encoding="utf-8")
+    refused = ('fn made(): string {\n    let version = database.migrate() catch MigrationError => return err.code\n'
+               '    return "ran"\n}\necho made()')
+    assert project.run(refused) == "invalid_sql"
+    with contextlib.closing(sqlite3.connect(path)) as theirs, theirs:
+        assert theirs.execute("SELECT count(*) FROM sqlite_schema WHERE type = 'view'").fetchone() == (0,)
+        theirs.execute("CREATE VIRTUAL TABLE found USING fts5(text)")
+    assert project.run("echo sql.tables()->join(\",\")") == "found,notes"
+    assert project.run('echo sql.hasTable("found_data")') == "false"
+
+
 def adopted(project, path):
     connection = sqlite3.connect(path)
     connection.executescript(FOREIGN)
@@ -667,6 +689,10 @@ if __name__ == "__main__":
             with tempfile.TemporaryDirectory() as folder:
                 place = Path(folder).resolve()
                 emails(Project(binary, services, place, url or str(place / "app.db")))
+            if not url:
+                with tempfile.TemporaryDirectory() as folder:
+                    place = Path(folder).resolve()
+                    searched(Project(binary, services, place, str(place / "app.db")), place / "app.db")
             print(f"{kind}: migrations were written, run, stopped and undone with every row")
     with tempfile.TemporaryDirectory() as folder:
         place = Path(folder).resolve()

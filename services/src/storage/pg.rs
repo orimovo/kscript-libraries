@@ -628,6 +628,10 @@ fn encode(row: &Row, index: usize, ty: &Type) -> Result<String> {
 
 impl<C: GenericClient> Driver for Session<'_, C> {
     fn execute(&mut self, text: &str, args: &[Value<'_>]) -> Result<u64> {
+        // Only a trigger of SQLite may have a body.
+        if text.contains(';') {
+            return Err(INVALID);
+        }
         let statement = self.prepare(text)?;
         if !statement.columns().is_empty() {
             return Err(INVALID);
@@ -691,6 +695,11 @@ impl<C: GenericClient> Driver for Session<'_, C> {
     // PostgreSQL changes a table in its place.
     fn rebuild(&mut self, _: &str, _: &str, _: &[&str], _: &str) -> Result<()> {
         Err(INVALID)
+    }
+
+    // A view goes with the table that it reads: see `drop_table`.
+    fn drop_views(&mut self, _: &[&str]) -> Result<()> {
+        Ok(())
     }
 
     // Tables that point to each other cannot go in any order.

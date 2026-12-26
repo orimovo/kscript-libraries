@@ -180,7 +180,7 @@ kscript db make
 | Then | `0001_existing.kscript` describes every table, and counts as run. No table or row changes |
 | Last | `make` writes what your models need beyond that |
 | A table that no step can say | Is written with its own SQL, for example one with a computed column |
-| Views and triggers | Stay. Migrations do not know them |
+| Views and triggers | Stay. Migrations do not know them. [Write new ones](../kscript-migration/README.md#views-triggers-and-full-text-search) with `statement()` |
 | ⚠️ Virtual tables, such as full-text search | `adopt` stops, after its copy. No table or row changes |
 | Stopped halfway | Run it again |
 

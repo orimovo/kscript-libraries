@@ -98,6 +98,31 @@ SQLite cannot change a column in place. The library makes the table again and co
 
 These steps need to know the table, so the list must hold the migration that made it. One made by `statement()` is not known.
 
+## Views, triggers and full-text search
+
+On SQLite a `statement()` can make a view, a trigger and an `fts5` table. PostgreSQL has views this way, and no trigger or function body.
+
+```kscript
+migration addSearch {
+    statement("CREATE VIRTUAL TABLE books_search USING fts5(title, content='books', content_rowid='id')")
+    statement("CREATE TRIGGER books_added AFTER INSERT ON books BEGIN INSERT INTO books_search (rowid, title) VALUES (new.id, new.title); END")
+    down {
+        statement("DROP TRIGGER books_added")
+        statement("DROP TABLE books_search")
+    }
+}
+```
+
+| | |
+| --- | --- |
+| Who runs them | `kscript db migrate`, `rollback` and `fresh`. ⚠️ `database.migrate()` in a program or a test is refused |
+| `sql.execute`, `sql.query`, a transaction | Make and drop none of them. They read a view, and search with `MATCH`, `bm25`, `highlight` and `snippet` |
+| A trigger | Can do what `sql.execute` can do: no `ATTACH`, `PRAGMA`, file or extension |
+| A table with a trigger | A change that copies the table stops. Drop the trigger first and make it again |
+| Rows that were there before the search table | `statement("INSERT INTO books_search (books_search) VALUES ('rebuild')")` |
+
+This needs a `kscript` and a kscript-services that know the operator's mark. Older ones refuse these statements.
+
 ## Point to another table
 
 ```kscript

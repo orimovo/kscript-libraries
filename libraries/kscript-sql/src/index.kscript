@@ -236,7 +236,11 @@ export fn tables(): list<string> {
     if dialect() == "postgres" {
         return looked("SELECT table_name::text AS name FROM information_schema.tables WHERE table_schema = current_schema() AND table_type = 'BASE TABLE' ORDER BY 1", [])->map(fn(row) => "{row.name}")->filter(own)
     }
-    return looked("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name", [])->map(fn(row) => "{row.name}")->filter(own)
+    let found = looked("SELECT name, upper(substr(sql, 1, 14)) = 'CREATE VIRTUAL' AS search FROM sqlite_master WHERE type = 'table' ORDER BY name", [])
+    let search: list<string> = found->filter(fn(row: map): bool => row.search == 1)->map(fn(row: map): string => "{row.name}")
+    // The tables that a full-text table keeps for itself are part of it.
+    let kept: list<string> = ["data", "idx", "content", "docsize", "config"]->map(fn(end: string): list<string> => search->map(fn(name: string): string => "{name}_{end}"))->flatten()
+    return found->map(fn(row: map): string => "{row.name}")->filter(fn(name: string): bool => own(name) and not (name in kept))
 }
 fn own(name: string): bool => not name->startsWith("_kscript_") and not name->startsWith("sqlite_")
 

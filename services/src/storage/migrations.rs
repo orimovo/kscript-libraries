@@ -1,5 +1,5 @@
 use super::adopt::words;
-use super::{Driver, INVALID, Iter, Result, UNAVAILABLE, Value, count, sql};
+use super::{Driver, INVALID, Iter, Result, UNAVAILABLE, Value, count, sql, step};
 use sha2::{Digest, Sha256};
 
 const STALE: &str = "stale_schema";
@@ -108,7 +108,7 @@ fn statements<'a>(fields: &mut Iter<'a, String>) -> Result<Vec<&'a str>> {
             if rebuilt(source).is_some() {
                 return Ok(source.as_str());
             }
-            sql(
+            step(
                 source,
                 &["CREATE", "ALTER", "DROP", "INSERT", "UPDATE", "DELETE"],
             )
@@ -307,12 +307,18 @@ impl<'a> Plan<'a> {
         )?;
         let mut refused = vec![];
         if change.action == Action::Fresh {
-            for name in tables(db)? {
-                let text = format!("SELECT 1 AS row FROM {} LIMIT 1", quoted(&name));
+            let names = tables(db)?;
+            // All are asked first: a search table may read the rows of another.
+            for name in &names {
+                let text = format!("SELECT 1 AS row FROM {} LIMIT 1", quoted(name));
                 if change.take == 0 && !db.query(&text, &[])?.cells().is_empty() {
                     refused.push(name.clone());
                 }
-                db.drop_table(&quoted(&name))?;
+            }
+            let up: Vec<_> = self.steps.iter().flat_map(|step| &step.up).copied().collect();
+            db.drop_views(&up)?;
+            for name in &names {
+                db.drop_table(&quoted(name))?;
             }
             db.execute("DELETE FROM _kscript_migrations", &[])?;
         }
