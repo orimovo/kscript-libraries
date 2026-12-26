@@ -176,4 +176,4 @@ The app is the `main` program of the project. A request passes the same guards, 
 | An empty database for each test file. No mail, no other address | `kscript test --service FILE --temp-data` |
 | ⚠️ The database, mail and addresses in the configuration beside `FILE`, also real ones | `kscript test --service FILE` |
 
-`app.get` and the other calls start afresh each time, without a cookie. The tests of one file share what they store. A case without these calls can undo what it saves with [`->undone()`](../kscript-sql/README.md#a-test-that-saves-nothing).
+`app.get` and the other calls start afresh each time, without a cookie. The tests of one file share what they store.
