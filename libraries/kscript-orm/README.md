@@ -506,6 +506,6 @@ Tested on SQLite and PostgreSQL 17 with `python3 -B tests/storage.py KSCRIPT SER
 | `email`, `uuid`, `slug` | A well formed one |
 | A link that must be there | A new row of the other model with `orm.BelongsTo`, else a row that is there |
 | A link that may be null | Null |
-| `pattern`, or a link to one of several models | Null where it may be, else give it in `values` |
+| `pattern`, a list or a map, or a link to one of several models | Null where it may be, else give it in `values` |
 
 ⚠️ A type with a check of its own (`fn valid`) and a rule between two fields are not met by chance: give those values.

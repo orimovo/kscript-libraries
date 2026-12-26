@@ -24,8 +24,9 @@ orm Volume {
     code: Code?
 }
 orm Stamp { id: orm.Id, code: Code }
+orm Note with [orm.Owned] { id: orm.Id, text: string, tags: list<string> }
 
-let plan = [database.tables([Writer, Volume, Stamp])]
+let plan = [database.tables([Writer, Volume, Stamp, Note])]
 assert(database.migrate(plan) == 1)
 
 let made = Volume->fake(20)
@@ -46,6 +47,10 @@ var refused = false
 try { let none = Stamp->fake() } catch ModelError { refused = true }
 assert(refused and Stamp->count() == 0)
 assert(Stamp->fake(values: {code: "ABC"}).length == 1)
+
+// A list is JSON, which the caller gives. An owned model says whose rows these are.
+let mine = Note->ownedBy("u1")->fake(2, values: {tags: ["a"]})
+assert(mine.length == 2 and Note->ownedBy("u1")->count() == 2 and Note->ownedBy("u2")->count() == 0)
 
 assert(sql.rollback(migration.plan(plan, sql.dialect())).ok)
 echo "storage passed"
