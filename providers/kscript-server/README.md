@@ -21,7 +21,7 @@ The only executable in the plan is OpenSSH (`ssh`). The plan passes a fixed rece
 
 On Linux, review [the receiver](remote/receiver.py) from the same package revision and install it explicitly as a root-owned executable at `/usr/local/libexec/kscript-server` with Python 3.11+ at `/usr/bin/python3`. The library catalogue includes the planner only. Restrict the deployment key to this exact receiver as a forced command with forwarding and PTY disabled. Give the login a dedicated writable folder with trusted parents and no symlinks or group or other write access. Keep these paths stationary.
 
-`echo server.receiver(name: "staging", folder: "/srv/shop", target: target)` prints the shell lines for these steps and for the policy below. It runs nothing and the lines hold no key or password. Read them before you run them on the server with `sudo`. They leave you two things: copy the receiver next to them, and add the public key.
+`echo server.receiver(target)` prints the shell lines for these steps and for the policy below. It runs nothing and the lines hold no key or password. Read them before you run them on the server with `sudo`. They leave you two things: copy the receiver next to them, and add the public key. They stop, before they change anything, at a receiver or a policy that is there already and differs.
 
 Configure one application per receiver using a root-owned, read-only `/etc/kscript/server.json`. Keep the file and its parent directory root-owned without group or other write permission. The policy must match all request settings. Only the action and image vary between deployments. Approve fully qualified images with a dotted registry, lowercase repository and an immutable SHA-256 digest. This sample digest is a placeholder.
 

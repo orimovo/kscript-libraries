@@ -589,41 +589,47 @@ export fn policy(target: Environment): string {
 // The release whose `remote/receiver.py` belongs to this planner.
 fn release(): string => "server/v0.6.0"
 
-/// The shell lines that install the receiver on a server, to read and then run there. Nothing is run
-/// here. With `target` the lines write its policy too.
-export fn receiver(name: string, folder: string, user: string? = null, target: Environment? = null): string {
-    label(name)
-    path(folder)
-    var login = user ?? "ubuntu"
+/// The shell lines that install the receiver on a server, with the policy of the target. Read them,
+/// then run them there. Nothing is run here.
+export fn receiver(target: Environment): string {
+    let plan = checked(target)
+    if plan.action != "deploy" => throw Deployment "Give the target of a deployment"
+    let name = plan.name
+    let folder = plan.folder
+    let login = plan.user
     // One policy for each application: the key says which one it may use.
-    var one = false
-    var rules = ""
-    if target != null {
-        let plan = checked(target)
-        if not (plan.name == name and plan.folder == folder) => throw Deployment "The target has another name or folder"
-        if user != null and user != plan.user => throw Deployment "The target logs in as another user"
-        if plan.action != "deploy" => throw Deployment "Give the target of a deployment"
-        login = plan.user
-        one = plan.stack == null
-        rules = one ? {
-            version: 1, name: name, folder: folder, sitePort: plan.sitePort, health: plan.health,
-            restart: plan.restart, secrets: plan.secrets, keep: plan.keep, wait: plan.wait, approved: [plan.image]
-        }->toJson() : policy(plan)
-    }
-    account(login)
+    let one = plan.stack == null
+    let rules = one ? {
+        version: 1, name: name, folder: folder, sitePort: plan.sitePort, health: plan.health,
+        restart: plan.restart, secrets: plan.secrets, keep: plan.keep, wait: plan.wait, approved: [plan.image]
+    }->toJson() : policy(plan)
     let file = one ? "/etc/kscript/server.json" : "/etc/kscript/server/{name}.json"
-    let command = one ? "/usr/local/libexec/kscript-server" : "/usr/local/libexec/kscript-server --name {name}"
-    var lines = [
+    let program = "/usr/local/libexec/kscript-server"
+    let command = one ? program : program + " --name {name}"
+    let copied = '"$(dirname "$0")/receiver.py"'
+    return [
         "# Read every line before you run this. Save it as a file, and run it with sh on the server",
         "# as a user with sudo. It installs the receiver of kscript/server for {name}.",
         "set -eu",
         "/usr/bin/python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))'",
         "/usr/bin/docker compose version",
         "",
-        "# 1. The receiver. Copy providers/kscript-server/remote/receiver.py of the tag " + release() + " of",
-        "#    github.com/orimovo/kscript-libraries next to this file, and read it.",
+        "# 0. First, the two files. Copy providers/kscript-server/remote/receiver.py of the tag " + release() + " of",
+        "#    github.com/orimovo/kscript-libraries next to this file, and read it. A receiver or a policy",
+        "#    that is there already and differs stops these lines before they change anything.",
+        "[ -f " + copied + ' ] || { echo "Put receiver.py next to this file" >&2; exit 1; }',
+        "new=$(mktemp)",
+        "trap 'rm -f \"$new\"' EXIT",
+        "cat > \"$new\" <<'KSCRIPT_POLICY'",
+        rules,
+        "KSCRIPT_POLICY",
+        'same() { if sudo test -e "$2" && ! sudo cmp -s "$1" "$2"; then echo "$2 differs. Compare them, and remove it yourself to replace it." >&2; exit 1; fi; }',
+        "same " + copied + " " + program,
+        'same "$new" ' + file,
+        "",
+        "# 1. The receiver.",
         "sudo mkdir -p /usr/local/libexec",
-        "sudo install -o root -g root -m 755 receiver.py /usr/local/libexec/kscript-server",
+        "sudo install -o root -g root -m 755 " + copied + " " + program,
         "",
         "# 2. The login that deploys, and the folder of the application. What is there already stays as it is.",
         "id -u {login} >/dev/null 2>&1 || sudo useradd --create-home {login}",
@@ -637,28 +643,14 @@ export fn receiver(name: string, folder: string, user: string? = null, target: E
         "# sudo install -d -m 700 -o {login} /etc/kscript/docker",
         "# sudo -u {login} docker --config /etc/kscript/docker login ghcr.io",
         "",
-        "# 4. The policy. Read it: the receiver does only what it allows.",
-        "sudo install -d -m 755 /etc/kscript /etc/kscript/server"
-    ]
-    if rules == "" {
-        lines = joined(lines, [
-            "# Print it with `echo server.policy(target)`. Put it in " + file + ",",
-            "# owned by root with mode 644."
-        ])
-    } else {
-        lines = joined(lines, [
-            "sudo tee " + file + " >/dev/null <<'KSCRIPT_POLICY'",
-            rules,
-            "KSCRIPT_POLICY",
-            "sudo chmod 644 " + file
-        ])
-    }
-    return joined(lines, [
+        "# 4. The policy, as written above. Read it: the receiver does only what it allows.",
+        "sudo install -d -m 755 /etc/kscript /etc/kscript/server",
+        "sudo install -o root -g root -m 644 \"$new\" " + file,
         "",
         "# 5. The key. Add one line to ~{login}/.ssh/authorized_keys, with the public half of a key that is",
         "#    made for this alone:",
         "# command=\"" + command + "\",restrict ssh-ed25519 PUBLIC_KEY"
-    ])->join("\n")
+    ]->join("\n")
 }
 
 // The configuration of the stores. Its alphabet needs no quoting in a shell.
