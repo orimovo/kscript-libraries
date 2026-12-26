@@ -161,3 +161,31 @@ fn a_few_run_at_once_and_the_file_stays_small() {
     let left = ids.iter().filter(|id| desk.wait(id, "0") != Err("gone"));
     assert_eq!(left.count(), MAX_RUNNING - 1);
 }
+
+#[test]
+fn an_answer_that_arrives_while_a_start_waits_for_the_file_is_kept() {
+    let dir = lab::folder("later");
+    let mut starting = later(&dir);
+    starting.open().unwrap();
+    // Somebody else writes, so the new request waits for the file.
+    let mut other = State::new(dir.join("state.sqlite")).open().unwrap();
+    let held = write(&mut other).unwrap();
+    let start = thread::spawn(move || add(starting.open().unwrap()).unwrap());
+    thread::sleep(Duration::from_millis(300));
+    // And there ends a request: its answer is kept from this moment.
+    let now = now_ms();
+    held.execute(
+        "INSERT INTO calls VALUES('earlier','','[]',x'',?1,?2)",
+        params![now, now + KEEP_MS],
+    )
+    .unwrap();
+    held.commit().unwrap();
+    start.join().unwrap();
+    let found: i64 = other
+        .query_row("SELECT count(*) FROM calls WHERE id='earlier'", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(found, 1);
+    std::fs::remove_dir_all(dir).unwrap();
+}
