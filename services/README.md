@@ -39,6 +39,7 @@ Create `kscript-services.json` alongside that executable. Use a private director
 | --- | --- |
 | `database` | [SQL](../libraries/kscript-sql/README.md) and [typed models](../libraries/kscript-orm/README.md) for a private SQLite file or PostgreSQL role |
 | `databaseCa` | Certificate authority for [PostgreSQL over TLS](../libraries/kscript-sql/README.md), required for any host other than loopback, or a `privateNetwork` |
+| `logDatabaseErrors` | Set to true to write [what the database said](#see-what-the-database-said) to a file. Off by default. ⚠️ Rows and values can appear in it |
 | `databasePasswordFile`, `jobsPasswordFile`, `redisPasswordFile` | The [file with the password](#a-password-in-a-file) of that address. In `shared` it is `passwordFile` |
 | `identity` | [Accounts and sessions](../libraries/kscript-auth/README.md) in their own SQLite file |
 | `authThrottle` | Optional [password attempt limits](#limit-password-attempts) shared by all workers using the same `identity` database |
@@ -83,6 +84,20 @@ Docker, Kubernetes and `kscript/server` give a program its password as a file. L
 | The file | One line of at most 4,096 bytes, read at each start. One line end is removed |
 | Who may read it | Anybody that its folder lets in. Only the owner may change it |
 | Refused | A password in the address too, an empty or missing file, a link out of its folder. The error names the setting and never the content |
+
+## See what the database said
+
+A program gets a code such as `sql_error`, never the database's own text. To read that text, set `"logDatabaseErrors": true`. It needs `kscript-services` 0.1.0-rc.35.
+
+⚠️ Rows and values can appear in the log, such as the one that broke a unique rule. Protect it as you protect the database, and turn it off again when you have what you need.
+
+| Rule | |
+| --- | --- |
+| Where | `kscript-services-database.log` beside the executable, mode 0600. Keep it outside script grants |
+| What | One line for a request or a sign-in that failed: seconds since 1970, the operation or `open`, and the driver's text. Not the statement and not the password of the connection |
+| Which | `database` only, not jobs or shared state in PostgreSQL |
+| Size | At 1 MiB the file starts again |
+| Refused | A file that others can open, or a link, stops the provider at the start |
 
 ## Sign in with OpenID Connect
 

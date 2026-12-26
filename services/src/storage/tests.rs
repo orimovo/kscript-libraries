@@ -5,6 +5,8 @@ use std::path::PathBuf;
 mod atomic;
 #[path = "tests_change.rs"]
 mod change;
+#[path = "tests_log.rs"]
+mod log;
 
 struct Scratch(PathBuf);
 

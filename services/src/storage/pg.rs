@@ -85,7 +85,10 @@ fn start(config: &Config, tls: Option<MakeRustlsConnect>, setup: &str) -> Result
         Some(tls) => config.connect(tls),
         None => config.connect(NoTls),
     }
-    .map_err(|_| UNAVAILABLE)?;
+    .map_err(|e| {
+        super::said::keep(&why(&e));
+        UNAVAILABLE
+    })?;
     client.batch_execute(setup).map_err(error)?;
     Ok(client)
 }
@@ -93,7 +96,7 @@ fn start(config: &Config, tls: Option<MakeRustlsConnect>, setup: &str) -> Result
 /// A connection on its way. The connect timeout ends once TCP does, so the
 /// handshake can hang for good and nothing can end it but this process.
 struct Attempt {
-    ready: mpsc::Receiver<Result<Client>>,
+    ready: mpsc::Receiver<(Result<Client>, Vec<String>)>,
     until: Instant,
 }
 
@@ -104,11 +107,13 @@ impl Attempt {
         let (setup, near) = (target.setup.clone(), target.near.clone());
         thread::spawn(move || {
             let mut config = config;
-            let _ = done.send(match near {
+            let client = match near {
                 Some(place) => nearest(&mut config, &place.0, &resolve(&place))
                     .and_then(|()| start(&config, tls, &setup)),
                 None => start(&config, tls, &setup),
-            });
+            };
+            // What the driver said goes to the thread of the request.
+            let _ = done.send((client, super::said::heard()));
         });
         Self {
             ready,
@@ -132,7 +137,10 @@ impl Attempt {
                 None => left,
             };
             match self.ready.recv_timeout(wait) {
-                Ok(client) => return Ok(Some(client)),
+                Ok((client, said)) => {
+                    said.iter().for_each(|text| super::said::keep(text));
+                    return Ok(Some(client));
+                }
                 Err(mpsc::RecvTimeoutError::Timeout) if !left.is_zero() => (),
                 Err(_) => return Ok(None),
             }
@@ -155,14 +163,22 @@ fn cancel(token: CancelToken, tls: Option<MakeRustlsConnect>, over: Arc<AtomicBo
     });
 }
 
-fn error(e: postgres::Error) -> &'static str {
+/// What the server said, or else what the driver did. Neither holds the
+/// password of the connection.
+fn why(e: &postgres::Error) -> String {
     match e.as_db_error() {
         Some(db) => match db.detail() {
-            Some(detail) => super::said::keep(&format!("{}: {detail}", db.message())),
-            None => super::said::keep(db.message()),
+            Some(detail) => format!("{}: {detail}", db.message()),
+            None => db.message().to_owned(),
         },
-        None => super::said::keep(&e.to_string()),
+        // Its own display leaves out the cause.
+        None => std::iter::successors(std::error::Error::source(e), |e| e.source())
+            .fold(e.to_string(), |said, cause| format!("{said}: {cause}")),
     }
+}
+
+fn error(e: postgres::Error) -> &'static str {
+    super::said::keep(&why(&e));
     match e.code().map(|c| c.code()) {
         Some(code) if code.starts_with("23") => "sql_constraint",
         Some("55P03" | "40P01" | "40001") => "sql_busy",
