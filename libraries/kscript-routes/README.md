@@ -82,7 +82,7 @@ The raw path is split on `/` first, then each segment is percent-decoded once as
 | An escaped letter, digit, `-`, `.`, `_` or `~`, such as `/%61dmin` | 400 |
 | A decoded `/` (`%2F`), backslash, NUL, DEL or C0 or C1 control | 400 |
 
-Routes are tried in declaration order, not ranked. An early `/:rest*` shadows every route after it, including their guards, so write literal routes first, then captures, then wildcards.
+Routes are tried in declaration order, not ranked. An early `/:rest*` shadows every route after it, including their guards, so write literal routes first, then captures, then wildcards. A typed literal is the exception: `get(/shop/:code<int>, byCode)` leaves `/shop/tea` to a later `get("/shop/:name", byName)`. This needs the next compiler.
 
 Write route patterns decoded. A pattern with `%`, a trailing slash or `//` throws `RouteContract`. `url()` encodes literal segments and values. It throws for a `.` or `..` value, a `/` in a `:name` value, and an empty, `.` or `..` part of a `:name*` value.
 

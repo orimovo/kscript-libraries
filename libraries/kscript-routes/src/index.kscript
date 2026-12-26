@@ -467,6 +467,19 @@ export fn inputList(self: Scope): list? {
     return value->type() == "list" ? value : null
 }
 
+/// The segments of `path` below the prefix when the request's path fits it,
+/// whatever its method. A route with typed segments is skipped when one of
+/// them does not fit its type, so the compiler asks before the route is chosen.
+@internal
+export fn fits(self: Scope, path: string): map? {
+    if self.selected or self.request.status != http.ok => return null
+    let pattern = join(self.prefix, path)
+    if not pattern->contains("/:") => return null
+    let table = router.table([router.route("GET", pattern, "handler")])
+    let hit = router.matchSegments(table, "GET", codec.pathSegments(self.request.path) ?? [])
+    return hit.status == router.ok ? hit.params : null
+}
+
 /// A typed handler parameter reads its path segment
 /// first, then the first query pair with the same name. The compiler
 /// converts the text to the declared type before the handler runs.
