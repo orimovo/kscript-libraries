@@ -194,3 +194,27 @@ fn testColumnsNamedAfterTheFieldTypes() {
         assert(refused)
     }
 }
+
+fn testAMigrationNamesASeeder() {
+    migration books { create("books") { id() } }
+    migration titles { seed("titles") }
+    assert(migration.seeded(titles) == "titles")
+    assert(migration.seeded(books) == null)
+    for dialect in ["sqlite", "postgres"] {
+        let plan = migration.plan([books, titles], dialect)
+        // It can be undone, and another seeder is another plan.
+        assert(plan[1].up.length == 1 and plan[1].down == plan[1].up)
+    }
+    assert(migration.replay([books, titles]) == migration.replay([books]))
+    for bad in [1, 2, 3] {
+        var refused = false
+        try {
+            migration first { seed("titles") }
+            migration mixed { seed("titles"); create("more") { id() } }
+            migration spelled { seed("Titles; DROP TABLE books") }
+            let list = bad == 1 ? [first] : bad == 2 ? [books, mixed] : [books, spelled]
+            let _ = migration.plan(list, "sqlite")
+        } catch MigrationError { refused = true }
+        assert(refused)
+    }
+}

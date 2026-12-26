@@ -43,6 +43,7 @@ The block name is free. Columns are `id`, `string(name, length: 255)`, `text`, `
 | `numberKey(table, key: "id")` | migration | PostgreSQL numbers the rows of a table that an older migration made. New rows go on after the highest key. SQLite does so already |
 | `addReference(table, column, to: table, onDelete: "restrict")` | migration | A foreign key and an index for a column that is there. It fails when a row points to nothing. |
 | `statement("UPDATE books SET …")` | migration | SQL of your own, one statement. Needs `down()` |
+| `seed("2_titles")` | migration | Runs the [seeder](../kscript-database/README.md#move-data-in-a-migration) of that file here. The only step of its migration, never the first migration |
 | `up() { … }` and `down() { … }` | migration | Explicit directions. Required when `up` drops anything |
 
 Without `down()`, the plan reverses `create`, `table` additions, and renames in the opposite order. A migration that drops data must say how to go back. Dropped data cannot be restored.
