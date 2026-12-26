@@ -67,7 +67,14 @@ fn blocked(): string {
 
 let req = http.receive()
 var body = "missing"
-if req.path == "/incr" {
+var headers: map = {}
+var status = http.ok
+if req.path == "/limited" {
+    let limit = shared.take("visitor", limit: 2, per: 1m)
+    status = limit.allowed ? http.ok : http.tooManyRequests
+    headers = limit->headers()
+    body = ""
+} else if req.path == "/incr" {
     body = increment()
 } else if req.path == "/count" {
     body = shared.get("count") ?? "0"
@@ -85,7 +92,7 @@ if req.path == "/incr" {
 } else if req.path == "/blocked" {
     body = blocked()
 }
-assert(http.respond(req, http.ok, body))
+assert(http.respond(req, status, body, headers: headers))
 '''
 
 
@@ -125,9 +132,26 @@ def many(ports, path, count):
         return list(pool.map(lambda i: get(ports[i % len(ports)], path), range(count)))
 
 
+def limited(port):
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+    try:
+        connection.request("GET", "/limited")
+        answer = connection.getresponse()
+        answer.read()
+        names = ("RateLimit-Limit", "RateLimit-Remaining", "RateLimit-Reset", "Retry-After")
+        return [answer.status, *(answer.getheader(name) for name in names)]
+    finally:
+        connection.close()
+
+
 def serve_checks(command, cwd, env):
     with listening(command, cwd, env) as first, listening(command, cwd, env) as second:
         ports = [first, second]
+        # The headers of a limit, counted once over both servers.
+        for port, status, remaining in ((first, 200, "1"), (second, 200, "0"), (first, 429, "0")):
+            found = limited(port)
+            assert found[:3] == [status, "2", remaining] and 1 <= int(found[3]) <= 60, found
+            assert found[4] == (found[3] if status == 429 else None), found
         # Busy replies are retried; every admitted increment must be counted.
         done = 0
         for _ in range(20):

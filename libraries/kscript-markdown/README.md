@@ -1,6 +1,6 @@
 # kscript/markdown
 
-Render a note as an HTML fragment. Declare `"kscript/markdown": {"path": "kscript-markdown"}`, `"kscript/view": {"path": "kscript-view"}` and `"kscript/html": {"path": "kscript-html"}` under the application's `dependencies` after copying this folder, [kscript/view](../kscript-view/README.md) and [kscript/html](../kscript-html/README.md) into the project.
+Render a note as an HTML fragment. Declare `"kscript/markdown": {"path": "kscript-markdown"}`, `"kscript/view": {"path": "kscript-view"}`, `"kscript/html": {"path": "kscript-html"}`, `"kscript/convert": {"path": "kscript-convert"}` and `"kscript/csv": {"path": "kscript-csv"}` under the application's `dependencies` after copying this folder, [kscript/view](../kscript-view/README.md), [kscript/html](../kscript-html/README.md), [kscript/convert](../kscript-convert/README.md) and [kscript/csv](../kscript-csv/README.md) into the project.
 
 ```kscript
 import "kscript/markdown" as md
@@ -16,6 +16,7 @@ Save as `main.kscript`, run `kscript lock main.kscript`, review the graph and ru
 | Function | Gives |
 | --- | --- |
 | `md.html(text, headingIds, ownHosts, tableClass, math, most, anyLinks)` | `view.Html`, for a slot of a view. No `unsafeRaw` needed |
+| `md.page(text, values, …)` | A [page with front matter](#pages-with-front-matter): `{meta, title, html}` |
 | `md.sections(text, math, most)` | The top-level headings as `{level, id, text}`, with the anchors `headingIds: true` writes. `text` is plain |
 | `md.render(text, headingIds, most, anyLinks, keepHtml)` | The same markup as a `string` |
 | `md.blocks(text, anyAddress, extras)` | The text as values, for a program that draws it itself: `list<Block>` |
@@ -33,6 +34,36 @@ Save as `main.kscript`, run `kscript lock main.kscript`, review the graph and ru
 A `Block` has a `kind` (`heading`, `text`, `bullets`, `numbers`, `item`, `quote`, `code`, `rule` or `table`) and a `depth`: what a list, item or quote holds comes right after it, one deeper. Its words are `spans`, each with a `text`, a `style` (`b`, `i`, `s`, `c`, or `p` for a picture) and a `url`. A table has `rows` of `cells`, and the side of each column in `label`. [kscript/document](../kscript-document/README.md) is made with it. `anyAddress: true` keeps every address, so check each `url` yourself then. `extras: true` reads formulas and footnotes too: `$x$` is a span with the style `$`, `$$x$$` one with `$$` or, on its own lines, a `code` block with that label, and `^[a note]` a span whose words are in `note`.
 
 Every tag is written in a typed view, so the compiler escapes each value and `kscript/view` checks each URL again.
+
+## Pages with front matter
+
+A Markdown file can start with YAML between two lines of `---`. `md.page` reads it.
+
+```kscript
+import "kscript/markdown" as md
+
+let file = ````text
+---
+title: Opening times
+layout: docs
+---
+Open since {{year}}.
+````
+let page = md.page(file, values: {year: 2019})
+echo page.title
+echo page.meta.layout
+echo page.html
+```
+
+| Part | Holds |
+| --- | --- |
+| `meta` | The front matter as a map, empty without it. [kscript/convert](../kscript-convert/README.md) reads it |
+| `title` | `title` of the front matter, else the first top-level heading, else `""` |
+| `html` | The rest, as `md.html` draws it, with the same options |
+
+* `values` fills `{{name}}` in the text and in code. A name without a value stays as typed.
+* A value is shown as text. It is no Markdown and never part of an address, so a link with `{{name}}` in it is shown as typed.
+* A layout is your own view: pick it with `match page.meta.layout`.
 
 ## Maths
 

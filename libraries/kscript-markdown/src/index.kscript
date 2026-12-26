@@ -1,4 +1,5 @@
 import "kscript/view" as view
+import "kscript/convert" as convert
 
 // Every tag is written in a view below, so the compiler escapes each value for
 // where it sits and checks each URL a second time. Nothing here joins markup.
@@ -21,7 +22,7 @@ export struct Row { cells: list<Cell> }
 export struct Block { kind: Kind, depth: int, level: int, id: string, label: string, loose: bool, text: string, spans: list<Span>, rows: list<Row> }
 
 // `refs` has the link definitions of the text, `[name]: /address "title"`, by their names.
-struct Options { headingIds: bool = false, ownHosts: list<string>? = null, tableClass: string? = null, anyAddress: bool = false, extras: bool = false, math: bool = false, refs: map = {}, anyLinks: bool = false, keepHtml: bool = false }
+struct Options { headingIds: bool = false, ownHosts: list<string>? = null, tableClass: string? = null, anyAddress: bool = false, extras: bool = false, math: bool = false, refs: map = {}, anyLinks: bool = false, keepHtml: bool = false, values: list<string> = [] }
 
 // A piece of a line: text, `code`, a `picture`, a line end, or a mark or link
 // that holds the pieces after it, up to `close`.
@@ -47,7 +48,7 @@ view Blocks(page: Page, parent: int, tight: bool) {
 
 view Part(page: Page, at: int, block: Raw, tight: bool) {
     ```html
-    <k:match block.kind><k:case "html" />{block.text}<k:case "text" /><k:if tight>{Task(block.label)}{Words(block.text, page.options)}<k:else /><p>{Task(block.label)}{Words(block.text, page.options)}</p></k:if><k:case "item" /><k:if (block.label == "")><li>{Blocks(page, at, tight)}</li><k:else /><li value="{block.label}">{Blocks(page, at, tight)}</li></k:if><k:case "bullets" /><ul>{Blocks(page, at, not page.loose->has("{at}"))}</ul><k:case "numbers" /><ol>{Blocks(page, at, not page.loose->has("{at}"))}</ol><k:case "quote" /><blockquote>{Blocks(page, at, false)}</blockquote><k:case "heading" />{Heading(block.label, page.ids->get("{at}"), Words(titled(block, page), page.options))}<k:case "code" /><k:if (block.label == "$$" and page.options.math)>{Formula(block.text->trim())}<k:else />{Code(block.text, block.label)}</k:if><k:case "rule" /><hr><k:case "table" />{Wide(page.options.tableClass, Table(block.text->split("\n"), block.label, page.options))}</k:match>
+    <k:match block.kind><k:case "html" />{block.text}<k:case "text" /><k:if tight>{Task(block.label)}{Words(block.text, page.options)}<k:else /><p>{Task(block.label)}{Words(block.text, page.options)}</p></k:if><k:case "item" /><k:if (block.label == "")><li>{Blocks(page, at, tight)}</li><k:else /><li value="{block.label}">{Blocks(page, at, tight)}</li></k:if><k:case "bullets" /><ul>{Blocks(page, at, not page.loose->has("{at}"))}</ul><k:case "numbers" /><ol>{Blocks(page, at, not page.loose->has("{at}"))}</ol><k:case "quote" /><blockquote>{Blocks(page, at, false)}</blockquote><k:case "heading" />{Heading(block.label, page.ids->get("{at}"), Words(titled(block, page), page.options))}<k:case "code" /><k:if (block.label == "$$" and page.options.math)>{Formula(fill(block.text, page.options.values)->trim())}<k:else />{Code(fill(block.text, page.options.values), block.label)}</k:if><k:case "rule" /><hr><k:case "table" />{Wide(page.options.tableClass, Table(block.text->split("\n"), block.label, page.options))}</k:match>
     ```
 }
 
@@ -122,7 +123,7 @@ view Code(text: string, language: string) {
 // of them always fits.
 view Words(text: string, options: Options) {
     ```html
-    <k:for part in portions(text)>{Drawn(read(part, options))}</k:for>
+    <k:for part in portions(text)>{Drawn(filled(read(part, options), options.values))}</k:for>
     ```
 }
 
@@ -1558,7 +1559,7 @@ fn blocksOf(lines: list<string>, options: Options): Page {
             }
         }
     }
-    let read = Options(headingIds: options.headingIds, ownHosts: options.ownHosts, tableClass: options.tableClass, anyAddress: options.anyAddress, extras: options.extras, math: options.math, refs: refs, anyLinks: options.anyLinks, keepHtml: options.keepHtml)
+    let read = Options(headingIds: options.headingIds, ownHosts: options.ownHosts, tableClass: options.tableClass, anyAddress: options.anyAddress, extras: options.extras, math: options.math, refs: refs, anyLinks: options.anyLinks, keepHtml: options.keepHtml, values: options.values)
     return Page(kinds: kinds, depths: depths, texts: texts, labels: labels, loose: loose, ids: {}, options: read)
 }
 
@@ -1827,6 +1828,95 @@ export fn render(source: string, headingIds: bool = false, most: int = 65536, an
     if source->countOf("<") > 4000 => throw MarkdownError "Expected at most 4000 `<` in a text whose HTML is kept"
     let options = Options(headingIds: headingIds, anyLinks: anyLinks, keepHtml: true)
     return restored(drawn(source->replace("\u0001", ""), options, most)->toString())
+}
+
+/// A Markdown file as a page. `meta` is its front matter, `title` the `title` there or else its first top-level heading, and `html` the rest.
+export struct MarkdownPage { meta: map, title: string, html: view.Html }
+
+/// Reads a Markdown file that may start with front matter: YAML between two lines of `---`. `meta` is empty without it.
+/// `values` fills `{{name}}` in the text and in code. A value is always shown as text: it is no Markdown and never part of an address.
+/// The other options are those of `html`. Throws MarkdownError as `html` does, also for front matter that is no list of `key: value` lines, and Yaml for front matter that cannot be read.
+export fn page(source: string, values: map = {}, headingIds: bool = false, ownHosts: list<string>? = null, tableClass: string? = null, math: bool = false, most: int = 65536, anyLinks: bool = false): MarkdownPage {
+    if source.length > most + 8192 => throw MarkdownError "Expected at most {most} characters after 8192 of front matter"
+    let parts = parted(source->replace("\r\n", "\n"))
+    let meta = frontMatter(parts[0])
+    let marked = holes(parts[1], values)
+    let options = Options(headingIds: headingIds, ownHosts: ownHosts, tableClass: tableClass, math: math, anyLinks: anyLinks, values: marked.values)
+    let body = drawn(marked.text, options, most)
+    let given: any = meta->get("title", null)
+    var title = given == null or given->type() in ["list", "map"] ? "" : "{given}"
+    if title == "" {
+        let found = contents(parse(marked.text, Options(headingIds: true, math: math), most: most)).sections
+        if found.length > 0 { title = fill(found[0].text, marked.values) }
+    }
+    return {meta: meta, title: title, html: body}
+}
+
+// The front matter and the text after it. A text that opens no block, or never closes it, has none.
+fn parted(source: string): list<string> {
+    let text = source->startsWith("\ufeff") ? source->slice(1) : source
+    if not text->startsWith("---\n") => return ["", text]
+    let rest = text->slice(4)
+    var at = 0
+    while at < rest.length {
+        let line = rest->slice(at)->before("\n")
+        if line->trim() in ["---", "..."] and (line->startsWith("-") or line->startsWith(".")) {
+            return [rest->slice(0, at), rest->slice((at + line.length + 1)->min(rest.length))]
+        }
+        at += line.length + 1
+        if at > 8192 { break }
+    }
+    return ["", text]
+}
+
+fn frontMatter(block: string): map {
+    if block->trim() == "" => return {}
+    let meta: any = block->convert(from: yaml)
+    if meta->type() != "map" => throw MarkdownError "Expected front matter of key and value lines"
+    return meta
+}
+
+struct Holes { text: string, values: list<string> }
+
+// Each `{{name}}` of a value becomes two private characters and a number, so
+// Markdown reads the text around it and never the value.
+fn holes(source: string, values: map): Holes {
+    let open = "\u{E000}"
+    let close = "\u{E001}"
+    var text = source->replace(open, "")->replace(close, "")
+    var found: list<string> = []
+    if values.length > 100 => throw MarkdownError "Expected at most 100 values"
+    for name, value in values {
+        if value == null or value->type() in ["list", "map", "bytes"] => throw MarkdownError "Expected a value that is text, a number, a date or true or false"
+        let mark = open + "{found.length}" + close
+        text = text->replace("\{\{" + name + "\}\}", mark)->replace("\{\{ " + name + " \}\}", mark)
+        found->push("{value}"->replace(open, "")->replace(close, ""))
+    }
+    return {text: text, values: found}
+}
+
+fn fill(text: string, values: list<string>): string {
+    if values.length == 0 => return text
+    let open = "\u{E000}"
+    let close = "\u{E001}"
+    if not text->contains(open) => return text
+    let parts = text->split(open)
+    var out = parts[0]
+    for part in parts->skip(1) {
+        let number = part->before(close)->toInt(-1)
+        out += number >= 0 and number < values.length ? values[number] + part->after(close) : part
+    }
+    return out
+}
+
+// The words and picture descriptions of a line with their values. An address keeps its marks.
+fn filled(line: Line, values: list<string>): Line {
+    if values.length == 0 => return line
+    var spans: list<Piece> = []
+    for piece in line.spans {
+        spans->push(Piece(kind: piece.kind, text: fill(piece.text, values), url: piece.url, title: fill(piece.title, values), close: piece.close))
+    }
+    return Line(spans: spans, ends: line.ends)
 }
 
 /// Renders doc comment text with render.
