@@ -26,6 +26,44 @@ Execution needs a trusted absolute `kubectl` path via `--exec` and `--pass-env K
 - For companions, pass `services` as a map keyed by Service name. Each entry requires a pinned `image` and one TCP `port`. Optional `memory` sets a limit. A `data` path under `/var/lib/` requests a 1 GiB ReadWriteOnce claim. Ensure the storage class and volume permissions support the image. Each companion runs one replica with a TCP readiness probe. Custom shell probes, commands and project file mounts are excluded.
 - The default action applies manifests. `wait` sets the Deployment progress deadline in seconds, default 120. Use a separately reviewed block with `action: "status"` to wait for the app rollout, or `action: "rollback"` to undo its previous revision. Undo affects the app Deployment only. Image builds, registry pushes, namespace and secret creation, pruning and automatic rollback remain separate.
 
+## Services of `provide(..)`
+
+```text
+environment production {
+    run(as: site, entry: "web.kscript", port: 8080, in: environment.docker)
+    provide(postgres, database: "shop")
+    deploy(to: kubernetes(image: pin, context: "prod", namespace: "shop", secrets: ["DATABASE_PASSWORD"]))
+}
+```
+
+`in: environment.docker` lets the application find each service by its name. Build its image with `--env production`.
+
+Make the Secret of the app yourself, once, with every name that the application and its services read. Keep the file out of Git.
+
+```sh
+kubectl --context prod --namespace shop create secret generic shop-secrets --from-env-file=secrets.env
+```
+
+The plan then has two steps, or three with `pullSecret`. The first ones only read: a Secret, or a name in it, that is not there stops the plan before anything changes. The error gives the number of the step, and `kscript deploy --env production --plan` shows the Secret that each step reads. The account of `KUBECONFIG` needs `get` on those Secrets.
+
+⚠️ Do not run a failed `get secret` command by hand where others can read the screen or a log: for a name that is not there, `kubectl` prints the whole Secret, encoded in base64, which is not encryption. To see only the names, run `kubectl describe secret shop-secrets` with the same context and namespace.
+
+| Each service gets | So that |
+| --- | --- |
+| With data, a StatefulSet with one replica | Two copies never open the same data, also after a pod is deleted or evicted. Never force the removal of a pod |
+| Without data, a Deployment with one replica | It is replaced by stopping it first |
+| A NetworkPolicy | Only the pods of the application reach it. ⚠️ A cluster whose network plugin has no NetworkPolicy ignores it, and then every pod in the cluster can |
+| A Service with the name of the service | The application finds it |
+| A 1 GiB claim for its data | No plan deletes or replaces it. Delete it yourself when the data is no longer wanted |
+
+- ⚠️ The names are those of the services, such as `postgres`. Give each application that provides services a namespace of its own. `namespace: "default"`, also when nothing is written, stops the plan.
+- A service with data that never became ready can stay as it is after a corrected deploy. Delete its pod, such as `postgres-0`.
+- A companion of `services:` with data is a Deployment. Delete it before you `provide` a service of the same name, or both open the claim.
+- The data folder of MySQL and MariaDB is a folder `data` on the claim, and PostgreSQL keeps its files in `pgdata`.
+- A new value in the Secret does not change the password of a database that has its data already.
+- A service of `service(..)` still stops the plan. Run it elsewhere.
+- To reach Mailpit: `kubectl --context prod --namespace shop port-forward service/mailpit 8025`.
+
 Run `python3 -B providers/kscript-kubernetes/tests/plans.py /path/to/kscript` from the repository root. The offline tests inspect JSON, arguments, rejected inputs and standalone output. Live cluster behavior remains unverified.
 
 ## Deploy from a run environment

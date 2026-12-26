@@ -1,0 +1,152 @@
+import "kscript/document" as document
+
+fn has(text: string, piece: string) {
+    if not text->contains(piece) { echo "Missing: {piece} in {text}" }
+    assert(text->contains(piece))
+}
+
+// The message of the error that a document or a BibTeX text ends in, or "" without one.
+fn problem(make: fn(): string): string {
+    try { make() } catch document.DocumentError { return err.message }
+    return ""
+}
+
+fn over(make: fn(): string): string {
+    try { make() } catch document.TooLarge { return err.unit }
+    return ""
+}
+
+let file = [
+    '@comment{ not an @entry{ } here }',
+    '@preamble{ "nothing" }',
+    '@string{lake = "Lake Press"}',
+    'Mail me@example.org about this file.',
+    '',
+    '@book{miller2020,',
+    '  author    = {Miller, Ann},',
+    '  title     = {Owls of the {North}},',
+    '  publisher = lake,',
+    '  year      = 2020,',
+    '}',
+    '@article(brown19, author = "Joe Brown and G{\"o}del, Kurt and {World Bird Society}", title = "Rooks", journal = {Birds}, year = {2019}, doi = {10.1000/x_1})',
+    '@misc{miller2020b, author = {Ann Miller}, title = {Eagles}, year = {2020}, url = {javascript:alert(1)}}',
+]->join("\n")
+let works = document.bibtex(file)
+assert(works->map(fn(work) => work.key) == ["miller2020", "brown19", "miller2020b"])
+assert(works[0].title == "Owls of the North" and works[0].publisher == "Lake Press")
+assert(works[1].authors == ["Joe Brown", "Gödel, Kurt", "World Bird Society,"] and works[1].url == "https://doi.org/10.1000/x_1")
+
+// Numbers follow the text. A key that is cited twice has one entry.
+let text = "Owls [@miller2020] and rooks [@brown19; @miller2020].\n\nWrite to me@example.org, keep `[@brown19]`, *see [@brown19]* and [a@b]."
+let numbered = document.new()->markdown(text, sources: works)->references()
+let plain = numbered->toText(width: 200)
+has(plain, "Owls [1] and rooks [2, 1].")
+has(plain, "me@example.org, keep [@brown19], see [2] and [a@b].")
+has(plain, "References")
+has(plain, "1. Miller, Ann. Owls of the North. Lake Press, 2020.")
+has(plain, "2. Joe Brown; Gödel, Kurt and World Bird Society. Rooks. Birds, 2019. https://doi.org/10.1000/x_1")
+assert(not plain->contains("Eagles") and not plain->contains("3."))
+
+// Without sources the text stays as it is typed.
+has(document.new()->markdown("Owls [@miller2020].")->toText(), "Owls [@miller2020].")
+
+// Author and year, with the list by author, and a and b for one author and year.
+let both = document.new()->markdown("[@miller2020; @brown19] then [@miller2020b].", sources: works)->references(style: document.ReferenceStyle.authorYear, title: "Works")
+let byAuthor = both->toText(width: 200)
+has(byAuthor, "(Miller 2020b; Brown et al. 2019) then (Miller 2020a).")
+assert(byAuthor->indexOf("Joe Brown") < byAuthor->indexOf("(2020a). Eagles") and byAuthor->indexOf("(2020a). Eagles") < byAuthor->indexOf("(2020b). Owls"))
+
+// Every format writes the words, links to the list, and links no address that is not for the web.
+let html = both->toHtml(fragment: true)
+has(html, "href=\"#reference-list\"")
+has(html, "Brown et al. 2019")
+assert(not html->contains("href=\"javascript") and not html->contains("[@"))
+has(both->toMarkdown(), "Brown et al. 2019")
+has(both->toLatex(), "Brown et al. 2019")
+
+// A citation stands in a heading, a footnote, a cell, a caption and a part that is added.
+let part = document.part()->markdown("Added [@brown19].", sources: works)
+var mixed = document.new()->heading(["Owls ", document.cite("miller2020")])->text(["a", document.note(["see ", document.cite("miller2020b")])])
+mixed = mixed->table(["Bird", "From"], [["Owl", document.cite("brown19")]], caption: ["Counts ", document.cite(["miller2020", "brown19"])])
+mixed = mixed->add(part)->references(sources: works, title: "")
+let all = mixed->toText(width: 200)
+has(all, "Owls [1]")
+has(all, "see [2]")
+has(all, "Added [3].")
+has(all, "[1, 3]")
+assert(not all->contains("References") and not mixed->toHtml()->contains("#reference-list"))
+
+// The mistakes that are named.
+let unknown = problem(fn() => document.new()->markdown("[@nobody]", sources: works)->toText())
+has(unknown, "nobody")
+let other = [document.Source(key: "brown19", title: "Something else")]
+has(problem(fn() => numbered->references(sources: other)->toText()), "brown19")
+assert(problem(fn() => numbered->references(sources: works)->toText()) == "")
+assert(problem(fn() => document.new()->text([document.cite("a b")])->toText()) != "")
+assert(problem(fn() => document.new()->references(sources: [document.Source(key: "x<", title: "t")])->toText()) != "")
+assert(problem(fn() => document.new()->text([document.cite([])])->toText()) != "")
+assert(problem(fn() => document.new()->text([document.cite((0..21)->map(fn(n) => "k{n}"))])->toText()) != "")
+
+// BibTeX that is not whole or not safe names its line.
+for lines in [
+    ['@book{a, title = {Owls}'],
+    ['@book{a, title = "Owls}'],
+    ['@book{a, title = {Owls}}}', '@book{b title = {x}}'],
+    ['@book{a}'],
+    ['@book{a, title = {x}}', '@book{a, title = {y}}'],
+    ['@book{a"b, title = {x}}'],
+    ['@book{a<b, title = {x}}'],
+    ['@book{a, year = 2000}'],
+    ['@book{a, title {x}}'],
+    ['@book{a, title = , year = 1}'],
+    ['@book{, title = {x}}'],
+] {
+    let broken = lines->join("\n")
+    let message = problem(fn() => "{document.bibtex(broken).length}")
+    if message == "" { echo "Taken: {broken}" }
+    assert(message->startsWith("BibTeX line "))
+}
+assert(document.bibtex("").length == 0 and document.bibtex("No entries, only a@b.org and @ alone.").length == 0)
+// Names that are left out, and the most authors of one entry.
+let many = document.bibtex('@book{m, author = {Ann Miller and others}, title = {Moths}, year = 2001}')
+let short = document.new()->markdown("[@m]", sources: many)->references(style: document.ReferenceStyle.authorYear)->toText(width: 200)
+has(short, "(Miller et al. 2001)")
+has(short, "Ann Miller et al. (2001). Moths.")
+let names = "a and "->repeat(1333)
+assert(document.bibtex('@book{a, title = {t}, author = {' + names + 'bb}}')[0].authors.length == 1334)
+assert(problem(fn() => "{document.bibtex('@book{a, title = {t}, author = {' + names + 'bbb}}').length}") != "")
+
+// A name is data: a control character in it reaches no format.
+let odd = [document.Source(key: "o", title: "Owls", authors: ["A\u0001nn Miller"], year: "20\u000120")]
+for style in [document.ReferenceStyle.numbered, document.ReferenceStyle.authorYear] {
+    let made = document.new()->markdown("See [@o].", sources: odd)->references(style: style)
+    has(made->toText(width: 200), "Miller")
+    assert(not made->toText()->contains("\u0001") and not made->toLatex()->contains("\u0001") and not made->toHtml()->contains("\u0001"))
+}
+
+// The strings that a file defines count where they are used.
+let defined = '@string{big = "' + "x"->repeat(1000) + '"}' + "\n"
+fn used(times: int): string => '@book{a, title = big' + " # big"->repeat(times - 1) + '}'
+assert(document.bibtex(defined + used(200))[0].title.length == 200000)
+assert(over(fn() => "{document.bibtex(defined + used(201)).length}") != "")
+
+// A long name or title is cut where it stands in the text.
+let tall = [document.Source(key: "l", title: "y"->repeat(5000))]
+let cut = document.new()->markdown("[@l]", sources: tall)->references(style: document.ReferenceStyle.authorYear)->toText(width: 200)
+assert(cut->startsWith("(y") and not cut->split("\n")[0]->contains("y"->repeat(81)))
+
+// Each limit, filled up to it.
+assert(document.bibtex("x"->repeat(200000)).length == 0)
+assert(over(fn() => "{document.bibtex("x"->repeat(200001)).length}") != "")
+assert(document.bibtex('@book{a, title = {' + "x"->repeat(199970) + '}}')[0].title.length == 199970)
+let entries = (0..1001)->map(fn(n) => '@book{k' + "{n}" + ', author = {Ann Miller}, title = {Owls ' + "{n}" + '}, year = ' + "{n}" + '}')
+let full = document.bibtex(entries->take(1000)->join("\n"))
+assert(over(fn() => "{document.bibtex(entries->join("\n")).length}") == "sources")
+var long = document.new()
+for at in 0..50 { long->text([document.cite((0..20)->map(fn(n) => "k{at * 20 + n}"))]) }
+long = long->references(sources: full, style: document.ReferenceStyle.authorYear)
+has(long->toHtml(), "Owls 999")
+let extra = [document.Source(key: "more", title: "One more")]
+assert(over(fn() => long->references(sources: extra)->toText()) == "sources")
+assert(problem(fn() => document.new()->text([document.cite((0..20)->map(fn(n) => "k{n}"))])->references(sources: full)->toText()) == "")
+echo "documents-citations"

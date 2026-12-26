@@ -20,6 +20,17 @@ struct Booking {
     rule from < to
 }
 
+// What the client leaves out takes the default of its field.
+struct Joined {
+    name: Title
+    role: string = "member"
+    seats: Seats = 2
+    gift: bool = true
+    tags: list<string> = []
+    note: string? = "none"
+}
+
+fn join(input: Joined): Joined => input
 fn choose(input: Choices): Choices => input
 fn box(input: Boxes): Boxes => input
 policy Tagged(failure: http.notFound) { fn allowed(request: http.Request): bool => request.headers->get("x-tagged", "") == "1" }
@@ -70,6 +81,7 @@ fn busy(form: web.Form): web.Response => routes.failure("\{\"error\":\"busy\"\}"
 
 routes {
     post("/plain", choose)
+    post("/join", join)
     post("/choices", choose)
     post("/boxes", box)
     post("/closed", choose)->use(never)

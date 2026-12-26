@@ -1,0 +1,56 @@
+name: Other KScript
+# libraries.yml decides with one KScript: the newest release, or main while
+# needs-newer-kscript.txt names that release. This tests with the other one, with
+# the jobs of branch.yml. Red here stops nothing: `ci-ok`, the version tags and
+# the release do not wait for it. Red with main goes to the compiler's owner,
+# whose nightly compatibility run opens an issue for it.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: other-kscript-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  compiler:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    outputs:
+      sha: ${{ steps.compiler.outputs.sha }}
+      ref: ${{ steps.compiler.outputs.ref }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - id: compiler
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 -B tools/compilers.py other | tee -a "$GITHUB_OUTPUT"
+
+  other:
+    needs: compiler
+    uses: ./.github/workflows/branch.yml
+    with:
+      compiler: ${{ needs.compiler.outputs.sha }}
+      # One fault must not hide the ones behind it.
+      carry_on: true
+
+  told:
+    needs: [compiler, other]
+    if: failure()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - env:
+          REF: ${{ needs.compiler.outputs.ref }}
+        run: |
+          echo "::error title=Red with KScript ${REF#*/}::This stops no library. With main it goes to the compiler's owner."
+          echo "Red with KScript \`${REF#*/}\`. It stops no library. With main it goes to the compiler's owner." >> "$GITHUB_STEP_SUMMARY"

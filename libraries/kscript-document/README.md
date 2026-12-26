@@ -142,6 +142,20 @@ echo letter->toText()
 
 One call takes 65,536 characters. `down: 1` lowers its headings. `^[A note]` is a footnote, `$x^2$` a formula, and `[#all]` the number of the part with that id. Contents and page breaks are calls, not Markdown.
 
+## Citations
+
+```kscript
+import "kscript/document" as document
+
+let works = document.bibtex('@book{miller, author = {Miller, Ann}, title = {Owls}, publisher = {Lake Press}, year = 2020}')
+let paper = document.new()->markdown("Owls hunt at night [@miller].", sources: works)->references(style: document.ReferenceStyle.authorYear)
+echo paper->toText()
+```
+
+`[@key]` or `[@a; @b]` cites, in Markdown with `sources:` and as `document.cite("key")` elsewhere. `->references()` writes the list of what is cited, numbered in the order of the text. `style: authorYear` writes `(Miller 2020)` and sorts the list by author, with `2020a` and `2020b` for one author and year. `title:` names its heading, and `""` leaves it out.
+
+A source is a `document.Source`, so it can be written by hand too. `bibtex` reads authors, title, year, journal or book, publisher, `url` and `doi`, and throws `DocumentError` with the line. A key has up to 64 letters, digits, `- _ . : / +`. One text takes 200,000 characters, one document 1,000 sources, one citation 20 keys and one entry 8,000 characters of authors. Page numbers in a citation are not read: `[@a, p. 3]` stays as typed. Only `http` and `https` addresses become links.
+
 ## LaTeX
 
 `->latex(text)` reads LaTeX into parts, so a paper becomes HTML, Markdown, PDF or Word without a LaTeX engine.

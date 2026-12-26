@@ -3,20 +3,29 @@
 export enum Error { limit, rule, selector, property, variable, value }
 /// Result of compile: the CSS text, or empty text with an error.
 export interface Sheet { css: string, error: Error? }
+/// What `rule` throws. `reason` says which part it refused.
+export error StyleError { reason: Error }
 /// A pixel length from 0 to 65535.
 export type Pixels with [int] { min: 0, max: 65535 }
 
 /// A whole number of rem prints without a decimal point, so 16px is "1rem".
 export fn rem(pixels: Pixels): string => pixels % 16 == 0 ? "{pixels->divFloor(16)}rem" : "{pixels / 16}rem"
 
+/// A screen width in pixels for `minWidth` of `rule`, from 1 to 65535.
+export type Width with [int] { min: 1, max: 65535 }
+
 fn fail(reason: Error): Sheet => {css: "", error: reason}
+
+fn refuse(reason: Error) {
+    throw StyleError "kscript/style: this rule is not allowed" { reason: reason }
+}
 
 fn identifier(text: string): bool {
     let letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
     return text.length > 0 and text.length <= 64 and letters->contains(text[0]) and text->containsOnly(letters + "0123456789-_")
 }
 
-fn selector(text: string): bool {
+fn allowedSelector(text: string): bool {
     if text.length > 256 or text->countOf(",") >= 8 => return false
     for raw in text->split(",") {
         let words = raw->split()
@@ -79,7 +88,7 @@ export fn compile(source: string, variables: map? = null): Sheet {
     for rule in rules->take(rules.length - 1) {
         if rule->countOf('{') != 1 => return fail(Error.rule)
         let target = rule->before('{')->trim()
-        if not selector(target) => return fail(selector)
+        if not allowedSelector(target) => return fail(selector)
         let body = rule->after('{')->trim()
         if body == "" => return fail(Error.rule)
         var declarations = []
@@ -96,4 +105,46 @@ export fn compile(source: string, variables: map? = null): Sheet {
         output = output->push(target + ' { ' + declarations->join(" ") + ' }')
     }
     return {css: output->join("\n"), error: null}
+}
+
+// `color`, or a custom property such as `--color-primary`.
+fn declared(name: string): bool => identifier(name->startsWith("--") ? name->slice(2) : name)
+
+/// One CSS rule with its line end, for a stylesheet that a script builds with
+/// its own loops and choices. Each value is text or a number and is checked as
+/// in `compile`, with no `$` slots. A name may be a custom property such as
+/// `--gap`, and the selector may be `:root`. The declarations are written in
+/// the order of their names, not in yours: put an override in a second rule.
+/// `minWidth` puts the rule in `@media (min-width: …)`. A refused part throws
+/// `StyleError`, so no half of a sheet goes out.
+export fn rule(selector: string, declarations: map, minWidth: Width? = null): string {
+    if selector != ":root" and not allowedSelector(selector) => refuse(Error.selector)
+    var lines = []
+    for name, given in declarations {
+        if not declared(name) => refuse(Error.property)
+        if not (given->type() in ["string", "int", "float"]) => refuse(Error.value)
+        let written = value(given->toString(), {})
+        if written == null => refuse(Error.value)
+        lines = lines->push("{name}: {written};")
+    }
+    if lines.length == 0 => refuse(Error.rule)
+    let css = "{selector} \{ {lines->join(" ")} }"
+    return minWidth == null ? css + "\n" : "@media (min-width: {minWidth}px) \{ {css} }\n"
+}
+
+/// The custom properties of nested data, such as a theme read from a JSON
+/// file: `{color: {primary: "#35f"}}` gives `{"--color-primary": "#35f"}`.
+/// `rule(":root", …)` checks and writes them.
+export fn properties(theme: map): map => flattened(theme, "--", {})
+
+fn flattened(data: map, prefix: string, into: map): map {
+    var found = into
+    for name, item in data {
+        if item->type() == "map" {
+            found = flattened(item, prefix + name + "-", found)
+        } else {
+            found = found->set(prefix + name, item)
+        }
+    }
+    return found
 }

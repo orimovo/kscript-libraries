@@ -24,13 +24,19 @@ export struct Labels { table: string = "Table", figure: string = "Figure", abstr
 /// One of several authors, as the title shows them.
 export struct Author { name: string, affiliation: string = "", email: string = "" }
 
+/// A work that a document cites, as `document.bibtex` reads it. A name is `Miller, Ann` or `Ann Miller`; one that ends in a comma is taken whole, such as `World Health Organization,`.
+export struct Source { key: string, title: string, authors: list<string> = [], year: string = "", journal: string = "", publisher: string = "", url: string = "" }
+
+/// How `references` writes citations: `[1]` in the order of the text, or `(Miller 2020)` with the list by author.
+export enum ReferenceStyle { numbered, authorYear }
+
 /// How a document looks. All lengths are in points. `under` has the lines below the title. With `titlePage` they have a page of their own, without header and footer.
 export struct Settings {
     title: string, author: string, date: string, subject: string, keywords: string, language: string, titleBlock: bool,
     paper: Paper, width: float, height: float, margins: Margins,
     font: Font, size: float, lineHeight: float, align: Align, accent: string, numbered: bool,
     header: string, footer: string, labels: Labels,
-    under: list<string>, abstract: string, titlePage: bool, chapters: bool
+    under: list<string>, abstract: string, titlePage: bool, chapters: bool, sources: list<Source> = []
 }
 
 /// One entry of a list: its words, then the parts below them.

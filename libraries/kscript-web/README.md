@@ -154,6 +154,8 @@ With the sign-in of [kscript/auth](../kscript-auth/README.md#browser-sessions), 
 
 These answer `{"error":"unreadable","message":"…"}`, or the page with the message for the whole form.
 
+The texts of one form hold 8,192 characters. `"http": {"formLimit": "64KB"}` in `kscript.json` raises that for the whole site, up to 896 KB. A form has at most 128 fields.
+
 ## Request and response helpers
 
 Use `ctx->isReady()` before handling a route and `ctx->isMethod(http.Method.POST)` to check the method. Return `ctx->accepted()`, `ctx->noContent()`, `ctx->badRequest()`, `ctx->forbidden()`, `ctx->notFound()`, `ctx->conflict()` or `ctx->serviceUnavailable()` for common empty responses. A rejected context preserves its original status and Allow header. `dispatch` answers 403 to a change that a page of another site sent. `web.sameSite(request)` asks the same yourself. `web.Response` has an optional `location` field. Omit it, except in a redirect, the only status that sends it. `web.invalidInput(err)` is the 422 body that `ctx->unprocessable(err)` sends, and `web.unreadable(message)` the one for a body that could not be read. See the [account guard example](../../examples/notebook/main.kscript).

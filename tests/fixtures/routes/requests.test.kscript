@@ -1,0 +1,35 @@
+import "kscript/http" as http
+import "kscript/routes" as routes
+import "kscript/web" as web
+
+struct Note { text: string }
+
+fn home(): string => "home"
+fn like(request: http.Request): routes.Redirect => routes.back(request, homePage)
+fn named(request: http.Request): string => "{routes.current(request) ?? "-"} {request.route ?? "-"}"
+fn address(request: http.Request): string => "{request->target()} {request->url()}"
+fn listed(page: int = 1, draft: string = "no"): string => "{page} [{draft}]"
+fn keep(): web.Response => routes.text("ok")
+    ->addCookie({name: "visit", value: "a b;é%20"})
+    ->addCookie({name: "plain", value: "a-b.c", maxAge: 60})
+    ->addCookie({name: "embed", value: "1", sameSite: http.SameSite.None, path: "/widget"})
+fn kept(request: http.Request): string => http.cookie(request, "visit") ?? "-"
+fn fresh(): web.Response => routes.text("the same")->withHeader("Cache-Control", "private, no-cache")
+fn changing(): web.Response => routes.text("never kept")
+fn save(note: Note): string => "{note.text.length}"
+
+routes {
+    get("/", home)->name(homePage)
+    post("/like", like)
+    get("/named/:id", named)->name(namedPage)
+    get("/unnamed", named)
+    group("/group") { get("/named", named)->name(groupPage) }
+    get("/address", address)
+    get("/listed", listed)
+    get("/keep", keep)
+    get("/kept", kept)
+    get("/fresh", fresh)
+    post("/fresh", fresh)
+    get("/changing", changing)
+    post("/notes", save)
+}

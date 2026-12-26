@@ -1,11 +1,14 @@
 export type StatusCode with [int] { min: 100, max: 599 }
 export enum Method { GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS }
-export enum SameSite { Strict, Lax }
+export enum SameSite { Strict, Lax, None }
 export type CookieAge with [int] { min: 0, max: 31536000 }
-// Path=/ is always set, and so is Secure: `secure: false` is only for a browser
-// on this computer while developing. sameSite defaults to Strict and httpOnly
-// to true. A domain must be listed in the root manifest's http.cookieDomains.
-export interface Cookie { name: string, value: string, maxAge: CookieAge, sameSite?: SameSite, httpOnly?: bool, domain?: string, secure?: bool }
+// `path` is Path=/ unless said otherwise. Secure is set: `secure: false` is only
+// for a browser on this computer while developing. sameSite defaults to Strict
+// and httpOnly to true. ⚠️ With `sameSite: SameSite.None` the browser sends the
+// cookie with requests from any site, and it must stay Secure. A domain must be
+// listed in the root manifest's http.cookieDomains.
+// Without maxAge the browser forgets the cookie when it closes, and 0 deletes it.
+export interface Cookie { name: string, value: string, maxAge?: CookieAge, sameSite?: SameSite, httpOnly?: bool, domain?: string, secure?: bool, path?: string }
 /// A file below the `--read` folder, from `file(name)`. It is sent only while
 /// it still has this size and age.
 export struct File {
@@ -32,5 +35,8 @@ export interface Part { name: string, text?: string, file?: Upload }
 /// `site` is the `http.origin` of kscript.json when the request came to it, and
 /// an empty text when it came to another host. It is not there without that key.
 /// While you develop with `--env dev` or `local` it can be `http://localhost:8000`.
+///
+/// `route` is the pattern that `routes` chose, such as `/books/:id`.
+/// `formLimit` is that of kscript.json, or null.
 // A rejected request can carry an unknown method or an empty token.
-export interface Request { status: StatusCode, method: string, path: string, query: string, headers: map, body: string, bytes?: bytes, parts?: list<Part>, waiting?: int, ip?: string, scheme?: string, visitor?: string, crossSite?: bool, site?: string }
+export interface Request { status: StatusCode, method: string, path: string, query: string, headers: map, body: string, bytes?: bytes, parts?: list<Part>, waiting?: int, ip?: string, scheme?: string, visitor?: string, crossSite?: bool, site?: string, route?: string, formLimit?: int }
