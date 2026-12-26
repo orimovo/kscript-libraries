@@ -28,6 +28,71 @@ export fn between(from: int, to: int): int {
     return from + drawn % span
 }
 
+/// `pick` got a list without an item.
+export error NothingToPick { }
+
+/// One item of a list, each as likely.
+///
+/// ```kscript fragment
+/// let winner = random.pick(["Ann", "Bob", "Cy"])
+/// ```
+export fn pick<T>(items: list<T>): T {
+    if items.length == 0 => throw NothingToPick "An empty list has no item to pick"
+    return items[between(0, items.length - 1)]
+}
+
+/// The items in another order, each order as likely. The list itself stays as it is.
+export fn shuffle<T>(items: list<T>): list<T> {
+    var mixed = items
+    for step in 1..items.length {
+        let last = items.length - step
+        let other = between(0, last)
+        let item = mixed[last]
+        mixed[last] = mixed[other]
+        mixed[other] = item
+    }
+    return mixed
+}
+
+/// A token has 1 to 65,536 random bytes.
+export error TokenSize { bytes: int }
+
+fn secret(bytes: int): string {
+    if bytes < 1 or bytes > 65536 => throw TokenSize(message: "A token has 1 to 65,536 random bytes", bytes: bytes)
+    return hostRandom(bytes)
+}
+
+/// Text that nobody can guess, for a link or a key: random bytes as base64url, so
+/// letters, digits, `-` and `_`. Use 16 bytes or more.
+///
+/// ```kscript fragment
+/// let link = "https://example.com/reset/{random.token()}"
+/// ```
+export fn token(bytes: int = 32): string {
+    let signs = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+    // Three hex digits are twelve bits, so two signs. Zeros fill the last group.
+    let digits = secret(bytes) + "00"
+    var parts: list<string> = []
+    var part = ""
+    var at = 0
+    while at + 3 <= digits.length {
+        let group: hex = "0x" + digits->slice(at, at + 3)
+        let bits = group->toNumber()
+        let first = bits->divFloor(64)
+        part += signs->slice(first, first + 1) + signs->slice(bits % 64, bits % 64 + 1)
+        at += 3
+        if part.length >= 1024 {
+            parts->push(part)
+            part = ""
+        }
+    }
+    parts->push(part)
+    return parts->join("")->slice(0, (bytes * 4 + 2)->divFloor(3))
+}
+
+/// The same as `token`, written as two hex digits for each byte.
+export fn hexToken(bytes: int = 32): string => secret(bytes)
+
 // 32 hex digits as a UUID. The 13th is the version, and the 17th starts with the bits 10.
 fn shaped(digits: string, version: string): uuid {
     let low = "0123456789abcdef"->indexOf(digits->slice(16, 17)) % 4

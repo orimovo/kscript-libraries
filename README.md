@@ -209,7 +209,7 @@ It does not change package versions. Bump them in a pull request. The compiler v
 | [kscript/router](libraries/kscript-router/README.md) | Typed routes, groups, path parameters and method selection | None |
 | [kscript/calendar](libraries/kscript-calendar/README.md) | Read, write, move and compare dates, with patterns, UTC offsets and cron schedules | None |
 | [kscript/clock](libraries/kscript-clock/README.md) | The time now, today, and whether a date is past or to come | None |
-| [kscript/random](libraries/kscript-random/README.md) | Secure random numbers and new ids, also time-ordered | None |
+| [kscript/random](libraries/kscript-random/README.md) | Secure random numbers, picks, shuffles, tokens and new ids, also time-ordered | None |
 | [kscript/money](libraries/kscript-money/README.md) | Read, share and convert money, currencies, account and card numbers | None |
 | [kscript/url](libraries/kscript-url/README.md) | Check and tidy web addresses, domain names and paths | None |
 | [kscript/country](libraries/kscript-country/README.md) | Countries, languages and telephone numbers | None |
