@@ -15,23 +15,38 @@ import tempfile
 import time
 
 from provider_store import Store
-from shared_state import listening, run
+from shared_state import run
 from socket_server import closed, handshake, text, write
 
 
 LIBRARIES = Path(__file__).resolve().parents[1] / "libraries"
 SUFFIX = ".exe" if os.name == "nt" else ""
 @contextmanager
-def logging(command, cwd, env, log):
-    """A server whose output stays readable."""
-    with open(log, "wb") as out, subprocess.Popen(command, cwd=cwd, env=env, stdout=out, stderr=subprocess.PIPE) as server:
+def serving(command, cwd, env, logs, name):
+    """A server whose output is kept in files, so that a failure can be explained."""
+    out, errors = logs / f"{name}.out", logs / f"{name}.err"
+    with open(out, "wb") as o, open(errors, "wb") as e, subprocess.Popen(command, cwd=cwd, env=env, stdout=o, stderr=e) as server:
         try:
-            line = server.stderr.readline().strip()
+            deadline = time.monotonic() + 30
+            while b"\n" not in errors.read_bytes():
+                assert server.poll() is None and time.monotonic() < deadline, errors.read_bytes()
+                time.sleep(0.02)
+            line = errors.read_bytes().split(b"\n")[0].strip()
             assert line.startswith(b"LISTENING 127.0.0.1:"), line
             yield int(line.rsplit(b":", 1)[1])
         finally:
             server.kill()
-            server.communicate(timeout=8)
+            server.wait(timeout=8)
+
+
+def explain(logs, store):
+    """What a failed run leaves behind: what each server wrote and what the store holds."""
+    for each in sorted(logs.iterdir()):
+        print(f"===== {each.name}", file=sys.stderr)
+        print(each.read_text(encoding="utf-8", errors="replace")[-6000:], file=sys.stderr)
+    print("===== store", file=sys.stderr)
+    for row in store.rows("SELECT value, expires_at FROM entries"):
+        print(int(row[1]) - now(), str(row[0])[:200], file=sys.stderr)
 
 
 def warnings(log):
@@ -131,6 +146,15 @@ if event.kind == "close" {
         let text = (parts[2] == "plain" ? "z" : "\\u0001")->repeat(65536)
         for i in 0..parts[3]->toInt() { reached += rooms.send(room, text) }
         socket.send(id, "reached {reached}")
+    } else if data == "far" {
+        // A long text to a member of another server, in a store too small for it.
+        shared.put("kscript.rooms.room:far", [["7", "far"]]->toJson(), ttl: 1m)
+        shared.put("kscript.rooms.socket:7", "\\{}", ttl: 1m)
+        try {
+            socket.send(id, "reached {rooms.send("far", "x"->repeat(65536))}")
+        } catch failure {
+            socket.send(id, failure.message)
+        }
     } else if data == "saw" {
         socket.send(id, shared.get("saw.close") ?? "no")
     } else if data == "crowd" {
@@ -223,12 +247,24 @@ def exercise(cli, provider, root):
     # One server is the built program, whose output is read for its warnings.
     binary = root / ("server" + SUFFIX)
     run([cli, "build", source, "--out", binary, "--locked"], app, env)
-    log = root / "server.log"
-    with logging([str(binary), *flags], app, env, log) as one:
+    logs = Path(os.environ.get("ROOMS_LOGS") or root / "logs").resolve()
+    logs.mkdir(parents=True, exist_ok=True)
+    log = logs / "first.out"
+    try:
+        scenario(store, config, command, [str(binary), *flags], app, env, logs, log)
+    except BaseException:
+        explain(logs, store)
+        raise
+    store.drop()
+    print("rooms: two servers, one store")
+
+
+def scenario(store, config, command, built, app, env, logs, log):
+    with serving(built, app, env, logs, "first") as one:
         ann = connect(("127.0.0.1", one), "ann")
         # Its answer comes after it joined, so it stands first in the room.
         ask(ann, "me")
-        with listening(command, app, env) as two:
+        with serving(command, app, env, logs, "second") as two:
             bob = connect(("127.0.0.1", two), "bob")
             eventually(lambda: ask(ann, "who") == '["ann","bob"]')
             # This server's member has it at once, the other's with its next beat.
@@ -246,9 +282,30 @@ def exercise(cli, provider, root):
             # Every tenth beat renews the room.
             store.rows("""UPDATE entries SET value = json_set(value, '$.beats', 9) WHERE value LIKE '%"beats"%'""")
             eventually(lambda: left(store, '"bob"]')[0] > 45000)
-            # A full store can drop a member list: the next beat puts the socket back.
+            # A full store can drop a member list. Texts may have been missed, so
+            # each member is told to connect again.
             store.rows("""DELETE FROM entries WHERE value LIKE '[[%'""")
-            eventually(lambda: sorted(json.loads(ask(ann, "who"))) == ["ann", "bob"])
+            assert [closed(ann), closed(bob)] == [4012, 4012]
+            eventually(lambda: {"lost": "member list"} in warnings(log))
+            ann = connect(("127.0.0.1", one), "ann")
+            ask(ann, "me")
+            bob = connect(("127.0.0.1", two), "bob")
+            eventually(lambda: ask(ann, "who") == '["ann","bob"]')
+            # The same when it drops what one socket holds, or what it kept.
+            for asked, holding in (("in gap", """value LIKE '%"gap":"eve"%'"""), ("keep lost", "value = 'lost'")):
+                fay = connect(("127.0.0.1", one), "fay")
+                assert ask(fay, asked) in ("joined true", "kept true")
+                store.rows(f"DELETE FROM entries WHERE {holding}")
+                assert closed(fay) == 4012, asked
+            # And when it drops a text that waits for a member of another server.
+            ivy = connect(("127.0.0.1", two), "ivy")
+            assert ask(ivy, "in gaps") == "joined true"
+            assert ask(ivy, "still") == "true"
+            assert ask(ann, "to gaps") == "reached 1"
+            store.rows("""DELETE FROM entries WHERE value = '["m"]'""")
+            assert ask(ivy, "in again") == "joined true"
+            assert closed(ivy) == 4012
+            eventually(lambda: ask(ann, "who") == '["ann","bob"]')
             # Leaving.
             assert ask(bob, "leave") == "left true"
             assert ask(bob, "leave") == "left false"
@@ -315,7 +372,7 @@ def exercise(cli, provider, root):
         gus = connect(("127.0.0.1", one), "gus")
         assert ask(gus, "in quiet") == "joined true"
         assert ask(gus, "still") == "true"
-        assert all(each["room"] != "quiet" for each in warnings(log))
+        assert {"name": "eve", "room": "quiet"} not in warnings(log)
         # Ten seconds pass, and no beat has written its record.
         store.rows("""UPDATE entries SET expires_at = 0 WHERE value = 'joined'""")
         # A send still reaches it here, and says that nothing renews it.
@@ -359,13 +416,20 @@ def exercise(cli, provider, root):
         settings["shared"]["maxBytes"] = most
         config.write_text(json.dumps(settings), encoding="utf-8")
         store.rows("DELETE FROM entries")
-        with listening(command, app, env) as port:
+        with serving(command, app, env, logs, f"small-{most}") as port:
             ann = connect(("127.0.0.1", port), "ann")
             assert ask(ann, "name 90") == "refused RoomsError", most
             assert not store.rows("""SELECT 1 FROM entries WHERE value LIKE '%yyyy%'""")
             ann.close()
-    store.drop()
-    print("rooms: two servers, one store")
+
+    # A text that does not fit tells its sender, by the name of the setting.
+    settings["shared"]["maxBytes"] = 10000
+    config.write_text(json.dumps(settings), encoding="utf-8")
+    store.rows("DELETE FROM entries")
+    with serving(command, app, env, logs, "small-text") as port:
+        ann = connect(("127.0.0.1", port), "ann")
+        assert "shared.maxBytes" in ask(ann, "far")
+        ann.close()
 
 
 if __name__ == "__main__":

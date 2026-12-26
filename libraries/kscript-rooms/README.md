@@ -50,11 +50,12 @@ A room name that a visitor sends gives no right by itself. Check that this visit
 
 | What | How it behaves |
 | --- | --- |
-| Another server | Its members get a text within 2 seconds. A text waits 10 seconds at most: up to 100 texts and 1,000,000 bytes for one socket, 4 MiB for one room in 10 seconds. What does not fit is not counted by `send` |
+| Another server | Its members get a text within 2 seconds. A text waits 10 seconds at most: up to 100 texts and 1,000,000 bytes for one socket, 4 MiB for one room in 10 seconds. What does not fit is not counted by `send`. A socket that does not collect a waiting text in time is closed with 4012 |
 | A closed socket | Leaves its rooms. `kept` still answers in the `close` event, and for 10 seconds |
 | A server that dies | `members` no longer names its members after a minute, and its values go. The next `send` takes them out of the room |
 | A member that stops renewing | As in a program that waits with `socket.receive()`: after a minute it is in no room. A `send` or `members` between then and 10 seconds after it joined logs the room and name, once a minute for each room |
-| A full store | The store is a cache and drops what ends first: waiting texts go first, and a member list that it drops gets each socket back within 2 seconds. When the store is too small for a room, `join` throws `RoomsError`: give it a larger `maxBytes` |
+| A store too small or full | `join` and `send` throw `RoomsError`, naming `shared.maxBytes` and `shared.maxEntries`, when the store does not take a value |
+| Something the store drops | A socket whose record, member list, kept value or waiting text is gone is closed with code 4012 at its next beat, and logged. Connect again and join again |
 | Limits | A room name 200 characters, a member name 128, a text 65,536. A room is one value of the store: 10,000 members and 1,000,000 bytes at most, whichever comes first |
 | Timers | `join` and `keep` use one of the socket's 4, under the key `kscript.rooms` |
 | Errors | `RoomsError`, also when another server holds a room for more than 2 seconds |

@@ -21,6 +21,9 @@ fn recordKey(id: int): string => "kscript.rooms.socket:{id}"
 fn keptKey(id: int): string => "kscript.rooms.kept:{id}"
 fn mailKey(id: int): string => "kscript.rooms.mail:{id}"
 fn joinKey(id: int): string => "kscript.rooms.joined:{id}"
+// How many texts the mailbox of a socket should hold. It lasts longer than the
+// mailbox, so a store drops the mailbox first and the gap shows.
+fn countKey(id: int): string => "kscript.rooms.count:{id}"
 fn roomKey(room: string): string => "kscript.rooms.room:{room}"
 
 fn named(what: string, text: string, most: int) {
@@ -42,14 +45,14 @@ fn record(id: int): map? => read(recordKey(id), null)
 
 // A save that the store does not take is an error, never a silent loss.
 // Nothing is kept longer than 60 seconds: a full store drops what ends first.
-fn stored(held: shared.Lease, key: string, text: string) {
+fn stored(held: shared.Lease, key: string, text: string, ttl: duration = 60s) {
     var saved = false
     try {
-        saved = held->save(key, text, ttl: lasts())
+        saved = held->save(key, text, ttl: ttl)
     } catch SharedError {
         saved = false
     }
-    if not saved => throw RoomsError "The shared store did not take it: give the store a larger maxBytes"
+    if not saved => throw RoomsError "The shared store did not take it: give the store a larger shared.maxBytes or shared.maxEntries"
 }
 
 // Changes a socket's record while no other server can.
@@ -57,7 +60,7 @@ fn changeRecord(id: int, change: fn(map): map) {
     let held = turn(recordKey(id))
     if held == null => throw RoomsError "The socket is busy"
     try {
-        stored(held, recordKey(id), change(record(id) ?? {rooms: {}, kept: false, beats: 0})->toJson())
+        stored(held, recordKey(id), change(record(id) ?? {rooms: {}, seen: [], kept: false, beats: 0})->toJson())
     } finally {
         held->unlock()
     }
@@ -114,6 +117,9 @@ fn unrenewed(room: string, name: string) {
     }
 }
 
+// The record without this room.
+fn forgotten(mine: map, room: string): map => mine->set("rooms", mine.rooms->remove(room))->set("seen", mine.seen->filter(fn(each) => each != room))
+
 /// Puts a socket of this server in a room under a name. False when the socket
 /// is gone. A room name that a visitor sends gives no right by itself: check
 /// that this visitor may join it first.
@@ -122,6 +128,9 @@ fn unrenewed(room: string, name: string) {
 /// `socket.receive()` nothing renews the socket, and after a minute it is in no
 /// room. A `send` or `members` between then and 10 seconds after it joined says
 /// so in the log.
+///
+/// ⚠️ A socket of which the shared store dropped something is closed with code
+/// 4012: texts may have been missed. The page connects and joins again.
 ///
 /// ```kscript fragment
 /// let event = rooms.receive()
@@ -137,13 +146,15 @@ export fn join(room: string, id: int, name: string): bool {
     try {
         changeRoom(room, fn(list) => entered(list, id, name))
         // Making place for one value can drop the other.
-        if record(id) == null or not holds(entries(room), id) => throw RoomsError "The shared store dropped it at once: give the store a larger maxBytes"
+        if record(id) == null or not holds(entries(room), id) => throw RoomsError "The shared store dropped it at once: give the store a larger shared.maxBytes or shared.maxEntries"
+        // From here on a list without this socket is one that the store dropped.
+        changeRecord(id, fn(mine) => mine->set("seen", mine.seen->push(room)->unique()))
     } catch failure {
         // A refused room leaves the record, or the next beat would try it again. Only
         // this room is undone, in the record as it is now: what another handler took
         // out meanwhile stays out.
         let earlier = held == null ? null : held.rooms->get(room, null)
-        changeRecord(id, fn(mine) => mine->set("rooms", earlier != null and mine.rooms->has(room) ? mine.rooms->set(room, earlier) : mine.rooms->remove(room)))
+        changeRecord(id, fn(mine) => earlier != null and mine.rooms->has(room) ? mine->set("rooms", mine.rooms->set(room, earlier)) : forgotten(mine, room))
         if earlier == null {
             try {
                 changeRoom(room, fn(list) => without(list, ["{id}"]), wait: shortly())
@@ -160,7 +171,7 @@ export fn join(room: string, id: int, name: string): bool {
 export fn leave(room: string, id: int): bool {
     named("room name", room, 200)
     if record(id) != null {
-        changeRecord(id, fn(mine) => mine->set("rooms", mine.rooms->remove(room)))
+        changeRecord(id, fn(mine) => forgotten(mine, room))
     }
     if not holds(entries(room), id) => return false
     changeRoom(room, fn(list) => without(list, ["{id}"]))
@@ -181,12 +192,16 @@ fn post(room: string, id: int, text: string): bool {
     if held == null => return false
     try {
         let mail: list = read(mailKey(id), [])
+        let count: int = read(countKey(id), 0)
         if mail.length >= mostMail() => return false
         // Measured before it is written: a value past the limit stops the run.
         var size = text->toJson()->toBytes().length + 2
         for waiting in mail { size += waiting->toJson()->toBytes().length + 1 }
         if size > mostBytes() => return false
-        return held->save(mailKey(id), mail->push(text)->toJson(), ttl: mailLasts())
+        // The count first: should the text not be taken, the gap still shows.
+        stored(held, countKey(id), "{count + 1}")
+        stored(held, mailKey(id), mail->push(text)->toJson(), ttl: mailLasts())
+        return true
     } finally {
         held->unlock()
     }
@@ -254,20 +269,27 @@ fn renew(key: string, ttl: duration) {
     if text != null => shared.put(key, text, ttl: ttl)
 }
 
-// Renews the record, the kept value and, every tenth time, the rooms. A member
-// list that the store dropped gets its socket back at once. All of it under the
+// Renews the record, the kept value and, every tenth time, the rooms. A list
+// that does not hold its socket yet gets it at once. All of it under the
 // record's lock, so `leave` cannot be undone by a beat that runs beside it.
-fn renewed(id: int) {
+// Returns what the store has dropped of this socket, or "".
+fn renewed(id: int): string {
     let held = turn(recordKey(id))
-    if held == null => return
+    if held == null => return ""
     try {
         let found = record(id)
-        if found == null => return
+        if found == null => return "record"
         let beats: int = found.beats + 1
         stored(held, recordKey(id), found->set("beats", beats)->toJson())
-        if found.kept => renew(keptKey(id), lasts())
+        if found.kept {
+            if shared.get(keptKey(id)) == null => return "kept value"
+            renew(keptKey(id), lasts())
+        }
         for room, name in found.rooms {
-            if beats % 10 == 0 or not holds(entries(room), id) {
+            let there = holds(entries(room), id)
+            // Texts sent since it was dropped never reached this socket.
+            if not there and room in found.seen => return "member list"
+            if beats % 10 == 0 or not there {
                 // One busy or full room does not keep the others waiting.
                 try {
                     changeRoom(room, fn(list) => entered(list, id, name), wait: shortly())
@@ -276,28 +298,43 @@ fn renewed(id: int) {
                 }
             }
         }
+        return ""
     } finally {
         held->unlock()
     }
 }
 
-fn delivered(id: int) {
-    if shared.get(mailKey(id)) == null => return
+// Hands over the waiting texts. False when the store dropped one of them.
+fn delivered(id: int): bool {
+    if shared.get(countKey(id)) == null => return true
     let lease = turn(mailKey(id), wait: shortly())
-    if lease == null => return
+    if lease == null => return true
     var mail = []
+    var count = 0
     try {
+        count = read(countKey(id), 0)
         mail = read(mailKey(id), [])
+        shared.forget(countKey(id))
         shared.forget(mailKey(id))
     } finally {
         lease->unlock()
     }
     for text in mail { socket.send(id, text) }
+    return mail.length >= count
+}
+
+// What a socket missed cannot be sent again, so it is told to connect again.
+fn reconnect(id: int, lost: string) {
+    if socket.close(id, 4012) {
+        let about = {lost: lost}
+        echo "kscript/rooms: the shared store dropped something of a socket, which is told to connect again. If this happens again, give the store a larger shared.maxBytes or shared.maxEntries. {about->toJson()}"
+    }
 }
 
 fn beat(id: int) {
-    renewed(id)
-    delivered(id)
+    var lost = renewed(id)
+    if not delivered(id) => lost = "waiting text"
+    if lost != "" => reconnect(id, lost)
 }
 
 fn closed(id: int) {
@@ -305,6 +342,7 @@ fn closed(id: int) {
     if held == null => return
     shared.forget(recordKey(id))
     shared.forget(mailKey(id))
+    shared.forget(countKey(id))
     if held.kept => renew(keptKey(id), 10s)
     for room, _ in held.rooms {
         // A room that stays busy drops this socket at its next send.
