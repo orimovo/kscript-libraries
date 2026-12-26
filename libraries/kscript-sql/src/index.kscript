@@ -254,13 +254,30 @@ export fn columns(table: string): list<Column> {
 /// The indexes of a table, with the one behind its key and each unique column.
 export fn indexes(table: string): list<Index> {
     if dialect() == "postgres" {
-        let found = looked("SELECT c.relname::text AS name, i.indisunique AS single, a.attname::text AS part FROM pg_index i JOIN pg_class t ON t.oid = i.indrelid JOIN pg_namespace n ON n.oid = t.relnamespace JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = ANY(i.indkey::int2[]) WHERE n.nspname = current_schema() AND t.relname = $1 ORDER BY c.relname, array_position(i.indkey::int2[], a.attnum)", [table])
+        let found = looked("SELECT c.relname::text AS name, i.indisunique AS single, pg_get_indexdef(i.indexrelid, k.place::int4, true) AS part FROM pg_index i JOIN pg_class t ON t.oid = i.indrelid JOIN pg_namespace n ON n.oid = t.relnamespace JOIN pg_class c ON c.oid = i.indexrelid CROSS JOIN LATERAL generate_series(1, i.indnatts) AS k(place) WHERE n.nspname = current_schema() AND t.relname = $1 ORDER BY c.relname, k.place", [table])
         return found->map(fn(row) => "{row.name}")->unique()->map(fn(name): Index {
             let own = found->filter(fn(row) => row.name == name)
-            return {name: name, columns: own->map(fn(row) => "{row.part}"), unique: own[0].single == true}
+            return {name: name, columns: own->map(fn(row) => columnIn("{row.part}")), unique: own[0].single == true}
         })
     }
-    return parts(table, "index")->map(fn(row): Index => {name: "{row.name}", columns: "{row.columns}"->split("\n"), unique: row.flag == true})
+    return parts(table, "index")->map(fn(row): Index => {name: "{row.name}", columns: written_columns("{row.name}", "{row.columns}"->split("\n")), unique: row.flag == true})
+}
+
+// The column of a part of an index, which may take its lower case.
+fn columnIn(part: string): string {
+    let inner = part->startsWith("lower(") and part->endsWith(")") ? part->slice(6, part.length - 1) : part
+    return inner->replace("\"", "")
+}
+
+// SQLite names no column of an index over `lower(..)`, so its own text says them.
+fn written_columns(name: string, found: list<string>): list<string> {
+    let rows = looked("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = $1 AND sql LIKE '%lower(%'", [name])
+    if rows->isEmpty() { return found }
+    let text: string = "{rows[0].sql}"
+    let terms = text->after(" ON ")->after("(")->split(",")->map(fn(term) => term->trim())
+    let last = terms.length - 1
+    // The last term still has the bracket that closes the list.
+    return (0..terms.length)->map(fn(place) => columnIn(place == last ? terms[place]->slice(0, terms[place].length - 1) : terms[place]))
 }
 
 /// The columns of a table that point to another table.

@@ -552,6 +552,44 @@ def stepped(project):
     assert project.run("echo database.status().version") == "1"
 
 
+def emails(project):
+    """An email column keeps one row for each address, in any letter case."""
+    project.models("orm Person { id: orm.Id, address: string(unique), name: string = \"\" }")
+    project.db("make", service=False)
+    project.db("migrate")
+    project.run('let a = Person->create(address: "Ann@books.test")\nlet b = Person->create(address: "ann@books.test")')
+    project.models("orm Person { id: orm.Id, address: email(unique), name: string = \"\" }")
+    project.db("make", "lowered", service=False)
+    assert 'lower: ["address"]' in project.last(), project.last()
+    # Two spellings stand there: nothing runs, and the rows are named by key only.
+    said = project.db("migrate", code=1)["text"]
+    assert "persons" in said and "1 and 2" in said and "books.test" not in said.lower(), said
+    project.db("check", code=1)
+    project.run('let gone = Person->delete(2)')
+    project.db("migrate")
+    project.db("check")
+    project.db("check", "--models", service=False)
+    taken = ('fn again(): bool {\n    let made = Person->create(address: "ANN@books.test") catch Validation => return true\n'
+             '    return false\n}\necho again()\necho Person->findBy(address: "ANN@BOOKS.TEST")?.id')
+    assert project.run(taken) == "true\n1"
+    project.db("rollback")
+    project.db("migrate")
+    assert project.run(taken) == "true\n1"
+    # SQLite copies the table for this change, and the index goes with it.
+    project.models("orm Person { id: orm.Id, address: email(unique), name: string? = null }")
+    project.db("make", "optional", service=False)
+    project.db("migrate")
+    project.db("check")
+    assert project.run(taken) == "true\n1"
+    # The flag goes, so the lower index goes too.
+    project.models("orm Person { id: orm.Id, address: email, name: string = \"\" }")
+    project.db("make", "open", service=False)
+    project.db("migrate")
+    project.db("check")
+    both = 'let made = Person->create(address: "ANN@books.test")\necho Person->where(address: "ann@BOOKS.test")->count()'
+    assert project.run(both) == "2"
+
+
 def adopted(project, path):
     connection = sqlite3.connect(path)
     connection.executescript(FOREIGN)
@@ -625,6 +663,9 @@ if __name__ == "__main__":
             with tempfile.TemporaryDirectory() as folder:
                 place = Path(folder).resolve()
                 stepped(Project(binary, services, place, url or str(place / "app.db")))
+            with tempfile.TemporaryDirectory() as folder:
+                place = Path(folder).resolve()
+                emails(Project(binary, services, place, url or str(place / "app.db")))
             print(f"{kind}: migrations were written, run, stopped and undone with every row")
     with tempfile.TemporaryDirectory() as folder:
         place = Path(folder).resolve()
