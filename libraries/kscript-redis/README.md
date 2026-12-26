@@ -58,7 +58,8 @@ Scripts are **off**. Only the person who runs the server turns them on, in `kscr
 | ⚠️ With scripts on | |
 | --- | --- |
 | Reach | A script reaches **every key** the Redis user may, also those of queues, limits and locks, past `name`. It can run any command that user may |
-| Who | Your program and every library with the service right on `kscript/redis` |
+| Who | Your program and **any** package with a service grant, also one with no right on `kscript/redis` |
+| Which | Every script the program sends then runs, also one built at run time: only `redis.run` insists on written text, a service call sent by hand does not |
 | A loop without end | Stops the whole Redis server for everybody until `SCRIPT KILL` |
 | After 4 seconds | The call says `unavailable`. The script may still be running |
 

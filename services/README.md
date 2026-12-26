@@ -56,7 +56,7 @@ Create `kscript-services.json` alongside that executable. Use a private director
 | `jobs` | [Persistent job queue](../libraries/kscript-queue/README.md) in its own SQLite file, in [PostgreSQL](#where-jobs-are-kept) or in [Redis](#redis-or-valkey) |
 | `jobsCa`, `jobsName` | Certificate authority for that server, and a name to keep several queues apart in one database |
 | `shared` | [Cache, locks and limits](#share-state-between-workers) shared by all workers, in its own SQLite file, in PostgreSQL or in Redis |
-| `redis` | [Values, counters and lists](../libraries/kscript-redis/README.md) in Redis or Valkey. With `"scripts": true` also [scripts of your own](../libraries/kscript-redis/README.md#scripts-of-your-own), which reach every key |
+| `redis` | [Values, counters and lists](../libraries/kscript-redis/README.md) in Redis or Valkey. With `"scripts": true` also [scripts of your own](../libraries/kscript-redis/README.md#scripts-of-your-own), which reach every key. Then every script the program or any package with a service grant sends runs, also one built at run time |
 | `databases`, `redisNamed`, `jobsNamed` | [Further connections by name](#further-connections) |
 | `privateNetwork` | Set to true to allow Redis and PostgreSQL without TLS on private addresses as well as this machine, such as on a container network |
 | `origins` | Array of exact [HTTP client origins](../libraries/kscript-client/README.md) |
