@@ -103,15 +103,15 @@ export fn execute(text: written string, params: list? = null): Mutation {
 export fn transaction(statements: list<Statement>): Mutation => write(["sql.transaction"], statements)
 
 /// A further database, from `databases` in kscript-services.json: `sql.on("reports")->query(..)`.
-/// `->atomic()` and `parallel` entries do not reach it.
+/// A function with `->atomic(on: "reports")` saves all that it writes there, or nothing.
 export struct Database {
     name: private set string
 
-    /// As `sql.query`, but not in a `parallel` entry.
+    /// As `sql.query`. A parallel entry may call it.
     fn query(text: written string, params: list? = null): Rows {
         let fields = append(["sql.on", this.name, "sql.query"], statement(text, params: params))
         if fields.length == 0 { return {ok: false, code: "sql_bind", rows: []} }
-        return decodeRows(service.call(fields))
+        return decodeRows(service.read(fields))
     }
 
     /// As `sql.executeReturning`.
@@ -346,25 +346,29 @@ fn failed(code: string): map {
         transaction_depth: "Atomic functions call each other more than 8 deep",
         unknown_outcome: "The connection broke while saving. Read the rows before you try again: they may be there",
         host_version: "->atomic() needs KScript 0.17 or later",
-        operation: "->atomic() needs kscript-services 0.1.0-rc.20 or later",
+        operation: "->atomic() needs a newer kscript-services",
+        no_connection: "kscript-services.json names no database with that name in databases",
         denied: "This program may not use the database. Name the service with --service"
     }
     return {type: "Unavailable", message: reasons->get(code, "The database did not answer"), code: code}
 }
 
-fn step(operation: string, value: string): list<string> {
-    let reply = service.call([operation, value])
+// `head` names the database, and is empty for the one of `database`.
+fn step(operation: string, value: string, head: list<string>): list<string> {
+    let reply = service.call(head->push(operation, value))
     if not reply.ok => throw failed(reply.code)
     return reply.values
 }
 
-/// Save everything the function writes, or nothing. Every call to the database during it takes part, also in functions that it calls. When it returns, all is saved. When it throws, all is undone and the error goes on.
+/// Save everything the function writes, or nothing. Every call to the database during it takes part, also in functions that it calls. When it returns, all is saved. When it throws, all is undone and the error goes on. A transaction is in one database: a call to another one during it cannot be undone, and nothing is saved.
 /// - limit: The longest it may take, at most 30s. After it everything is undone.
 /// - retries: How often it runs again when somebody else changed the same rows.
-export modifier atomic<T>(limit: duration = 5s, retries: int = 2) on fn(..): T {
+/// - on: The database of `databases` in kscript-services.json that it is in. Empty for the one of `database`.
+export modifier atomic<T>(limit: duration = 5s, retries: int = 2, on: string = "") on fn(..): T {
     if limit.ms < 1 or limit.ms > 30000 or retries < 0 or retries > 10 => throw SqlError "Use a limit up to 30s and at most 10 retries"
+    let head: list<string> = on == "" ? [] : ["sql.on", on]
     for attempt in 0..retries + 1 {
-        let begun = service.call(["sql.begin", "{limit.ms}"])
+        let begun = service.call(head->push("sql.begin", "{limit.ms}"))
         // Somebody else writes for longer than the database waits.
         if begun.code == "sql_busy" { continue }
         if not begun.ok => throw failed(begun.code)
@@ -372,12 +376,12 @@ export modifier atomic<T>(limit: duration = 5s, retries: int = 2) on fn(..): T {
         var open = true
         try {
             let result = next()
-            step("sql.commit", level)
+            step("sql.commit", level, head)
             open = false
             return result
         } catch failure {
             open = false
-            let undone = step("sql.undo", level)
+            let undone = step("sql.undo", level, head)
             let reason = undone[1]
             if undone[2] != "" => throw {
                 type: "InTransaction",
@@ -387,7 +391,7 @@ export modifier atomic<T>(limit: duration = 5s, retries: int = 2) on fn(..): T {
             // Only the whole function can run again, never a part of it.
             if reason != "sql_busy" or level != "1" => throw failure
         } finally {
-            if open { step("sql.undo", level) }
+            if open { step("sql.undo", level, head) }
         }
     }
     throw {type: "Conflict", message: "Somebody else changed these rows at the same time. Read them again", code: "sql_busy"}

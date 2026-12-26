@@ -104,7 +104,8 @@ A program reaches them by name only. Every address stands here, never in a progr
 | Refused at the start | A file written as in another setting. A PostgreSQL database with the host, port, user and database name of another one. ⚠️ Another spelling of the same file or host is not noticed |
 | ⚠️ A server that is down | Every PostgreSQL database and job store is connected at the start. One that cannot be reached stops the whole service from starting, and one that hangs a connection later ends it. Redis servers are connected at first use |
 | A name that is not here | The call fails, and nothing goes to the main connection |
-| ⚠️ Transactions | `->atomic()` and `parallel` do not work on a named database. Both are refused |
+| Transactions | `->atomic(on: "reports")` of `kscript/sql`. A transaction is in one database: while it is open, a call to another one is refused and nothing is saved. ⚠️ Needs a KScript newer than 0.18.0 |
+| `parallel` | Reads with `sql.on(..)->query` run at once, as with `sql.query` |
 
 ## A password in a file
 

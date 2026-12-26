@@ -10,12 +10,14 @@ use std::{collections::BTreeMap, sync::Arc};
 /// Of one kind.
 const MOST: usize = 16;
 
-/// What a named database answers. A transaction is not among them: the host
-/// ends one only for the database of `database`.
-const SQL: [&str; 13] = [
+/// What a named database answers. `call` takes `sql.begin` only behind `held`,
+/// as for the database of `database`.
+const SQL: [&str; 16] = [
     "sql.adopt",
     "sql.apply",
+    "sql.begin",
     "sql.change",
+    "sql.commit",
     "sql.describe",
     "sql.execute",
     "sql.executeReturning",
@@ -25,6 +27,7 @@ const SQL: [&str; 13] = [
     "sql.sent",
     "sql.status",
     "sql.transaction",
+    "sql.undo",
     "sql.verify",
 ];
 
@@ -62,10 +65,7 @@ impl Services {
         match route.as_str() {
             "sql.on" => {
                 // One transaction is in one database.
-                self.outside("sql.on")?;
-                if ["sql.begin", "sql.commit", "sql.undo"].contains(&op) {
-                    return Err("named_transaction");
-                }
+                self.elsewhere(Some(Some(name)), "sql.on")?;
                 if !SQL.contains(&op) {
                     return Err("operation");
                 }

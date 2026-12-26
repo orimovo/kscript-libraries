@@ -68,25 +68,25 @@ def check(cli, provider, work):
     # A name that the settings do not have reaches no database.
     assert said('echo sql.on("other")->execute("DELETE FROM notes").code\necho ' + NAMED) == "no_connection\n3"
 
-    # A transaction is in the database of `database`: a named one is refused in it,
-    # and nothing of either is saved, also when the program carries on.
-    inside = ('fn save(): bool->atomic() {\n'
-              '    let main = sql.execute("INSERT INTO notes (title) VALUES (\'main\')")\n'
-              '    let named = sql.on("reports")->execute("INSERT INTO notes (title) VALUES (\'named\')")\n'
-              '    return main.ok and named.ok\n}\n'
-              'try { let _ = save() } catch InTransaction as why { echo why.call }\n'
-              f'echo {COUNT}\necho {NAMED}')
-    assert said(inside) == "sql.on\n0\n3"
-    # Nor does ->atomic() reach it when nothing else is written.
-    alone = ('fn save(): bool->atomic() {\n    return sql.on("reports")->execute("DELETE FROM notes").ok\n}\n'
-             'try { let _ = save() } catch InTransaction as why { echo why.call }\n'
-             f'echo {NAMED}')
-    assert said(alone) == "sql.on\n3"
+    # A transaction is in one database: another one is refused in it, and
+    # nothing of either is saved, also when the program carries on.
+    main_write = 'sql.execute("INSERT INTO notes (title) VALUES (\'main\')")'
+    named_write = 'sql.on("reports")->execute("INSERT INTO notes (title) VALUES (\'named\')")'
+    caught = 'try { let _ = save() } catch InTransaction as why { echo why.call }\n' f'echo {COUNT}\necho {NAMED}'
+    for modifier, call in (("->atomic()", "sql.on"), ('->atomic(on: "reports")', "sql.execute")):
+        inside = (f'fn save(): bool{modifier} {{\n'
+                  f'    let one = {main_write}\n'
+                  f'    let other = {named_write}\n'
+                  '    return one.ok and other.ok\n}\n' + caught)
+        assert said(inside) == f"{call}\n0\n3", modifier
 
-    # A parallel entry never reaches it, and the program does not build.
-    done = ran(f'let found = parallel {{ one: {NAMED} }}\necho found')
-    assert done.returncode != 0 and "KS_" in done.stdout, done
-    assert [item["code"] for item in json.loads(done.stdout)["diagnostics"]] == ["KS_PARALLEL"], done
+    # A named database has transactions of its own.
+    saved = f'fn save(fail: bool): bool->atomic(on: "reports") {{\n    let one = {named_write}\n    if fail => throw Stop "no"\n    return one.ok\n}}\n'
+    assert said(saved + f'echo save(false)\necho {NAMED}') == "true\n4"
+    assert said(saved + f'try {{ let _ = save(true) }} catch Stop {{ echo "stopped" }}\necho {NAMED}') == "stopped\n4"
+
+    # A parallel entry reads it.
+    assert said(f'let found = parallel {{ one: {NAMED}, two: {NAMED} }}\necho found.one + found.two') == "8"
 
 
 if __name__ == "__main__":

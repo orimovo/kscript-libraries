@@ -439,7 +439,25 @@ impl Services {
     /// No rollback takes back what `op` does outside the database, so an open
     /// transaction refuses it and keeps nothing.
     pub(crate) fn outside(&mut self, op: &str) -> Result<(), &'static str> {
-        match self.database.as_mut().is_some_and(|db| db.refuses(op)) {
+        self.elsewhere(None, op)
+    }
+
+    /// A transaction is in one database. One that is open anywhere but `here`
+    /// refuses `op`. `Some(None)` is the database of `database`, and
+    /// `Some(Some(name))` a further one.
+    pub(crate) fn elsewhere(
+        &mut self,
+        here: Option<Option<&str>>,
+        op: &str,
+    ) -> Result<(), &'static str> {
+        let main = here != Some(None);
+        let mut open = main && self.database.as_mut().is_some_and(|db| db.refuses(op));
+        for (name, db) in &mut self.databases {
+            if here != Some(Some(name)) {
+                open |= db.refuses(op);
+            }
+        }
+        match open {
             true => Err(storage::OPEN),
             false => Ok(()),
         }
@@ -515,15 +533,16 @@ impl Services {
     fn call(&mut self, args: &[String], flight: Option<&Arc<flight::Flight>>) -> Reply {
         let args = match args {
             [mark, rest @ ..] if mark == READ => read(rest)?,
-            [mark, rest @ ..] if mark == HELD => match rest.first() {
-                Some(op) if op == "sql.begin" => rest,
+            [mark, rest @ ..] if mark == HELD => match rest {
+                [op, ..] if op == "sql.begin" => rest,
+                [on, _, op, ..] if on == "sql.on" && op == "sql.begin" => rest,
                 _ => return Err("operation"),
             },
             [op, ..] if op == "sql.begin" => return Err("host_version"),
+            [on, _, op, ..] if on == "sql.on" && op == "sql.begin" => return Err("host_version"),
             [op] if op == "done" => {
-                if let Some(db) = &mut self.database {
-                    db.done();
-                }
+                let all = self.database.iter_mut().chain(self.databases.values_mut());
+                all.for_each(storage::Storage::done);
                 return Ok(vec![]);
             }
             _ => args,
@@ -538,6 +557,10 @@ impl Services {
         }
         if args[0].ends_with(".on") && matches!(domain, "sql" | "redis" | "queue") {
             return self.named(args, flight);
+        }
+        // It reads this worker's memory and no database.
+        if domain == "sql" && args[0] != "sql.sent" {
+            self.elsewhere(Some(None), &args[0])?;
         }
         match domain {
             "desktop" => self.desktop.as_ref().ok_or("denied")?.call(args),
@@ -570,6 +593,7 @@ impl Services {
 fn read(fields: &[String]) -> Result<&[String], &'static str> {
     let listed = match fields {
         [op, ..] if op == "sql.query" || op == "http.wait" => true,
+        [on, _, op, ..] if on == "sql.on" && op == "sql.query" => true,
         [op, method, rest @ ..]
             if ["http.request", "http.requestBytes", "http.start"].contains(&op.as_str()) =>
         {
@@ -622,8 +646,8 @@ fn serve(
         .map_err(|_| "io")?;
     loop {
         // An open transaction holds locks that others wait for.
-        let database = services.database.as_mut();
-        let job = match database.as_ref().and_then(|db| db.deadline()) {
+        let all = services.database.iter().chain(services.databases.values());
+        let job = match all.filter_map(storage::Storage::deadline).min() {
             None => match next.recv() {
                 Ok(job) => job,
                 Err(_) => break,
@@ -632,7 +656,10 @@ fn serve(
                 match next.recv_timeout(until.saturating_duration_since(Instant::now())) {
                     Ok(job) => job,
                     Err(mpsc::RecvTimeoutError::Timeout) => {
-                        database.into_iter().for_each(storage::Storage::expire);
+                        // Only one database has a transaction open.
+                        let named = services.databases.values_mut();
+                        let all = services.database.iter_mut().chain(named);
+                        all.for_each(storage::Storage::expire);
                         continue;
                     }
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,

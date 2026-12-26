@@ -164,8 +164,8 @@ let found = reports->query("SELECT name, total FROM sales WHERE total > $1", par
 | Calls | `->query`, `->execute`, `->executeReturning`, `->transaction([..])`, with written SQL only, like the others |
 | The name | Written in the program. A name from data fails to build with `KS_SQL` |
 | A name that is not in the settings | The reply has code `no_connection` |
-| ⚠️ `->atomic()` | Not yet. A call in an atomic function throws `InTransaction`, and nothing is saved |
-| ⚠️ `parallel` | Not yet. The compiler refuses `->query` in an entry |
+| `->atomic(on: "reports")` | A transaction in that database. A call to another database during it throws `InTransaction`, and nothing is saved. ⚠️ Needs a KScript newer than 0.18.0 |
+| `parallel` | An entry can read with `->query`, as with `sql.query` |
 | Models and migrations | Not yet: they use the database of `database` |
 | Needs | `kscript-services` 0.1.0-rc.35 or later |
 

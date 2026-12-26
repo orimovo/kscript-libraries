@@ -1,5 +1,5 @@
 //! Further connections by name. A routed frame carries an operation of its own
-//! kind and nothing else, and no transaction reaches a named database.
+//! kind and nothing else, and a transaction is in one database only.
 use crate::{Config, Services};
 use std::path::PathBuf;
 
@@ -95,7 +95,7 @@ fn a_routed_frame_reaches_only_its_own_kind() {
         assert!(ask(&mut services, frame).is_err(), "{frame:?}");
     }
     assert_eq!(rows(&place), [0, 0]);
-    // A mark for a read is not taken in front of a route.
+    // A mark for a read is taken only in front of a named database's query.
     let read = [
         "read",
         "sql.on",
@@ -104,7 +104,15 @@ fn a_routed_frame_reaches_only_its_own_kind() {
         "SELECT 1 AS one",
         "0",
     ];
-    assert_eq!(ask(&mut services, &read), Err("read_only"));
+    assert!(ask(&mut services, &read).is_ok());
+    for frame in [
+        &["read", "sql.on", "reports", "sql.execute", WRITE, "0"][..],
+        &["read", "sql.on", "reports", "sql.begin", "5000"],
+        &["read", "redis.on", "stats", "sql.query", "SELECT 1", "0"],
+    ] {
+        assert_eq!(ask(&mut services, frame), Err("read_only"), "{frame:?}");
+    }
+    assert_eq!(rows(&place), [0, 0]);
 }
 
 #[test]
@@ -134,22 +142,65 @@ fn a_named_database_is_its_own() {
     ask(&mut services, &["queue.on", "slow", "queue.now"]).unwrap();
 }
 
+const BEGIN: [&str; 5] = ["held", "sql.on", "reports", "sql.begin", "5000"];
+
+fn on(services: &mut Services, fields: &[&str]) -> Result<Vec<String>, &'static str> {
+    ask(services, &[&["sql.on", "reports"][..], fields].concat())
+}
+
 #[test]
-fn no_transaction_reaches_a_named_database() {
+fn a_named_database_holds_a_transaction_of_its_own() {
     let place = Place::new("atomic");
     let mut services = place.services();
-    for op in ["sql.begin", "sql.commit", "sql.undo"] {
-        let frame = ["sql.on", "reports", op, "5000"];
-        assert_eq!(ask(&mut services, &frame), Err("named_transaction"));
+    // Only a host that says `done` may have one.
+    let bare = ["sql.on", "reports", "sql.begin", "5000"];
+    assert_eq!(ask(&mut services, &bare), Err("host_version"));
+    for commit in [true, false] {
+        let level = ask(&mut services, &BEGIN).unwrap().remove(0);
+        on(&mut services, &["sql.execute", WRITE, "0"]).unwrap();
+        match commit {
+            true => on(&mut services, &["sql.commit", &level]).unwrap(),
+            false => on(&mut services, &["sql.undo", &level]).unwrap(),
+        };
+        assert_eq!(rows(&place), [0, 1]);
     }
-    let held = ["held", "sql.on", "reports", "sql.begin", "5000"];
-    assert_eq!(ask(&mut services, &held), Err("operation"));
-    // While the database of `database` has one open, nothing goes to another.
-    ask(&mut services, &["held", "sql.begin", "5000"]).unwrap();
+    // What the run or request left open is rolled back when it ends.
+    ask(&mut services, &BEGIN).unwrap();
+    on(&mut services, &["sql.execute", WRITE, "0"]).unwrap();
+    ask(&mut services, &["done"]).unwrap();
+    assert_eq!(rows(&place), [0, 1]);
+}
+
+#[test]
+fn a_transaction_stays_in_one_database() {
+    let place = Place::new("mixed");
+    let mut services = place.services();
     let write = ["sql.on", "reports", "sql.execute", WRITE, "0"];
-    assert_eq!(ask(&mut services, &write), Err("transaction_open"));
-    let read = ["sql.on", "reports", "sql.query", "SELECT id FROM made", "0"];
-    assert_eq!(ask(&mut services, &read), Err("transaction_open"));
+    let read = ["sql.query", "SELECT id FROM made", "0"];
+    let count = ["sql.on", "other", "sql.query", "SELECT 1", "0"];
+    // While the database of `database` has one open, nothing goes to another.
+    let level = ask(&mut services, &["held", "sql.begin", "5000"]).unwrap().remove(0);
+    for frame in [&write[..], &count, &BEGIN, &["sql.on", "reports", "sql.commit", "1"]] {
+        assert_eq!(ask(&mut services, frame), Err("transaction_open"), "{frame:?}");
+    }
+    // Nothing of it is saved, and the answer names the call.
+    ask(&mut services, &["sql.execute", WRITE, "0"]).unwrap();
+    ask(&mut services, &["sql.commit", &level]).unwrap_err();
+    let undone = ask(&mut services, &["sql.undo", &level]).unwrap();
+    assert_eq!(undone[2], "sql.on");
+    // While a named one has it open, nothing goes to the first or elsewhere.
+    ask(&mut services, &BEGIN).unwrap();
+    for frame in [
+        &read[..],
+        &["sql.execute", WRITE, "0"],
+        &["held", "sql.begin", "5000"],
+        &["sql.commit", "1"],
+        &count,
+        &["queue.on", "slow", "queue.now"],
+    ] {
+        assert_eq!(ask(&mut services, frame), Err("transaction_open"), "{frame:?}");
+    }
+    ask(&mut services, &["sql.sent"]).unwrap();
     ask(&mut services, &["done"]).unwrap();
     assert_eq!(rows(&place), [0, 0]);
 }
