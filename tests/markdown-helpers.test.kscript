@@ -13,6 +13,9 @@ for text in ["*a* _b_ **c** ~~d~~ `e`", "# title", "> quote", "- item", "+ item"
 assert(markdown.render(markdown.escape("2 * 3 = 6")) == "<p>2 * 3 = 6</p>")
 assert(markdown.render(markdown.escape("one\ntwo\n\nthree")) == "<p>one<br>two</p><p>three</p>")
 assert(markdown.escape("") == "")
+// A carriage return on its own breaks a line, as `render` reads it.
+shows("a\r- b\r# c")
+assert(markdown.render(markdown.escape("one\rtwo")) == "<p>one<br>two</p>")
 
 // Words, text, numbers and comments each sit in their own span.
 fn marked(code: string, language: string): string => markdown.highlight(code, language)->toString()
@@ -27,6 +30,7 @@ assert(marked("SELECT 'it''s' FROM t -- x", "sql")->contains("<span class=\"keyw
 assert(marked('{"a": [1, true, null]}', "json")->contains("<span class=\"keyword\">true</span>"))
 assert(marked("if [ $# -gt 1 ]; then echo '#'; fi # done", "sh")->contains("<span class=\"comment\"># done</span>"))
 assert(not marked("echo $#", "sh")->contains("comment"))
+assert(marked('echo "#a" \'#b\'', "sh")->contains("<span class=\"string\">&quot;#a&quot;</span> <span class=\"string\">&#39;#b&#39;</span>"))
 assert(marked("def f(): return 'a' # b", "python")->contains("<span class=\"keyword\">def</span>"))
 // Text in a language it does not know is shown, and nothing is marked.
 assert(marked("<b> let 1", "brainfuck") == "<pre><code class=\"language-brainfuck\">&lt;b&gt; let 1</code></pre>")

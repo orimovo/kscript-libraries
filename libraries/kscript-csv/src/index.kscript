@@ -49,9 +49,9 @@ fn window(data: bytes, at: int): string {
 // Whether a line is two or more numbers with only spaces between them.
 fn numberRow(line: string): bool => line->trim()->matches(/^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?( +[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?)+$/)
 
-/// Names the separator that the first line uses most, outside quotes. Without any it is `space` when the first
-/// or second line is numbers with spaces between them, and else the comma.
-export fn separatorOf(text: string): Separator {
+/// Names the separator that the first line uses most, outside quotes, and else the comma. With `spaces: true`
+/// it is `space` when there is none and the first or second line is numbers with spaces between them.
+export fn separatorOf(text: string, spaces: bool = false): Separator {
     var best = Separator.comma
     var most = 0
     // A doubled or closing quote only adds an empty piece in between.
@@ -66,7 +66,7 @@ export fn separatorOf(text: string): Separator {
             best = each
         }
     }
-    if most == 0 and (numberRow(line) or numberRow(text->slice(line.length + 1)->before("\n"))) => return Separator.space
+    if spaces and most == 0 and (numberRow(line) or numberRow(text->slice(line.length + 1)->before("\n"))) => return Separator.space
     return best
 }
 
@@ -74,21 +74,10 @@ fn invalid(error: Error, line: int, message: string): Decoded => {rows: [], erro
 fn tooLarge(line: int): Decoded => invalid(Error.limit, line, "the rows up to here take more than 1 MiB")
 fn bareReturn(line: int): Decoded => invalid(Error.lineBreak, line, "a carriage return without a line feed")
 
-// Runs of spaces outside quotes count as one, and those at the ends of a line as none.
+// Runs of spaces outside quotes count as one, and those at the ends of a line
+// as none. A quoted part is matched first, so what it holds stays.
 fn spaced(text: string): string {
-    if text->countOf('"') >= maxItems() => return text
-    let pieces = text->split('"')
-    var out: list<string> = []
-    for at in 0..pieces.length {
-        var piece = pieces[at]
-        if at % 2 == 0 {
-            piece = piece->replace(/ +/, " ")->replace(" \r\n", "\r\n")->replace(" \n", "\n")->replace("\n ", "\n")
-            if at == 0 { piece = piece->replace(/^ /, "") }
-            if at == pieces.length - 1 { piece = piece->replace(/ $/, "") }
-        }
-        out->push(piece)
-    }
-    return out->join('"')
+    return text->replace(/("[^"]*")|^(\uFEFF?) +| +(\r?)$| +/m, fn(m) => m.captures[1] ?? m.captures[2] ?? m.captures[3] ?? " ")
 }
 
 /// Whether the first row names its columns: false when it holds a number or a name twice, and for no rows.

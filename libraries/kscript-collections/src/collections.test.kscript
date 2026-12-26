@@ -45,6 +45,11 @@ fn testNameCases() {
     assert("user_id"->camelCase() == "userId")
     assert("the XMLHttpRequest"->pascalCase() == "TheXmlHttpRequest")
     assert("sha256Sum"->snakeCase() == "sha256_sum")
+    // A plural s stays with the run of capitals before it.
+    assert("userIDs"->snakeCase() == "user_ids")
+    assert("getURLsNow"->kebabCase() == "get-urls-now")
+    assert("APIs_2"->camelCase() == "apis2")
+    assert("ASet"->snakeCase() == "a_set")
     assert("Crème Brûlée"->kebabCase() == "crème-brûlée")
     assert("ÉTÉChaud"->snakeCase() == "été_chaud")
     assert("日本 語"->snakeCase() == "日本_語")

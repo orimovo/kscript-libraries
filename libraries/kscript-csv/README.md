@@ -17,9 +17,9 @@ let broken = csv.decode("item,id\ntea,\"007\nmilk,8")
 echo broken.error
 echo broken.message
 
-// A file with numbers and spaces, and no header: both are found.
+// A file with numbers and spaces, and no header. Spaces are looked for only when you ask.
 let sizes = "12  40\n 8 25\n"
-let rows = csv.decode(sizes, separator: csv.separatorOf(sizes)).rows
+let rows = csv.decode(sizes, separator: csv.separatorOf(sizes, spaces: true)).rows
 echo rows                  // [[12, 40], [8, 25]]
 echo csv.hasHeader(rows)   // false
 ```
@@ -28,7 +28,7 @@ echo csv.hasHeader(rows)   // false
 | --- | --- |
 | `decode(text, separator: comma, not uneven)` | `rows: list<list<string>>`, or no rows with `error`, `line` and `message` |
 | `encode(rows, separator: comma)` | `text: string`, or no text with `error`, `row` and `message` |
-| `separatorOf(text)` | The separator that the first line uses most, else `space` for numbers with spaces between them, else `comma`. Pass it to `decode` when a file can hold either |
+| `separatorOf(text, spaces: false)` | The separator that the first line uses most, else `comma`. Pass it to `decode` when a file can hold either. With `spaces: true` it gives `space` for numbers with spaces between them |
 | `hasHeader(rows)` | `false` when the first row holds a number or the same name twice, and for no rows. Use it for a file that may come without a header |
 
 Check `error` before you use the data. It is null on success. `line` counts lines of the text from 1, so a row whose cells hold line breaks takes several.

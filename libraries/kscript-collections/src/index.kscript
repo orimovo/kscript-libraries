@@ -186,7 +186,8 @@ fn isUpper(char: string): bool => char != char->lower()
 fn isLower(char: string): bool => char != char->upper()
 
 // The words of a name. Spaces and punctuation part them, and so does a capital
-// after a small letter or a digit, or the last capital of a run before a small one.
+// after a small letter or a digit, or the last capital of a run before a small
+// one. The `s` of a plural, as in `userIDs`, is not such a small one.
 fn words(text: string): list<string> {
     var out: list<string> = []
     var word = ""
@@ -202,7 +203,8 @@ fn words(text: string): list<string> {
         if word != "" and isUpper(char) {
             let last = word->slice(-1)
             let next = at + 1 < chars.length ? chars[at + 1] : ""
-            if isLower(last) or "0123456789"->contains(last) or (isUpper(last) and isLower(next)) {
+            let plural = next == "s" and (at + 2 >= chars.length or not isLower(chars[at + 2]))
+            if isLower(last) or "0123456789"->contains(last) or (isUpper(last) and isLower(next) and not plural) {
                 out = out->push(word)
                 word = ""
             }
