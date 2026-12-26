@@ -108,6 +108,9 @@ export fn start(n: int): int => Resize->dispatch(n: n)
 class App:
     def __init__(self, cli, provider, work):
         self.cli, self.work = cli, work
+        # Whether it gives a job its time, runs `fn failed` and lets a built worker finish its job.
+        said = subprocess.run([cli, "help", "worker"], capture_output=True, check=True).stdout
+        self.later = b"--max-time" in said
         private = work / "provider"
         private.mkdir(mode=0o700)
         self.service = Path(shutil.copy2(provider, private / f"kscript-services{SUFFIX}"))
@@ -264,8 +267,8 @@ def jobs(app, workers):
             else:
                 process.send_signal(signal.SIGTERM)
                 out, err = process.communicate(timeout=60)
-                native = worker[0] != app.cli
-                # A built program ends at once, as every program does, and the job comes back.
+                native = worker[0] != app.cli and not app.later
+                # A built program of an older compiler ends at once, and the job comes back.
                 assert process.returncode == (-signal.SIGTERM if native else 130), (process.returncode, out, err)
                 assert f"#{seen} ".encode() in out and (native or f"#{slow} ".encode() in out)
                 assert app.counts()["reading"][:3] == ((0, 0, 1) if native else (0, 0, 0))
@@ -491,6 +494,70 @@ def documented(app):
         (app.app / name).write_text(text, encoding="utf-8")
 
 
+HOOKS = '''import "kscript/job" as job
+import "kscript/queue" as queue
+import "kscript/worker" as worker
+import "kscript/io" as io
+queue Slow(retries: 2, backoff: 0s, lease: 2s) {}
+job Report(queues: [Slow]) {
+    n: int
+    fn failed(item: Report) {
+        if item.n == 1 { throw Hook "no" }
+        let size = item.n == 2 ? io.readText("size.txt")->trim() : "none"
+        echo "gave up {item.n} {size}"
+    }
+    fn handle(item: Report): bool {
+        while item.n == 9 { let nothing = queue.next(queue.worker("nobody", 60, 100, 5)) }
+        return item.n == 0
+    }
+}
+fn main(what: string, n: int) {
+    if what == "add" { echo Report->dispatch(n: n) }
+}
+'''
+
+
+# A `worker` block is at the top of its own program. There `fn failed` has the rights of the
+# library, as the handler has, so this one reads no file.
+BLOCK = HOOKS.split("fn main(")[0].replace('io.readText("size.txt")->trim()', '"40x40"') + "for i in 0..2 { let outcome = worker(queue: Slow, jobs: [Report]) { } }\n"
+
+
+def hooks(app, workers):
+    """`fn failed` of a job, and a handler that has its queue's lease as its time."""
+    (app.app / "main.kscript").write_text(HOOKS, encoding="utf-8")
+    (app.app / "block.kscript").write_text(BLOCK, encoding="utf-8")
+    built = app.app / f"hooked{SUFFIX}"
+    app.kscript("build", "worker", "--out", built, service=False, read=False)
+    for worker in ([app.cli, "worker"], [str(built)]):
+        own = worker[0] == app.cli
+        words = ["once", *(["--json"] if own else ["--log", "json"])]
+        app.fresh()
+        for n in (0, 1, 2):
+            app.run("add", n)
+        out, err = app.call(*worker, *words, code=1)
+        said = out + err
+        assert said.count("gave up 2 40x40") == 1 and "gave up 0" not in said, said
+        assert said.count('"hook":"failed"') == 1 and '"error":"Hook"' in said, said
+        assert app.counts()["slow"] == (0, 0, 0, 2), app.counts()
+        # A handler that runs past the lease is stopped, and that attempt is used.
+        app.fresh()
+        slow = int(app.run("add", 9)[0])
+        for attempt in (1, 2):
+            began = time.monotonic()
+            out, err = app.call(*worker, *words, code=1)
+            assert "KS_TIMEOUT" in out + err and time.monotonic() - began < 30, (attempt, out, err)
+            time.sleep(2.5)
+        assert app.counts()["slow"] == (0, 0, 0, 1), (slow, app.counts())
+    app.fresh()
+    app.run("add", 3), app.run("add", 3)
+    block = lambda: app.kscript("run", "block.kscript")[0]
+    assert "gave up" not in block()
+    assert app.counts()["slow"][3] == 0
+    time.sleep(0.1)
+    assert block().count("gave up 3 none") == 2
+    assert app.counts()["slow"] == (0, 0, 0, 2)
+
+
 def main():
     cli, provider, *databases = [sys.argv[1], sys.argv[2], *sys.argv[3:]]
     cli, provider = str(Path(cli).resolve()), Path(provider).resolve()
@@ -523,6 +590,8 @@ def main():
                 documented(app)
                 at_once(app, binary)
                 local(app, binary)
+                if app.later:
+                    hooks(app, None)
             for store in stores:
                 store.drop()
             print("tested on", "SQLite" if place is app.work else str(place).split(":")[0])

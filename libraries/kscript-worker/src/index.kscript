@@ -83,7 +83,29 @@ fn serve(queue: store.Queue, jobs: list<kjob.Spec>, held: store.Job): Outcome {
     }
     let ran = attempt(jobs, turn.payload)
     store.released()
-    return closed(turn, ran)
+    let outcome = closed(turn, ran)
+    if forGood(turn, outcome) { gaveUp(jobs, turn) }
+    return outcome
+}
+
+// Whether the job is now kept as failed, as `told` says it.
+fn forGood(self: Taken, outcome: Outcome): bool {
+    let most = self.item == null ? self.queue.retries : tries(self.queue)
+    return outcome.status == Status.deadLettered or outcome.status != Status.done and outcome.code != "" and self.held.attempts >= most
+}
+
+// `fn failed` of the job, in a `worker` block. It has the rights that the handler has there.
+fn gaveUp(jobs: list<kjob.Spec>, turn: Taken) {
+    for spec in jobs {
+        if not spec->owns(turn.payload) => continue
+        let data = spec->decode(turn.payload)
+        if data == null => return
+        try { spec->failedWith(data) } catch err {
+            let why = store.thrown(err)
+            echo "{spec.name}  failed() threw {why.error ?? ""}"
+        }
+        return
+    }
 }
 
 // The work is done. When the lease is gone, another worker may already have the job again.
@@ -265,14 +287,44 @@ fn begun(queue: store.Queue, jobs: list<kjob.Spec>, held: store.Job, log: string
     return {code: again, job: name, data: data, taken: taken}
 }
 
+/// Support for `kscript worker`: how long the handler of this turn may run, which is what is left
+/// of its queue's lease. Another worker takes the job then, so one that went on would run beside
+/// it. The program stops and the attempt is used.
+export fn timeLimit(self: Turn): duration {
+    let taken = self.taken ?? throw WorkerError "This turn has no job"
+    let lease = seconds(taken.queue.lease) * 1000
+    let left = taken.held.expiresAt - store.clock(taken.queue.connection ?? "")
+    // A little early, so that it has ended before the lease does.
+    return 1ms * (left - lease->divFloor(20)->min(500))->max(1)
+}
+
 fn end(self: Taken, ran: Ran, log: string): int => told(self, ran.reason.job, closed(self, ran), ran.reason.error ?? "", log)
 
 /// Support for `kscript worker`. Acknowledges, retries or gives up the job of this turn, says so in
 /// one line and returns what the program answers.
-export fn settle(self: Turn, answer: store.Answer, log: string): int {
+export fn settle(self: Turn, answer: store.Answer, log: string): int => close(self, answer, log).code
+
+/// What `close` did: what the program answers, and whether the job is kept as failed.
+export interface Closed { code: int, failed: bool }
+
+/// Support for `kscript worker`: `settle` for a job that has `fn failed`.
+export fn close(self: Turn, answer: store.Answer, log: string): Closed {
     let taken = self.taken ?? throw WorkerError "This turn has no job"
     store.released()
-    return end(taken, {ok: answer.ok, reason: {job: self.job, code: answer.code, error: answer.error, message: answer.message}}, log)
+    let ran: Ran = {ok: answer.ok, reason: {job: self.job, code: answer.code, error: answer.error, message: answer.message}}
+    let outcome = closed(taken, ran)
+    return {code: told(taken, self.job, outcome, ran.reason.error ?? "", log), failed: forGood(taken, outcome)}
+}
+
+/// Support for `kscript worker`: the `fn failed` of a job threw. The job stays as it was settled.
+export fn hookThrew(self: Turn, err: any, log: string) {
+    let why = store.thrown(err).error ?? ""
+    let id = self.taken?.held?.id
+    if log == "json" {
+        echo {job: self.job, id: id, hook: "failed", error: why}->toJson()
+    } else {
+        echo "{self.job}  #{id}  failed() threw {why}"
+    }
 }
 
 /// Support for `kscript worker`: what the handler answered, that it threw, or that its record

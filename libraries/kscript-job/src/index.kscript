@@ -57,6 +57,16 @@ export fn perform(self: Spec, data: map): Attempt {
 /// and returns `true` to acknowledge or `false` to retry. A worker calls it, nothing else does.
 export fn requiredHandle(self: Spec, item: Self): bool => true
 
+/// `fn failed(item: Name) { .. }` inside the block, optional. It runs once after a job is kept as
+/// failed: its attempts are used up, it was given up or it is past `retryFor`. Under
+/// `kscript worker` it has the rights of the application. A throw in it is shown and does not
+/// queue the job again. It does not run for a job that no worker settled, such as one that a
+/// time limit stopped on its last attempt.
+export fn optionalFailed(self: Spec, item: Self) {}
+
+/// Support for `worker` blocks: run `fn failed` of the job on a decoded payload.
+export fn failedWith(self: Spec, data: map) { self->failed(data) }
+
 /// Every field is part of the payload and checked again when a worker decodes it.
 /// The stored kind is the field's base type, with `?` when it can be null.
 export fn field(self: Spec, name: string, type: FieldType): Spec {

@@ -157,6 +157,8 @@ for turn in 0..2 { let outcome = worker(queue: Media, jobs: [Resize, Publish], m
 | `job.current()` | `id`, `attempt`, `attempts` and `queue`, or null outside a worker. Needs `kscript-services` 0.1.0-rc.34. A test that calls `->handle` of such a job runs with `--service local`, else `KS_GRANT` |
 | `return job.giveUp("card declined")` | The job fails for good at once, with [this text](../kscript-queue/README.md#give-up-at-once). Needs `kscript-services` 0.1.0-rc.34 to keep its ID and key |
 
+`fn failed(item: Name) { .. }` beside `handle` runs once after the job is kept as failed. An error in it is shown and does not queue the job again. It does not run when no worker settled the job, such as a last attempt that ran out of time. Under `kscript worker` it has the rights of the handler, and needs KScript 0.19 or newer.
+
 ## See what the code queued
 
 Let the code return prepared jobs and send them in one place. A test then reads them and nothing runs.

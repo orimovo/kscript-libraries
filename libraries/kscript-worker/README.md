@@ -42,6 +42,7 @@ kscript worker once --service local
 | Which rights | Your program calls the handler, so it has the rights that you give the command, such as `--read covers` |
 | Which queue goes first | The one that is first in `--queue Mail,Reading`. A later one gets a turn when the ones before it have nothing ready |
 | What it shows | The job, its number, the attempt and why it failed, by code or type. Never a field or a message |
+| Time of a job | The `lease` of its queue, from KScript 0.19. A handler still running then is stopped, the attempt is used and the worker goes on |
 
 ## One job from your own program
 
