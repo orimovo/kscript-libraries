@@ -180,7 +180,8 @@ def main():
         app = project(root)
         main = MAIN.replace("DSN", f"http://abc123:old@{base}/base/42").replace("HOOK", f"http://{base}/in").replace("BASE", f"http://{base}")
         (app / "main.kscript").write_text(main, encoding="utf-8")
-        shutil.copy(app / "kscript-report/src/report.test.kscript", app / "unit.test.kscript")
+        # The tests of the package: it asks the service, so an application runs them.
+        shutil.copy(Path(__file__).with_name("report.test.kscript"), app / "unit.test.kscript")
         locked = call(app, kscript, "lock", "--tests")
         assert locked.returncode == 0, locked.stdout
         tested = call(app, kscript, "test", "unit.test.kscript")
