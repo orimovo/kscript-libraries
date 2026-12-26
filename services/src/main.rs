@@ -65,6 +65,9 @@ struct Config {
     #[serde(skip)]
     database_log: String,
     identity: Option<String>,
+    /// The shortest new password, 8 to 15. Only this file sets it.
+    #[serde(rename = "passwordMinimum")]
+    password_minimum: Option<usize>,
     #[serde(rename = "authThrottle", deserialize_with = "auth_throttle")]
     auth_throttle: Option<identity::AuthThrottle>,
     #[serde(rename = "recoveryOutbox")]
@@ -158,6 +161,8 @@ fn object<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(
 }
 
 struct Services {
+    /// What the site of a host says when it starts.
+    notices: Vec<String>,
     database: Option<storage::Storage>,
     databases: BTreeMap<String, storage::Storage>,
     redis_named: BTreeMap<String, redis::Keys>,
@@ -303,6 +308,9 @@ impl Services {
                 return Err("configuration");
             }
         }
+        if c.password_minimum.is_some() && c.identity.is_none() {
+            return Err("configuration");
+        }
         if c.oidc.is_some() && c.identity.is_none() {
             return Err("configuration");
         }
@@ -368,7 +376,8 @@ impl Services {
                     .with_recovery_outbox(c.recovery_outbox.as_deref())?
                     .with_accounts(c.accounts, account_mail, c.codes)?
                     .with_passkeys(c.passkeys)?
-                    .with_tokens(c.tokens)
+                    .with_tokens(c.tokens)?
+                    .with_password_minimum(c.password_minimum)
             })
             .transpose()?;
         let oidc = match (c.oidc, &identity) {
@@ -377,7 +386,13 @@ impl Services {
             }
             _ => None,
         };
+        let notices = c
+            .password_minimum
+            .map(|minimum| format!("passwordMinimum is {minimum}. The default is 15."))
+            .into_iter()
+            .collect();
         Ok(Self {
+            notices,
             databases,
             redis_named,
             jobs_named,
@@ -584,9 +599,10 @@ fn serve(
     services: &mut Services,
 ) -> Result<(), &'static str> {
     let (jobs, next) = mpsc::sync_channel(0);
+    let notices = services.notices.clone();
     thread::Builder::new()
         .spawn(move || {
-            let mut intake = flight::Intake::default();
+            let mut intake = flight::Intake::saying(notices);
             let broken = loop {
                 match wire::read(&mut input) {
                     Ok(Some((fields, data))) => {
@@ -680,6 +696,9 @@ fn run() -> Result<(), &'static str> {
     visits.get_or_insert_with(|| beside("kscript-services-visits.sqlite"));
     settings.database_log = beside("kscript-services-database.log");
     let mut services = Services::open(settings)?;
+    for notice in &services.notices {
+        eprintln!("KScript service: {notice}");
+    }
     if checks {
         return check(&mut services, io::stdout().lock());
     }

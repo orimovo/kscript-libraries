@@ -1,0 +1,65 @@
+import "kscript/markdown" as markdown
+
+// `page`: front matter, title and values of a Markdown file.
+
+let file = ````text
+---
+title: Opening times
+layout: docs
+tags: [tea, cake]
+draft: false
+---
+# Hello {{who}}
+
+Since {{ year }}, `{{who}}` and {{missing}}.
+
+```
+{{who}}
+```
+
+[go]({{who}}) ![{{who}}](/a.png "{{who}}")
+````
+
+let who = "*Sam* <script> [x](javascript:alert(1))"
+let page = markdown.page(file, values: {who: who, year: 2026})
+assert(page.meta.layout == "docs" and page.meta.tags == ["tea", "cake"] and page.meta.draft == false)
+assert(page.title == "Opening times")
+
+// A value is text wherever it lands: no mark, no tag, no address.
+let html = page.html->toString()
+let shown = "*Sam* &lt;script&gt; [x](javascript:alert(1))"
+assert(html->contains("<h1>Hello {shown}</h1>"))
+assert(html->contains("Since 2026, <code>{shown}</code>"))
+assert(html->contains("<pre><code>{shown}\n</code></pre>"))
+assert(html->contains("<img src=\"/a.png\" alt=\"{shown}\" title=\"{shown}\">"))
+assert(html->contains("\{\{missing}}") == false and html->contains("&#123;&#123;missing}}"))
+assert(not html->contains("<a ") and not html->contains("<script") and not html->contains("<em>"))
+
+// Also at the end of an address that would be a link without it.
+for text in ["[a](/x/\{\{id}})", "<https://example.org/\{\{id}}>", "[a][r]\n\n[r]: /y/\{\{id}}", "![p](\{\{id}})", "[a](#x\{\{id}})", "[a](#\{\{id}})", "[a][r]\n\n[r]: #x\{\{id}}", "[m](mailto:a\{\{id}}@b.co)"] {
+    let out = markdown.page(text, values: {id: "\" onclick=\"x"})->get("html")->toString()
+    assert(not out->contains("href=") and not out->contains("src="))
+}
+
+// Without front matter the title is the first heading, with its values.
+assert((markdown.page("Text\n\n## Part \{\{n}}", values: {n: 2})).title == "Part 2")
+assert((markdown.page("Only text")).title == "" and (markdown.page("Only text")).meta == {})
+assert((markdown.page("---\ntitle: 2026\n---\nx")).title == "2026")
+assert((markdown.page("\u{FEFF}---\r\ntitle: Windows\r\n...\r\ny")).title == "Windows")
+assert((markdown.page("---\n---\n# Empty")).title == "Empty")
+// A rule, not front matter: nothing closes it, or it does not open the file.
+assert((markdown.page("---\ntitle: x")).meta == {})
+assert((markdown.page("x\n\n---\ntitle: y\n---")).meta == {})
+// Private characters in the text never become a value.
+assert((markdown.page("a \u{E000}0\u{E001} b", values: {v: "SECRET"})).html->toString() == "<p>a 0 b</p>")
+
+// Front matter that is no list of keys, or cannot be read, is refused.
+assert((markdown.page("---\n- a\n---\n").title catch => err.type) == "MarkdownError")
+assert((markdown.page("---\nplain words\n---\n").title catch => err.type) == "Yaml")
+assert((markdown.page("x", values: {a: [1]}).title catch => err.type) == "MarkdownError")
+assert((markdown.page("x"->repeat(20), most: 10).title catch => err.type) == "MarkdownError")
+
+// The line of a fault in the front matter is the line of the file.
+assert((markdown.page("---\na: 1\nb: [\n---\nx").title catch => "{err.line}") == "3")
+
+echo "markdown-page"

@@ -16,6 +16,11 @@ if not crypto.verifyHmacSha256("example-key", "seed:42", mac) => throw Signature
 
 `hashPassword(password)` accepts 1 to 1024 UTF-8 bytes and returns an Argon2id PHC string with a fresh 16-byte salt. The profile uses version 19, 19 MiB, two iterations, one lane and a 32-byte output. See the [OWASP password storage guidance](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html). `verifyPassword(password, hash)` returns false for mismatches, malformed hashes and other profiles. Checking the profile before verification bounds the work requested by a hash.
 
+| A hash that you moved here | Call |
+| --- | --- |
+| Check it at sign-in | `verifyOldPassword(password, hash)`: also Argon2id and Argon2i of another system, up to `m=65536`, `t=4`, `p=4`. Not bcrypt: that is read only [for accounts that you import](../kscript-auth/README.md#accounts-of-another-system) |
+| Renew it | When `needsRehash(hash)` is true after a correct password, store `hashPassword(password)` |
+
 `randomToken()` returns 32 bytes from the operating system as 64 lowercase hexadecimal characters. `sha256(text)` returns the lowercase hexadecimal digest of the exact UTF-8 input. Use the password functions for credentials.
 
 `randomUrlToken()` returns 32 fresh bytes as 43 unpadded base64url characters, for links and URLs. It re-encodes `randomToken()` output in the library, so it needs no newer service binary. `auth` accepts only its own hexadecimal tokens.
@@ -90,6 +95,32 @@ Keys are PEM text: `PRIVATE KEY`, `EC PRIVATE KEY` or `RSA PRIVATE KEY`, and `PU
 
 Sealed values and these keys need `kscript-services` 0.1.0-rc.34 or later.
 
+## Signed tokens of another system
+
+A JSON web token (JWT) that another service signed, such as a webhook or an API key with an end.
+
+```kscript
+import "kscript/crypto" as crypto
+
+fn who(token: string, secret: hidden string): string {
+    let found = crypto.readJwt(token, secret, crypto.JwtAlgorithm.hs256, audience: "shop")
+    return "{(found?.claims ?? {})->get("sub", "nobody")}"
+}
+
+echo who("not a token", crypto.encryptionKey())
+```
+
+| You want | Write |
+| --- | --- |
+| Check an RS256 or ES256 token | `crypto.readJwt(token, publicKeyPem, crypto.JwtAlgorithm.rs256)` |
+| When it ends | `found.expiresAt`, in Unix seconds, or null for no end |
+| Whether it ran out | `allowExpired: true`, then `found.expired`. Without it a token that ran out is null |
+| The sender and the receiver | `issuer: "https://id.example.com"`, `audience: "shop"` |
+
+- ⚠️ You choose the algorithm. A token with another one is null, so is `none`.
+- An `hs256` secret has 32 characters or more. A key that does not fit the algorithm throws `CryptoService`.
+- A token is at most 8192 characters. `crit` in its header is refused.
+
 ## Signed links
 
 A signed link cannot be changed. Anyone who has it can open it, until it runs out.
@@ -139,3 +170,31 @@ Signing is for applications and test fixtures. A relay only verifies. Needs `ksc
 ⚠️ `privateKey` is a secret. The package and service never log it or echo it in an error, but your script can: do not `echo` a key pair, keep keys out of source and load them from a secret store. The service clears its copy of the seed after use on a best-effort basis (the signing library may keep its own).
 
  Keep secrets out of source, logs and debugger views. Service failures stop execution.
+
+## One shared secret for a script or cron call
+
+A job of another computer sends one token. Keep it in your settings, as `CRON_TOKEN` in `.env` or with `--read-env CRON_TOKEN`, and check it in a guard.
+
+```kscript
+import "kscript/crypto" as crypto
+import "kscript/settings" as settings
+
+settings App {
+    cronToken: hidden string?
+}
+
+fn fromCron(authorization: string): bool {
+    let secret = App.cronToken
+    if secret == null or not authorization->startsWith("Bearer ") { return false }
+    return crypto.sameSecret(authorization->slice(7), secret)
+}
+
+echo fromCron("Bearer not-the-token")
+```
+
+| Rule | |
+| --- | --- |
+| A guard of a route | `fn cron(request: http.Request): bool => fromCron(request.headers->get("authorization", ""))`, then `group("/cron", use: cron)` |
+| The token | 16 characters or more, such as one `randomToken()`. A shorter one throws `CryptoService` |
+| Compare | In a time that does not tell how much of a guess was right |
+

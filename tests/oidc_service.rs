@@ -383,7 +383,7 @@ fn bad_id_tokens_never_sign_in() {
         provider.answer(200, &forge(claims));
         assert_eq!(
             finish(&mut client, &mut db, &started),
-            ["failed", "/"],
+            ["failed", "/", "token"],
             "{index}"
         );
     }
@@ -403,7 +403,10 @@ fn token_endpoint_failures_and_redirects_fail() {
         let started = start(&mut client, &mut db, "/");
         let claims = provider.id_claims(&started.nonce);
         provider.answer(status, &provider.signer.token("JWT", &claims));
-        assert_eq!(finish(&mut client, &mut db, &started), ["failed", "/"]);
+        assert_eq!(
+            finish(&mut client, &mut db, &started),
+            ["failed", "/", "exchange"]
+        );
     }
 }
 
@@ -818,7 +821,7 @@ fn a_missing_or_malformed_auth_time_fails_a_step_up() {
         ];
         for (label, edit) in cases {
             let (reply, count) = step_up(prompt, max_age, edit);
-            assert_eq!(reply, ["failed", "/"], "{label} {prompt} {max_age}");
+            assert_eq!(reply, ["failed", "/", "token"], "{label} {prompt} {max_age}");
             assert_eq!(count, 0, "{label}");
         }
     }
@@ -983,3 +986,93 @@ fn a_store_that_stopped_between_the_two_additions_is_repaired() {
     });
     assert!(matches!(max_age, Err(rusqlite::Error::QueryReturnedNoRows)));
 }
+
+#[test]
+fn a_sign_in_carries_the_named_claims_the_hints_and_why_it_failed() {
+    let provider = Provider::start();
+    let db_and_client = |claims: Value| {
+        let db = Connection::open_in_memory().unwrap();
+        let settings: Settings = serde_json::from_value(json!({
+            "issuer": provider.issuer,
+            "clientId": "site",
+            "clientSecret": "fixture secret:+",
+            "redirectUri": "https://site.test/auth/callback",
+            "claims": claims,
+        }))
+        .unwrap();
+        (Oidc::open(settings, &db), db)
+    };
+    // An address the provider calls unverified must not come by another door.
+    for claims in [json!(["email"]), json!([""]), json!(["a b"]), json!(["x".repeat(65)]), json!(vec!["x"; 17])] {
+        assert_eq!(db_and_client(claims.clone()).0.err(), Some("configuration"), "{claims}");
+    }
+    let (client, mut db) = db_and_client(json!(["picture", "locale", "groups", "large", "missing"]));
+    let mut client = client.unwrap();
+
+    let reply = call(&mut client, &mut db, &["oidc.begin", "/", "", "", "ada@site.test", "da en-GB"]).unwrap();
+    let url = Url::parse(&reply[2]).unwrap();
+    let asked = |name: &str| url.query_pairs().find(|p| p.0 == name).map(|p| p.1.into_owned());
+    assert_eq!(asked("login_hint").as_deref(), Some("ada@site.test"));
+    assert_eq!(asked("ui_locales").as_deref(), Some("da en-GB"));
+    for (hint, locales) in [("a\nb", ""), (&*"x".repeat(255), ""), ("", "en&x=1"), ("", &*"a".repeat(65))] {
+        let fields = ["oidc.begin", "/", "", "", hint, locales];
+        assert_eq!(call(&mut client, &mut db, &fields), Err("input"), "{hint} {locales}");
+    }
+
+    let started = start(&mut client, &mut db, "/");
+    let mut claims = provider.id_claims(&started.nonce);
+    claims["picture"] = json!("https://id.site.test/ada.png");
+    claims["locale"] = json!("da");
+    claims["groups"] = json!(["editors"]);
+    claims["large"] = json!("x".repeat(5000));
+    claims["secret"] = json!("not named");
+    provider.answer(200, &provider.signer.token("JWT", &claims));
+    let reply = finish(&mut client, &mut db, &started);
+    assert_eq!((reply[0].as_str(), reply.len()), ("signed_in", 9));
+    let kept: Value = serde_json::from_str(&reply[8]).unwrap();
+    assert_eq!(
+        kept,
+        json!({"picture": "https://id.site.test/ada.png", "locale": "da", "groups": ["editors"]})
+    );
+    assert_eq!(call(&mut client, &mut db, &["oidc.claims", &reply[1]]).unwrap(), [reply[8].clone()]);
+    assert_eq!(call(&mut client, &mut db, &["oidc.claims", &"0".repeat(64)]), Err("credentials"));
+
+    // Why a sign-in failed, as a fixed code and never the provider's own words.
+    for (error, status, reason) in [("server_error", 200, "provider"), ("", 500, "exchange"), ("", 200, "token")] {
+        let started = start(&mut client, &mut db, "/");
+        provider.answer(status, &provider.signer.token("JWT", &provider.id_claims("another nonce")));
+        let code = if error.is_empty() { "code-1" } else { "" };
+        let fields = ["oidc.finish", &started.secret, &started.state, code, error];
+        assert_eq!(call(&mut client, &mut db, &fields).unwrap(), ["failed", "/", reason]);
+    }
+}
+
+#[test]
+fn a_claim_that_the_application_cannot_read_is_left_out() {
+    let provider = Provider::start();
+    let mut db = Connection::open_in_memory().unwrap();
+    let settings: Settings = serde_json::from_value(json!({
+        "issuer": provider.issuer,
+        "clientId": "site",
+        "clientSecret": "fixture secret:+",
+        "redirectUri": "https://site.test/auth/callback",
+        "claims": ["huge", "deep", "within", "picture", "level"],
+    }))
+    .unwrap();
+    let mut client = Oidc::open(settings, &db).unwrap();
+    let started = start(&mut client, &mut db, "/");
+    let mut claims = provider.id_claims(&started.nonce);
+    // Past the numbers and the depth that `parseJson` takes.
+    claims["huge"] = json!({"id": u64::MAX});
+    claims["deep"] = (0..60).fold(json!(1), |inner, _| json!([inner]));
+    claims["within"] = (0..8).fold(json!(1), |inner, _| json!([inner]));
+    claims["picture"] = json!("ada.png");
+    claims["level"] = json!([i64::MIN, i64::MAX, 1.5, null, true]);
+    provider.answer(200, &provider.signer.token("JWT", &claims));
+    let reply = finish(&mut client, &mut db, &started);
+    assert_eq!(reply[0], "signed_in");
+    let kept: Value = serde_json::from_str(&reply[8]).unwrap();
+    let names: Vec<&String> = kept.as_object().unwrap().keys().collect();
+    assert_eq!(names, ["level", "picture", "within"]);
+}
+

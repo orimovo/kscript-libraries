@@ -11,7 +11,7 @@ import tempfile
 
 TESTS = Path(__file__).resolve().parent
 LIBRARIES = TESTS.parent / "libraries"
-PACKAGES = ("markdown", "html", "view", "style", "search", "storage", "cache", "io")
+PACKAGES = ("markdown", "convert", "csv", "html", "view", "style", "search", "storage", "cache", "io")
 
 
 def exercise(kscript, root):
@@ -118,7 +118,7 @@ def exercise(kscript, root):
         ('markdown.pictured("https://example.org/a.png")', "KS_PRIVATE"),
     ])
     # The first two fill the step budget of a run.
-    for name in ("markdown-lines", "markdown-limits", "markdown-blocks", "markdown-a25", "markdown-links", "markdown-helpers", "markdown-extras"):
+    for name in ("markdown-lines", "markdown-limits", "markdown-blocks", "markdown-a25", "markdown-links", "markdown-helpers", "markdown-page", "markdown-page-limits", "markdown-page-full", "markdown-page-wide", "markdown-extras"):
         load(name, ("markdown",))
         assert cli("run")["output"] == build(name)() == name
     # Each case has the steps of a run of its own.

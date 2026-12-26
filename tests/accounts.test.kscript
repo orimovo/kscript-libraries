@@ -83,10 +83,46 @@ assert(imported?.user?.facts?.old_id == "7" and accounts->importAccount(none) ==
 let hash = "$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHRzb21lc2FsdA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 let kept = accounts->importAccount("kept@example.test", hash)
 assert(kept?.hasPassword == true)
+// An older hash and the number the account had, both only on request.
+let older = hash->replace("t=2", "t=3")
+assert(accounts->importAccount("dropped@example.test", older)?.hasPassword == false)
+let carried = accounts->importAccount("carried@example.test", older, keepOldHash: true, id: 900)
+assert(carried?.hasPassword == true and carried?.user?.id == 900)
+assert(accounts->importAccount("late@example.test", id: 900) == null and accounts->importAccount("late@example.test", id: 12) == null)
+assert(accounts->importAccount("late@example.test", id: 901)?.user?.id == 901)
+// bcrypt up to cost 12, and only on request.
+let bcrypt = "$2y$10$abcdefghijklmnopqrstuuZz1Zz1Zz1Zz1Zz1Zz1Zz1Zz1Zz1Zz1."
+assert(accounts->importAccount("plain@example.test", bcrypt)?.hasPassword == false)
+assert(accounts->importAccount("blow@example.test", bcrypt, keepOldHash: true)?.hasPassword == true)
+assert(accounts->importAccount("slow@example.test", bcrypt->replace("$10$", "$13$"), keepOldHash: true)?.hasPassword == false)
 
 let gone = accounts->delete(id)
 assert(gone?.subject == subject and accounts->find(id) == null and accounts->delete(id) == null)
 assert(not auth.browser(visit(headers->set("cookie", cookie->before(";")))).identity->isSignedIn())
 let again = auth.register(jo, password, "Jo", {plan: "free"})
 assert(again?.subject != subject and again?.id != id and again?.facts?.plan == "free")
+
+// What makes a password easy to guess, without the provider.
+fn found(password: string, personal: list<string> = []): list<auth.PasswordProblem> {
+    return auth.passwordStrength(password, personal: personal).problems
+}
+assert(found("P@ssw0rdP@ssw0rd") == [auth.PasswordProblem.common, auth.PasswordProblem.repeated])
+assert(found("iloveyou123456!!")->contains(auth.PasswordProblem.common))
+assert(found("Sunshine!") == [auth.PasswordProblem.short, auth.PasswordProblem.common])
+assert(found("abcabcabcabcabcabc")->contains(auth.PasswordProblem.repeated))
+assert(found("zzzzzzzzzzzzzzzz")->contains(auth.PasswordProblem.repeated))
+assert(found("qwertyuiopasdfgh") == [auth.PasswordProblem.sequence])
+assert(found("123456789012345")->contains(auth.PasswordProblem.sequence))
+assert(found("harbour-violin-Sam Weaver-9", ["sam@example.test", "Sam Weaver"]) == [auth.PasswordProblem.personal])
+assert(found("kestrel umbrella quartz", ["sam@example.test", "Jo"])->isEmpty())
+assert(found("Tq7#mk2") == [auth.PasswordProblem.short])
+assert(found("x"->repeat(2000)) == [auth.PasswordProblem.long])
+assert(auth.passwordStrength("P@ssw0rd").score == 0)
+assert(auth.passwordStrength("passwordpassword").score == 1)
+assert(auth.passwordStrength("Tq7#mk2").score == 2)
+// A project with a lower minimum says so, and 8 is the floor here too.
+assert(not (auth.PasswordProblem.short in auth.passwordStrength("Tq7#mk2Lp9", minimum: 8).problems))
+assert(auth.PasswordProblem.short in auth.passwordStrength("Tq7#mk2", minimum: 1).problems)
+assert(auth.passwordStrength("kestrel umbrella").score == 3)
+assert(auth.passwordStrength("kestrel umbrella quartz").score == 4)
 echo "accounts passed"

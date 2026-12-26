@@ -1,6 +1,6 @@
 # kscript/markdown
 
-Render a note as an HTML fragment. Declare `"kscript/markdown": {"path": "kscript-markdown"}`, `"kscript/view": {"path": "kscript-view"}` and `"kscript/html": {"path": "kscript-html"}` under the application's `dependencies` after copying this folder, [kscript/view](../kscript-view/README.md) and [kscript/html](../kscript-html/README.md) into the project.
+Render a note as an HTML fragment. Declare `"kscript/markdown": {"path": "kscript-markdown"}`, `"kscript/view": {"path": "kscript-view"}`, `"kscript/html": {"path": "kscript-html"}`, `"kscript/convert": {"path": "kscript-convert"}` and `"kscript/csv": {"path": "kscript-csv"}` under the application's `dependencies` after copying this folder, [kscript/view](../kscript-view/README.md), [kscript/html](../kscript-html/README.md), [kscript/convert](../kscript-convert/README.md) and [kscript/csv](../kscript-csv/README.md) into the project.
 
 ```kscript
 import "kscript/markdown" as md
@@ -16,6 +16,7 @@ Save as `main.kscript`, run `kscript lock main.kscript`, review the graph and ru
 | Function | Gives |
 | --- | --- |
 | `md.html(text, headingIds, ownHosts, tableClass, math, most, anyLinks, extras)` | `view.Html`, for a slot of a view. No `unsafeRaw` needed |
+| `md.page(text, values, …)` | A [page with front matter](#pages-with-front-matter): `{meta, title, html}` |
 | `md.sections(text, math, most, extras)` | The top-level headings as `{level, id, text}`, with the anchors `headingIds: true` writes. `text` is plain |
 | `md.render(text, headingIds, most, anyLinks, keepHtml, extras)` | The same markup as a `string` |
 | `md.escape(text)` | Markdown that shows the text as typed, line by line. Use it for what a person typed inside Markdown of your own |
@@ -47,6 +48,37 @@ echo md.render("Note: " + md.escape("*not* bold"))   // <p>Note: *not* bold</p>
 ```
 
 `highlight` puts each keyword, string, number and comment in a `span` of that class name; your style sheet gives the colours. It knows `kscript`, `js` (`ts`), `json`, `sql`, `sh` (`bash`) and `python`. Another language is shown with no spans. It marks by the look of the words and does not parse the code. At most 19,999 characters and 4,999 marks, else `MarkdownError`.
+
+## Pages with front matter
+
+A Markdown file can start with YAML between two lines of `---`. `md.page` reads it.
+
+```kscript
+import "kscript/markdown" as md
+
+let file = ````text
+---
+title: Opening times
+layout: docs
+---
+Open since {{year}}.
+````
+let page = md.page(file, values: {year: 2019})
+echo page.title
+echo page.meta.layout
+echo page.html
+```
+
+| Part | Holds |
+| --- | --- |
+| `meta` | The front matter as a map, empty without it. [kscript/convert](../kscript-convert/README.md) reads it |
+| `title` | `title` of the front matter, else the first top-level heading, else `""` |
+| `html` | The rest, as `md.html` draws it, with the same options |
+
+* `values` fills `{{name}}` in the text and in code. A name without a value stays as typed.
+* A value is shown as text. It is no Markdown and never part of an address, so a link with `{{name}}` in it is shown as typed.
+* Values count at each use: at most 9,999 uses and 300,000 bytes, and the limits of lines hold for the text with its values. Past that, `MarkdownError`.
+* A layout is your own view: pick it with `match page.meta.layout`.
 
 ## Extras
 

@@ -1,6 +1,6 @@
 [package]
 name = "kscript-services"
-version = "0.1.0-rc.36"
+version = "0.1.0-rc.37"
 edition = "2024"
 rust-version = "1.91"
 publish = false
@@ -8,6 +8,8 @@ publish = false
 [dependencies]
 argon2 = { version = "0.5", features = ["zeroize"] }
 base64 = "0.22"
+# Only to check a password that an import kept (`keepOldHash`).
+bcrypt = "0.19"
 getrandom = "0.3"
 hmac = "0.13"
 # hmac 0.13 needs the sha2 0.11 traits.
