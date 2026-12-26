@@ -57,6 +57,16 @@ fn main(words?: list<string>): int => schedule.run(words, [
 
 It takes the options of `kscript run`, so add `--service /srv/app/kscript-services`, or `--service local` while you develop. The command starts the file again about every 15 minutes, each time with a new step budget and the file as it is by then. A scheduler that failed after it had begun is tried again after 10 seconds.
 
+A round has 50,000,000 steps, or `--steps N`, and ends after a function has run, so that each function starts with all of them. `kscript schedule` and a built `schedule.kscript` begin the next round at once. The next look starts with the functions that had no turn yet.
+
+A function's `lease` is also its time: 60 seconds, unless you give a longer task a longer `lease`. One that is not done by then is stopped, also when it only waits for a store, a program or an answer.
+
+```kscript fragment
+schedule.call("report", report, cron: "0 3 * * *", lease: 10min)
+```
+
+A function that runs out of time or steps ends its round with a log line that names it and the setting that gives it more: `task ran out of time` with `lease`, or `task ran out of steps` with `--steps`. `kscript schedule` goes on with the other tasks, and tries it again when its `lease` is over, in a later `once`. A built program ends with `KS_TIMEOUT` or `KS_STEP_LIMIT`, so let its supervisor start it again.
+
 On a server, build the file and let systemd keep it running:
 
 ```sh
