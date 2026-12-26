@@ -191,7 +191,7 @@ export fn status(migrations: list): Status {
 }
 
 /// Run or undo migrations as one change. Nothing is saved when a query of `losses` finds a row: `refused` then holds the places of those queries, from 0. Nothing is saved either when a statement fails: `at` is then the place of its migration in the list, from 1, and `step` the place of the statement in it.
-/// - from: The version that `status` showed and `losses` is for. When somebody undid a migration since then, nothing happens. `down` needs exactly this version.
+/// - from: The version that `status` showed and `losses` is for. When somebody undid a migration since then, nothing happens. `down` needs exactly this version. For `fresh` it is one more than the number of migrations to run, and 0 is all of them.
 /// - action: `up` runs what is waiting and `down` undoes the last `take`. `fresh` drops every table first, and needs `take: 1` when one has rows. `baseline` records that the tables are there already, for SQLite.
 /// - dry: Do all of it and save nothing.
 export fn change(action: Action, migrations: list, from: int = 0, take: int = 0, losses: list? = null, dry: bool = false): Change {
@@ -278,11 +278,32 @@ fn columnIn(part: string): string {
 fn written_columns(name: string, found: list<string>): list<string> {
     let rows = looked("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = $1 AND sql LIKE '%lower(%'", [name])
     if rows->isEmpty() { return found }
-    let text: string = "{rows[0].sql}"
-    let terms = text->after(" ON ")->after("(")->split(",")->map(fn(term) => term->trim())
-    let last = terms.length - 1
-    // The last term still has the bracket that closes the list.
-    return (0..terms.length)->map(fn(place) => columnIn(place == last ? terms[place]->slice(0, terms[place].length - 1) : terms[place]))
+    let terms = bracketed("{rows[0].sql}")
+    // A partial index may say `lower(` after WHERE only: every column is named.
+    if found->count(fn(column) => column != "") == terms.length { return found }
+    return terms->map(columnIn)
+}
+
+// The terms between the first bracket of a statement and the one that closes it.
+fn bracketed(text: string): list<string> {
+    var depth = 0
+    var terms: list<string> = []
+    var term = ""
+    for at in 0..text.length {
+        let letter = text->slice(at, at + 1)
+        if letter == ")" {
+            depth = depth - 1
+            if depth == 0 { return terms->push(term->trim()) }
+        }
+        if depth == 1 and letter == "," {
+            terms = terms->push(term->trim())
+            term = ""
+        } else if depth > 0 {
+            term = term + letter
+        }
+        if letter == "(" { depth = depth + 1 }
+    }
+    return terms
 }
 
 /// The columns of a table that point to another table.

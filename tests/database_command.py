@@ -613,6 +613,47 @@ def searched(project, path):
     assert project.run('echo sql.hasTable("found_data")') == "false"
 
 
+def marks(cli):
+    """Whether this compiler marks the provider of `kscript db`, as views on SQLite need."""
+    return b"KSCRIPT_OPERATOR_MIGRATION" in Path(cli).read_bytes()
+
+
+def seeded_views(project, postgres):
+    """What a migration after a seeder makes goes with a fresh start, and comes back (09-107)."""
+    (project.work / "models.kscript").write_text('import "kscript/orm" as orm\nexport orm Book { id: orm.Id, title: string }\n', encoding="utf-8")
+    project.models('import "kscript/sql" as sql\nimport "./models.kscript" { Book }')
+    project.db("make", service=False)
+    seeders = project.work / "database" / "seeders"
+    seeders.mkdir(parents=True)
+    (seeders / "titles.kscript").write_text(
+        'import "kscript/database" as seeder\nimport "kscript/orm" as orm\nimport "../../models.kscript" { Book }\n\n'
+        'export seeder titles {\n    fn run() { Book->create(title: "Dune") }\n}\n', encoding="utf-8")
+
+    def migration(name, up, down=""):
+        body = f"    up() {{ {up} }}\n    down() {{ {down} }}\n" if down else f"    {up}\n"
+        (project.files / f"{name}.kscript").write_text(
+            f'import "kscript/migration" as migration\n\nexport migration {name.split("_", 1)[1]} {{\n{body}}}\n', encoding="utf-8")
+
+    # The second view reads no table, so dropping the tables does not take it.
+    up = 'statement("CREATE VIEW titles AS SELECT title FROM books"); statement("CREATE VIEW one AS SELECT 1 AS n")'
+    down = 'statement("DROP VIEW titles"); statement("DROP VIEW one")'
+    # PostgreSQL takes no trigger body and has no fts5.
+    if not postgres:
+        up += ('; statement("CREATE VIRTUAL TABLE found USING fts5(title)")'
+               '; statement("CREATE TRIGGER added AFTER INSERT ON books BEGIN INSERT INTO found (title) VALUES (new.title); END")')
+        down += '; statement("DROP TRIGGER added"); statement("DROP TABLE found")'
+    migration("0002_titles", 'seed("titles")')
+    migration("0003_views", up, down)
+    count = 'echo sql.query("SELECT count(*) AS n FROM titles").rows[0].n'
+    # The second time the view is there when fresh starts.
+    for turn in ("first", "second", "third"):
+        # One run of a command is one marked change: what follows a seeder may need the next run.
+        project.finish("fresh", "--lose", "all")
+        project.db("migrate")
+        assert project.run(count) == "1", turn
+        project.db("check")
+
+
 def adopted(project, path):
     connection = sqlite3.connect(path)
     connection.executescript(FOREIGN)
@@ -693,6 +734,10 @@ if __name__ == "__main__":
                 with tempfile.TemporaryDirectory() as folder:
                     place = Path(folder).resolve()
                     searched(Project(binary, services, place, str(place / "app.db")), place / "app.db")
+            if marks(binary):
+                with tempfile.TemporaryDirectory() as folder:
+                    place = Path(folder).resolve()
+                    seeded_views(Project(binary, services, place, url or str(place / "app.db")), bool(url))
             print(f"{kind}: migrations were written, run, stopped and undone with every row")
     with tempfile.TemporaryDirectory() as folder:
         place = Path(folder).resolve()

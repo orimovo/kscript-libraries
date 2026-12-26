@@ -47,7 +47,9 @@ An address stays as it was typed, and every other letter case is the same addres
 | `unique`, `index:`, `unique:` | The index is over `lower(address)`, so two spellings are one value |
 | A table that holds both spellings | `db migrate` stops and names the two rows by their key |
 | ⚠️ An email that is the key | Compared exactly, as every key |
-| ⚠️ `Model->schema(dialect)` | Its SQL has a plain `UNIQUE`. Make tables with `database.tables` |
+| ⚠️ A database made before the field was an `email` | Run `kscript db make` and `kscript db migrate` before you serve it. Until then two spellings can be saved, and `findBy(address:)` takes the one that is written as asked |
+| `Model->schema(dialect)` | `unique` and `unique:` hold for every spelling. It makes no `index:`: make tables with `database.tables` |
+| ⚠️ A rule of the model | Compares exactly |
 | Order, `distinct`, `countBy` | As written: the two spellings stand apart |
 
 The table name is the model name in snake case and plural: `BlogPost` is `blog_posts`, `Category` is `categories`. Write `orm Shelf(table: "shelves")` for another one. A key of your own is `key: "code"` in the header, and then `create` takes it.

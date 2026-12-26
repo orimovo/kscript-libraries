@@ -103,7 +103,9 @@ These steps need to know the table, so the list must hold the migration that mad
 On SQLite a `statement()` can make a view, a trigger and an `fts5` table. PostgreSQL has views this way, and no trigger or function body.
 
 ```kscript
-migration addSearch {
+import "kscript/migration" as migration
+
+export migration addSearch {
     up() {
         statement("CREATE VIRTUAL TABLE books_search USING fts5(title, content='books', content_rowid='id')")
         statement("CREATE TRIGGER books_added AFTER INSERT ON books BEGIN INSERT INTO books_search (rowid, title) VALUES (new.id, new.title); END")

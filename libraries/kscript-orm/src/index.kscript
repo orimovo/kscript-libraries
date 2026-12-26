@@ -467,6 +467,8 @@ export fn schema(self: Model, dialect: string): string {
     if dialect != "sqlite" and dialect != "postgres" => throw ModelError "Unknown dialect"
     let rules = item.rules ?? {}
     var parts = []
+    // A constraint of the table stands after every column.
+    var lasting = []
     for name, value in item.fields {
         let kind: Field = value
         let column = quoted(name)
@@ -479,15 +481,26 @@ export fn schema(self: Model, dialect: string): string {
         var text = column + " " + columnType(kind, dialect)
         if name == item.key { text = text + " PRIMARY KEY" + (kind == Field.integer ? "" : " NOT NULL") }
         if not (name in item.nullable) and name != item.key { text = text + " NOT NULL" }
-        if name in (item.unique ?? []) { text = text + " UNIQUE" }
+        if name in (item.unique ?? []) {
+            if folds(item, name) { lasting = lasting->push(lowerUnique(item, [name], dialect)) } else { text = text + " UNIQUE" }
+        }
         if rules->has(name) {
             let clause = condition(column, kind, ruled(rules[name]), dialect)
             if clause != "" { text = text + " CHECK (" + clause + ")" }
         }
         parts = parts->push(text)
     }
-    for entry in item.sets ?? [] { parts = parts->push("UNIQUE (" + setColumns(item, entry)->map(quoted)->join(", ") + ")") }
-    return "CREATE TABLE " + quoted(item.table) + " (" + parts->join(", ") + ")"
+    for entry in item.sets ?? [] { lasting = lasting->push(lowerUnique(item, setColumns(item, entry), dialect)) }
+    return "CREATE TABLE " + quoted(item.table) + " (" + [parts, lasting]->flatten()->join(", ") + ")"
+}
+
+// A unique constraint of a table, over the lower case of an email column as
+// the index of `layout` is.
+fn lowerUnique(item: Model, columns: list<string>, dialect: string): string {
+    if columns->filter(fn(name) => folds(item, name))->isEmpty() { return "UNIQUE (" + columns->map(quoted)->join(", ") + ")" }
+    if dialect == "sqlite" { return "UNIQUE (" + columns->map(fn(name) => folds(item, name) ? quoted(name) + " COLLATE NOCASE" : quoted(name))->join(", ") + ")" }
+    // PostgreSQL takes no expression in UNIQUE.
+    return "EXCLUDE (" + columns->map(fn(name) => (folds(item, name) ? "(lower(" + quoted(name) + "))" : quoted(name)) + " WITH =")->join(", ") + ")"
 }
 
 // The fields that `unique:` and `index:` name, checked once all fields are
@@ -2414,7 +2427,24 @@ export const findSql: string = 'WHERE id = ?'
 /// The one row that matches, or null: `User->findBy(email: address)`, or a condition as `where` takes it. More than one matching row throws ModelError, so name a unique field. A failed read throws Unavailable.
 export fn findBy(self: Model, values?: Self.Partial, test?: Self.Filter): Self? {
     let item = where(self, values, test)
-    return single(item, matching(item, "", []))
+    let clause = matching(item, "", [])
+    let rows = read(item, clause.text + " LIMIT 2", clause.params)
+    if rows.length < 2 { return rows->first() }
+    // Two spellings of an address can stand until the database is migrated: the
+    // one that is written as asked is the one.
+    var text = clause.text
+    var params = clause.params
+    for name, value in values ?? {} {
+        if folds(item, name) and value != null {
+            params = params->push(value)
+            text = text + " AND " + quoted(name) + " = $" + params.length->toString()
+        }
+    }
+    if params.length > clause.params.length {
+        let exact = read(item, text + " LIMIT 2", params)
+        if exact.length == 1 { return exact->first() }
+    }
+    throw ModelError "More than one row matches"
 }
 /// Editor hint for the SQL shape of findBy. Not used at runtime.
 export const findBySql: string = 'WHERE {match}'

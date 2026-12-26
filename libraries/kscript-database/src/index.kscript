@@ -422,7 +422,12 @@ fn act(given: string, options: map): map {
             let name = migration.seeded(list[place])
             if name != null { let _ = chosen(name) }
         }
-        let done = sql.change("fresh", plan->take(first), take: all ? 1 : 0, dry: options.plan)
+        // Fresh gets every migration, so the views of those after a seeder go too.
+        // `from` is one more than the number to run, and 0 is all of them.
+        let upto = first < list.length ? first + 1 : 0
+        var done = sql.change("fresh", plan, from: upto, take: all ? 1 : 0, dry: options.plan)
+        // An older kscript-services takes no number here, and changed nothing.
+        if done.code == "stale_schema" and upto > 0 { done = sql.change("fresh", plan->take(first), take: all ? 1 : 0, dry: options.plan) }
         if done.code == "refused" {
             return said(both(["This would delete every row of:"], done.tables->map(fn(name: string): string => "  {name}"))->push("Nothing was changed. To go on: --lose all"), exitCode: 1)
         }
