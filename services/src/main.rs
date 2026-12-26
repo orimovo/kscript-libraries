@@ -104,6 +104,13 @@ struct Config {
     /// package.
     #[serde(rename = "anyPublicOrigin")]
     any_public_origin: bool,
+    /// A company proxy for the requests of `http`.
+    proxy: Option<String>,
+    /// Where `name:password` of the proxy is.
+    #[serde(rename = "proxyAuthFile")]
+    proxy_auth_file: Option<String>,
+    #[serde(rename = "proxyAuthEnv")]
+    proxy_auth_env: Option<String>,
 }
 
 // An omitted policy uses the defaults. Reject null and positional arrays
@@ -254,10 +261,17 @@ impl Services {
         if c.oidc.is_some() && c.identity.is_none() {
             return Err("configuration");
         }
-        let client = if c.origins.is_empty() && !c.any_public_origin {
+        let sign_in = private::Secret::new(None, c.proxy_auth_file, c.proxy_auth_env)?;
+        if c.proxy.is_none() && sign_in.is_some() {
+            return Err("configuration");
+        }
+        let client = if c.origins.is_empty() && !c.any_public_origin && c.proxy.is_none() {
             None
         } else {
             let mut client = client::Client::open(&c.origins)?;
+            if let Some(address) = &c.proxy {
+                client = client.through(address, sign_in)?;
+            }
             if c.any_public_origin {
                 client = client.any_public()?;
             }

@@ -5,7 +5,10 @@ mod web;
 
 pub(crate) use later::Later;
 
-use crate::flight::{CANCELLED, Flight};
+use crate::{
+    flight::{CANCELLED, Flight},
+    private::Secret,
+};
 use reqwest::{
     Method, Url,
     header::{HeaderMap, HeaderName, HeaderValue},
@@ -52,6 +55,7 @@ pub struct Client {
     /// `anyPublicOrigin` of the settings: which addresses a request to an
     /// unlisted origin may reach. Without it there is no such request.
     anywhere: Option<fn(IpAddr) -> bool>,
+    proxy: Option<Proxy>,
     /// The clients go after a stopped read. The runtime stays: it limits the
     /// threads that wait for the resolver.
     transport: Option<(Runtime, Transports)>,
@@ -66,6 +70,13 @@ pub struct Client {
 struct Transports {
     listed: Option<reqwest::Client>,
     open: Option<reqwest::Client>,
+}
+
+/// `proxy` of the settings, with where its name and password are.
+#[derive(Clone)]
+struct Proxy {
+    address: String,
+    sign_in: Option<Arc<Secret>>,
 }
 
 /// An answer that the host takes in parts.
@@ -149,6 +160,7 @@ impl Client {
         Ok(Self {
             origins: allowed,
             anywhere: None,
+            proxy: None,
             transport: None,
             parts: None,
             held: Vec::new(),
@@ -157,18 +169,59 @@ impl Client {
 
     /// Lets an unlisted HTTPS origin with a public address be called.
     pub fn any_public(mut self) -> Result<Self> {
+        // A proxy looks a name up itself, so its addresses cannot be checked.
+        if self.proxy.is_some() {
+            return Err("configuration");
+        }
         self.anywhere = Some(web::public);
+        Ok(self)
+    }
+
+    /// Sends HTTPS requests through a proxy. TLS stays end to end: the proxy
+    /// only carries the connection (`CONNECT`).
+    pub fn through(mut self, address: &str, sign_in: Option<Secret>) -> Result<Self> {
+        if self.anywhere.is_some() {
+            return Err("configuration");
+        }
+        let url = Url::parse(address).map_err(|_| "configuration")?;
+        // A name or password belongs in `sign_in`, never in the address.
+        if !address.bytes().all(|b| b.is_ascii_graphic())
+            || address.contains(['@', '?', '#', '\\'])
+            || url.scheme() != "http"
+            || url.host_str().is_none()
+            || url.path() != "/"
+        {
+            return Err("configuration");
+        }
+        if let Some(secret) = &sign_in {
+            proxy_sign_in(secret)?;
+        }
+        self.proxy = Some(Proxy {
+            address: url.to_string(),
+            sign_in: sign_in.map(Arc::new),
+        });
         Ok(self)
     }
 
     /// The HTTP client of a request: to a listed origin, or to any public one.
     fn builder(&self, open: bool) -> Result<reqwest::ClientBuilder> {
         let builder = http_client();
-        if !open {
-            return Ok(builder);
+        if open {
+            let allowed = self.anywhere.ok_or("denied")?;
+            return Ok(builder.dns_resolver(Arc::new(web::Public(allowed))));
         }
-        let allowed = self.anywhere.ok_or("denied")?;
-        Ok(builder.dns_resolver(Arc::new(web::Public(allowed))))
+        let Some(proxy) = &self.proxy else {
+            return Ok(builder);
+        };
+        let mut through = reqwest::Proxy::https(&proxy.address)
+            .map_err(|_| "unavailable")?
+            // This machine is not behind the proxy.
+            .no_proxy(reqwest::NoProxy::from_string("localhost,127.0.0.1,::1"));
+        if let Some(secret) = &proxy.sign_in {
+            let (name, password) = proxy_sign_in(secret)?;
+            through = through.basic_auth(&name, &password);
+        }
+        Ok(builder.proxy(through))
     }
 
     #[cfg(test)]
@@ -550,6 +603,13 @@ pub(super) fn http_client() -> reqwest::ClientBuilder {
         .retry(reqwest::retry::never())
         .pool_max_idle_per_host(1)
         .pool_idle_timeout(Duration::from_secs(30))
+}
+
+/// `name:password`, read at each use of the proxy.
+fn proxy_sign_in(secret: &Secret) -> Result<(String, String)> {
+    let text = secret.read()?;
+    let (name, password) = text.split_once(':').ok_or("configuration")?;
+    Ok((name.to_owned(), password.to_owned()))
 }
 
 /// Why a request got no answer at all.

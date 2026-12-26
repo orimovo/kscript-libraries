@@ -60,6 +60,7 @@ Create `kscript-services.json` alongside that executable. Use a private director
 | `privateNetwork` | Set to true to allow Redis and PostgreSQL without TLS on private addresses as well as this machine, such as on a container network |
 | `origins` | Array of exact [HTTP client origins](../libraries/kscript-client/README.md) |
 | `anyPublicOrigin` | Set to true to let `kscript/client` call [any public HTTPS address](#call-any-public-address). Off by default |
+| `proxy` | [Proxy](#send-requests-through-a-proxy) of `kscript/client`, with `proxyAuthFile` or `proxyAuthEnv` for its sign-in |
 | `crypto` | Set to true for [password hashing, random tokens, HMAC-SHA256 and Ed25519](../libraries/kscript-crypto/README.md) |
 | `desktop` | Explicit local [Linux display](../libraries/kscript-desktop/README.md) for short, public dialogs |
 
@@ -665,11 +666,26 @@ The same program runs with either. Workers and servers that name the same place 
 | Names | Looked up before the connection, which then uses the checked addresses. One refused address refuses the name |
 | Redirects | Never followed by the provider. [`follow`](../libraries/kscript-client/README.md#redirects-and-cookies) asks again, so every address is checked |
 
-Listed `origins` keep their own rules, so list a private API there. The check knows address ranges, not your network: a public address of this machine or its network passes. In an IPv6-only network with DNS64, a name with only IPv4 is refused.
+Listed `origins` keep their own rules, so list a private API there. The check knows address ranges, not your network: a public address of this machine or its network passes. In an IPv6-only network with DNS64, a name with only IPv4 is refused. It cannot be used with `proxy`, which looks names up itself.
+
+## Send requests through a proxy
+
+```json
+{ "origins": ["https://api.example.org"], "proxy": "http://proxy.corp:3128", "proxyAuthFile": "/run/secrets/PROXY_AUTH" }
+```
+
+| Rule | |
+| --- | --- |
+| Who | `kscript/client` only, from `kscript-services` 0.1.0-rc.35. Mail, models, sign-in and buckets connect directly |
+| What | HTTPS through a `CONNECT` tunnel, so TLS stays end to end and `origins` are checked as before. Plain HTTP to this machine, `localhost`, `127.0.0.1` and `::1` go directly |
+| Address | `http://host:port`, with no name, password or path |
+| Sign-in | `proxyAuthFile` or `proxyAuthEnv` holds `name:password`. A file is read when the connection is set up. ⚠️ An HTTP proxy gets it without encryption |
+
+⚠️ `proxyAuthEnv` does not work yet with `kscript --service`, as for other variables.
 
 ## Check HTTPS behaviour
 
-The [client](src/client.rs) permits outbound connections to configured origins, unless [`anyPublicOrigin`](#call-any-public-address) is on. Use HTTPS for external services. An origin includes the scheme, hostname and port, and applies to all paths there. The provider disables automatic redirects, retries and proxy discovery. A certificate failure ends the request. Do not retry with HTTP. The only permitted cleartext origins are explicitly allowed numeric loopback addresses.
+The [client](src/client.rs) permits outbound connections to configured origins, unless [`anyPublicOrigin`](#call-any-public-address) is on. Use HTTPS for external services. An origin includes the scheme, hostname and port, and applies to all paths there. The provider disables automatic redirects, retries and proxy discovery. It uses a [proxy](#send-requests-through-a-proxy) only when the settings name one. A certificate failure ends the request. Do not retry with HTTP. The only permitted cleartext origins are explicitly allowed numeric loopback addresses.
 
 Run the [certificate checks](../tests/client_tls.rs) from the repository root with Python 3 and OpenSSL available to the test runner.
 
