@@ -45,8 +45,12 @@ def explain(logs, store):
         print(f"===== {each.name}", file=sys.stderr)
         print(each.read_text(encoding="utf-8", errors="replace")[-6000:], file=sys.stderr)
     print("===== store", file=sys.stderr)
-    for row in store.rows("SELECT value, expires_at FROM entries"):
-        print(int(row[1]) - now(), str(row[0])[:200], file=sys.stderr)
+    try:
+        for row in store.rows("SELECT value, expires_at FROM entries"):
+            print(int(row[1]) - now(), str(row[0])[:200], file=sys.stderr)
+    except Exception as none:
+        # A store that no server reached has no table yet.
+        print(none, file=sys.stderr)
 
 
 def warnings(log):
@@ -239,6 +243,9 @@ def exercise(cli, provider, root):
     private = root / "private"
     private.mkdir(mode=0o700)
     service = Path(shutil.copy2(provider, private / ("kscript-services" + SUFFIX)))
+    # macOS checks a new copy of a program when it first starts, which on a busy
+    # machine takes longer than a request may: start it once before a server does.
+    subprocess.run([str(service)], stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
     config = private / "kscript-services.json"
     config.touch(mode=0o600)
     store = Store(private, "shared").write(config)
