@@ -9,7 +9,7 @@ use base64::{
 };
 use reqwest::Url;
 use ring::signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey};
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -394,10 +394,14 @@ impl Oidc {
         ",
         )
         .map_err(|_| "storage")?;
+        // Another worker may be opening the same file, so the columns are read
+        // and added in one transaction that writes.
+        let upgrade = Transaction::new_unchecked(db, TransactionBehavior::Immediate)
+            .map_err(|_| "storage")?;
         // Sign-ins pending from an earlier version gain the defaults: no step-up.
         // Each column is checked on its own, so a store that stopped between the
         // two additions is repaired too.
-        let columns: Vec<String> = db
+        let columns: Vec<String> = upgrade
             .prepare("SELECT name FROM pragma_table_info('oidc_logins')")
             .and_then(|mut q| q.query_map([], |r| r.get(0))?.collect())
             .map_err(|_| "storage")?;
@@ -406,13 +410,13 @@ impl Oidc {
             ("max_age", "INTEGER"),
         ] {
             if !columns.iter().any(|c| c == name) {
-                db.execute_batch(&format!(
+                upgrade.execute_batch(&format!(
                     "ALTER TABLE oidc_logins ADD COLUMN {name} {definition}"
                 ))
                 .map_err(|_| "storage")?;
             }
         }
-        let kept: bool = db
+        let kept: bool = upgrade
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM pragma_table_info('oidc_sessions') WHERE name='claims')",
                 [],
@@ -420,9 +424,10 @@ impl Oidc {
             )
             .map_err(|_| "storage")?;
         if !kept {
-            db.execute_batch("ALTER TABLE oidc_sessions ADD COLUMN claims TEXT NOT NULL DEFAULT '{}'")
+            upgrade.execute_batch("ALTER TABLE oidc_sessions ADD COLUMN claims TEXT NOT NULL DEFAULT '{}'")
                 .map_err(|_| "storage")?;
         }
+        upgrade.commit().map_err(|_| "storage")?;
         Ok(Self {
             issuer_origin: issuer.origin().ascii_serialization(),
             settings,
