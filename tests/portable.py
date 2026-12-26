@@ -121,6 +121,12 @@ def exercise(kscript, root):
     for name in ("markdown-lines", "markdown-limits", "markdown-blocks", "markdown-a25", "markdown-links", "markdown-helpers", "markdown-extras"):
         load(name, ("markdown",))
         assert cli("run")["output"] == build(name)() == name
+    # Each case has the steps of a run of its own.
+    load("markdown-extras-limits", ("markdown",))
+    # Tests are refused in the production environment that the rest runs in.
+    tested = subprocess.run([kscript, "test", entry.name], cwd=app, capture_output=True, timeout=300,
+                            env={name: value for name, value in env.items() if name != "KSCRIPT_ENV"})
+    assert not tested.returncode, (tested.stdout[-3000:], tested.stderr[-900:])
     # Each mark at full length ends in a page or a MarkdownError, never in a
     # limit of the run, which nothing can catch.
     for mark in [*'!"#$%&\'()*+,-./:;<=>?@[\\]^_`{|}~a', "[a] ", "[a](/b) ", "<a@b.co> ", "a@b.co ", "https://e.org/x ", "$x$ ", "**a** ", "> " * 12, "- ", "|a", "if ",

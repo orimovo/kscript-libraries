@@ -4,10 +4,21 @@
 | --- | --- | --- |
 | 12-030, 12-076 | `markdown.html` and `render` with `extras: true`; `document` `->markdown(extras: true)` | `tests/markdown-extras.test.kscript`, `tests/documents-extras.test.kscript` |
 
-- Read: dashes, entities, `==mark==`, `H~2~O`, `x^2^`, definition lists, `[^1]`, abbreviations, `> [!NOTE]`, `::: box`, `{.class}` (class names only), lettered lists, figures.
+- Read: dashes, entities, `==mark==`, `H~2~O`, `x^2^`, definition lists, `[^1]`, abbreviations, `> [!NOTE]`, `::: box`, `{.class}` (class names only, each written as `md-class`), lettered lists, figures.
 - Not read: grid tables (pipe tables), video players. A view takes no address for `<video src>`, so that needs the compiler.
 - Without `extras` the output is as before.
 - Parser change: a security read comes. Entities never give control, surrogate or private use characters.
 - `markdown` 0.1.0-rc.12, `document` 0.4.2.
 
-Checked on macOS with a KScript of main f6f2017e: `tests/portable.py`, the new test files and the two README examples.
+## Review repairs
+
+| Finding | Repair | Test in `tests/markdown-extras-limits.test.kscript` |
+| --- | --- | --- |
+| Words of footnotes escaped the limits for abbreviations, links and emphasis | Counted at each use before anything is drawn; `blocks` reads each footnote once | `testAbbreviations…`, `testLinkDefinitions…`, `testEmphasis…`, `testFootnoteWords…` |
+| An entity could make an abbreviation that was not counted | Abbreviations are found before entities are read | `testEntities…` |
+| 100 abbreviations used up the steps of a run | One pattern finds them all | `testManyAbbreviations…` |
+| A text could take any class of the site | `md-` before every class from the text | `testClasses…` |
+
+The footnote line of `tests/documents-limits.test.kscript` went past the step limit on this branch (`tests/documents.py` failed, as did `documents-extras`, which ran no test). The marks of `more` are now looked up once, and both pass.
+
+Checked on macOS with KScript 0.17.1 of main 6acc4068: `tests/portable.py`, `tests/documents.py`, the new test files.

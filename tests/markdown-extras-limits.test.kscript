@@ -1,0 +1,72 @@
+import "kscript/markdown" as markdown
+
+// A stored text of a stranger ends as a page or as a MarkdownError, never in a
+// limit of the run, which nothing catches and which would break the page on
+// every view. Each case is a test of its own, so it has the budget of one run.
+
+fn refused(source: string): bool {
+    try { let _ = markdown.html(source, extras: true)->toString() } catch MarkdownError { return true }
+    return false
+}
+
+fn refusedByBlocks(source: string): bool {
+    try { let _ = markdown.blocks(source, more: true) } catch MarkdownError { return true }
+    return false
+}
+
+fn testAbbreviationsInFootnoteWordsAreCounted() {
+    let source = "x[^a]\n\n*[AB]: " + "w"->repeat(1900) + "\n\n[^a]: " + "AB "->repeat(1000)
+    assert(refused(source) and refusedByBlocks(source))
+}
+
+fn testEntitiesMakeNoAbbreviationThatWasNotCounted() {
+    let source = "*[AB]: " + "w"->repeat(1900) + "\n\n" + "&#65;&#66; "->repeat(700)
+    let page = markdown.render(source, extras: true)
+    assert(page->countOf("<abbr") == 0 and page->contains("AB AB"))
+}
+
+fn testLinkDefinitionsInFootnoteWordsAreCounted() {
+    let source = "x[^n]\n\n[a]: /" + "u"->repeat(1000) + " '" + "t"->repeat(900) + "'\n\n[^n]: " + "[a] "->repeat(400)
+    assert(refused(source) and refusedByBlocks(source))
+}
+
+fn testLinkDefinitionsInAFootnoteUsedOftenAreCounted() {
+    let source = "x[^n]"->repeat(100) + "\n\n[a]: /" + "u"->repeat(1000) + "\n\n[^n]: " + "[a] "->repeat(5)
+    assert(refused(source) and refusedByBlocks(source))
+}
+
+// Each cell of a table is a text of its own.
+fn testManyAbbreviationsOnALongText() {
+    let names = (0..100)->map(fn(i) => "*[w{i}x]: y")->join("\n")
+    let table = "|a"->repeat(16) + "|\n" + "|-"->repeat(16) + "|\n" + ("|a"->repeat(16) + "|\n")->repeat(1500)
+    let _ = refused(names + "\n\n" + table)
+}
+
+fn testEmphasisInFootnoteWordsIsCounted() {
+    let source = "x[^n]\n\n[^n]: " + ("*a_"->repeat(3000) + "\n")->repeat(3)
+    assert(refused(source))
+    let often = "x[^m]"->repeat(200) + "\n\n[^m]: " + "*a* "->repeat(60)
+    assert(refused(often) and refusedByBlocks(often))
+}
+
+fn testFootnoteWordsUsedOftenInBlocks() {
+    for words in ["a ", "[b](/c) ", "`d` ", "~~e~~ ", "H~2~O ", "\\* "] {
+        let _ = refusedByBlocks("x[^n]"->repeat(70) + "\n\n[^n]: " + words->repeat(4000->divFloor(words.length)))
+    }
+}
+
+fn testClassesFromTheTextAreNoneOfTheSite() {
+    assert(markdown.render("## T \{.overlay .modal}", extras: true) == "<h2 class=\"md-overlay md-modal\">T</h2>")
+    assert(markdown.render("::: overlay\nx\n:::", extras: true) == "<div class=\"md-overlay\"><p>x</p></div>")
+    assert(markdown.render("x \{.overlay}", extras: true) == "<p class=\"md-overlay\">x</p>")
+    assert(markdown.render("> [!WARNING]", extras: true) == "<blockquote class=\"md-warning\"><p><strong>Warning</strong></p></blockquote>")
+}
+
+fn testAbbreviationNamesWithMarks() {
+    let page = markdown.render("*[C++]: c\n*[TCP/IP]: t\n*[a.b]: d\n*[a|b]: o\n\nC++ TCP/IP a.b a|b", extras: true)
+    assert(page->countOf("<abbr") == 4)
+    let entity = markdown.render("*[amp]: a\n\n&amp; amp", extras: true)
+    assert(entity->countOf("<abbr") == 1 and entity->contains("&amp; <abbr"))
+    let names = (0..100)->map(fn(i) => "*[{i}" + "."->repeat(7) + "]: y")->join("\n")
+    assert(refused(names + "\n\nx"))
+}

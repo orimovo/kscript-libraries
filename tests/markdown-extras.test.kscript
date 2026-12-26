@@ -30,22 +30,22 @@ same("==a ~b c~ ^ d^ = === e", "<p>==a ~b c~ ^ d^ = === e</p>")
 same("[==a==](/b)", "<p><a href=\"/b\"><mark>a</mark></a></p>")
 
 // Notes and warnings, and boxes.
-same("> [!NOTE]\n> Read *this*.", "<blockquote class=\"note\"><p><strong>Note</strong><br>Read <em>this</em>.</p></blockquote>")
-same("> [!warning]\n\n- > [!TIP]", "<blockquote class=\"warning\"><p><strong>Warning</strong></p></blockquote><ul><li><blockquote class=\"tip\"><p><strong>Tip</strong></p></blockquote></li></ul>")
+same("> [!NOTE]\n> Read *this*.", "<blockquote class=\"md-note\"><p><strong>Note</strong><br>Read <em>this</em>.</p></blockquote>")
+same("> [!warning]\n\n- > [!TIP]", "<blockquote class=\"md-warning\"><p><strong>Warning</strong></p></blockquote><ul><li><blockquote class=\"md-tip\"><p><strong>Tip</strong></p></blockquote></li></ul>")
 same("> [!NOPE]\n> x", "<blockquote><p>[!NOPE]\nx</p></blockquote>")
-same("::: aside\nOne\n\n::: \{.inner}\n- two\n:::\n:::\nthree", "<div class=\"aside\"><p>One</p><div class=\"inner\"><ul><li>two</li></ul></div></div><p>three</p>")
-same("::: aside\nunclosed", "<div class=\"aside\"><p>unclosed</p></div>")
+same("::: aside\nOne\n\n::: \{.inner}\n- two\n:::\n:::\nthree", "<div class=\"md-aside\"><p>One</p><div class=\"md-inner\"><ul><li>two</li></ul></div></div><p>three</p>")
+same("::: aside\nunclosed", "<div class=\"md-aside\"><p>unclosed</p></div>")
 same(":::\n::: \"><script>", "<p>:::\n::: &quot;&gt;&lt;script&gt;</p>")
 assert(markdown.render("::: a\n"->repeat(20) + "x", extras: true)->countOf("<div") == 13)
 
 // Classes, and only classes.
-same("## Title \{.wide .big}", "<h2 class=\"wide big\">Title</h2>")
-same("Words \{.lead}", "<p class=\"lead\">Words</p>")
+same("## Title \{.wide .big}", "<h2 class=\"md-wide md-big\">Title</h2>")
+same("Words \{.lead}", "<p class=\"md-lead\">Words</p>")
 same("Words \{onclick=x .a}", "<p>Words &#123;onclick=x .a}</p>")
 same("Words \{.a style=b}", "<p>Words &#123;.a style=b}</p>")
 same("Words \{#here}", "<p>Words &#123;#here}</p>")
 same("\{.a}", "<p>&#123;.a}</p>")
-assert(markdown.render("## A \{#top .wide}", headingIds: true, extras: true) == "<h2 id=\"top\" class=\"wide\">A</h2>")
+assert(markdown.render("## A \{#top .wide}", headingIds: true, extras: true) == "<h2 id=\"top\" class=\"md-wide\">A</h2>")
 
 // Terms and what they mean.
 same("Term\n: One *thing*\n: Another\nthat goes on\nSecond\n: Last", "<dl><dt>Term</dt><dd><em>thing</em></dd></dl>"->replace("<dl><dt>Term</dt><dd><em>thing</em></dd></dl>", "<dl><dt>Term</dt><dd>One <em>thing</em></dd><dd>Another\nthat goes on\nSecond</dd><dd>Last</dd></dl>"))

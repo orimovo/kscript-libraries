@@ -21,3 +21,8 @@ fn testExtrasKeepRefusingTooMuch() {
     try { let _ = document.new()->markdown("x[^a] "->repeat(400) + "\n\n[^a]: " + "w"->repeat(1000), extras: true) } catch document.DocumentError { refused = true }
     assert(refused)
 }
+
+testExtrasReadAsParts()
+testMarkdownWithoutExtrasIsUnchanged()
+testExtrasKeepRefusingTooMuch()
+echo "documents-extras"

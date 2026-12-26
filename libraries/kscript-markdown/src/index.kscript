@@ -22,8 +22,9 @@ export struct Block { kind: Kind, depth: int, level: int, id: string, label: str
 
 // `refs` has the link definitions of the text, `[name]: /address "title"`, by their names.
 // `extras` reads formulas and `^[notes]` for `blocks`, and `more` the Markdown of the `extras` option.
-// `notes` has each footnote's number and words by its name, and `short` the abbreviations.
-struct Options { headingIds: bool = false, ownHosts: list<string>? = null, tableClass: string? = null, anyAddress: bool = false, extras: bool = false, math: bool = false, refs: map = {}, anyLinks: bool = false, keepHtml: bool = false, more: bool = false, notes: map = {}, short: map = {} }
+// `notes` has each footnote's number and words by its name, `said` those words as
+// spans for `blocks`, `short` the abbreviations and `find` their pattern.
+struct Options { headingIds: bool = false, ownHosts: list<string>? = null, tableClass: string? = null, anyAddress: bool = false, extras: bool = false, math: bool = false, refs: map = {}, anyLinks: bool = false, keepHtml: bool = false, more: bool = false, notes: map = {}, short: map = {}, find: regex? = null, said: map = {} }
 
 // A piece of a line: text, `code`, a `picture`, a line end, or a mark or link
 // that holds the pieces after it, up to `close`.
@@ -50,7 +51,7 @@ view Blocks(page: Page, parent: int, tight: bool) {
 
 view Part(page: Page, at: int, block: Raw, tight: bool) {
     ```html
-    <k:match block.kind><k:case "html" />{block.text}<k:case "text" /><k:if tight>{Task(block.label)}{Words(block.text, page.options)}<k:else /><k:if (page.classes->has("{at}"))><p class="{page.classes->get("{at}")}">{Task(block.label)}{Words(block.text, page.options)}</p><k:else /><p>{Task(block.label)}{Words(block.text, page.options)}</p></k:if></k:if><k:case "figure" />{Figure(read(block.text, page.options))}<k:case "terms" />{Terms(block.text, page.options)}<k:case "box" /><k:if (block.label == "")><div>{Blocks(page, at, false)}</div><k:else /><div class="{block.label}">{Blocks(page, at, false)}</div></k:if><k:case "letters" /><k:if (block.label == "A")><ol type="A">{Blocks(page, at, not page.loose->has("{at}"))}</ol><k:else /><ol type="a">{Blocks(page, at, not page.loose->has("{at}"))}</ol></k:if><k:case "item" /><k:if (block.label == "")><li>{Blocks(page, at, tight)}</li><k:else /><li value="{block.label}">{Blocks(page, at, tight)}</li></k:if><k:case "bullets" /><ul>{Blocks(page, at, not page.loose->has("{at}"))}</ul><k:case "numbers" /><ol>{Blocks(page, at, not page.loose->has("{at}"))}</ol><k:case "quote" /><k:if (block.label == "")><blockquote>{Blocks(page, at, false)}</blockquote><k:else /><blockquote class="{block.label}">{Blocks(page, at, false)}</blockquote></k:if><k:case "heading" /><k:if (page.classes->has("{at}"))>{Classed(block.label, page.ids->get("{at}"), page.classes->get("{at}"), Words(titled(block, page), page.options))}<k:else />{Heading(block.label, page.ids->get("{at}"), Words(titled(block, page), page.options))}</k:if><k:case "code" /><k:if (block.label == "$$" and page.options.math)>{Formula(block.text->trim())}<k:else />{Code(block.text, block.label)}</k:if><k:case "rule" /><hr><k:case "table" />{Wide(page.options.tableClass, Table(block.text->split("\n"), block.label, page.options))}</k:match>
+    <k:match block.kind><k:case "html" />{block.text}<k:case "text" /><k:if tight>{Task(block.label)}{Words(block.text, page.options)}<k:else /><k:if (page.classes->has("{at}"))><p class="{page.classes->get("{at}")}">{Task(block.label)}{Words(block.text, page.options)}</p><k:else /><p>{Task(block.label)}{Words(block.text, page.options)}</p></k:if></k:if><k:case "figure" />{Figure(read(block.text, page.options))}<k:case "terms" />{Terms(block.text, page.options)}<k:case "box" /><div class="md-{block.label}">{Blocks(page, at, false)}</div><k:case "letters" /><k:if (block.label == "A")><ol type="A">{Blocks(page, at, not page.loose->has("{at}"))}</ol><k:else /><ol type="a">{Blocks(page, at, not page.loose->has("{at}"))}</ol></k:if><k:case "item" /><k:if (block.label == "")><li>{Blocks(page, at, tight)}</li><k:else /><li value="{block.label}">{Blocks(page, at, tight)}</li></k:if><k:case "bullets" /><ul>{Blocks(page, at, not page.loose->has("{at}"))}</ul><k:case "numbers" /><ol>{Blocks(page, at, not page.loose->has("{at}"))}</ol><k:case "quote" /><k:if (block.label == "")><blockquote>{Blocks(page, at, false)}</blockquote><k:else /><blockquote class="md-{block.label}">{Blocks(page, at, false)}</blockquote></k:if><k:case "heading" /><k:if (page.classes->has("{at}"))>{Classed(block.label, page.ids->get("{at}"), page.classes->get("{at}"), Words(titled(block, page), page.options))}<k:else />{Heading(block.label, page.ids->get("{at}"), Words(titled(block, page), page.options))}</k:if><k:case "code" /><k:if (block.label == "$$" and page.options.math)>{Formula(block.text->trim())}<k:else />{Code(block.text, block.label)}</k:if><k:case "rule" /><hr><k:case "table" />{Wide(page.options.tableClass, Table(block.text->split("\n"), block.label, page.options))}</k:match>
     ```
 }
 
@@ -654,7 +655,7 @@ fn footnoteAt(chars: list<string>, at: int, options: Options): Found {
     let name = chars->slice(at + 2, end)->join("")->lower()
     let note = options.notes->get(name, null)
     if note == null => return Found(end: at + 1)
-    return Found(kind: "fn", text: note[1], title: "{note[0]}", url: options.headingIds ? "fn-{note[0]}" : "", end: end + 1)
+    return Found(kind: "fn", text: name, title: "{note[0]}", url: options.headingIds ? "fn-{note[0]}" : "", end: end + 1)
 }
 
 // An address in angle brackets.
@@ -805,6 +806,20 @@ fn closeAt(chars: list<string>, from: int, at: int, picture: bool, options: Opti
 
 // Reads the marks of one text. Code and addresses come before links, and links
 // before emphasis, as in CommonMark. HTML is text.
+// What `more` reads at `at`: a lowered or raised word, or a footnote. A `~` or
+// `^` that marks nothing stays text.
+fn moreMark(chars: list<string>, at: int, options: Options): Found? {
+    let char = chars[at]
+    let next = at + 1 < chars.length ? chars[at + 1] : ""
+    if char == "~" and next != "~" and (at == 0 or chars[at - 1] != "~") => return scriptAt(chars, at)
+    if char == "^" and (not options.extras or next != "[") => return scriptAt(chars, at)
+    if char == "[" and next == "^" {
+        let note = footnoteAt(chars, at, options)
+        if note.kind != "" => return note
+    }
+    return null
+}
+
 fn scan(text: string, options: Options): list<Piece> {
     let chars: list<string> = text->chars()
     let places = stops(text, chars, options.extras, options.extras or options.math, options.more)
@@ -831,6 +846,10 @@ fn scan(text: string, options: Options): list<Piece> {
     var more = true
     var found = Found(end: 0)
     let none = Piece(kind: "none")
+    // A text of many marks has few steps to spare, so the marks of `more` and of
+    // `extras` are looked up once.
+    let paired = options.more ? "*_~=" : "*_~"
+    let opening = options.extras ? "[!^" : "[!"
 
     while more {
         while places[place] < at { place += 1 }
@@ -841,15 +860,11 @@ fn scan(text: string, options: Options): list<Piece> {
         var end = at + 1
         if char == "" {
             outside = 0
-        } else if options.more and (char == "~" and (at + 1 >= chars.length or chars[at + 1] != "~") and (at == 0 or chars[at - 1] != "~") or char == "^" and (not options.extras or at + 1 >= chars.length or chars[at + 1] != "[")) {
-            found = scriptAt(chars, at)
+        } else if options.more and moreMark(chars, at, options) != null {
+            found = moreMark(chars, at, options) ?? found
             kind = found.kind
             end = found.end
-        } else if options.more and char == "[" and at + 1 < chars.length and chars[at + 1] == "^" and footnoteAt(chars, at, options).kind != "" {
-            found = footnoteAt(chars, at, options)
-            kind = found.kind
-            end = found.end
-        } else if "*_~"->contains(char) or char == "=" and options.more {
+        } else if paired->contains(char) {
             while end < chars.length and chars[end] == char { end += 1 }
             let next = run(at > from ? spans.length + 1 : spans.length, char, end - at, at > 0 ? chars[at - 1] : "", end < chars.length ? chars[end] : "")
             if next.opens or next.closes {
@@ -858,7 +873,7 @@ fn scan(text: string, options: Options): list<Piece> {
             }
         } else if char == "\n" {
             kind = "soft"
-        } else if char == "[" or char == "!" or char == "^" and options.extras {
+        } else if opening->contains(char) {
             kind = "open"
             if char != "[" { end += 1 }
         } else if char == "]" {
@@ -987,36 +1002,28 @@ fn smart(text: string, before: string, after: string): string {
 
 fn wordCharacter(char: string): bool => char != "" and (letters() + "0123456789_")->contains(char)
 
-// Text with each abbreviation as a piece of its own.
-fn shortened(text: string, short: map): list<Piece> {
-    var pieces: list<Piece> = [Piece(kind: "text", text: text)]
-    for name, title in short {
-        if not text->contains(name) { continue }
-        var next: list<Piece> = []
-        for one in pieces {
-            if one.kind != "text" or not one.text->contains(name) {
-                next->push(one)
-                continue
-            }
-            let parts = one.text->split(name)
-            var left = parts[0]
-            for at in 1..parts.length {
-                if wordCharacter(left == "" ? "" : left->last()) or wordCharacter(parts[at]->slice(0, 1)) {
-                    left += name + parts[at]
-                    continue
-                }
-                if left != "" { next->push(Piece(kind: "text", text: left)) }
-                next->push(Piece(kind: "short", text: name, title: title))
-                left = parts[at]
-            }
-            if left != "" { next->push(Piece(kind: "text", text: left)) }
-        }
-        pieces = next
+// Text with each abbreviation as a piece of its own. One pattern finds all of
+// them, so the work does not grow with their number.
+fn shortened(text: string, find: regex?, short: map): list<Piece> {
+    if find == null => return [Piece(kind: "text", text: text)]
+    var pieces: list<Piece> = []
+    var from = 0
+    for found in text->findAll(find) {
+        let before = found.start == 0 ? "" : text->slice(found.start - 1, found.start)
+        let after = found.end == text.length ? "" : text->slice(found.end, found.end + 1)
+        if wordCharacter(before) or wordCharacter(after) { continue }
+        // `&amp;` names a character, not the abbreviation `amp`.
+        if before in ["&", "#"] and after == ";" { continue }
+        if found.start > from { pieces->push(Piece(kind: "text", text: text->slice(from, found.start))) }
+        pieces->push(Piece(kind: "short", text: found.text, title: short->get(found.text)))
+        from = found.end
     }
+    if from < text.length { pieces->push(Piece(kind: "text", text: text->slice(from))) }
     return pieces
 }
 
-// The pieces of a run of text with what `extras` reads in it.
+// The pieces of a run of text with what `extras` reads in it. Abbreviations are
+// found before entities are read: what was counted is what is shown.
 fn smarter(pieces: list<Piece>, before: string, after: string, options: Options): list<Piece> {
     var out: list<Piece> = []
     for piece in pieces {
@@ -1024,8 +1031,16 @@ fn smarter(pieces: list<Piece>, before: string, after: string, options: Options)
             out->push(piece)
             continue
         }
-        let changed = smart(piece.text, before, after)
-        for one in shortened(changed, options.short) { out->push(one) }
+        let parts = shortened(piece.text, options.find, options.short)
+        for at in 0..parts.length {
+            if parts[at].kind != "text" {
+                out->push(parts[at])
+                continue
+            }
+            let left = at == 0 ? before : parts[at - 1].text->last()
+            let right = at + 1 < parts.length ? parts[at + 1].text->slice(0, 1) : after
+            out->push(Piece(kind: "text", text: smart(parts[at].text, left, right)))
+        }
     }
     return out
 }
@@ -1503,7 +1518,7 @@ fn heft(found: list<Definition>): int {
 
 // The characters that definitions add to the page: an address written once
 // can be used on every line, so the uses are counted before anything is drawn.
-fn repeated(page: Page, refs: map): int {
+fn repeated(page: Page, refs: map, noted: string): int {
     var texts: list<string> = []
     var rows: list<string> = []
     for at in 0..page.kinds.length {
@@ -1513,7 +1528,7 @@ fn repeated(page: Page, refs: map): int {
             texts->push(page.texts[at])
         }
     }
-    var same = (texts->join("\u0000") + "\u0000" + rows->join("\u0000"))->lower()->replace("\t", " ")->replace("\n", " ")
+    var same = (texts->join("\u0000") + "\u0000" + rows->join("\u0000") + "\u0000" + noted)->lower()->replace("\t", " ")->replace("\n", " ")
     while same->contains("  ") { same = same->replace("  ", " ") }
     same = same->replace("[ ", "[")->replace(" ]", "]")
     var size = 0
@@ -1521,15 +1536,12 @@ fn repeated(page: Page, refs: map): int {
     return size
 }
 
-// The characters that footnotes and abbreviations add: the words of each are
-// written again at each use.
-fn copied(page: Page): int {
-    let text = page.texts->join("\u0000")
-    var size = 0
-    let lower = text->lower()
-    for name, note in page.options.notes { size += lower->countOf("[^" + name + "]") * escapedSize(note[1]) }
-    for name, words in page.options.short { size += text->countOf(name) * (escapedSize(words) + 30) }
-    return size
+// The size of the words of a footnote at one use: their bytes, and more for
+// each mark that may start a piece of its own.
+fn noteSize(words: string): int {
+    var marks = 0
+    for mark in ["[", "`", "<", "|", "$", "\\", "*", "_", "~", "=", "^", "@", "://", "\n"] { marks += words->countOf(mark) }
+    return escapedSize(words) + 40 * marks + 40
 }
 
 // The bytes of a text at most once the page has escaped it. A view writes `"`
@@ -1860,7 +1872,15 @@ fn blocksOf(lines: list<string>, options: Options): Page {
             }
         }
     }
-    let read = Options(headingIds: options.headingIds, ownHosts: options.ownHosts, tableClass: options.tableClass, anyAddress: options.anyAddress, extras: options.extras, math: options.math, refs: refs, anyLinks: options.anyLinks, keepHtml: options.keepHtml, more: options.more, notes: numbered, short: short)
+    var find: regex? = null
+    if short.length > 0 {
+        // The longest first, so that the longer of two names wins.
+        let pattern = short->keys()->sortBy(fn(name) => 0 - name.length)->map(fn(name) => name->escapeRegex())->join("|")
+        // A pattern holds 1,024 bytes.
+        if pattern->toBytes().length + pattern->countOf("/") > 1000 => throw MarkdownError "Expected abbreviation names of at most 1000 bytes together, marks counted twice"
+        find = pattern->toRegex()
+    }
+    let read = Options(headingIds: options.headingIds, ownHosts: options.ownHosts, tableClass: options.tableClass, anyAddress: options.anyAddress, extras: options.extras, math: options.math, refs: refs, anyLinks: options.anyLinks, keepHtml: options.keepHtml, more: options.more, notes: numbered, short: short, find: find)
     return Page(kinds: kinds, depths: depths, texts: texts, labels: labels, loose: loose, ids: {}, options: read, classes: classes)
 }
 
@@ -1890,7 +1910,8 @@ fn classed(text: string): Cut {
     var id = ""
     for word in inside->slice(0, inside.length - 1)->split(" ") {
         if word->startsWith(".") and className(word->slice(1)) and classes.length < 8 {
-            classes->push(word->slice(1))
+            // A prefix, so that a text cannot take a class that the site styles.
+            classes->push("md-" + word->slice(1))
         } else if word->startsWith("#") and id == "" {
             id = word
         } else if word != "" {
@@ -1943,7 +1964,7 @@ fn footnotes(options: Options): list<Footnote> {
 }
 
 // The options for the words of a footnote, which name no footnote.
-fn unnoted(options: Options): Options => Options(headingIds: options.headingIds, ownHosts: options.ownHosts, extras: options.extras, math: options.math, refs: options.refs, anyAddress: options.anyAddress, anyLinks: options.anyLinks, more: options.more, short: options.short)
+fn unnoted(options: Options): Options => Options(headingIds: options.headingIds, ownHosts: options.ownHosts, extras: options.extras, math: options.math, refs: options.refs, anyAddress: options.anyAddress, anyLinks: options.anyLinks, more: options.more, short: options.short, find: options.find)
 
 // The text of a heading as an anchor: lower case, words joined by hyphens,
 // punctuation removed. Letters of every script are kept.
@@ -2045,25 +2066,42 @@ fn parse(source: string, options: Options, most: int = 65536): Page {
     let weight = long ? weigh(text) : 0
     if weight > 800000 => throw MarkdownError "Expected a shorter text: this long one has too many marks, quotes or keywords for one page"
     let page = blocksOf(lines, options)
+    // What is written once and shown often is counted before anything is drawn.
+    // The words of a footnote stand at each use of it in `blocks`, so they are
+    // counted so often, with the addresses and abbreviations inside them.
+    var added = 0
+    var said: list<string> = []
+    if page.options.notes.length > 0 {
+        let shown = page.texts->join("\u0000")->lower()
+        for name, note in page.options.notes {
+            let uses = shown->countOf("[^" + name + "]")
+            added += uses * noteSize(note[1])
+            if added > 300000 or long and weight + added > 800000 => throw MarkdownError "Expected at most 300000 characters of footnotes on the page"
+            said->push((note[1] + "\u0000")->repeat(uses))
+        }
+    }
+    let noted = said->join("")
     if page.options.refs.length > 0 {
-        let added = repeated(page, page.options.refs)
-        if added > 300000 => throw MarkdownError "Expected at most 300000 characters of addresses from link definitions"
-        // What the definitions add stands on the same page.
-        if long and weight + added > 800000 => throw MarkdownError "Expected a shorter text: with its link definitions this one is too much for one page"
+        let links = repeated(page, page.options.refs, noted)
+        if links > 300000 => throw MarkdownError "Expected at most 300000 characters of addresses from link definitions"
+        added += links
     }
-    if page.options.notes.length > 0 or page.options.short.length > 0 {
-        let added = copied(page)
-        if added > 300000 => throw MarkdownError "Expected at most 300000 characters of footnotes and abbreviations on the page"
-        if long and weight + added > 800000 => throw MarkdownError "Expected a shorter text: with its footnotes this one is too much for one page"
+    if page.options.short.length > 0 {
+        let shown = page.texts->join("\u0000") + "\u0000" + noted
+        for name, words in page.options.short { added += shown->countOf(name) * (escapedSize(words) + 30) }
     }
+    if added > 300000 => throw MarkdownError "Expected at most 300000 characters of footnotes, abbreviations and addresses on the page"
+    // It all stands on the same page.
+    if long and weight + added > 800000 => throw MarkdownError "Expected a shorter text: with what its definitions add this one is too much for one page"
     // Emphasis takes the most steps to read. Headings full of it, read once for
     // the anchor and once for the page, would go beyond the steps of a run, and
     // that cannot be caught.
-    if emphasis(text, options.more) > 10000 {
+    if page.options.notes.length > 0 or emphasis(text, options.more) > 10000 {
         var marks = 0
         for at in 0..page.kinds.length {
             if page.kinds[at] != "code" { marks += emphasis(page.texts[at], options.more) }
         }
+        for name, note in page.options.notes { marks += emphasis(note[1], options.more) }
         if marks > 10000 => throw MarkdownError "Expected at most 10000 marks of emphasis outside code"
     }
     return page
@@ -2157,19 +2195,20 @@ fn wordsIn(line: Line, from: int, to: int, options: Options): list<Span> {
         } else if piece.kind == "raw" {
             // Kept HTML says nothing.
             after = at + 1
-        } else if piece.kind == "fn" {
-            let note: Span = {text: "", style: style, url: "", note: wordsOf(piece.text, unnoted(options))}
-            spans->push(note)
         } else if piece.kind == "mail" {
             spans->push(spanOf(piece.text, style, piece.url))
-        } else if piece.kind == "sub" or piece.kind == "sup" {
-            spans->push(spanOf(piece.text, style + (piece.kind == "sub" ? "_" : "^"), url))
-        } else if piece.kind == "short" {
-            spans->push(spanOf(piece.text, style, url))
         } else if piece.kind == "note" {
             let note: Span = {text: "", style: style, url: "", note: wordsIn(line, at + 1, line.ends[at], options)}
             spans->push(note)
             after = line.ends[at]
+        } else if piece.kind == "fn" {
+            let words: list<Span> = options.said->get(piece.text)
+            let note: Span = {text: "", style: style, url: "", note: words}
+            spans->push(note)
+        } else if piece.kind == "sub" or piece.kind == "sup" {
+            spans->push(spanOf(piece.text, style + (piece.kind == "sub" ? "_" : "^"), url))
+        } else if piece.kind == "short" {
+            spans->push(spanOf(piece.text, style, url))
         } else {
             let mark = piece.kind == "strong" ? "b" : piece.kind == "em" ? "i" : piece.kind == "del" ? "s" : ""
             until->push(line.ends[at])
@@ -2189,6 +2228,9 @@ fn wordsIn(line: Line, from: int, to: int, options: Options): list<Span> {
 /// Throws MarkdownError as `html` does, and for more than 1,040,000 bytes of blocks. A block has about 90 bytes on top of its words, and a change of the look or address about 30.
 export fn blocks(source: string, anyAddress: bool = false, extras: bool = false, more: bool = false): list<Block> {
     let page = parse(source, Options(headingIds: true, anyAddress: anyAddress, extras: extras, more: more))
+    var said: map = {}
+    for name, note in page.options.notes { said = said->set(name, wordsOf(note[1], unnoted(page.options))) }
+    let options: Options = page.options->set("said", said)
     var found: list<Block> = []
     // One value holds all blocks, and the limit of the runtime cannot be caught.
     var bytes = 0
@@ -2203,13 +2245,13 @@ export fn blocks(source: string, anyAddress: bool = false, extras: bool = false,
         if kind == "table" {
             let lines = raw.text->split("\n")
             let width = cells(lines[0]).length
-            for line in lines { rows->push(Row(cells: cells(line)->take(width)->map(fn(cell) => Cell(spans: wordsOf(cell, page.options))))) }
+            for line in lines { rows->push(Row(cells: cells(line)->take(width)->map(fn(cell) => Cell(spans: wordsOf(cell, options))))) }
         }
         let number = heading or kind == "item" ? (raw.label == "" ? 0 : raw.label->toInt()) : 0
         let block = Block(
             kind: kind, depth: raw.depth, level: number, id: heading and raw.depth == 0 ? customId(raw.text) : "",
             label: heading or kind == "item" ? "" : raw.label, loose: page.loose->has("{at}"), text: kind == "code" ? raw.text : "",
-            spans: heading or kind == "text" ? wordsOf(heading ? titled(raw, page) : raw.text, page.options) : [], rows: rows
+            spans: heading or kind == "text" ? wordsOf(heading ? titled(raw, page) : raw.text, options) : [], rows: rows
         )
         bytes += "{block}"->toBytes().length + 2
         if bytes > 1040000 => throw MarkdownError "Expected at most 1040000 bytes of words and their looks, and found more by block {at + 1}"
