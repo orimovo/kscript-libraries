@@ -144,18 +144,34 @@ jobs:
           path: target/catalog
           if-no-files-found: error
 
-  companion-linux:
+  # The Debian builds never use the Ubuntu target cache. Let service and
+  # relay tests use these binaries as soon as their packaging checks pass.
+  companion-linux-build:
     needs: discover
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: ubuntu-24.04, platform: linux-x64 }
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
+      PLATFORM: linux-x64
       RUSTUP_TOOLCHAIN: 1.91.1
-      CARGO_TARGET_DIR: ${{ github.workspace }}/target/native
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.91.1 --profile minimal
+      - run: bash tools/companions.sh build
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: native-linux-x64
+          path: target-artifacts
+          if-no-files-found: error
+
+  companion-linux:
+    needs: discover
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      PLATFORM: linux-x64
+      RUSTUP_TOOLCHAIN: 1.91.1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -163,21 +179,12 @@ jobs:
       - run: rustup toolchain install 1.91.1 --profile minimal
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: ${{ matrix.platform }}
+          key: linux-x64
           workspaces: |
-            services -> ../target/native
-            registry -> ../target/native
+            services -> ../target/services
+            registry -> ../target/registry
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-      - name: Compile and test the optional tools
-        shell: bash
-        env:
-          PLATFORM: ${{ matrix.platform }}
-        run: bash tools/companions.sh
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
-        with:
-          name: native-${{ matrix.platform }}
-          path: target-artifacts
-          if-no-files-found: error
+      - run: bash tools/companions.sh test
 
   companions:
     needs: discover
@@ -194,7 +201,6 @@ jobs:
     timeout-minutes: 25
     env:
       RUSTUP_TOOLCHAIN: 1.91.1
-      CARGO_TARGET_DIR: ${{ github.workspace }}/target/native
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -204,8 +210,8 @@ jobs:
         with:
           key: ${{ matrix.platform }}
           workspaces: |
-            services -> ../target/native
-            registry -> ../target/native
+            services -> ../target/services
+            registry -> ../target/registry
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Compile and test the optional tools
         shell: bash
@@ -219,7 +225,7 @@ jobs:
           if-no-files-found: error
 
   # The compiler for Linux, built once for the jobs that only run it. They wait
-  # for companion-linux, which takes longer, so this adds no wait. A libraries
+  # for companion-linux-build, which takes longer, so this adds no wait. A libraries
   # job builds its own: there is one per system, and to wait would make it later.
   host:
     needs: discover
@@ -243,6 +249,10 @@ jobs:
           save-if: false
       - name: Build the host
         working-directory: toolchain
+        # Same link settings as the compiler's CI developer tools.
+        env:
+          CARGO_PROFILE_RELEASE_LTO: thin
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
         run: cargo build --locked --release --features host,debug,ide,mcp,fast-build --bins
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
@@ -305,7 +315,7 @@ jobs:
   # The digests of the programs that a command gets from this release. They are
   # part of the catalogue, so its signature covers them.
   programs:
-    needs: [catalog, companions, companion-linux, desktop]
+    needs: [catalog, companions, companion-linux-build, desktop]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -366,11 +376,19 @@ jobs:
         run: python -B tests/builds.py
       - name: Test candidate services against the compiler hosts
         working-directory: toolchain
+        # Match kscript-lang's debug harness. Only its disposable programs skip -O.
+        env:
+          CARGO_PROFILE_DEV_DEBUG: '0'
+          KSCRIPT_TEST_NO_OPT: '1'
         run: >-
           cargo test --locked --features host,mcp,lsp,debug --test it --
           debug:: mcp:: lsp:: process:: connect:: io::
       - name: Build the host
         working-directory: toolchain
+        # Same link settings as the compiler's CI developer tools.
+        env:
+          CARGO_PROFILE_RELEASE_LTO: thin
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
         run: cargo build --locked --release --features host,debug,ide,mcp,fast-build --bins
       - name: Test packages on VM and standalone executables
         shell: bash
@@ -392,7 +410,7 @@ jobs:
   # The tests of the native service, with a private PostgreSQL socket and a
   # Redis. Linux only. They take long, so tools/test_list.sh has parts of them.
   services:
-    needs: [discover, catalog, companion-linux, host]
+    needs: [discover, catalog, companion-linux-build, host]
     env:
       KSCRIPT_CATALOG: ${{ github.workspace }}/target/catalog/kscript-libraries-v1.json
     strategy:
@@ -437,7 +455,7 @@ jobs:
   # from this tree and the compiler of the other jobs. Nothing else runs them.
   # About six minutes of it is the real 30 s pairing and 5 min idle limits.
   relay:
-    needs: [discover, companion-linux, host]
+    needs: [discover, companion-linux-build, host]
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -516,7 +534,7 @@ jobs:
   # The one check the shared Mergify queue requires (orimovo/mergify-config).
   ci-ok:
     if: always()
-    needs: [discover, build, catalog, companion-linux, companions, host, desktop, programs, libraries, services, relay, cost, versions]
+    needs: [discover, build, catalog, companion-linux-build, companion-linux, companions, host, desktop, programs, libraries, services, relay, cost, versions]
     permissions:
       actions: read
     runs-on: ubuntu-24.04
@@ -528,7 +546,7 @@ jobs:
 
   tag:
     # A version tag is never moved, so it waits for every test.
-    needs: [libraries, services, relay, cost, host, desktop, programs, versions]
+    needs: [libraries, services, relay, cost, host, desktop, programs, versions, companion-linux]
     if: (github.event_name == 'push' || inputs.stable_editor || inputs.release_sha == github.sha) && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 5

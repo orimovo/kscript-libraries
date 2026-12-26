@@ -89,7 +89,7 @@ class Workflow(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
         self.assertIn('"$RELEASE_SHA" != "$GITHUB_SHA"', workflow)
         tag = workflow.split("\n  tag:\n")[1].split("\n  publish:\n")[0]
-        self.assertIn("needs: [libraries, services, relay, cost, host, desktop, programs, versions]", tag)
+        self.assertIn("needs: [libraries, services, relay, cost, host, desktop, programs, versions, companion-linux]", tag)
         self.assertIn("inputs.release_sha == github.sha", tag)
         self.assertIn("github.ref == 'refs/heads/main'", tag)
 
@@ -102,7 +102,7 @@ class Workflow(unittest.TestCase):
         # job to branch.yml or, when it does not belong there, to this list.
         self.assertEqual(jobs["required"] - jobs["branch"], {
             "discover", "build", "catalog", "programs", "versions", "companions", "relay", "cost",
-            "host", "ci-ok", "tag", "publish"})
+            "host", "ci-ok", "tag", "publish", "companion-linux-build"})
         for job in ("libraries", "services", "desktop"):
             # The service tests run the host that `host` builds for them.
             names = [job] + (["host"] if job == "services" else [])
@@ -116,11 +116,44 @@ class Workflow(unittest.TestCase):
                 self.assertTrue(command in " ".join(branch.split()), f"{command}: not in branch.yml")
         self.assertIn("bash tools/companions.sh", branch)
 
+    def test_linux_companion_tests_gate_merge_and_release(self):
+        source = (ROOT / ".github/workflows/libraries.yml").read_text()
+        def job(name):
+            return re.search(rf"(?ms)^  {name}:$(.*?)(?=^  [\w-]+:$|\Z)", source)[1]
+        self.assertIn("bash tools/companions.sh build", job("companion-linux-build"))
+        self.assertIn("bash tools/companions.sh test", job("companion-linux"))
+        for gate in ("tag", "ci-ok"):
+            self.assertIn("companion-linux", re.search(r"needs: \[(.*?)\]", job(gate))[1].split(", "))
+        for consumer in ("services", "relay"):
+            self.assertIn("companion-linux-build", re.search(r"needs: \[(.*?)\]", job(consumer))[1].split(", "))
+            self.assertIn("name: native-linux-x64", job(consumer))
+
     def test_a_host_handed_on_is_of_the_compiler_under_test(self):
         workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
         names = re.findall(r"(?m)^ +name: (host-.+)$", workflow)
         # Its upload and the two jobs that take it. Never `native-`, which a release collects.
         self.assertEqual(names, ["host-linux-x64-${{ needs.discover.outputs.compiler }}"] * 3)
+
+    def test_companions_cache_each_cargo_target_separately(self):
+        # rust-cache prunes a target to the dependencies of one workspace at a time.
+        for workflow, expected in (("branch", 1), ("libraries", 2)):
+            source = (ROOT / f".github/workflows/{workflow}.yml").read_text()
+            pairs = re.findall(r"(?m)^ +services -> (\S+)\n +registry -> (\S+)$", source)
+            self.assertEqual(pairs, [("../target/services", "../target/registry")] * expected, workflow)
+
+    def test_branch_service_jobs_share_one_build(self):
+        workflow = (ROOT / ".github/workflows/branch.yml").read_text()
+        build, jobs = workflow.split("\n  service-build:\n")[1].split("\n  services:\n")
+        services = jobs.split("\n  companion-linux:\n")[0]
+        self.assertNotIn("matrix:", build)
+        self.assertIn("cargo build", build)
+        self.assertIn("cargo +1.91.1 build", build)
+        self.assertNotIn("cargo ", services)
+        self.assertIn("needs: service-build", services)
+        self.assertIn("ref: ${{ needs.service-build.outputs.compiler }}", services)
+        # A retry of a failed shard can be on a later attempt than its build.
+        self.assertIn("name: service-tests-${{ github.run_attempt }}", build)
+        self.assertIn("name: service-tests-${{ needs.service-build.outputs.attempt }}", services)
 
     def test_each_part_of_the_service_tests_has_a_job(self):
         lists = (ROOT / "tools/test_list.sh").read_text()

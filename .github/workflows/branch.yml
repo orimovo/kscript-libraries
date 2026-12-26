@@ -134,12 +134,20 @@ jobs:
       - name: Test candidate services against the compiler hosts
         if: success() || inputs.carry_on && !cancelled()
         working-directory: toolchain
+        # Match kscript-lang's debug harness. Only its disposable programs skip -O.
+        env:
+          CARGO_PROFILE_DEV_DEBUG: '0'
+          KSCRIPT_TEST_NO_OPT: '1'
         run: >-
           cargo test --locked --features host,mcp,lsp,debug --test it --
           debug:: mcp:: lsp:: process:: connect:: io::
       - name: Build the host
         if: success() || inputs.carry_on && !cancelled()
         working-directory: toolchain
+        # Same link settings as the compiler's CI developer tools.
+        env:
+          CARGO_PROFILE_RELEASE_LTO: thin
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
         run: cargo build --locked --release --features host,debug,ide,mcp,fast-build --bins
       - name: Test packages on VM and standalone executables
         if: success() || inputs.carry_on && !cancelled()
@@ -157,19 +165,18 @@ jobs:
           "$RUNNER_TEMP/browser/node_modules/.bin/playwright" install --with-deps chromium firefox webkit
           NODE_PATH="$RUNNER_TEMP/browser/node_modules" python3 -B tests/live.py toolchain/target/release/kscript --browser
 
-  # The tests of the native service, in the parts of tools/test_list.sh.
-  services:
+  # Compile once for all three service jobs. Keep the compiler checkout at
+  # the same commit even if its branch moves while this run is in progress.
+  service-build:
     needs: start
     if: needs.start.outputs.run == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [deaths, queues, rest]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    outputs:
+      compiler: ${{ steps.compiler.outputs.commit }}
+      attempt: ${{ github.run_attempt }}
     env:
       KSCRIPT_CATALOG: ${{ github.workspace }}/target/catalog/kscript-libraries-v1.json
-      KSCRIPT_TEST_CARRY_ON: ${{ inputs.carry_on && '1' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -180,6 +187,8 @@ jobs:
           ref: ${{ needs.start.outputs.compiler }}
           path: toolchain
           persist-credentials: false
+      - id: compiler
+        run: echo "commit=$(git -C toolchain rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: libraries
@@ -204,11 +213,48 @@ jobs:
           (
             cd toolchain
             unset CARGO_TARGET_DIR
+            export CARGO_PROFILE_RELEASE_LTO=thin CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
             cargo build --locked --release --features host,debug,ide,mcp,fast-build --bins
           ) & host=$!
           rustup toolchain install 1.91.1 --profile minimal
           cargo +1.91.1 build --locked --release --manifest-path services/Cargo.toml
           wait "$host"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: service-tests-${{ github.run_attempt }}
+          path: |
+            target/catalog
+            target/native/release/kscript-services
+            toolchain/target/release/kscript*
+          if-no-files-found: error
+
+  # The tests of the native service, in the parts of tools/test_list.sh.
+  services:
+    needs: service-build
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [deaths, queues, rest]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      KSCRIPT_CATALOG: ${{ github.workspace }}/target/catalog/kscript-libraries-v1.json
+      KSCRIPT_TEST_CARRY_ON: ${{ inputs.carry_on && '1' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: orimovo/kscript-lang
+          ref: ${{ needs.service-build.outputs.compiler }}
+          path: toolchain
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: service-tests-${{ needs.service-build.outputs.attempt }}
+      # The download loses execute permissions. test_services.sh sets the service's.
+      - run: chmod +x toolchain/target/release/kscript*
       - name: Test the packaged service and an application with a private PostgreSQL socket
         env:
           KSCRIPT_TEST_PART: ${{ matrix.part }}
@@ -224,7 +270,6 @@ jobs:
     env:
       PLATFORM: linux-x64
       RUSTUP_TOOLCHAIN: 1.91.1
-      CARGO_TARGET_DIR: ${{ github.workspace }}/target/native
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -234,8 +279,8 @@ jobs:
         with:
           key: linux-x64
           workspaces: |
-            services -> ../target/native
-            registry -> ../target/native
+            services -> ../target/services
+            registry -> ../target/registry
           save-if: false
       - name: Compile and test the optional tools
         run: bash tools/companions.sh

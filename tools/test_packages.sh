@@ -10,20 +10,12 @@ if [[ "$RUNNER_OS" == Windows ]]; then
   runner=python
   cli=$cli.exe
 fi
-"$runner" -B tests/web.py "$cli"
-"$runner" -B tests/http_policy.py "$cli"
-"$runner" -B tests/error_answers.py "$cli"
-"$runner" -B tests/http_answers.py "$cli"
-"$runner" -B tests/http_requests.py "$cli"
-"$runner" -B tests/socket_server.py "$cli"
-"$runner" -B tests/middleware.py "$cli"
-"$runner" -B tests/typed_input.py "$cli"
-"$runner" -B tests/router.py "$cli"
-"$runner" -B tests/website.py "$cli"
-"$runner" -B tests/written_sql.py "$cli"
-"$runner" -B tests/test_app.py "$cli"
-"$runner" -B tests/test_calls.py "$cli"
-"$runner" -B tests/failure_log.py "$cli"
+# failure_log builds a native executable. Each site has its own temporary
+# project, config directory and loopback port.
+list_packages "$cli" tests/failure_log.py \
+  tests/web.py tests/http_policy.py tests/error_answers.py tests/http_answers.py \
+  tests/http_requests.py tests/socket_server.py tests/middleware.py tests/typed_input.py \
+  tests/router.py tests/website.py tests/written_sql.py tests/test_app.py tests/test_calls.py
 "$runner" -B tests/reload.py "$cli"
 "$runner" -B tests/i18n.py "$cli"
 "$runner" -B tests/localized.py "$cli"
@@ -43,20 +35,11 @@ fi
 "$runner" -B tests/terminal.py "$cli"
 "$runner" -B tests/console.py "$cli"
 "$runner" -B tests/settings.py "$cli"
-"$runner" -B tests/io_files.py "$cli"
-"$runner" -B tests/app_folders.py "$cli"
-"$runner" -B tests/process_run.py "$cli"
-"$runner" -B tests/static_files.py "$cli"
+list_packages "$cli" tests/static_files.py tests/io_files.py tests/app_folders.py tests/process_run.py
 "$runner" -B tests/file_answers.py "$cli"
 "$runner" -B tests/file_uploads.py "$cli"
-"$runner" -B tests/live.py "$cli"
-"$runner" -B tests/providers.py "$cli"
-"$runner" -B tests/docker.py "$cli"
-"$runner" -B tests/latex.py "$cli"
-"$runner" -B tests/documents.py "$cli"
-"$runner" -B tests/office.py "$cli"
-"$runner" -B tests/debug.py "$cli"
-"$runner" -B tests/docs.py "$cli"
+list_packages "$cli" tests/documents.py tests/live.py tests/providers.py tests/docker.py tests/latex.py
+list_packages "$cli" tests/docs.py tests/office.py tests/debug.py
 "$runner" -B tests/ide/grammar.py "$cli"
 "$runner" -B tests/ide/check.py "$cli" --editor
 "$runner" -B tests/test_list.py

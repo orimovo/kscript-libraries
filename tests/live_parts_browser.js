@@ -371,7 +371,9 @@ module.exports = ({ origin, open, done, until, loads, text, component, focused, 
         await is(page, "#last", "loaded");
         const cell = page.getByRole("textbox", { name: "Cell" });
         await cell.fill("abc");
-        await cell.press("Home");
+        // Home scrolls the document in macOS Firefox and leaves the caret at the end.
+        await cell.press(process.platform === "darwin" ? "Meta+ArrowLeft" : "Home");
+        assert.equal(await cell.evaluate(input => input.selectionStart), 0);
         await page.keyboard.press("Delete");
         assert.equal(await cell.inputValue(), "bc");
         await page.keyboard.press("Enter");
