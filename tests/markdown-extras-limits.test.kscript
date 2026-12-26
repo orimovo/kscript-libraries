@@ -127,12 +127,11 @@ fn testTheErrorNamesTheLimit() {
     assert(named)
 }
 
-// The anchor page writes a `#` address beyond ASCII as `%` codes, three bytes a byte.
-fn testEncodedAddressesInFootnoteWordsAreCounted() {
+// The page writes a `#` address beyond ASCII as `%` codes, three bytes a byte.
+fn testEncodedAddressesInFootnoteWordsStayInAReply() {
     let linked = "x[^n]\n\n[a]: #" + "🦉"->repeat(1000) + "\n\n[^n]: " + "[a] "->repeat(60)
-    assert(refused(linked) and refusedByBlocks(linked))
-    let inline = "x[^n]"->repeat(60) + "\n\n[^n]: [t](#" + "🦉"->repeat(500) + ")"
-    assert(refused(inline) and refusedByBlocks(inline))
+    let source = linked + "\n\n" + ('"'->repeat(7000) + "\n")->repeat(7)
+    assert(source.length < 65536 and refused(source))
 }
 
 // The anchor comes from the words that show, not from the start of the source.
@@ -160,4 +159,31 @@ fn testTagsAndWhatExtrasAddStayInAReply() {
     var stopped = false
     try { bytes = markdown.html(source, extras: true)->toString()->toBytes().length } catch MarkdownError { stopped = true }
     assert(stopped or bytes <= 1048576)
+}
+
+// A row without a pipe is a row of a table all the same.
+fn testRowsWithoutAPipeStayInAReply() {
+    let abbreviations = "*[HT]: " + "w"->repeat(9000) + "\n\n" + "HT "->repeat(32)
+    let links = "\n\n[r]: /" + "a"->repeat(990) + "\n\n" + "[r] "->repeat(290)
+    let table = "\n\n|h|\n|:-:|\n" + "a\n"->repeat(9000) + "\n" + ('"'->repeat(7000) + "\n")->repeat(4)
+    let source = abbreviations + links + table
+    assert(source.length < 65536 and refused(source))
+}
+
+// The page writes such an address as `%` codes, three bytes a byte.
+fn testAddressesAfterASpaceStayInAReply() {
+    let source = "*[HT]: " + '"'->repeat(1500) + "\n\n" + "HT "->repeat(33) + "\n\n" + ("[t]( #" + "🦉"->repeat(1000) + ")\n\n")->repeat(63)
+    assert(source.length < 65536 and refused(source))
+}
+
+fn testAddressesAfterALineEndStayInAReply() {
+    let source = "*[HT]: " + '"'->repeat(1500) + "\n\n" + "HT "->repeat(33) + "\n\n" + ("[t](\n#" + "🦉"->repeat(1000) + ")\n\n")->repeat(63)
+    assert(source.length < 65536 and refused(source))
+}
+
+// A box is added by `extras` too: the page is then measured.
+fn testABoxOnALargePageStaysInAReply() {
+    let table = "|a"->repeat(8) + "|\n" + "|:-:"->repeat(8) + "|\n" + ("|"->repeat(9) + "\n")->repeat(5200)
+    let source = table + "\n::: aside\nx\n:::\n"
+    assert(source.length < 65536 and refused(source))
 }

@@ -20,7 +20,8 @@
 | A text could take any class of the site | `md-` before every class from the text | `testClasses…` |
 | A `\|` in a table cell was counted as written and drawn as `|` | The counts read a table as it is drawn | `testAn…BehindAnEscapedBar…`, `testAFootnoteBehind…` |
 | Long abbreviation names gave the engine's own error | `MarkdownError` | `testAbbreviationsTooMany…` |
-| Figures and heading anchors were not counted; `#` addresses with letters beyond ASCII were counted once | One limit on what `extras` add, and a check that the page with them fits a reply. A text without `extras` has the limits it had | `testFigureDescriptions…`, `testHeadingAnchors…`, `testAnchors…`, `testEncodedAddresses…`, `testALongTable…`, `testTags…`, `testATextWithoutExtras…` |
+| Figures and heading anchors were not counted | One limit on what `extras` add. A text without `extras` has the limits it had | `testFigureDescriptions…`, `testHeadingAnchors…`, `testAnchors…`, `testALongTable…`, `testATextWithoutExtras…` |
+| An estimate of the page was beaten: rows without a pipe, `%` codes after a space, tags | No estimate. When `extras` added anything, the drawn page is measured | `testRowsWithoutAPipe…`, `testAddresses…`, `testABox…`, `testTags…` |
 
 The footnote line of `tests/documents-limits.test.kscript` went past the step limit on this branch (`tests/documents.py` failed, as did `documents-extras`, which ran no test). The marks of `more` are now looked up once, and both pass.
 
