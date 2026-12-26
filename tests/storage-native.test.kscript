@@ -19,11 +19,14 @@ orm Host(unique: [["shop", "fee"]], index: ["fee"]) {
     wait: duration = "30s",
     pause: duration? = null
 }
+orm Due with [orm.Owned, orm.SoftDeletes] { id: orm.Id, amount: money, state: string = "new" }
+orm Basket { id: orm.Id, goods: orm.ManyToMany<Good> }
+orm Good { id: orm.Id, price: money, baskets: orm.ManyToMany<Basket> }
 orm Till { id: orm.Id, name: string, takings: orm.HasMany<Taking> }
 orm Taking { id: orm.Id, till_id: Till.Id, sum: money, till: orm.BelongsTo<Till> }
 orm Kept { id: orm.Id, secret: hidden money, prices: list<money>, hosts: list<ip>, ports: list<port>, waits: list<duration> }
 
-let plan = [database.tables([Host, Till, Taking, Kept])]
+let plan = [database.tables([Host, Due, Basket, Good, Till, Taking, Kept])]
 assert(database.migrate(plan) == 1)
 
 let one = Host->create(price: GBP19.99, fee: GBP1, who: "@ann", address: "2001:DB8::1", net: "10.0.0.0/8", card: "00-1A-2B-3C-4D-5E", version: "1.2.3", digest: "FF0A", at: 8080, wait: 5m, pause: -1500ms)
@@ -181,6 +184,61 @@ assert(read.secret->isHidden() and read.secret->reveal() == GBP9)
 assert(read.prices == [GBP1, KWD2] and read.hosts->map(fn(host) => host->type()) == ["ip", "ip"])
 assert(read.ports->map(fn(item) => item->type()) == ["port", "port"] and read.waits == [1s, 2m])
 
+// Another owner's currency and a deleted row are not among the rows.
+let ann = Due->ownedBy("ann")
+let bob = Due->ownedBy("bob")
+ann->create(amount: GBP2)
+ann->create(amount: GBP1)
+bob->create(amount: EUR9)
+assert(ann->orderBy(.amount)->rows(10)->map(fn(row) => row.amount) == [GBP1, GBP2] and ann->sum(.amount) == GBP3)
+let gone = ann->create(amount: USD5)
+fn claimed(): string {
+    let rows = Due->ownedBy("ann")->where(state: "new")->orderBy(.amount)->claim(10, state: "taken") catch ModelError => return err.code
+    return "claimed"
+}
+assert(claimed() == "currencies" and ann->where(state: "new")->count() == 3)
+assert(ann->delete(gone.id) and ann->sum(.amount) == GBP3 and claimed() == "claimed")
+fn every_owner(): string {
+    let found = Due->anyOwner()->sum(.amount) catch ModelError => return err.code
+    return "added"
+}
+assert(every_owner() == "currencies")
+
+// Through a link table, each owner's rows again by themselves.
+let basket = Basket->create()
+let second = Basket->create()
+let apple = Good->create(price: GBP2)
+let pear = Good->create(price: GBP1)
+let fig = Good->create(price: EUR1)
+Basket->link(basket.id, .goods, apple.id)
+Basket->link(basket.id, .goods, pear.id)
+Basket->link(second.id, .goods, fig.id)
+fn contents(): string {
+    var found = []
+    let baskets = Basket->orderBy(.id)->with([.goods], from: Good->orderBy(.price))->rows(10) catch ModelError => return err.code
+    for one in baskets { found->push(one.goods->all()->map(fn(good) => good.price)) }
+    return found->toJson()
+}
+assert(contents() == [[GBP1, GBP2], [EUR1]]->toJson())
+Basket->link(second.id, .goods, apple.id)
+assert(contents() == "currencies")
+
+// The largest and the smallest amount stay exact, and a total past them is refused.
+let most = Good->create(price: GBP92233720368547758.07)
+assert(Good->find(most.id)?.price == GBP92233720368547758.07)
+assert(Good->create(price: -GBP92233720368547758.07).price == -GBP92233720368547758.07)
+let again_most = Good->create(price: GBP92233720368547758.07)
+fn over(): string {
+    let found = Good->where(price: GBP92233720368547758.07)->sum(.price) catch Unavailable => return err.type
+    return "added"
+}
+assert(over() == "Unavailable")
+
+// A hidden value stays out of a query that is shown.
+assert(Kept->where(secret: GBP9)->count() == 1)
+let shown = Kept->where(secret: GBP9)->toSql()
+assert(shown.params->slice(0, 2) == ["[hidden]", "[hidden]"])
+
 // Made-up records fit their fields.
 let made = Host->fake(3, values: {shop: 3})
 assert(made.length == 3 and made[0].price->type() == "money" and made[0].address->type() == "ip" and made[0].at->type() == "port")
@@ -206,8 +264,9 @@ assert(made_by_hand->contains('"at" BIGINT NOT NULL') and made_by_hand->contains
 fn declared(what: int): string {
     if what == 0 { let q = orm.schema({table: "a", key: "id", fields: {id: orm.Field.integer, price: orm.Field.money, price_currency: orm.Field.text}, nullable: []}, "sqlite") catch ModelError => return err.code }
     if what == 1 { let q = orm.model("a", {price: orm.Field.money}, key: "price") catch ModelError => return err.code }
+    if what == 2 { let q = orm.field(orm.model("a", {id: orm.Field.integer}), "price", {name: "money", nullable: false, refinement: null, default: null, unique: true}) catch ModelError => return err.code }
     return "declared"
 }
-assert(declared(0) == "money_column" and declared(1) == "model_key")
+assert(declared(0) == "money_column" and declared(1) == "model_key" and declared(2) == "money_unique")
 assert(sql.rollback(migration.plan(plan, sql.dialect())).ok)
 echo "storage passed"
