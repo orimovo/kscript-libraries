@@ -642,7 +642,7 @@ export fn table(self: Document, head: list, rows: list, align: list<Align>? = nu
     let doc = document.new()->table(["Bird", "Kind", "Seen"], [[document.cell("Total", across: 2), 44]])
     assert(doc->toHtml(fragment: true)->contains('<td colspan="2">Total</td>'))
 }
-export fn cell(words: any, across: int = 1): Cell => Cell(words: spansOf(words), across: across)
+export fn cell(words: string|list, across: int = 1): Cell => Cell(words: spansOf(words), across: across)
 
 fn wideCell(value: any): bool => value->type() == "map" and value->get("across", null) != null
 
