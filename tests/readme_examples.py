@@ -46,7 +46,7 @@ INVENTORY = {
     "component": 9,
     "convert": 2,
     "country": 1,
-    "crypto": 2,
+    "crypto": 3,
     "csv": 1,
     "database": 3,
     "debug": 0,

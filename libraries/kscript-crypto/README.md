@@ -22,6 +22,28 @@ if not crypto.verifyHmacSha256("example-key", "seed:42", mac) => throw Signature
 
 `hmacSha256(key, message)` signs the UTF-8 bytes of `message` and returns 64 lowercase hexadecimal characters. `verifyHmacSha256(key, message, mac)` compares in constant time and returns false for a wrong or malformed `mac`, including uppercase hex. Both accept a key of 1 to 1024 bytes and a message of at most 65536 bytes, and throw `CryptoService` outside those limits. Keys are text, so pick a random one such as `randomToken()` output. They need `kscript-services` 0.1.0-rc.6 or later.
 
+## Older hashes, and webhooks
+
+```kscript
+import "kscript/crypto" as crypto
+
+let mac = crypto.hmac("webhook-secret", "body", hash: crypto.Hash.sha1, base64: true)
+if not crypto.verifyHmac("webhook-secret", "body", mac, hash: crypto.Hash.sha1, base64: true) => throw Signature "Invalid signature"
+echo crypto.sha512("abc")
+echo crypto.legacyMd5("ann@example.org")
+```
+
+| Function | Gives |
+| --- | --- |
+| `sha512(value)` | 128 hexadecimal characters |
+| `hmac(key, message, hash: crypto.Hash.sha256, base64: false)` | The HMAC with `sha1`, `sha256` or `sha512`, in hexadecimal or base64 |
+| `verifyHmac(key, message, mac, hash:, base64:)` | True when `mac` fits, compared in constant time. Hexadecimal is lowercase |
+| `legacyMd5(value)`, `legacySha1(value)` | The old digests |
+
+⚠️ `legacyMd5`, `legacySha1` and `Hash.sha1` are only to talk to old systems, never for passwords or signatures of your own.
+
+These need `kscript-services` 0.1.0-rc.34 or later.
+
 ## Ed25519 signatures
 
 ```kscript

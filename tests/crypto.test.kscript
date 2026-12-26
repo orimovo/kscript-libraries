@@ -1,0 +1,18 @@
+import "kscript/crypto" as crypto
+
+assert(crypto.legacyMd5("abc") == "900150983cd24fb0d6963f7d28e17f72")
+assert(crypto.legacySha1("abc") == "a9993e364706816aba3e25717850c26c9cd0d89d")
+assert(crypto.sha512("abc")->startsWith("ddaf35a193617aba") and crypto.sha512("abc").length == 128)
+
+// RFC 2202 and RFC 4231, in hexadecimal and in base64.
+let message = "what do ya want for nothing?"
+assert(crypto.hmac("Jefe", message, hash: crypto.Hash.sha1) == "effcdf6ae5eb2fa2d27416d5f184df9c259a7c79")
+assert(crypto.hmac("Jefe", message, hash: crypto.Hash.sha512)->startsWith("164b7a7bfcf819e2"))
+assert(crypto.hmac("Jefe", message) == crypto.hmacSha256("Jefe", message))
+let signed = crypto.hmac("Jefe", message, base64: true)
+assert(signed == "W9zBRr9gdU5qBCQmCJV1x1oAPwidJzmDnexYuWTsOEM=")
+assert(crypto.verifyHmac("Jefe", message, signed, base64: true))
+assert(not crypto.verifyHmac("Jefe", message + " ", signed, base64: true))
+assert(crypto.verifyHmac("Jefe", message, "effcdf6ae5eb2fa2d27416d5f184df9c259a7c79", hash: crypto.Hash.sha1))
+
+echo "crypto passed"

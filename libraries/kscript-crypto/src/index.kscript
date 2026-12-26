@@ -31,6 +31,34 @@ export fn randomToken(): string => request(["crypto.randomToken"])
 /// Returns a random 256-bit token as 43 unpadded base64url characters.
 export fn randomUrlToken(): string => base64Url(randomToken())
 
+// One value back, or `ok` of 0 or 1.
+fn holds(fields: list<string>): bool {
+    let result = request(fields)
+    if not (result in ["0", "1"]) => throw CryptoService "Invalid verification result"
+    return result == "1"
+}
+
+fn written(base64: bool): string => base64 ? "base64" : "hex"
+
+/// The SHA-512 digest of a value as 128 lowercase hexadecimal characters.
+export fn sha512(value: string): string => request(["crypto.sha512", value])
+
+/// The SHA-1 digest, for the checksums of older systems. SHA-1 is broken: use `sha256` for anything new.
+export fn legacySha1(value: string): string => request(["crypto.legacySha1", value])
+
+/// The MD5 digest, for older systems such as Gravatar links. MD5 is broken: use `sha256` for anything new.
+export fn legacyMd5(value: string): string => request(["crypto.legacyMd5", value])
+
+/// The HMAC of a message, in lowercase hexadecimal or in base64, as the system you talk to sends it.
+export fn hmac(key: string, message: string, hash: Hash = Hash.sha256, base64: bool = false): string {
+    return request(["crypto.hmac", "{hash}", written(base64), key, message])
+}
+
+/// True when `mac` is the HMAC of the message. The service compares in constant time.
+export fn verifyHmac(key: string, message: string, mac: string, hash: Hash = Hash.sha256, base64: bool = false): bool {
+    return holds(["crypto.verifyHmac", "{hash}", written(base64), key, message, mac])
+}
+
 // Re-encodes the service's 64 hex digits. `toBase64Url` reads text, so it
 // cannot carry raw bytes. Three digits (12 bits) make two characters and the
 // last digit, padded with two zero bits, makes one.
