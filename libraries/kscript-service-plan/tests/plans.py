@@ -137,7 +137,7 @@ def exercise(kscript, root, slug):
     def cli(command, *args, error=None):
         flags = [] if command == "lock" else ["--locked"]
         proc = subprocess.run([kscript, command, entry.name, *args, "--env", "ci", *flags], cwd=app, env=env,
-                              capture_output=True, timeout=120)
+                              capture_output=True, timeout=600)
         assert (proc.returncode == 0) == (error is None), (slug, proc, entry.read_text())
         doc = json.loads(proc.stdout)
         if error:

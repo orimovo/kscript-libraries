@@ -200,6 +200,29 @@ kscript run main.kscript --service /absolute/path/to/kscript-services --write fi
 
 Bytes and downloads need `kscript-services` 0.1.0-rc.20. An older one answers `unavailable`, and nothing is sent.
 
+## Answer calls in a test
+
+⚠️ From KScript 0.18.0.
+
+```text
+import "kscript/client" as client
+
+fn testRates() {
+    client.fake([client.reply("https://api.example.com/rates", body: "[1]")])
+    assert(loadRates() == [1])
+    assert(client.sent()[0].method == "GET")
+}
+```
+
+| Rule | Detail |
+| --- | --- |
+| No connection | Once `fake` is called, no web call of this library goes out. No `--service` is needed |
+| Match | The whole address, and the method when `reply` names one. The first that fits answers |
+| Any other call | Fails the test with `KS_TEST_FAKE`. The report lists what had no reply |
+| Downloads | `download` and `downloadOver` fail with `KS_TEST_FAKE` |
+| `jsonString` | Reads through the provider as always, so it needs `--service` |
+| Ends | With the test case. Only the application may call `fake` and `sent` |
+
 ## Checks
 
 `python3 -B tests/client_files.py KSCRIPT SERVICE` covers bytes and downloads. The [loopback tests](../../tests/webstack.py) cover both KScript backends, origin checks, grants, chunked bodies, timeouts and TLS refusal.
