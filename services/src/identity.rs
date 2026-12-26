@@ -894,9 +894,9 @@ impl Identity {
     }
 
     /// How long a refused password check takes at least, so that its time does
-    /// not say whose address it was. A hash of another system takes longer to
-    /// check than ours, so while the store holds one this is half as long again
-    /// as the slowest kind held takes on this machine, measured once.
+    /// not say whose address it was. None while the store holds no hash of
+    /// another system. Each kind held is measured once, and the longest of
+    /// those times sets the floor.
     fn refusal_floor(&mut self) -> Result<Option<Duration>, &'static str> {
         let held = self.old_kinds()?;
         if held.is_empty() {
