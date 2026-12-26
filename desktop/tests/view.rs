@@ -254,7 +254,7 @@ fn a_list_opens_and_tells_which_line_was_chosen() {
     app.run();
     let path = path(list, &[0]);
     let value = "Purple".into();
-    assert_eq!(events(&app), [Event::Choose { path, value }]);
+    assert_eq!(events(&app), [Event::Choose { path, value, at: 2 }]);
     assert!(app.query_by_label("Purple").is_none());
 }
 
