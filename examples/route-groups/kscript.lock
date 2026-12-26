@@ -11,11 +11,11 @@
       "manifest": {
         "name": "kscript/component",
         "parts": {
-          "client.kscript": "a18936e690cf3c42f6ba700d625e21c9eb11b44f3f92dd12221937f3d7974b17",
+          "client.kscript": "dfcc7ad42748c15537d052f31b9fa270315d66b58459d72ec941f2233ada9855",
           "types.kscript": "a9109f9b38f575f562f4fe9205a5aba616028480cfaa8482425b60419f3b043f"
         },
-        "sha256": "35178167ad1ffb3aada4ee7ff310a2dbfe8459cffeaf6ab33a9c44e13960e39b",
-        "version": "0.1.0-rc.15"
+        "sha256": "e41ed2d2f2dbf2b10e4546777b989b396f0fcade54eea1e05c0d940f113461dc",
+        "version": "0.1.0-rc.16"
       },
       "sha256": "0f22bca80af909e68a3bcfb0fa70fbba6c4695426a2410cb648bc373e8c78a5f"
     },

@@ -269,6 +269,8 @@ export fn reference(self: Migration, name: string, to: string, key: string = "id
 export fn timestamps(self: Migration): Migration {
     return add(add(self, "created_at", "text", nullable: true), "updated_at", "text", nullable: true)
 }
+/// The column of `orm.SoftDeletes`: `deleted_at`, null until a row is deleted.
+export fn softDeletes(self: Migration): Migration => add(self, "deleted_at", "text", nullable: true)
 
 fn amend(self: Migration, key: string, value: any): Migration {
     if self.group == "" or self.columns.length == 0 {

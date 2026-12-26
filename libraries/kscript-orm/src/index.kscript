@@ -14,6 +14,12 @@ fn quoted(name: string): string {
     return '"' + name + '"'
 }
 
+// A new pointer to a row reads `deleted_at` as the mark of a deleted one, so
+// the name means nothing else.
+fn reserved(item: Model, name: string) {
+    if name == "deleted_at" and (item.stamps ?? {})->get("deleted", "") != name => throw ModelError "deleted_at belongs to soft delete. Add with [orm.SoftDeletes] and leave the field out, or give it another name"
+}
+
 fn checked(item: Model): Model {
     if not identifier(item.table) or not item.fields->has(item.key) => throw ModelError "Invalid table or missing primary key"
     if item.fields->keys().length > 64 or (item.key in item.nullable) => throw ModelError "Use at most 64 fields and a nonnullable key"
@@ -21,6 +27,7 @@ fn checked(item: Model): Model {
     for name in item.hidden ?? [] { if not item.fields->has(name) => throw ModelError "Unknown hidden field" }
     for name, value in item.fields {
         if not identifier(name) => throw ModelError "Invalid field name"
+        reserved(item, name)
         let kind: Field = value
         if name == item.key { if not (kind in [Field.integer, Field.text, Field.uuid, Field.slug]) => throw ModelError "Invalid primary key type" }
     }
@@ -105,10 +112,16 @@ export fn field(self: Model, name: string, type: FieldType): Model {
         if type.unique == true or type.hidden == true or type.nullable or type.cascade == true or type.setNull == true => throw ModelError "A field that names one of several models takes no flag"
         return self->set("fields", self.fields->set(name, kind(type)))->set("targets", (self.targets ?? {})->set(name, type.targets))
     }
-    // `create` leaves the field out, so the database must number it.
-    if type.filled == true and name != self.key => throw ModelError "Only the primary key can be an orm.Id. Use the other model's own ID here, such as Author.Id"
     var item: Model = self->set("fields", self.fields->set(name, kind(type)))
-    if type.filled == true { item = item->set("numbered", true) }
+    // `create` leaves the field out: the database numbers the key, and the verbs write a time.
+    if type.filled == true {
+        if name == self.key {
+            item = item->set("numbered", true)
+        } else {
+            item = stamped(item, name, type)
+        }
+    }
+    reserved(item, name)
     if type.nullable { item = item->set("nullable", item.nullable->push(name)) }
     if type.unique == true { item = item->set("unique", (item.unique ?? [])->push(name)) }
     // The compiler's value rules as data: [min, max, oneOf, fold, pattern, ...values].
@@ -116,6 +129,46 @@ export fn field(self: Model, name: string, type: FieldType): Model {
     if type.hidden == true { item = item->set("hidden", (item.hidden ?? [])->push(name)) }
     if type.default != null { item = item->set("defaults", (item.defaults ?? {})->set(name, type.hidden == true ? type.default->hide() : type.default)) }
     return referring(item, name, type)
+}
+
+// Which of the three times a field holds: by its type, `orm.CreatedAt` and so
+// on under whatever name orm was imported, or else by its name. A field that
+// `with [..]` brings in names no type.
+fn stamped(item: Model, name: string, type: FieldType): Model {
+    let typed = {CreatedAt: "created", UpdatedAt: "updated", DeletedAt: "deleted"}->get((type.refinement ?? "")->split(".")->last(), "")
+    let what = typed != "" ? typed : {created_at: "created", updated_at: "updated", deleted_at: "deleted"}->get(name, "")
+    if what == "" => throw ModelError "Only the primary key can be an orm.Id. Use the other model's own ID here, such as Author.Id"
+    if (item.stamps ?? {})->has(what) => throw ModelError "A model has one field of each time"
+    if what == "deleted" and not type.nullable => throw ModelError "An orm.DeletedAt field must be nullable"
+    return item->set("stamps", (item.stamps ?? {})->set(what, name))
+}
+
+// The time now in UTC, such as 2026-12-25T10:00:00Z. Always 20 characters, so
+// the order of the text is the order of time.
+fn moment(): string {
+    let seconds = hostClock()->divFloor(1000)
+    let left = seconds->modFloor(86400)
+    // Days since 1 March 0000, split into the cycles of the Gregorian calendar.
+    let days = seconds->divFloor(86400) + 719468
+    let era = days->divFloor(146097)
+    let inEra = days - era * 146097
+    let turn = (inEra - inEra->divFloor(1460) + inEra->divFloor(36524) - inEra->divFloor(146096))->divFloor(365)
+    let inYear = inEra - (365 * turn + turn->divFloor(4) - turn->divFloor(100))
+    let march = (5 * inYear + 2)->divFloor(153)
+    let day = inYear - (153 * march + 2)->divFloor(5) + 1
+    let month = march < 10 ? march + 3 : march - 9
+    let pad = fn(value: int): string => ("0" + value->toString())->slice(-2)
+    return "{turn + era * 400 + (month <= 2 ? 1 : 0)}-{pad(month)}-{pad(day)}T{pad(left->divFloor(3600))}:{pad(left->divFloor(60) % 60)}:{pad(left % 60)}Z"
+}
+
+// The values with the time in the named fields of the model.
+fn timed(item: Model, values: map, whats: list<string>, now: string): map {
+    var found = values
+    for what in whats {
+        let name: string? = (item.stamps ?? {})->get(what, null)
+        if name != null { found = found->set(name, now) }
+    }
+    return found
 }
 
 /// The compiler calls this with the `rule` lines of a model.
@@ -345,22 +398,68 @@ fn stored(item: Model, given: map): map {
     return values
 }
 
+// The values without the times. This package writes them, and a request or a
+// record that was read may hold its own.
+fn untimed(item: Model, values: map): map {
+    var given = values
+    for name in (item.stamps ?? {})->values() { given = given->remove(name) }
+    return given
+}
+
+// A deleted row is still in its table, so the database takes its ID. This SQL
+// holds while the row that an ID names is not a deleted one, and is empty for a
+// field that needs no test. A table without the column answers from the outer one.
+fn live(item: Model, name: string, slot: string): string {
+    let to: map? = (item.references ?? {})->get(name, null)
+    if to == null { return "" }
+    var column = "deleted_at"
+    for _, found in item.relations ?? {} {
+        let relation: Relation = found
+        if relation.kind != "BelongsTo" or relation.by != name { continue }
+        let other = relation.model
+        if other == null { continue }
+        column = (other.stamps ?? {})->get("deleted", "")
+    }
+    if column == "" { return "" }
+    let mark = quoted(column)
+    return "(SELECT COUNT(*) FROM (SELECT NULL AS " + mark + ") AS fallback WHERE (SELECT CASE WHEN " + mark + " IS NULL THEN 0 ELSE 1 END FROM " + quoted(to["table"]) + " WHERE " + quoted(to["key"]) + " = " + slot + " LIMIT 1) = 1) = 0"
+}
+
+// The first field that names a deleted row, to say why a write changed nothing.
+fn lost(item: Model, values: map): string? {
+    for name, value in values {
+        let test = value == null ? "" : live(item, name, "$1")
+        if test != "" and answered(sql.query("SELECT 1 AS n WHERE " + test, params: [value])).length == 0 { return name }
+    }
+    return null
+}
+
 // What a web handler answers with 422: the field and why.
 fn refusal(path: string, code: string): map {
     return {type: "Validation", message: "The database refused a value", path: path, errors: [{path: path, code: code, expected: ""}]}
 }
 
-/// Saves one new row and gives it back with its ID: `let book = Book->create(title: "Dune")`, or a whole record as `Book->create(book)`. A field left out takes its default. The values are checked by the rules of the model before anything is saved. A value another row has, or an ID that leads to no row, throws Validation with `errors`. A primary key you chose yourself that is taken throws Conflict.
+/// Saves one new row and gives it back with its ID: `let book = Book->create(title: "Dune")`, or a whole record as `Book->create(book)`. A field left out takes its default. The values are checked by the rules of the model before anything is saved. A value another row has, or an ID that leads to no row or to a deleted one, throws Validation with `errors`. A primary key you chose yourself that is taken throws Conflict.
 export fn create(self: Model, values: Self.New): Self {
     let item = unfiltered(self)
-    let given = stored(item, values)
+    let given = timed(item, stored(item, values), ["created", "updated"], moment())
     let row = cells(item, given)
     let names = row->keys()->map(quoted)->join(", ")
     var slots = []
     for i in 0..row->keys().length { slots = slots->push("$" + (i + 1)->toString()) }
-    let tail = names == "" ? " DEFAULT VALUES" : " (" + names + ") VALUES (" + slots->join(", ") + ")"
+    var tests = []
+    var place = 0
+    for name, value in row {
+        place += 1
+        let test = value == null ? "" : live(item, name, "$" + place->toString())
+        if test != "" { tests = tests->push(test) }
+    }
+    // A row that names others is written only while none of them is deleted.
+    let chosen = tests->isEmpty() ? " VALUES (" + slots->join(", ") + ")" : " SELECT " + slots->join(", ") + " WHERE " + tests->join(" AND ")
+    let tail = names == "" ? " DEFAULT VALUES" : " (" + names + ")" + chosen
     let saved = written(item, "INSERT INTO " + quoted(item.table) + tail, row->values())
     if saved == null => throw refused(item, given, null)
+    if saved.rows.length == 0 => throw refusal(lost(item, given) ?? item.key, "reference")
     return saved.rows[0]
 }
 
@@ -407,23 +506,25 @@ fn numbers(item: Model): bool {
     return found.length > 0
 }
 
-/// Changes the named fields of one row and gives the row back: `Book->update(book.id, pages: 412)`. The other fields stay as they are. No row with that key, or none the conditions allow, throws NotFound. A value another row has, or an ID that leads to no row, throws Validation with `errors`. A rule of the model that the row would break, also with a field you did not name, throws and changes nothing.
+/// Changes the named fields of one row and gives the row back: `Book->update(book.id, pages: 412)`. The other fields stay as they are. No row with that key, or none the conditions allow, throws NotFound. A value another row has, or an ID that leads to no row, throws Validation with `errors`, and so does the ID of a deleted row. The times of [orm.Timestamps] and [orm.SoftDeletes] are left out of the changes. A rule of the model that the row would break, also with a field you did not name, throws and changes nothing.
 export fn update(self: Model, id: any, changes: Self.Partial): Self {
     let item = checked(self)
     let key = keyValue(item, id)
     for name in changes->keys() { if not item.fields->has(name) => throw ModelError "Not a stored field" }
-    return changed(item, key, stored(item, changes))
+    return changed(item, key, stored(item, untimed(item, changes)))
 }
 
 /// Saves every field of a record under its key and gives the row back: `Book->save(book->set("title", "Emma"))`. The whole record is checked, also the rules between its fields. No row with that key throws NotFound. The other failures are those of `update`.
 export fn save(self: Model, values: Self): Self {
     let item = checked(self)
-    return changed(item, keyValue(item, values[item.key]), stored(item, values))
+    return changed(item, keyValue(item, values[item.key]), stored(item, untimed(item, values)))
 }
 
 fn changed(item: Model, key: any, given: map): map {
     if given->has(item.key) and given[item.key] != key => throw ModelError "The key of a row cannot change"
-    let values = given->remove(item.key)
+    var values = given->remove(item.key)
+    let updated: string? = (item.stamps ?? {})->get("updated", null)
+    if not values->isEmpty() and updated != null and not values->has(updated) { values = values->set(updated, moment()) }
     let row = cells(item, values)
     if row->isEmpty() { return only(item, key) ?? throw NotFound "No row with this key" }
     var updates = []
@@ -432,6 +533,14 @@ fn changed(item: Model, key: any, given: map): map {
     let open = unchecked(item, values)
     var bound: Clause = clause
     for rule in open { bound = held(item, rule, values, bound) }
+    var place = 0
+    for name, value in row {
+        place += 1
+        let slot = "$" + place->toString()
+        let test = value == null ? "" : live(item, name, slot)
+        // A row that already names a row stays as it is.
+        if test != "" { bound = {text: bound.text + " AND (" + quoted(name) + " = " + slot + " OR " + test + ")", params: bound.params} }
+    }
     let saved = written(item, "UPDATE " + quoted(item.table) + " SET " + updates->join(", ") + bound.text, bound.params)
     if saved == null => throw refused(item, values, key)
     if saved.rows.length > 0 { return saved.rows[0] }
@@ -441,6 +550,8 @@ fn changed(item: Model, key: any, given: map): map {
         let test = held(item, rule, values, found)
         if one(item, found) and not one(item, test) => throw ruleBroken(rule, values)
     }
+    let gone = lost(item, values)
+    if gone != null and one(item, byKey(item, key)) => throw refusal(gone, "reference")
     throw NotFound "No row with this key"
 }
 
@@ -548,12 +659,69 @@ fn said(item: Model, terms: list<string>, values: map, params: list): Clause {
     return {text: stack[0].text, params: bound}
 }
 
-/// Deletes one row and says whether there was one: `Book->delete(book.id)`. Rows that point to it go with it when their field says `cascade`, and stay without it when it says `setNull`. Otherwise they stop the delete, which throws Conflict.
+/// Deletes one row and says whether there was one: `Book->delete(book.id)`. Rows that point to it go with it when their field says `cascade`, and stay without it when it says `setNull`. Otherwise they stop the delete, which throws Conflict. A model with [orm.SoftDeletes] only marks the row, so rows that point to it stay as they are and its unique values stay taken.
 export fn delete(self: Model, id: any): bool {
     let item = checked(self)
+    if not (item.stamps ?? {})->has("deleted") { return erased(item, id) }
+    // After onlyDeleted() there is no live row to delete.
+    if item.trash == "only" { return false }
+    let now = moment()
+    return marked(item->remove("trash"), id, timed(item, {}, ["deleted", "updated"], now))
+}
+
+/// Takes back a soft delete: `Book->restore(book.id)`. False when there is no deleted row with this key.
+export fn restore(self: Model, id: any): bool {
+    let item = onlyDeleted(self)
+    let name: string = (item.stamps ?? {})->get("deleted", "")
+    return marked(item, id, timed(item, {}, ["updated"], moment())->set(name, null))
+}
+
+/// Removes one row for good, deleted or not (after `onlyDeleted()` only a deleted one), and says whether there was one. Use it for a person's own data, which a soft delete keeps. Other rows are treated as by [delete].
+export fn forceDelete(self: Model, id: any): bool {
+    let item = checked(self)
+    let narrowed = not (item.stamps ?? {})->has("deleted") or item.trash == "only"
+    return erased(narrowed ? item : item->set("trash", "with"), id)
+}
+
+/// Sets `updated_at` of one row to now and gives the row back. No row with that key throws NotFound.
+export fn touch(self: Model, id: any): Self {
+    let item = checked(self)
+    let name: string = (item.stamps ?? {})->get("updated", null) ?? throw ModelError "This model has no orm.UpdatedAt field"
+    let key = keyValue(item, id)
+    return changed(item, key, {}->set(name, moment()))
+}
+
+/// Reads deleted rows too: `Book->withDeleted()->find(id)`. Every verb after it sees them.
+export fn withDeleted(self: Model): Model => trashed(self, "with")
+
+/// Reads only the deleted rows: `Book->onlyDeleted()->rows(20)`.
+export fn onlyDeleted(self: Model): Model => trashed(self, "only")
+
+fn trashed(self: Model, which: string): Model {
+    let item = checked(self)
+    if not (item.stamps ?? {})->has("deleted") => throw ModelError "This model has no soft delete. Add with [orm.SoftDeletes]"
+    return item->set("trash", which)
+}
+
+fn erased(item: Model, id: any): bool {
     let clause = byKey(item, keyValue(item, id))
     let result = sql.execute("DELETE FROM " + quoted(item.table) + clause.text, params: clause.params)
     if not result.ok and result.code == "sql_constraint" => throw Conflict "Other rows still point to this one"
+    if not result.ok => throw unavailable(result.code)
+    return result.affected > 0
+}
+
+// Writes some columns of the row with this key and says whether there was one.
+fn marked(item: Model, id: any, values: map): bool {
+    var updates = []
+    var params = []
+    for name, value in values {
+        params = params->push(value)
+        updates = updates->push(quoted(name) + " = $" + params.length->toString())
+    }
+    let clause = byKey(item, keyValue(item, id), params)
+    let result = sql.execute("UPDATE " + quoted(item.table) + " SET " + updates->join(", ") + clause.text, params: clause.params)
+    if not result.ok and result.code == "sql_constraint" => throw Conflict "A rule of the table refused this change"
     if not result.ok => throw unavailable(result.code)
     return result.affected > 0
 }
@@ -567,6 +735,8 @@ fn matching(item: Model, text: string, params: list, prefix: string = ""): Claus
     let dialect = tests->count(fn(node) => differs(item, node)) > 0 ? sql.dialect() : ""
     var parts = text == "" ? [] : [text]
     var bound = params
+    let hidden = hiding(item, prefix)
+    if hidden != "" { parts = parts->push(hidden) }
     for node in tests {
         let found = tested(item, node, false, bound, prefix, dialect)
         parts = parts->push(found.text)
@@ -574,6 +744,14 @@ fn matching(item: Model, text: string, params: list, prefix: string = ""): Claus
     }
     if bound.length > mostValues() => throw ModelError "One read takes at most 256 values"
     return {text: parts.length == 0 ? "" : " WHERE " + parts->join(" AND "), params: bound}
+}
+
+// Leaves deleted rows out, or keeps only them. "" for a model without soft
+// delete and after `withDeleted`.
+fn hiding(item: Model, prefix: string): string {
+    let name: string? = (item.stamps ?? {})->get("deleted", null)
+    if name == null or item.trash == "with" { return "" }
+    return prefix + quoted(name) + (item.trash == "only" ? " IS NOT NULL" : " IS NULL")
 }
 
 // The provider refuses a statement with more.
@@ -912,7 +1090,7 @@ fn together(first: map, second: map): map {
     return load
 }
 
-fn shape(item: Model): list => [item.table, item.key, item.fields, item.nullable, item.hidden ?? [], item.targets ?? {}]
+fn shape(item: Model): list => [item.table, item.key, item.fields, item.nullable, item.hidden ?? [], item.targets ?? {}, item.stamps ?? {}]
 
 // Where a many to many relation keeps its pairs. Without a link model it is
 // a hidden table named after both columns in alphabetical order, so the two
@@ -962,14 +1140,16 @@ export fn linkSchema(self: Model, dialect: string): list<string> {
     return statements
 }
 
-/// Links two rows by a `ManyToMany` relation without a link model: `Post->link(1, .tags, 7)`. False when they were linked already. A missing row throws NotFound. With a link model, create a row of that model.
+/// Links two rows by a `ManyToMany` relation without a link model: `Post->link(1, .tags, 7)`. False when they were linked already. A missing or deleted row throws NotFound. With a link model, create a row of that model.
 export fn link(self: Model, id: any, relation: Self.Field, other: any): bool {
     let item = unfiltered(self)
     let found = hiddenLink(item, relation)
     let target = partner(found)
     let params = [keyValue(item, id), keyValue(target, other)]
     let text = "INSERT INTO " + quoted(linkTable(item, found)) + " (" + quoted(found.by) + ", " + quoted(found.to ?? "") + ") SELECT a." + quoted(item.key) + ", b." + quoted(target.key) + " FROM " + quoted(item.table) + " AS a CROSS JOIN " + quoted(target.table) + " AS b WHERE a." + quoted(item.key) + " = $1 AND b." + quoted(target.key) + " = $2"
-    let result = sql.execute(text, params: params)
+    var live = ""
+    for test in [hiding(item, "a."), hiding(target, "b.")] { if test != "" { live += " AND " + test } }
+    let result = sql.execute(text + live, params: params)
     // The pair is the table's key, so only a second one is refused.
     if not result.ok and result.code == "sql_constraint" { return false }
     if not result.ok => throw unavailable(result.code)
@@ -1011,7 +1191,9 @@ fn asking(item: Model, target: Model, relation: Relation, ids: list): Ask {
     let from = " FROM " + quoted(target.table) + " AS t JOIN " + quoted(linkTable(item, relation)) + " AS l ON l." + quoted(relation.to ?? "") + " = t." + quoted(target.key)
     // One row can belong to several owners, so the owner ends the order.
     let order = terms(target, prefix: "t.")->push({name: ownerColumn(), column: by, down: false, optional: false})
-    return {head: "SELECT DISTINCT " + by + " AS \"" + ownerColumn() + "\", " + shown + from, test: by + inside, params: ids, terms: order, prefix: "t.", linked: true}
+    let gone = relation.through == null ? "" : hiding(unfiltered(relation.through), "l.")
+    let test = by + inside + (gone == "" ? "" : " AND " + gone)
+    return {head: "SELECT DISTINCT " + by + " AS \"" + ownerColumn() + "\", " + shown + from, test: test, params: ids, terms: order, prefix: "t.", linked: true}
 }
 
 // The provider answers with at most this many values. More rows are read in
@@ -1264,7 +1446,8 @@ export fn askFree(self: Model, column: Self.Field?, values: list, except: any): 
     if found.length == 0 { return true }
     var text = quoted(name) + " = $1"
     if except != null { text = text + " AND " + quoted(item.key) + " <> $2" }
-    return not one(item, matching(item, text, except == null ? [found[0]] : [found[0], except]))
+    let every = (item.stamps ?? {})->has("deleted") ? item->set("trash", "with") : item
+    return not one(item, matching(every, text, except == null ? [found[0]] : [found[0], except]))
 }
 
 /// `ask team exists in Team` of a typed form: true when a row has the value as its key, or in the field the line names. For a list each item must exist, which is one query. A failed read throws Unavailable and never answers.
