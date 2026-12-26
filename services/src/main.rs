@@ -52,6 +52,10 @@ const HELD: &str = "held";
 #[serde(deny_unknown_fields, default)]
 struct Config {
     database: Option<String>,
+    /// The variable that holds the address, in place of `database`. The host
+    /// gives it only with `--read-env`.
+    #[serde(rename = "databaseEnv")]
+    database_env: Option<String>,
     /// The file with the password that `database` leaves out.
     #[serde(rename = "databasePasswordFile")]
     database_password_file: Option<String>,
@@ -207,8 +211,21 @@ fn config(path: &Path) -> Result<Config, &'static str> {
     serde_json::from_slice(&bytes).map_err(|_| "configuration")
 }
 
+/// Puts the address of `databaseEnv` where `database` stands.
+fn from_variable(c: &mut Config) -> Result<(), &'static str> {
+    let Some(name) = c.database_env.take() else {
+        return Ok(());
+    };
+    if c.database.is_some() {
+        return Err("configuration");
+    }
+    c.database = Some(private::Secret::Variable(name).read()?);
+    Ok(())
+}
+
 impl Services {
     fn open(mut c: Config) -> Result<Self, &'static str> {
+        from_variable(&mut c)?;
         // From here on an address has its password, wherever it was written.
         for (setting, url, file) in [
             (
@@ -690,6 +707,30 @@ fn main() {
     if let Err(code) = run() {
         eprintln!("KScript service unavailable ({code})");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod settings_tests {
+    use super::*;
+
+    #[test]
+    fn a_database_address_can_come_from_a_variable() {
+        let with = |database: Option<&str>, name: &str| {
+            let mut settings = Config {
+                database: database.map(str::to_owned),
+                database_env: Some(name.to_owned()),
+                ..Config::default()
+            };
+            from_variable(&mut settings).map(|()| settings.database)
+        };
+        // Cargo sets this one for every test.
+        assert_eq!(
+            with(None, "CARGO_PKG_NAME"),
+            Ok(Some(env!("CARGO_PKG_NAME").to_owned()))
+        );
+        assert_eq!(with(None, "KSCRIPT_NO_SUCH_VARIABLE"), Err("configuration"));
+        assert_eq!(with(Some("/a"), "CARGO_PKG_NAME"), Err("configuration"));
     }
 }
 

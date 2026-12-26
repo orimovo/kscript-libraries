@@ -54,6 +54,8 @@ struct Model {
     key: Option<String>,
     key_file: Option<String>,
     key_env: Option<String>,
+    /// The variable of a token that `claude` takes in place of a key.
+    token_env: Option<String>,
     ant: Option<String>,
     origin: Option<String>,
     origin_env: Option<String>,
@@ -72,6 +74,8 @@ struct Model {
 pub(super) enum Key {
     None,
     Secret(Secret),
+    /// Sent as `Authorization: Bearer`, where a key of `claude` is not.
+    Token(Secret),
     Ant(Ant),
 }
 
@@ -172,14 +176,17 @@ impl Entry {
             None => path.to_owned(),
         };
         let secret = Secret::new(model.key, model.key_file, model.key_env)?;
-        let key = match (secret, model.ant) {
-            (Some(_), Some(_)) => return Err(BAD),
-            (Some(secret), None) if client::header(&secret.read()?) => Key::Secret(secret),
-            (Some(_), None) => return Err(BAD),
-            (None, Some(path)) if adapter == Adapter::Claude => Key::Ant(Ant::new(path)?),
-            (None, Some(_)) => return Err(BAD),
-            (None, None) if adapter == Adapter::Claude => return Err(BAD),
-            (None, None) => Key::None,
+        let token = Secret::new(None, None, model.token_env)?;
+        let key = match (secret, token, model.ant) {
+            (Some(secret), None, None) if client::header(&secret.read()?) => Key::Secret(secret),
+            (None, Some(token), None)
+                if adapter == Adapter::Claude && client::header(&token.read()?) =>
+            {
+                Key::Token(token)
+            }
+            (None, None, Some(path)) if adapter == Adapter::Claude => Key::Ant(Ant::new(path)?),
+            (None, None, None) if adapter != Adapter::Claude => Key::None,
+            _ => return Err(BAD),
         };
         let max_tokens = model.max_tokens.unwrap_or(TOKENS);
         let retries = model.retries.unwrap_or(5);
@@ -361,6 +368,8 @@ mod tests {
         assert!(more.allows("a") && more.allows("b") && !more.allows(claude::MODEL));
         let local = json!({"adapter": "ollama", "model": "m", "context": 8192});
         assert_eq!(one(local).unwrap().origin, ollama::ORIGIN);
+        let token = one(json!({"adapter": "claude", "tokenEnv": "CARGO_PKG_NAME"})).unwrap();
+        assert!(matches!(token.key, Key::Token(_)));
         let path = json!({"adapter": "completions", "origin": "https://ai.books.example", "path": "/api/v1/chat/completions", "model": "m"});
         assert!(one(path).is_ok());
         for bad in [
@@ -369,6 +378,9 @@ mod tests {
             json!({"adapter": "claude", "key": "k", "ant": "/bin/sh"}),
             json!({"adapter": "claude", "key": "a b"}),
             json!({"adapter": "claude", "keyEnv": "KSCRIPT_NO_SUCH_VARIABLE"}),
+            json!({"adapter": "claude", "tokenEnv": "KSCRIPT_NO_SUCH_VARIABLE"}),
+            json!({"adapter": "claude", "key": "k", "tokenEnv": "CARGO_PKG_NAME"}),
+            json!({"adapter": "ollama", "model": "m", "tokenEnv": "CARGO_PKG_NAME"}),
             json!({"adapter": "claude", "key": "k", "modelEnv": "KSCRIPT_NO_SUCH_VARIABLE"}),
             json!({"adapter": "claude", "key": "k", "origin": "http://ai.books.example"}),
             json!({"adapter": "claude", "key": "k", "origin": "http://localhost:8080"}),

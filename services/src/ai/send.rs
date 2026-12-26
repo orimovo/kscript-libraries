@@ -168,7 +168,7 @@ pub(super) fn ask(
 fn key(entry: &Entry) -> Result<String, Failure> {
     match &entry.key {
         Key::None => Ok(String::new()),
-        Key::Secret(secret) => {
+        Key::Secret(secret) | Key::Token(secret) => {
             let key = secret.read().map_err(Failure::new)?;
             if client::header(&key) {
                 Ok(key)

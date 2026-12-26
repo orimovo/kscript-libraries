@@ -68,6 +68,21 @@ Create `kscript-services.json` alongside that executable. Use a private director
 
 The service rejects unknown configuration fields, disabled operations and SQLite files with tables that it did not make, until [`kscript db adopt`](../libraries/kscript-database/README.md#start-with-a-database-that-has-tables) takes one over. Protect PostgreSQL with a dedicated least-privilege role.
 
+## Variables from the host
+
+`kscript` starts the provider with an empty environment. It adds a variable only when a setting whose name ends in `Env` names it **and** the command line has `--read-env NAME`. ⚠️ This needs a KScript newer than 0.18.0.
+
+```json
+{"databaseEnv": "DATABASE_URL", "ai": {"default": "main", "models": {"main": {"adapter": "claude", "keyEnv": "ANTHROPIC_API_KEY", "originEnv": "ANTHROPIC_BASE_URL", "modelEnv": "ANTHROPIC_MODEL"}}}}
+```
+
+```sh
+kscript serve --service /srv/shop/bin/kscript-services --read-env DATABASE_URL --read-env ANTHROPIC_API_KEY --read-env ANTHROPIC_BASE_URL --read-env ANTHROPIC_MODEL
+```
+
+- `databaseEnv` stands in place of `database`. Both, or a variable that is not there, stop the provider.
+- A named variable that is not given stops the provider too.
+
 ## Further connections
 
 A program reaches them by name only. Every address stands here, never in a program.
@@ -240,7 +255,7 @@ For a local inbox such as Mailpit:
 A mailer with `sendgrid` takes `key`, `keyFile` or `keyEnv`, and `origin` for another service with the same interface.
 
 - A file with a key is regular, not a link, has mode 0600 and at most 16 KiB. Otherwise the provider does not start.
-- ⚠️ `passwordEnv` and `keyEnv` do not work yet with `kscript --service`. The host gives the provider no variables.
+- With `kscript --service`, a variable that `passwordEnv` or `keyEnv` names also needs `--read-env NAME` ([variables](#variables-from-the-host)).
 - A server that stops offering STARTTLS gets no mail. A certificate is always checked.
 - The state file holds mail in plain form until it was sent. Use a private directory. All workers of one machine share it.
 
@@ -283,6 +298,7 @@ On your own machine, with the sign-in of the [ant command](https://platform.clau
 | --- | --- |
 | `adapter` | `claude`, `completions` (servers with `/v1/chat/completions`), `ollama` or `fake` |
 | `key`, `keyFile` or `keyEnv` | One of them for `claude`, optional for the others. A file is read for each question, so a new key needs no restart |
+| `tokenEnv` | Only for `claude`, in place of a key: the variable of a token, sent as `Authorization: Bearer`, such as `ANTHROPIC_AUTH_TOKEN` |
 | `ant` | Only for `claude`, in place of a key: the absolute path of the program itself, not of a link. Nobody else may be able to write to it. Asked again after 5 minutes or when the server refuses the token |
 | `origin` or `originEnv` | `https://…`, or `http://` with a numeric address of this machine. `completions` needs it |
 | `path` | Only for `completions`, when it is not `/v1/chat/completions` |
@@ -293,7 +309,7 @@ On your own machine, with the sign-in of the [ant command](https://platform.clau
 | `fallbacks` | Only for `claude`: whether the server may let another model answer what a safety check of the first one stopped. Default: yes for the models that have this |
 | `context` | Only for `ollama`: the size of its memory in tokens. ⚠️ Ollama cuts a longer question without a word |
 
-- ⚠️ `keyEnv`, `originEnv` and `modelEnv` do not work yet with `kscript --service`. The host gives the provider no variables.
+- With `kscript --service`, a variable that one of these names also needs `--read-env NAME` ([variables](#variables-from-the-host)).
 - ⚠️ `claude-opus-5-6` needs an account that keeps data for 30 days. With no retention use `"model": "claude-opus-5-5"`.
 - The state file holds a question until it is answered and the answer for a day, at most 256 MiB, in plain form. The next question removes what is older. Use a private directory.
 - The key, and the token of `ant`, are taken out of the errors of a server before a program hears them.
