@@ -105,6 +105,8 @@ fn kind(type: FieldType): Field {
     if type.name == "email" { return Field.email }
     if type.name == "uuid" { return Field.uuid }
     if type.name == "slug" { return Field.slug }
+    if type.name == "date" { return Field.date }
+    if type.name == "datetime" { return Field.datetime }
     // A list, a map or a record is kept as JSON text.
     if type.name == "map" or type.name->endsWith("[]") { return Field.json }
     throw ModelError "Unsupported field type"
@@ -298,6 +300,8 @@ fn scalar(item: Model, name: string, value: any): bool {
     if field == Field.real { return kind == "float" }
     if field == Field.boolean { return kind == "bool" }
     if field == Field.text { return kind == "string" }
+    // A stored date is text until the record type reads it, which checks it.
+    if (field == Field.date or field == Field.datetime) and kind == "string" { return true }
     return kind == field
 }
 
@@ -328,17 +332,44 @@ fn shaped(shape: string, value: any): any {
         let number: float = value
         return number
     }
-    let field = {email: Field.email, uuid: Field.uuid, slug: Field.slug}->get(shape, null)
+    let field = {email: Field.email, uuid: Field.uuid, slug: Field.slug, date: Field.date, datetime: Field.datetime}->get(shape, null)
     return field == null ? value : native(field, value)
 }
 
-// A stored column as the value of its field.
-fn loaded(item: Model, name: string, value: any): any {
+// A stored column as the value of its field. `key` is that of the row, where
+// the read has the row.
+fn loaded(item: Model, name: string, value: any, key: any = null): any {
     let field: Field = item.fields[name]
-    if field != Field.json { return hydrate(field, value) }
+    if field != Field.json {
+        let held = hydrate(field, value)
+        if (field == Field.date or field == Field.datetime) and held->type() == "string" => throw undated(item, name, value, key)
+        return held
+    }
     if value->type() != "string" { return value }
-    let found = value->parseJson() catch Type => return value
-    return shaped((item.shapes ?? {})->get(name, "map"), found)
+    // Text that is no JSON stays text, which no shape takes.
+    let found: any = value->parseJson() catch Type => value
+    let shape: string = (item.shapes ?? {})->get(name, "map")
+    let typed = shaped(shape, found)
+    // Only the shape of a list of dates starts so: `date[]`, `datetime[][]`.
+    if shape->startsWith("date") and not fits(shape, typed) => throw undated(item, name, value, key)
+    return typed
+}
+
+// A stored text in a date column that is no date. The error names the row and
+// the field, and not the text, as the field may be hidden.
+fn undated(item: Model, column: string, stored: any, key: any): map {
+    var row = key
+    // One column read on its own has no key. The row is looked for under the
+    // same conditions as the column was. A row that was read is never looked
+    // for: the read may be narrower than the model, by a key or by your SQL.
+    if row == null {
+        let clause = matching(item, quoted(column) + " = $1", [stored])
+        let rows = answered(sql.query("SELECT " + quoted(item.key) + " AS n FROM " + quoted(item.table) + clause.text + " LIMIT 1", params: clause.params))
+        if not rows->isEmpty() { row = rows[0].n }
+    }
+    if item.key in (item.hidden ?? []) { row = null }
+    let place = "field " + column + " of table " + item.table + (row == null ? "" : ", row {row}")
+    return {type: "Type", message: "A stored text is no date: " + place, path: column, row: row}
 }
 
 // Text for an email, UUID or slug column as that type. `valid` refuses what
@@ -356,6 +387,15 @@ fn native(field: Field, value: any): any {
     if field == Field.slug {
         let label: slug = value catch Type => return value
         return label
+    }
+    // Both need a compiler with these types, and no older one gets here.
+    if field == Field.date {
+        let day = value->toDate() catch Type => return value
+        return day
+    }
+    if field == Field.datetime {
+        let time = value->toDateTime() catch Type => return value
+        return time
     }
     return value
 }
@@ -1181,7 +1221,7 @@ export fn distinct(self: Model, column: Self.Field): list {
     let tail = " GROUP BY " + name + " ORDER BY " + name + (column in item.nullable ? " NULLS LAST" : "") + " LIMIT " + (mostGroups() + 1)->toString()
     let result = answered(sql.query("SELECT " + name + " AS n FROM " + quoted(item.table) + clause.text + tail, params: clause.params))
     if result.length > mostGroups() => throw ModelError "More than 1000 values. Narrow them with where"
-    return result->map(fn(row) => hydrate(kind, row.n))
+    return result->map(fn(row) => loaded(item, column, row.n))
 }
 
 fn mostGroups(): int => 1000
@@ -1247,8 +1287,10 @@ fn grouped(self: Model, by: string, what: string, of: string?): list<Group> {
     var groups: list<Group> = []
     for row in found {
         var value: any = hydrate(result, row.n)
+        // The smallest or largest date is read as its column is.
+        if result == Field.date or result == Field.datetime { value = loaded(item, of ?? by, row.n) }
         if secret and value != null { value = value->hide() }
-        groups = groups->push(Group(key: hydrate(kind, row.k), value: value))
+        groups = groups->push(Group(key: loaded(item, by, row.k), value: value))
     }
     return groups
 }
@@ -1434,6 +1476,8 @@ fn linked(item: Model, name: string, depth: int): any {
 
 fn invention(name: string, kind: Field, rule: list?): any {
     if kind == Field.boolean { return below(2) == 1 }
+    if kind == Field.date { return madeDate() }
+    if kind == Field.datetime { return "{madeDate()}T1{below(10)}:{10 + below(50)}:00Z" }
     if kind == Field.real {
         let cents: float = below(100000)
         return cents / 100.0
@@ -1456,6 +1500,9 @@ fn invention(name: string, kind: Field, rule: list?): any {
     if high != null and text.length > high { text = text->slice(text.length - high, text.length) }
     return folding(rule ?? [null, null, false, 0, null], text)
 }
+
+// Months and days of two digits each, and no day that a month lacks.
+fn madeDate(): string => "20{20 + below(7)}-0{1 + below(9)}-{10 + below(19)}"
 
 fn madeUuid(): string {
     var out = ""
@@ -1985,7 +2032,7 @@ fn taken(item: Model, found: list, linked: bool = false): list {
     return found->map(fn(row) {
         var record = empty
         for name, field in item.fields {
-            let value: any = isTarget(item, name) ? {type: row[name + "_type"], id: hydrate(field, row[name + "_id"])} : loaded(item, name, row[name])
+            let value: any = isTarget(item, name) ? {type: row[name + "_type"], id: hydrate(field, row[name + "_id"])} : loaded(item, name, row[name], row[item.key])
             if not valid(item, name, value) => throw unavailable("schema_mismatch")
             record = record->set(name, name in (item.hidden ?? []) ? value->hide() : value)
         }
@@ -2426,7 +2473,7 @@ fn measured(self: Model, column: string, name: string): any {
     var what = name + "(" + quoted(column) + ")"
     if name == "SUM" { what = "COALESCE(" + what + ", 0)" }
     if number { what = "CAST(" + what + " AS " + (name == "AVG" or kind == Field.real ? "DOUBLE PRECISION" : "BIGINT") + ")" }
-    let value = hydrate(kind, figure(item, what))
+    let value = loaded(item, column, figure(item, what))
     return value != null and column in (item.hidden ?? []) ? value->hide() : value
 }
 

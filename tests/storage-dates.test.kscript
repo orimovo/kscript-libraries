@@ -1,0 +1,124 @@
+import "kscript/sql" as sql
+import "kscript/orm" as orm
+import "kscript/migration" as migration
+import "kscript/database" as database
+import "kscript/calendar" as calendar
+
+orm Book { id: orm.Id, title: string, published: date, sold: datetime? = null }
+orm Trip { id: orm.Id, city: string, day: date? = null, left: datetime? = null, days: list<date>? = null, seen: list<datetime>? = null }
+orm Person { id: orm.Id, name: string, visits: orm.HasMany<Visit>(by: .person_id) }
+orm Visit { id: orm.Id, person_id: Person.Id, day: date? = null }
+orm Note { id: orm.Id, owner: orm.Owner, day: date? = null }
+orm Sample { id: orm.Id, day: date, at: datetime }
+
+let plan = [database.tables([Book, Trip, Person, Visit, Note, Sample])]
+assert(database.migrate(plan) == 1)
+fn titles(rows: list<Book>): string => rows->sortBy(.published)->map(fn(book) => book.title)->join("")
+
+// A date and a time go in from text or from a typed record, and come out typed.
+let a = Book->create(title: "A", published: "2026-03-01", sold: "2026-03-01T12:00:00+02:00")
+let b = Book->create({title: "B", published: "2025-12-31"})
+assert(a.published->type() == "date" and a.published.year == 2026 and b.sold == null)
+assert((a.sold ?? "2000-01-01T00:00:00Z") == "2026-03-01T10:00:00Z")
+assert((Book->findBy(title: "A")?.published ?? "2000-01-01") == "2026-03-01")
+
+// Queries compare them in the order of time.
+let cut: date = "2026-01-01"
+assert(Book->where(.published > cut)->count() == 1 and Book->where(.published < "2026-01-01")->count() == 1)
+assert(Book->where(.sold > "2026-03-01T09:59:59Z")->count() == 1 and Book->where(sold: null)->count() == 1)
+assert(titles(Book->where(.id > 0)->rows(10)) == "BA")
+
+// kscript/calendar takes the text of a date.
+assert(calendar.formatDate(calendar.addDays(calendar.parseDate(a.published), 30)) == "2026-03-31")
+
+// A day that does not exist is refused, from a value and from a stored row.
+fn made(published: string): bool {
+    let _ = Book->create({title: "C", published: published}) catch Type => return false
+    return true
+}
+assert(not made("2026-02-31"))
+assert(sql.execute("UPDATE books SET published = '2026-02-31' WHERE title = 'B'").ok)
+fn read(): bool {
+    let _ = Book->findBy(title: "B") catch Type => return false
+    return true
+}
+assert(not read())
+
+// The database puts the rows in the order of time, not in the order they were
+// made or in the order of the text that was given.
+Trip->create(city: "a", day: "2026-03-01", left: "2026-03-01T12:00:00+02:00")
+Trip->create(city: "b", day: "2025-12-31", left: "2026-03-01T11:30:00-02:00")
+Trip->create(city: "a")
+assert(Trip->orderBy(.day)->pluck(.id) == [2, 1, 3])
+assert(Trip->orderBy(.left)->pluck(.id) == [1, 2, 3])
+assert(Trip->latest(.left)->pluck(.id)[0] == 2)
+
+// Every way to read a column gives the type back, not its text.
+let top = Trip->max(.day)
+assert(top->type() == "date" and top.year == 2026 and top.month == 3)
+assert(Trip->min(.day).year == 2025)
+let last = Trip->max(.left)
+assert(last->type() == "datetime" and last.hour == 13 and last.minute == 30)
+assert(Trip->where(city: "nowhere")->max(.day) == null)
+fn kinds(values: list): list<string> => values->map(fn(value) => value->type())
+assert(kinds(Trip->orderBy(.day)->pluck(.day)) == ["date", "date", "null"])
+assert(kinds(Trip->orderBy(.left)->pluck(.left)) == ["datetime", "datetime", "null"])
+assert(kinds(Trip->distinct(.day)) == ["date", "date", "null"])
+assert(kinds(Trip->countBy(.day)->map(fn(group) => group.key)) == ["date", "date", "null"])
+assert(kinds(Trip->countBy(.day)->map(fn(group) => group.value)) == ["int", "int", "int"])
+assert(kinds(Trip->maxBy(.city, .day)->map(fn(group) => group.value)) == ["date", "date"])
+assert(kinds(Trip->minBy(.city, .left)->map(fn(group) => group.value)) == ["datetime", "datetime"])
+assert(Trip->maxBy(.city, .day)[0].value.year == 2026)
+
+// A list of dates is kept as JSON and comes back typed.
+let listed = Trip->create(city: "c", days: ["2026-03-01", "2026-03-02"], seen: ["2026-03-01T12:00:00+02:00"])
+assert(listed.days != null and kinds(listed.days ?? []) == ["date", "date"])
+assert((Trip->find(listed.id)?.seen ?? []) == listed.seen and "{listed.seen}" == "[2026-03-01T10:00:00Z]")
+
+// A stored text that is no date is refused, and the error names row and field.
+fn place(read: function): string {
+    let _ = read() catch Type => return "{err.path} {err.row}"
+    return "read"
+}
+assert(sql.execute("UPDATE trips SET day = '2026-02-31' WHERE id = 1").ok)
+assert(place(fn() => Trip->find(1)) == "day 1")
+assert(place(fn() => Trip->max(.day)) == "day 1")
+assert(place(fn() => Trip->pluck(.day)) == "day 1")
+assert(place(fn() => Trip->distinct(.day)) == "day 1")
+assert(place(fn() => Trip->countBy(.day)) == "day 1")
+assert(place(fn() => Trip->maxBy(.city, .day)) == "day 1")
+assert(place(fn() => Trip->find(2)) == "read")
+assert(sql.execute("UPDATE trips SET \"left\" = '2026-03-01 12:00' WHERE id = 2").ok)
+assert(place(fn() => Trip->find(2)) == "left 2")
+assert(sql.execute("UPDATE trips SET days = '[\"2026-02-31\"]' WHERE id = 4").ok)
+assert(place(fn() => Trip->find(listed.id)) == "days 4")
+// A list of dates whose text is no JSON at all is refused in the same way.
+assert(sql.execute("UPDATE trips SET days = 'soon' WHERE id = 4").ok)
+assert(place(fn() => Trip->find(listed.id)) == "days 4")
+
+// Two rows hold the same bad text. The error names the row that was read, never
+// another one, also where the read itself chose the row.
+let ann = Person->create(name: "ann")
+let bob = Person->create(name: "bob")
+Visit->create(person_id: ann.id, day: "2026-01-01")
+Visit->create(person_id: bob.id, day: "2026-01-01")
+Note->ownedBy("ann")->create(day: "2026-01-01")
+Note->ownedBy("bob")->create(day: "2026-01-01")
+assert(sql.execute("UPDATE visits SET day = '2026-02-31'").ok)
+assert(sql.execute("UPDATE notes SET day = '2026-02-31'").ok)
+assert(place(fn() => Visit->find(2)) == "day 2")
+assert(place(fn() => Person->where(name: "bob")->with([.visits])->rows(5)) == "day 2")
+assert(place(fn() => Visit->fromSql("SELECT * FROM visits WHERE person_id = $1", params: [bob.id])) == "day 2")
+assert(place(fn() => Note->anyOwner()->fromSql("SELECT * FROM notes WHERE owner = $1", params: ["bob"])) == "day 2")
+assert(place(fn() => Note->ownedBy("bob")->find(2)) == "day 2")
+// A read of one column has no row of its own, and names one that it may read.
+assert(place(fn() => Visit->where(person_id: bob.id)->pluck(.day)) == "day 2")
+assert(place(fn() => Visit->where(person_id: bob.id)->max(.day)) == "day 2")
+assert(place(fn() => Note->ownedBy("bob")->max(.day)) == "day 2")
+
+// fake() makes up a date and a time that the columns take.
+let samples = Sample->fake(20)
+assert(samples.length == 20 and samples[0].day->type() == "date" and samples[0].at->type() == "datetime")
+
+assert(sql.rollback(migration.plan(plan, sql.dialect())).ok)
+echo "storage passed"
