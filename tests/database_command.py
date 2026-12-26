@@ -5,6 +5,7 @@
 Set KSCRIPT_TEST_POSTGRES to a disposable empty PostgreSQL database to include it.
 """
 
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -552,6 +553,107 @@ def stepped(project):
     assert project.run("echo database.status().version") == "1"
 
 
+def emails(project):
+    """An email column keeps one row for each address, in any letter case."""
+    project.models("orm Person { id: orm.Id, address: string(unique), name: string = \"\" }")
+    project.db("make", service=False)
+    # One PostgreSQL database serves every scenario, so start with none of their tables.
+    project.db("fresh", "--lose", "all")
+    project.run('let a = Person->create(address: "Ann@books.test")\nlet b = Person->create(address: "ann@books.test")')
+    project.models("orm Person { id: orm.Id, address: email(unique), name: string = \"\" }")
+    project.db("make", "lowered", service=False)
+    assert 'lower: ["address"]' in project.last(), project.last()
+    # Two spellings stand there: nothing runs, and the rows are named by key only.
+    said = project.db("migrate", code=1)["text"]
+    assert "persons" in said and "1 and 2" in said and "books.test" not in said.lower(), said
+    project.db("check", code=1)
+    project.run('let gone = Person->delete(2)')
+    project.db("migrate")
+    project.db("check")
+    project.db("check", "--models", service=False)
+    taken = ('fn again(): bool {\n    let made = Person->create(address: "ANN@books.test") catch Validation => return true\n'
+             '    return false\n}\necho again()\necho Person->findBy(address: "ANN@BOOKS.TEST")?.id')
+    assert project.run(taken) == "true\n1"
+    project.db("rollback")
+    project.db("migrate")
+    assert project.run(taken) == "true\n1"
+    # SQLite copies the table for this change, and the index goes with it.
+    project.models("orm Person { id: orm.Id, address: email(unique), name: string? = null }")
+    project.db("make", "optional", service=False)
+    project.db("migrate")
+    project.db("check")
+    assert project.run(taken) == "true\n1"
+    # The flag goes, so the lower index goes too.
+    project.models("orm Person { id: orm.Id, address: email, name: string = \"\" }")
+    project.db("make", "open", service=False)
+    project.db("migrate")
+    project.db("check")
+    both = 'let made = Person->create(address: "ANN@books.test")\necho Person->where(address: "ann@BOOKS.test")->count()'
+    assert project.run(both) == "2"
+
+
+def searched(project, path):
+    """On SQLite a program makes no view (09-107), and lists none of the tables that a search keeps."""
+    project.models('import "kscript/sql" as sql\norm Note { id: orm.Id, text: string }')
+    project.db("make", service=False)
+    project.db("fresh", "--lose", "all")
+    project.db("make", "view", "--empty", service=False)
+    own = max(project.files.iterdir())
+    name = own.read_text(encoding="utf-8").split("export migration ")[1].split()[0]
+    own.write_text(f'import "kscript/migration" as migration\n\nexport migration {name} {{\n'
+                   '    up() { statement("CREATE VIEW texts AS SELECT text FROM notes") }\n'
+                   '    down() { statement("DROP VIEW texts") }\n}\n', encoding="utf-8")
+    refused = ('fn made(): string {\n    let version = database.migrate() catch MigrationError => return err.code\n'
+               '    return "ran"\n}\necho made()')
+    assert project.run(refused) == "invalid_sql"
+    with contextlib.closing(sqlite3.connect(path)) as theirs, theirs:
+        assert theirs.execute("SELECT count(*) FROM sqlite_schema WHERE type = 'view'").fetchone() == (0,)
+        theirs.execute("CREATE VIRTUAL TABLE found USING fts5(text)")
+    assert project.run("echo sql.tables()->join(\",\")") == "found,notes"
+    assert project.run('echo sql.hasTable("found_data")') == "false"
+
+
+def marks(cli):
+    """Whether this compiler marks the provider of `kscript db`, as views on SQLite need."""
+    return b"KSCRIPT_OPERATOR_MIGRATION" in Path(cli).read_bytes()
+
+
+def seeded_views(project, postgres):
+    """What a migration after a seeder makes goes with a fresh start, and comes back (09-107)."""
+    (project.work / "models.kscript").write_text('import "kscript/orm" as orm\nexport orm Book { id: orm.Id, title: string }\n', encoding="utf-8")
+    project.models('import "kscript/sql" as sql\nimport "./models.kscript" { Book }')
+    project.db("make", service=False)
+    seeders = project.work / "database" / "seeders"
+    seeders.mkdir(parents=True)
+    (seeders / "titles.kscript").write_text(
+        'import "kscript/database" as seeder\nimport "kscript/orm" as orm\nimport "../../models.kscript" { Book }\n\n'
+        'export seeder titles {\n    fn run() { Book->create(title: "Dune") }\n}\n', encoding="utf-8")
+
+    def migration(name, up, down=""):
+        body = f"    up() {{ {up} }}\n    down() {{ {down} }}\n" if down else f"    {up}\n"
+        (project.files / f"{name}.kscript").write_text(
+            f'import "kscript/migration" as migration\n\nexport migration {name.split("_", 1)[1]} {{\n{body}}}\n', encoding="utf-8")
+
+    # The second view reads no table, so dropping the tables does not take it.
+    up = 'statement("CREATE VIEW titles AS SELECT title FROM books"); statement("CREATE VIEW one AS SELECT 1 AS n")'
+    down = 'statement("DROP VIEW titles"); statement("DROP VIEW one")'
+    # PostgreSQL takes no trigger body and has no fts5.
+    if not postgres:
+        up += ('; statement("CREATE VIRTUAL TABLE found USING fts5(title)")'
+               '; statement("CREATE TRIGGER added AFTER INSERT ON books BEGIN INSERT INTO found (title) VALUES (new.title); END")')
+        down += '; statement("DROP TRIGGER added"); statement("DROP TABLE found")'
+    migration("0002_titles", 'seed("titles")')
+    migration("0003_views", up, down)
+    count = 'echo sql.query("SELECT count(*) AS n FROM titles").rows[0].n'
+    # The second time the view is there when fresh starts.
+    for turn in ("first", "second", "third"):
+        # One run of a command is one marked change: what follows a seeder may need the next run.
+        project.finish("fresh", "--lose", "all")
+        project.db("migrate")
+        assert project.run(count) == "1", turn
+        project.db("check")
+
+
 def adopted(project, path):
     connection = sqlite3.connect(path)
     connection.executescript(FOREIGN)
@@ -625,6 +727,17 @@ if __name__ == "__main__":
             with tempfile.TemporaryDirectory() as folder:
                 place = Path(folder).resolve()
                 stepped(Project(binary, services, place, url or str(place / "app.db")))
+            with tempfile.TemporaryDirectory() as folder:
+                place = Path(folder).resolve()
+                emails(Project(binary, services, place, url or str(place / "app.db")))
+            if not url:
+                with tempfile.TemporaryDirectory() as folder:
+                    place = Path(folder).resolve()
+                    searched(Project(binary, services, place, str(place / "app.db")), place / "app.db")
+            if marks(binary):
+                with tempfile.TemporaryDirectory() as folder:
+                    place = Path(folder).resolve()
+                    seeded_views(Project(binary, services, place, url or str(place / "app.db")), bool(url))
             print(f"{kind}: migrations were written, run, stopped and undone with every row")
     with tempfile.TemporaryDirectory() as folder:
         place = Path(folder).resolve()

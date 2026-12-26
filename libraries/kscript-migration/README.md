@@ -81,6 +81,7 @@ export migration tighter {
 | `->ignoreCase()` | SQLite only: `A@x.test` equals `a@x.test`. PostgreSQL throws |
 | `primary(["book", "tag"])` | A key of several columns, in `create` only |
 | `index(["a", "b"])`, `unique(["a", "b"])` | One index of several columns. `name:` gives it another name |
+| `unique(["address"], lower: ["address"])` | The named columns count in lower case, so `A@x.test` and `a@x.test` are one value. Both databases |
 | `dropIndex(name)`, `dropUnique(column)`, `dropReference(column)` | Takes the rule away and keeps the values |
 
 SQLite cannot change a column in place. The library makes the table again and copies every row, in the same transaction, and then checks every reference. A number stays a number and a text stays a text: for anything else add a column, copy with `statement()` and drop the old one.
@@ -96,6 +97,36 @@ SQLite cannot change a column in place. The library makes the table again and co
 `drop("authors")` stops on both databases while rows of another table point to it. PostgreSQL also stops when that table is empty: drop its reference first.
 
 These steps need to know the table, so the list must hold the migration that made it. One made by `statement()` is not known.
+
+## Views, triggers and full-text search
+
+On SQLite a `statement()` can make a view, a trigger and an `fts5` table. PostgreSQL has views this way, and no trigger or function body.
+
+```kscript
+import "kscript/migration" as migration
+
+export migration addSearch {
+    up() {
+        statement("CREATE VIRTUAL TABLE books_search USING fts5(title, content='books', content_rowid='id')")
+        statement("CREATE TRIGGER books_added AFTER INSERT ON books BEGIN INSERT INTO books_search (rowid, title) VALUES (new.id, new.title); END")
+    }
+    down() {
+        statement("DROP TRIGGER books_added")
+        statement("DROP TABLE books_search")
+    }
+}
+```
+
+| | |
+| --- | --- |
+| Who runs them | `kscript db migrate`, `rollback` and `fresh`, and `kscript serve` for its own local database. ⚠️ `database.migrate()` in a program or a test is refused |
+| After a seeder | One run makes one marked change. When a migration names a seeder, run `kscript db migrate` again for the views after it |
+| `sql.execute`, `sql.query`, a transaction | Make and drop none of them. They read a view, and search with `MATCH`, `bm25`, `highlight` and `snippet` |
+| A trigger | Can do what `sql.execute` can do: no `ATTACH`, `PRAGMA`, file or extension |
+| A table with a trigger | A change that copies the table stops. Drop the trigger first and make it again |
+| Rows that were there before the search table | `statement("INSERT INTO books_search (books_search) VALUES ('rebuild')")` |
+
+This needs a `kscript` and a kscript-services that know the operator's mark. Older ones refuse these statements.
 
 ## Point to another table
 

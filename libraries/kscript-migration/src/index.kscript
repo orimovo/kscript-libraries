@@ -125,25 +125,28 @@ fn flush(self: Migration): Migration {
 fn apart(column: map): bool => column.kind in ["keyPart", "indexPart"]
 
 fn indexed(table: string, part: map): map {
-    let ending = part.unique ? "_unique" : "_index"
+    let folded: list = part->get("lower", [])
+    let ending = (folded->isEmpty() ? "" : "_lower") + (part.unique ? "_unique" : "_index")
     let name = part.title == "" ? table + "_" + part.columns->join("_") + ending : part.title
-    return {kind: "index", table: table, name: name, columns: part.columns, unique: part.unique}
+    let step = {kind: "index", table: table, name: name, columns: part.columns, unique: part.unique}
+    return folded->isEmpty() ? step : step->set("lower", folded)
 }
 
-fn several(self: Migration, kind: string, columns: list<string>, name: string = "", unique: bool = false): Migration {
+fn several(self: Migration, kind: string, columns: list<string>, name: string = "", unique: bool = false, lower: list<string> = []): Migration {
     if self.group == "" => throw MigrationError "Expected this step inside create() or table()"
     if columns->isEmpty() => throw MigrationError "Name at least one column"
     for column in columns { let _ = quoted(column) }
     if name != "" { let _ = quoted(name) }
-    return self->set("columns", self.columns->push({name: "", kind: kind, columns: columns, title: name, unique: unique}))
+    for column in lower { if not (column in columns) => throw MigrationError "lower: names a column that the step does not have" }
+    return self->set("columns", self.columns->push({name: "", kind: kind, columns: columns, title: name, unique: unique, lower: lower}))
 }
 
 /// The key of a table is these columns together: `primary(["book_id", "tag_id"])`. Only valid inside create().
 export fn primary(self: Migration, columns: list<string>): Migration => several(self, "keyPart", columns)
-/// An index over one or more columns, found by the first of them too. Its name is `books_shelf_title_index` unless you give one.
-export fn index(self: Migration, columns: list<string>, name: string = ""): Migration => several(self, "indexPart", columns, name: name)
-/// No two rows may have the same values in these columns together: `unique(["shelf", "title"])`.
-export fn unique(self: Migration, columns: list<string>, name: string = ""): Migration => several(self, "indexPart", columns, name: name, unique: true)
+/// An index over one or more columns, found by the first of them too. Its name is `books_shelf_title_index` unless you give one. `lower:` names the columns that it takes in lower case.
+export fn index(self: Migration, columns: list<string>, name: string = "", lower: list<string> = []): Migration => several(self, "indexPart", columns, name: name, lower: lower)
+/// No two rows may have the same values in these columns together: `unique(["shelf", "title"])`. `lower:` names the columns where letter case makes no difference, as for an address: `unique(["email"], lower: ["email"])`.
+export fn unique(self: Migration, columns: list<string>, name: string = "", lower: list<string> = []): Migration => several(self, "indexPart", columns, name: name, unique: true, lower: lower)
 
 /// Drop an index by its name. Only valid inside table().
 export fn dropIndex(self: Migration, name: string): Migration {
@@ -451,7 +454,9 @@ fn indexes(table: string, columns: list): list<string> {
 }
 
 fn createIndex(op: map): string {
-    return "CREATE {op.unique == true ? "UNIQUE " : ""}INDEX {quoted(op.name)} ON {quoted(op.table)} ({listed(op.columns)})"
+    let folded: list = op->get("lower", [])
+    let parts = op.columns->map(fn(name) => name in folded ? "lower(" + quoted(name) + ")" : quoted(name))
+    return "CREATE {op.unique == true ? "UNIQUE " : ""}INDEX {quoted(op.name)} ON {quoted(op.table)} ({parts->join(", ")})"
 }
 
 fn createTable(name: string, op: map, dialect: Dialect): string {
@@ -520,7 +525,9 @@ fn withIndex(state: map, op: map): map {
     let table = known(state, op.table)
     if table == null { return state }
     let old: map = table ?? {}
-    return state->set(op.table, old->set("indexes", old.indexes->push({name: op.name, columns: op.columns, unique: op.unique})))
+    let item = {name: op.name, columns: op.columns, unique: op.unique}
+    let folded: list = op->get("lower", [])
+    return state->set(op.table, old->set("indexes", old.indexes->push(folded->isEmpty() ? item : item->set("lower", folded))))
 }
 
 fn plainIndex(table: string, column: string): map => {table: table, name: indexName(table, column), columns: [column], unique: false}
@@ -598,7 +605,7 @@ fn applied(state: map, op: map, dialect: Dialect): map {
         let now: map = next[op.table]
         next = next->set(op.table, now->merge({
             keys: moved(old.keys), unique: old.unique->map(moved),
-            indexes: old.indexes->map(fn(item: map): map => item->set("columns", moved(item.columns)))
+            indexes: old.indexes->map(fn(item: map): map => item->has("lower") ? item->set("columns", moved(item.columns))->set("lower", moved(item.lower)) : item->set("columns", moved(item.columns)))
         }))
         for name in next->keys() {
             for column in next[name].columns { if column.references == op.table and column->get("key", "id") == op.from { next = altered(next, name, column.name, {key: op.to}) } }

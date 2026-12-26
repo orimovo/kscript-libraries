@@ -177,7 +177,7 @@ The same calls on SQLite and PostgreSQL. `_kscript_` tables are left out, and an
 | --- | --- |
 | `sql.tables()`, `sql.hasTable("books")` | The table names, or whether one is there |
 | `sql.columns("books")` | `name`, `type` (the database's own word), `nullable`, `default`, `key` |
-| `sql.indexes("books")` | `name`, `columns`, `unique` |
+| `sql.indexes("books")` | `name`, `columns`, `unique`. An index over `lower(address)` lists `address` |
 | `sql.references("books")` | `columns`, `table`, `keys` |
 
 ## Migrations

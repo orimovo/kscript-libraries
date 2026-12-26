@@ -39,5 +39,5 @@ export type Id with [int] { min: 1 }
 export interface Relation { kind: string, by: string, target?: string, to?: string, key?: string, toKey?: string, model?: Model, through?: Model }
 /// One column of a model's table: its kind (`numbered`, `int`, `text`, `float` or `boolean`), a rule as SQL text, a default (`fallback` says there is one) and the row it points to.
 export interface Column { name: string, kind: string, nullable: bool, unique: bool, index: bool, check: string, fallback: bool, value: any, references: string, key: string, onDelete: string }
-/// A table a model needs. `keys` names the columns of its primary key, and each list in `unique` columns that are unique together.
-export interface Table { name: string, keys: list<string>, unique: list, indexes?: list, columns: list<Column> }
+/// A table a model needs. `keys` names the columns of its primary key, and each list in `unique` columns that are unique together. `lowered` holds the indexes over email columns, which take the lower case of them.
+export interface Table { name: string, keys: list<string>, unique: list, indexes?: list, lowered?: list, columns: list<Column> }

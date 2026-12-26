@@ -2,13 +2,14 @@ use super::migrations::Plan;
 use super::open::Levels;
 use super::{
     BIND, CACHE_SIZE, Driver, ERROR, INVALID, LIMIT, LONG, MAX_PARAMS, MAX_SQL, Request, Result, Rows,
-    UNAVAILABLE, UNDONE, Value,
+    UNAVAILABLE, UNDONE, Value, makes_view,
 };
 use crate::flight::Flight;
 use rusqlite::{
     CachedStatement, Connection, ErrorCode, OpenFlags, TransactionBehavior,
     config::DbConfig::{
-        SQLITE_DBCONFIG_DQS_DML, SQLITE_DBCONFIG_ENABLE_FKEY, SQLITE_DBCONFIG_LEGACY_ALTER_TABLE,
+        SQLITE_DBCONFIG_DEFENSIVE, SQLITE_DBCONFIG_DQS_DML, SQLITE_DBCONFIG_ENABLE_FKEY,
+        SQLITE_DBCONFIG_LEGACY_ALTER_TABLE,
     },
     hooks::{AuthAction, AuthContext, Authorization},
     limits::Limit::*,
@@ -23,17 +24,70 @@ use std::time::{Duration, Instant};
 const BUSY: Duration = Duration::from_secs(3);
 /// Another worker ran a migration before the transaction began.
 const MOVED: &str = "moved";
-const STATEMENT: Duration = Duration::from_secs(5);
+pub(super) const STATEMENT: Duration = Duration::from_secs(5);
 /// How long a read that can be cancelled waits for a writer before it looks.
 const LOOK: Duration = Duration::from_millis(20);
 
 pub(super) struct Sqlite {
     db: Connection,
     internal: Arc<AtomicBool>,
+    /// Set while the statements of an operator's migration are prepared and run.
+    migrating: Arc<AtomicBool>,
+    /// This process serves `kscript db`: see `marked`.
+    pub(super) operator: bool,
+}
+
+/// The host sets this in the provider that serves `kscript db`, and in no
+/// other. A program cannot: it sends frames, and the host clears the
+/// environment of a provider that it starts.
+fn marked() -> bool {
+    std::env::var_os("KSCRIPT_OPERATOR_MIGRATION").is_some_and(|v| v == "1")
 }
 
 /// Marks a file as a database of KScript: KSQL.
 pub(super) const ID: i32 = 0x4b53514c;
+
+/// The settings, the limits and the authorizer of every connection that runs a
+/// statement of a program or of a migration. Gives the two switches that the
+/// authorizer reads: our own statement, and a migration. `any_function` is for
+/// a comparison, which makes the tables of another program again in memory.
+pub(super) fn guard(
+    db: &Connection,
+    any_function: bool,
+) -> Result<(Arc<AtomicBool>, Arc<AtomicBool>)> {
+    // No statement writes the tables that a full-text table keeps for itself.
+    db.set_db_config(SQLITE_DBCONFIG_DEFENSIVE, true)
+        .map_err(error)?;
+    // Else "note" is the text note when there is no column note, and a
+    // condition on it finds every row.
+    db.set_db_config(SQLITE_DBCONFIG_DQS_DML, false)
+        .map_err(error)?;
+    for (limit, max) in [
+        (SQLITE_LIMIT_ATTACHED, 0),
+        (SQLITE_LIMIT_LENGTH, 1 << 20),
+        (SQLITE_LIMIT_SQL_LENGTH, MAX_SQL as i32),
+        (SQLITE_LIMIT_COLUMN, 128),
+        (SQLITE_LIMIT_VARIABLE_NUMBER, MAX_PARAMS as i32),
+        (SQLITE_LIMIT_EXPR_DEPTH, 128),
+    ] {
+        db.set_limit(limit, max).map_err(error)?;
+    }
+    let internal = Arc::new(AtomicBool::new(false));
+    let guard = internal.clone();
+    let migrating = Arc::new(AtomicBool::new(false));
+    let migration = migrating.clone();
+    db.authorizer(Some(move |ctx: AuthContext<'_>| {
+        if any_function && matches!(ctx.action, AuthAction::Function { .. }) {
+            return Authorization::Allow;
+        }
+        authorize(
+            ctx,
+            guard.load(Ordering::Relaxed),
+            migration.load(Ordering::Relaxed),
+        )
+    }));
+    Ok((internal, migrating))
+}
 
 pub(super) fn error(e: rusqlite::Error) -> &'static str {
     match &e {
@@ -74,11 +128,33 @@ fn wrong(text: &str) -> &'static str {
     }
 }
 
-// No extension loading, attachment, file functions, virtual tables, PRAGMAs,
-// triggers, temporary objects or application-controlled transaction boundaries.
-fn authorize(ctx: AuthContext<'_>, internal: bool) -> Authorization {
+// No extension loading, attachment, file functions, temporary objects or
+// application-controlled transaction boundaries. Views, triggers and fts5
+// tables are made and dropped only by the statements of a migration that the
+// operator runs: see `marked`.
+fn authorize(ctx: AuthContext<'_>, internal: bool, migrating: bool) -> Authorization {
     use AuthAction::*;
+    // What is made there goes with the connection. SQLite's own ALTER TABLE
+    // reads it, and nothing makes anything in it.
+    let temporary = ctx.database_name == Some("temp")
+        && matches!(
+            ctx.action,
+            CreateView { .. }
+                | CreateTrigger { .. }
+                | CreateVtable { .. }
+                | CreateTable { .. }
+                | CreateIndex { .. }
+                // A trigger that is named there says so only as its row is written.
+                | Insert { .. }
+        );
     let allowed = match ctx.action {
+        _ if temporary => false,
+        CreateView { .. } | DropView { .. } | CreateTrigger { .. } | DropTrigger { .. } => {
+            migrating
+        }
+        CreateVtable { module_name, .. } | DropVtable { module_name, .. } => {
+            migrating && module_name.eq_ignore_ascii_case("fts5")
+        }
         Select
         | Read { .. }
         | Insert { .. }
@@ -101,6 +177,9 @@ fn authorize(ctx: AuthContext<'_>, internal: bool) -> Authorization {
                         | "index_xinfo"
                         | "foreign_key_list"
                         | "foreign_key_check"
+                        | "table_list"
+                        // FTS5 asks whether another connection wrote.
+                        | "data_version"
                 )
         }
         Function { function_name } => matches!(
@@ -108,6 +187,8 @@ fn authorize(ctx: AuthContext<'_>, internal: bool) -> Authorization {
             "abs" | "avg" | "coalesce" | "count" | "date" | "datetime" | "glob" | "ifnull"
             | "length" | "like" | "lower" | "max" | "min" | "nullif" | "replace" | "round"
             | "strftime" | "substr" | "sum" | "trim" | "upper"
+            // What FTS5 adds to a query.
+            | "match" | "bm25" | "highlight" | "snippet"
             // SQLite's ALTER TABLE implementation. ADD COLUMN formats the new
             // definition with printf, a pure function.
             | "printf" | "sqlite_rename_column" | "sqlite_rename_table" | "sqlite_rename_test"
@@ -158,10 +239,6 @@ impl Sqlite {
         db.busy_timeout(BUSY).map_err(error)?;
         db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;")
             .map_err(error)?;
-        // Else "note" is the text note when there is no column note, and a
-        // condition on it finds every row.
-        db.set_db_config(SQLITE_DBCONFIG_DQS_DML, false)
-            .map_err(error)?;
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(error)?;
@@ -185,23 +262,14 @@ impl Sqlite {
             _ => return Err("invalid_database"),
         }
         tx.commit().map_err(error)?;
-        for (limit, max) in [
-            (SQLITE_LIMIT_ATTACHED, 0),
-            (SQLITE_LIMIT_LENGTH, 1 << 20),
-            (SQLITE_LIMIT_SQL_LENGTH, MAX_SQL as i32),
-            (SQLITE_LIMIT_COLUMN, 128),
-            (SQLITE_LIMIT_VARIABLE_NUMBER, MAX_PARAMS as i32),
-            (SQLITE_LIMIT_EXPR_DEPTH, 128),
-        ] {
-            db.set_limit(limit, max).map_err(error)?;
-        }
+        let (internal, migrating) = guard(&db, false)?;
         db.set_prepared_statement_cache_capacity(CACHE_SIZE);
-        let internal = Arc::new(AtomicBool::new(false));
-        let guard = internal.clone();
-        db.authorizer(Some(move |ctx: AuthContext<'_>| {
-            authorize(ctx, guard.load(Ordering::Relaxed))
-        }));
-        Ok(Self { db, internal })
+        Ok(Self {
+            db,
+            internal,
+            migrating,
+            operator: marked(),
+        })
     }
 
     pub(super) fn run(&mut self, request: Request<'_>) -> Result<Vec<String>> {
@@ -219,7 +287,12 @@ impl Sqlite {
             return request.apply(&mut &self.db);
         }
         if let Request::Migrations(plan) = &request {
-            return self.migrate(plan);
+            self.migrating.store(self.operator, Ordering::Relaxed);
+            let result = self.migrate(plan);
+            self.migrating.store(false, Ordering::Relaxed);
+            // A statement kept from the migration would skip the check.
+            self.db.flush_prepared_statement_cache();
+            return result;
         }
         self.atomic(|db| request.apply(db))
     }
@@ -485,10 +558,12 @@ impl Driver for &Connection {
         )
     }
 
+    // Not the tables that a search table keeps for itself: they go with it.
     fn tables(&mut self) -> Result<Rows> {
         self.query(
-            "SELECT name FROM sqlite_schema
-            WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY name",
+            "SELECT name FROM pragma_table_list
+            WHERE schema = 'main' AND type IN ('table', 'virtual')
+            AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY name",
             &[],
         )
     }
@@ -512,11 +587,19 @@ impl Driver for &Connection {
         if self.db_config(SQLITE_DBCONFIG_ENABLE_FKEY).map_err(error)? {
             return Err("sql_busy");
         }
+        let triggers = self.query(
+            "SELECT name FROM sqlite_schema WHERE type = 'trigger' AND tbl_name = $1 COLLATE NOCASE",
+            &[Value::Text(table)],
+        )?;
+        if !triggers.cells().is_empty() {
+            return Err(INVALID);
+        }
         let before = columns(self, table)?;
         // Those that a statement() made too. They go with the table.
         let indexes = self.query(
             "SELECT sql FROM sqlite_schema
-            WHERE type = 'index' AND tbl_name = $1 AND sql IS NOT NULL ORDER BY name",
+            WHERE type = 'index' AND tbl_name = $1 COLLATE NOCASE AND sql IS NOT NULL
+            ORDER BY name",
             &[Value::Text(table)],
         )?;
         for text in statements {
@@ -542,6 +625,18 @@ impl Driver for &Connection {
 
     fn drop_table(&mut self, quoted: &str) -> Result<()> {
         self.execute(&format!("DROP TABLE {quoted}"), &[]).map(|_| ())
+    }
+
+    fn drop_views(&mut self, statements: &[&str]) -> Result<()> {
+        let views = self.query("SELECT name FROM sqlite_schema WHERE type = 'view'", &[])?;
+        for cell in views.cells() {
+            let name = &cell[1..];
+            if statements.iter().any(|text| makes_view(text, name)) {
+                let quoted = name.replace('"', "\"\"");
+                self.execute(&format!("DROP VIEW \"{quoted}\""), &[])?;
+            }
+        }
+        Ok(())
     }
 
     fn describe(&mut self) -> Result<Vec<String>> {

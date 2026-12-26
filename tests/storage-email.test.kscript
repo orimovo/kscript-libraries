@@ -1,0 +1,78 @@
+import "kscript/sql" as sql
+import "kscript/orm" as orm
+import "kscript/migration" as migration
+import "kscript/database" as database
+
+// An address is the same one in any letter case. It stays as it was typed.
+orm Person(unique: [["team", "backup"]], index: ["seen"]) { id: orm.Id, address: email(unique), seen: email? = null, team: int = 1, backup: email? = null }
+
+let plan = [database.tables([Person])]
+assert(database.migrate(plan) == 1)
+
+let ann = Person->create(address: "Ann@Example.com", seen: "Ann@Example.com", backup: "b@x.com")
+assert(ann.address == "Ann@example.com")
+assert(Person->findBy(address: "ann@example.com")?.id == ann.id and Person->findBy(address: "ANN@EXAMPLE.COM")?.id == ann.id)
+assert(Person->where(.address == "ann@EXAMPLE.com")->count() == 1 and Person->where(.address != "ann@EXAMPLE.com")->count() == 0)
+assert(Person->where(.address in ["ANN@example.com", "no@example.com"])->count() == 1)
+assert(Person->where(.address not in ["ANN@example.com"])->count() == 0)
+assert(Person->where(.address->contains("ANN@"))->count() == 1 and Person->where(.address->startsWith("aNN"))->count() == 1)
+assert(Person->where(seen: "ann@example.com")->count() == 1)
+assert(not Person->askFree(.address, ["ANN@example.com"], null) and Person->askFree(.address, ["ANN@example.com"], ann.id))
+assert(Person->askExists(.address, ["ANN@example.com", "ann@example.com"], null))
+assert(not Person->askExists(.address, ["ann@example.com", "no@example.com"], null))
+
+fn again(address: email): string {
+    let made = Person->create(address: address) catch Validation => return err.path
+    return "saved"
+}
+assert(again("ann@example.com") == "address" and Person->count() == 1)
+fn pair(): string {
+    let made = Person->create(address: "c@x.com", backup: "B@X.com") catch Validation => return err.path
+    return "saved"
+}
+assert(pair() == "team" and Person->count() == 1)
+
+// The indexes are over the lower case, and they are listed with their columns.
+let lowered = sql.indexes("persons")->filter(fn(index) => index.name->endsWith("_lower_unique") or index.name->endsWith("_lower_index"))
+assert(lowered->count(fn(index) => index.columns == ["address"] and index.unique) == 1)
+assert(lowered->count(fn(index) => index.columns == ["seen"] and not index.unique) == 1)
+assert(lowered->count(fn(index) => index.columns == ["team", "backup"] and index.unique) == 1)
+
+// `schema` holds the flag for every spelling too.
+orm Guest(unique: [["mail", "hall"]]) { id: orm.Id, mail: email, hall: int = 1 }
+orm Member { id: orm.Id, mail: email(unique) }
+// A database from before the lower index can hold two spellings.
+orm Visitor { id: orm.Id, mail: email(unique) }
+let own = [
+    {version: 2, up: [Guest->schema(sql.dialect())], down: ["DROP TABLE guests"]},
+    {version: 3, up: [Member->schema(sql.dialect())], down: ["DROP TABLE members"]},
+    {version: 4, up: ["CREATE TABLE visitors (id INTEGER PRIMARY KEY, mail TEXT NOT NULL UNIQUE)"], down: ["DROP TABLE visitors"]},
+    // Lower case `on`, and `lower(` after WHERE only.
+    {version: 5, up: ["create index guests_hall on guests (hall) where lower(mail) <> ''"], down: ["DROP INDEX guests_hall"]},
+    {version: 6, up: ["create index guests_pair on guests (lower(mail), hall)"], down: ["DROP INDEX guests_pair"]}
+]
+let every = [migration.plan(plan, sql.dialect()), own]->flatten()
+assert(sql.migrate(every).version == 6)
+
+fn guest(id: int, mail: string, hall: int): bool => sql.execute("INSERT INTO guests (id, mail, hall) VALUES ($1, $2, $3)", params: [id, mail, hall]).ok
+fn member(id: int, mail: string): bool => sql.execute("INSERT INTO members (id, mail) VALUES ($1, $2)", params: [id, mail]).ok
+assert(guest(1, "a@x.com", 1))
+assert(not guest(2, "A@x.com", 1))
+assert(guest(3, "A@x.com", 2))
+assert(member(1, "a@x.com"))
+assert(not member(2, "A@x.com"))
+
+let listed = sql.indexes("guests")
+assert(listed->count(fn(index) => index.name == "guests_hall" and index.columns == ["hall"]) == 1)
+assert(listed->count(fn(index) => index.name == "guests_pair" and index.columns == ["mail", "hall"]) == 1)
+
+assert(sql.execute("INSERT INTO visitors (id, mail) VALUES (1, $1), (2, $2)", params: ["Ann@x.com", "ann@x.com"]).ok)
+assert(Visitor->findBy(mail: "ann@x.com")?.id == 2 and Visitor->findBy(mail: "Ann@x.com")?.id == 1)
+fn unsure(): bool {
+    let found = Visitor->findBy(mail: "ANN@x.com") catch ModelError => return true
+    return false
+}
+assert(unsure())
+
+for undone in 0..6 { assert(sql.rollback(every->take(every.length - undone)).ok) }
+echo "storage passed"

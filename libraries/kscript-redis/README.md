@@ -73,6 +73,20 @@ Scripts are **off**. Only the person who runs the server turns them on, in `kscr
 | Rights | The Redis user needs `+eval` |
 | Needs | `kscript-services` 0.1.0-rc.35. Named connections have no scripts |
 
+## Another server
+
+`redisNamed` in [kscript-services.json](../../services/README.md#further-connections) names further ones. `redis.on(NAME)` has every call above. Scripts run on the server of `redis` alone.
+
+```text
+let stats = redis.on("stats")
+echo stats->increment("visits")
+```
+
+| | |
+| --- | --- |
+| A name that is not there | A `RedisError` with code `no_connection` |
+| Needs | KScript 0.18.0 and `kscript-services` 0.1.0-rc.35, or later. ⚠️ KScript 0.17.1 runs `redis.on(..)->get` as the get of a map and answers null |
+
 ## When Redis is away
 
 Every call throws a `RedisError`, which `catch` sees. So a page can go on without its cache.
@@ -96,6 +110,7 @@ echo kept ?? report()
 | `wrong_type` | The key holds another kind of value, or bytes that are not text |
 | `limit` | More than 1,000,000 bytes, or no memory left on the server |
 | `denied` | No `redis` in the configuration, or this user may not do that |
+| `no_connection` | `redisNamed` has no such name |
 | `failed` | Anything else |
 
 No message holds the address, the user, the password or words of the server.
@@ -123,4 +138,4 @@ The [user of the server](../../services/README.md#rights-on-a-redis-server) need
 | Reads in a `parallel` block | `getMany`. In a `parallel` block they are `KS_PARALLEL` now |
 | A failure ended the program | A `RedisError` |
 
-Not here: publish and subscribe, streams, scripts of your own, clusters and Sentinel, and more than one server for each application.
+Not here: publish and subscribe, streams, clusters and Sentinel.
