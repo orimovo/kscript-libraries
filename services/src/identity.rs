@@ -27,6 +27,7 @@ mod accounts;
 mod codes;
 mod guests;
 mod hashes;
+mod keys;
 mod mailer;
 mod passkeys;
 mod seal;

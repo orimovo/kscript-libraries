@@ -29,7 +29,7 @@ pub(super) fn crypto(fields: &[String]) -> Reply {
                 None => vec!["0".into(), String::new()],
             })
         }
-        _ => Err("operation"),
+        _ => super::keys::crypto(fields),
     }
 }
 
@@ -62,16 +62,15 @@ fn encrypt(key: &str, context: &str, text: &str) -> Result<String, &'static str>
     Ok(format!("{VERSION}{}", URL_SAFE_NO_PAD.encode(whole)))
 }
 
-fn decrypt(
-    keys: &[String],
-    context: &str,
-    sealed: &str,
-) -> Result<Option<String>, &'static str> {
+fn decrypt(keys: &[String], context: &str, sealed: &str) -> Result<Option<String>, &'static str> {
     if context.len() > MAX_CONTEXT || keys.is_empty() || keys.len() > MAX_KEYS {
         return Err("input");
     }
     // Every key has to be one, also when an earlier one opens the value.
-    let keys = keys.iter().map(|key| key_of(key)).collect::<Result<Vec<_>, _>>()?;
+    let keys = keys
+        .iter()
+        .map(|key| key_of(key))
+        .collect::<Result<Vec<_>, _>>()?;
     let Some(body) = sealed
         .strip_prefix(VERSION)
         .filter(|body| body.len() <= MAX_SEALED)
@@ -117,20 +116,28 @@ mod tests {
         let key = key();
         assert_eq!(key.len(), 43);
         for text in ["", "a token, £5 and 漢字", &"x".repeat(MAX_MAC_MESSAGE)] {
-            let sealed = ask(&["crypto.encrypt", &key, "user:7", text]).unwrap().remove(0);
+            let sealed = ask(&["crypto.encrypt", &key, "user:7", text])
+                .unwrap()
+                .remove(0);
             assert!(sealed.starts_with("v1.") && sealed.len() <= MAX_SEALED + VERSION.len());
             assert_eq!(open(&key, "user:7", &sealed), ["1", text]);
             assert_eq!(open(&key, "user:8", &sealed), ["0", ""]);
             assert_eq!(open(&self::key(), "user:7", &sealed), ["0", ""]);
         }
-        let again = |()| ask(&["crypto.encrypt", &key, "", "same"]).unwrap().remove(0);
+        let again = |()| {
+            ask(&["crypto.encrypt", &key, "", "same"])
+                .unwrap()
+                .remove(0)
+        };
         assert_ne!(again(()), again(()), "each seal takes a fresh nonce");
     }
 
     #[test]
     fn a_value_opens_after_the_key_was_changed() {
         let (old, new) = (key(), key());
-        let sealed = ask(&["crypto.encrypt", &old, "", "kept"]).unwrap().remove(0);
+        let sealed = ask(&["crypto.encrypt", &old, "", "kept"])
+            .unwrap()
+            .remove(0);
         let open = |keys: &[&str]| {
             let fields = [&["crypto.decrypt", "", sealed.as_str()], keys].concat();
             ask(&fields)
@@ -147,7 +154,9 @@ mod tests {
     #[test]
     fn a_changed_or_cut_value_does_not_open() {
         let key = key();
-        let sealed = ask(&["crypto.encrypt", &key, "", "secret"]).unwrap().remove(0);
+        let sealed = ask(&["crypto.encrypt", &key, "", "secret"])
+            .unwrap()
+            .remove(0);
         for at in 3..sealed.len() {
             let other = if &sealed[at..=at] == "A" { "B" } else { "A" };
             let changed = format!("{}{other}{}", &sealed[..at], &sealed[at + 1..]);
@@ -166,7 +175,12 @@ mod tests {
         let context = "c".repeat(MAX_CONTEXT + 1);
         for fields in [
             vec!["crypto.encrypt", "short", "", "text"],
-            vec!["crypto.encrypt", "a password of any length is not a key!!", "", "text"],
+            vec![
+                "crypto.encrypt",
+                "a password of any length is not a key!!",
+                "",
+                "text",
+            ],
             vec!["crypto.encrypt", &key, "", &long],
             vec!["crypto.encrypt", &key, &context, "text"],
             vec!["crypto.decrypt", "", "v1.AAAA", "short"],

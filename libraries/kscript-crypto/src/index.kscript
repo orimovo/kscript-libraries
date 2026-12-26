@@ -81,6 +81,45 @@ export fn decrypt(key: string|list<string>, sealed: string, context: string = ""
     return reply.values[1]
 }
 
+/// A fresh ES256 (P-256) key pair as PEM.
+export fn keyPair(): KeyPair {
+    let reply = service.call(["crypto.es256KeyPair"])
+    if not reply.ok or reply.values.length != 2 => throw CryptoService "Expected a key pair"
+    return {publicKey: reply.values[0], privateKey: reply.values[1]}
+}
+
+/// Signs the UTF-8 `message` with a PEM private key: ES256 for a P-256 key, RS256 for
+/// an RSA key. The signature is unpadded base64url, as a JSON web token holds it.
+export fn sign(privateKey: string, message: string): string => request(["crypto.sign", privateKey, message])
+
+/// True when `signature` is the ES256 or RS256 signature of the message under a PEM public key.
+export fn verify(publicKey: string, message: string, signature: string): bool {
+    return holds(["crypto.verify", publicKey, message, signature])
+}
+
+/// The PEM public key of a PEM private key.
+export fn publicKey(privateKey: string): string => request(["crypto.publicKey", privateKey])
+
+/// A public key as a JSON web key. It takes a PEM key or an Ed25519 key.
+export fn jwk(publicKey: string): map => request(["crypto.jwk", publicKey])->parseJson()
+
+/// The PEM public key of a JSON web key with an `EC` (P-256) or `RSA` key, as a JWKS address lists them.
+export fn publicKeyFromJwk(jwk: map): string {
+    var fields: list<string> = ["crypto.publicKeyFromJwk"]
+    for member in ["kty", "crv", "x", "y", "n", "e"] { fields->push("{jwk->get(member, "")}") }
+    return request(fields)
+}
+
+/// The thumbprint of a public key (RFC 7638): the SHA-256 of its JSON web key, in base64url.
+export fn thumbprint(publicKey: string): string => request(["crypto.thumbprint", publicKey])
+
+/// A certificate request (PKCS #10) in PEM for these host names, signed with the key.
+export fn certificateRequest(privateKey: string, names: list<string>): string {
+    var fields: list<string> = ["crypto.certificateRequest", privateKey]
+    for name in names { fields->push(name) }
+    return request(fields)
+}
+
 // Re-encodes the service's 64 hex digits. `toBase64Url` reads text, so it
 // cannot carry raw bytes. Three digits (12 bits) make two characters and the
 // last digit, padded with two zero bits, makes one.

@@ -61,7 +61,30 @@ let again = crypto.decrypt(Shop.secretKey->reveal(), sealed, context: "user:{use
 
 `context` says where the value belongs, such as `"user:7:token"`: a copy in another place does not open. A changed value, another key and another context all throw the same `CryptoDecrypt`. A value holds up to 65,536 bytes and a context 1,024. Change the key long before it has sealed 4,000 million values. For passwords use `hashPassword`, which nobody can turn back.
 
-Sealed values need `kscript-services` 0.1.0-rc.34 or later.
+## ES256 and RS256 keys
+
+```kscript
+import "kscript/crypto" as crypto
+
+let pair = crypto.keyPair()
+let signature = crypto.sign(pair.privateKey->reveal(), "header.claims")
+if not crypto.verify(pair.publicKey, "header.claims", signature) => throw Signature "Invalid signature"
+echo crypto.thumbprint(pair.publicKey)
+```
+
+| Function | Gives |
+| --- | --- |
+| `keyPair()` | A new P-256 pair as PEM. `privateKey` is `hidden` |
+| `sign(privateKey, message)` | ES256 for a P-256 key, RS256 for an RSA key, in base64url as a web token holds it |
+| `verify(publicKey, message, signature)` | True when it fits. The key decides the algorithm, never a token's header |
+| `publicKey(privateKey)` | The public PEM |
+| `jwk(publicKey)`, `publicKeyFromJwk(jwk)` | To and from a JSON web key, such as one of a JWKS address |
+| `thumbprint(publicKey)` | The thumbprint of RFC 7638 |
+| `certificateRequest(privateKey, names)` | A certificate request (PKCS #10) for up to 100 host names |
+
+Keys are PEM text: `PRIVATE KEY`, `EC PRIVATE KEY` or `RSA PRIVATE KEY`, and `PUBLIC KEY` or `RSA PUBLIC KEY`. A settings file may hold one on a line with `\n` for the line ends. `jwk` and `thumbprint` take an Ed25519 key too. RSA keys are read, not made: 2048 to 4096 bits to sign, up to 8192 to verify. A key of another kind or size throws `CryptoService`.
+
+Sealed values and these keys need `kscript-services` 0.1.0-rc.34 or later.
 
 ## Ed25519 signatures
 

@@ -84,7 +84,7 @@ fn hex(bytes: &[u8]) -> String {
 
 // Lowercase hex only, as `hmacSha256` writes it.
 fn unhex(text: &str) -> Option<Vec<u8>> {
-    if text.len() % 2 != 0 || text.len() > 128 {
+    if !text.len().is_multiple_of(2) || text.len() > 128 {
         return None;
     }
     text.as_bytes()
@@ -114,7 +114,10 @@ mod tests {
 
     #[test]
     fn digests_of_abc_match_the_published_ones() {
-        assert_eq!(one(&["crypto.legacyMd5", "abc"]), "900150983cd24fb0d6963f7d28e17f72");
+        assert_eq!(
+            one(&["crypto.legacyMd5", "abc"]),
+            "900150983cd24fb0d6963f7d28e17f72"
+        );
         assert_eq!(
             one(&["crypto.legacySha1", "abc"]),
             "a9993e364706816aba3e25717850c26c9cd0d89d"

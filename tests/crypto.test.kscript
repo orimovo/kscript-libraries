@@ -39,4 +39,22 @@ assert(crypto.decrypt(kept.key->reveal(), sealed, context: "user:7") == "token o
 let weak = crypto.encrypt("password", "text") catch CryptoService => "refused"
 assert(weak == "refused")
 
+// ES256, its JSON web key and its thumbprint.
+let pair = crypto.keyPair()
+let private = pair.privateKey->reveal()
+assert(not pair->toJson()->contains("PRIVATE"))
+let signature = crypto.sign(private, "header.claims")
+assert(signature.length == 86 and crypto.verify(pair.publicKey, "header.claims", signature))
+assert(not crypto.verify(pair.publicKey, "header.claim", signature))
+assert(crypto.publicKey(private) == pair.publicKey)
+let jwk = crypto.jwk(pair.publicKey)
+assert(jwk->get("kty") == "EC" and jwk->get("crv") == "P-256")
+assert(crypto.publicKeyFromJwk(jwk) == pair.publicKey)
+assert(crypto.thumbprint(pair.publicKey).length == 43)
+assert(crypto.jwk("11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=")->get("kty") == "OKP")
+
+let request = crypto.certificateRequest(private, ["shop.example", "www.shop.example"])
+assert(request->startsWith("-----BEGIN CERTIFICATE REQUEST-----"))
+let refused = crypto.certificateRequest(private, []) catch CryptoService => "refused"
+assert(refused == "refused")
 echo "crypto passed"
