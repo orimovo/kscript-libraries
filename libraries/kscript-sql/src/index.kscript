@@ -29,13 +29,134 @@ export interface Statement { text: private set string, params: list }
 /// A versioned migration with up and down statements. migration() makes one.
 export interface Migration { version: Version, up: list<string>, down: list<string> }
 
-/// Build a statement from SQL text and bind parameters. Values are sent apart from the text.
+/// Build a statement from SQL text and bind parameters. Values are sent apart from the text. A list
+/// in `params` stands for its values, only as the whole of `IN ($n)`: `WHERE id IN ($1)` with
+/// `params: [[3, 7]]`. Anywhere else a list is `sql_bind`.
 export fn statement(text: written string, params: list? = null): Statement {
     return {text: text, params: params ?? []}
 }
 
 
-fn append(fields: list, item: Statement): list {
+// Whether the SQL before a placeholder ends with the word `IN` and `(`.
+fn listed(code: string): bool {
+    let open = code->trim()
+    if not open->endsWith("(") { return false }
+    let before = open->slice(0, open.length - 1)->trim()
+    if before.length < 3 or not before->upper()->endsWith("IN") { return false }
+    // A name that ends in `in`, such as `min`, is not the word.
+    return before[before.length - 3] in [" ", "\n", "\t", "\r", ")", '"']
+}
+
+// The text in pieces, split at the numbers of its `$n` placeholders. A `$n` in a
+// text, a name or a comment is none. Null for a text that this file does not read
+// safely, so that nothing is sent with a placeholder in the wrong place.
+fn placed(text: string): list? {
+    if text->contains("\\") { return null }
+    let digits = "0123456789"
+    let word = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_" + digits
+    var pieces = []
+    var held = ""
+    // The SQL so far without its comments, and with `"` for each text and name.
+    var code = ""
+    // What closes the text, name or comment that is being read.
+    var until = ""
+    var at = 0
+    while at < text.length {
+        let here = text[at]
+        let pair = text->slice(at, (at + 2)->min(text.length))
+        if until == "*/" {
+            if pair == "/*" { return null }
+            if pair == "*/" {
+                held = held + pair
+                at += 2
+                until = ""
+                continue
+            }
+        } else if until != "" {
+            // PostgreSQL ends a comment at a bare CR and SQLite does not.
+            if until == "\n" and here == "\r" and pair != "\r\n" { return null }
+            // A doubled quote closes and opens again, which reads the same.
+            if here == until { until = "" }
+        } else if here == "'" or here == '"' or here == "`" {
+            until = here
+            code = code + '"'
+        } else if pair == "--" {
+            until = "\n"
+            code = code + " "
+        } else if pair == "/*" {
+            code = code + " "
+            held = held + pair
+            at += 2
+            until = "*/"
+            continue
+        } else if here == "?" or here == "[" {
+            return null
+        } else if here == "$" {
+            if at > 0 and word->contains(text[at - 1]) { return null }
+            var number = ""
+            at += 1
+            while at < text.length and digits->contains(text[at]) and number.length < 4 {
+                number = number + text[at]
+                at += 1
+            }
+            if number == "" { return null }
+            pieces = pieces->push(held, {number: number->toInt(), whole: listed(code) and text->slice(at)->trim()->startsWith(")")})
+            held = ""
+            code = code + "?"
+            continue
+        } else {
+            code = code + here
+        }
+        held = held + here
+        at += 1
+    }
+    if until != "" and until != "\n" { return null }
+    return pieces->push(held)
+}
+
+// A list among the params stands for its values: `IN ($1)` with [1, 2] is sent as
+// `IN ($1, $2)`. Only the placeholders change. A list fills nothing but the whole of
+// `IN ($n)`, so data that came as a list never passes where one value belongs.
+// Null when that cannot be done.
+fn spread(item: Statement): Statement? {
+    let pieces = placed(item.text)
+    if pieces == null { return null }
+    var params = []
+    var slots: list<string> = []
+    for value in item.params {
+        let values: list = value->type() == "list" ? value : [value]
+        if values->isEmpty() or params.length + values.length > 256 { return null }
+        var names = []
+        for each in values {
+            params = params->push(each)
+            names = names->push("$" + params.length->toString())
+        }
+        slots = slots->push(names->join(", "))
+    }
+    var text = ""
+    var used = {}
+    for piece in pieces {
+        if piece->type() == "string" {
+            text = text + piece
+            continue
+        }
+        let number: int = piece.number
+        if number < 1 or number > slots.length { return null }
+        if item.params[number - 1]->type() == "list" and not piece.whole { return null }
+        used = used->set("{number}", true)
+        text = text + slots[number - 1]
+    }
+    if used->keys().length != slots.length { return null }
+    return {text: text, params: params}
+}
+
+fn append(fields: list, given: Statement): list {
+    var item: Statement = given
+    if given.params->count(fn(value) => value->type() == "list") > 0 {
+        let sent = spread(given)
+        if sent == null { return [] }
+        item = sent
+    }
     if item.params.length > 256 or fields.length + item.params.length + 2 > 8192 { return [] }
     var result = fields->push(item.text, item.params.length->toString())
     for value in item.params {
@@ -46,7 +167,7 @@ fn append(fields: list, item: Statement): list {
     return result
 }
 
-/// Run a read statement through the SQL service. Returns rows keyed by column, or a failure code without throwing for provider errors. A parallel entry may call it.
+/// Run a read statement through the SQL service. Returns rows keyed by column, or a failure code without throwing for provider errors. A parallel entry may call it. A list in `params` stands for its values in `IN ($1)`. A list anywhere else, or an empty one, is `sql_bind`.
 export fn query(text: written string, params: list? = null): Rows {
     let fields = append(["sql.query"], statement(text, params: params))
     if fields.length == 0 { return {ok: false, code: "sql_bind", rows: []} }
@@ -379,11 +500,7 @@ export modifier atomic<T>(limit: duration = 5s, retries: int = 2) on fn(..): T {
             open = false
             let undone = step("sql.undo", level)
             let reason = undone[1]
-            if undone[2] != "" => throw {
-                type: "InTransaction",
-                message: "{undone[2]} cannot be undone, so an atomic function may not call it. Call it after that function returns",
-                call: undone[2]
-            }
+            if undone[2] != "" => throw outside(undone[2])
             // Only the whole function can run again, never a part of it.
             if reason != "sql_busy" or level != "1" => throw failure
         } finally {
@@ -391,4 +508,32 @@ export modifier atomic<T>(limit: duration = 5s, retries: int = 2) on fn(..): T {
         }
     }
     throw {type: "Conflict", message: "Somebody else changed these rows at the same time. Read them again", code: "sql_busy"}
+}
+
+/// For a test: everything the function saves is undone when it returns, so the next case starts where this one did. `import "kscript/sql" as sql { undone }`, then `fn testAdds()->undone() { .. }`
+/// - limit: The longest it may take, at most 30s.
+export modifier undone<T>(limit: duration = 30s) on fn(..): T {
+    if limit.ms < 1 or limit.ms > 30000 => throw SqlError "Use a limit up to 30s"
+    let begun = service.call(["sql.begin", "{limit.ms}"])
+    if not begun.ok => throw failed(begun.code)
+    let level = begun.values[0]
+    var open = true
+    try {
+        let result = next()
+        open = false
+        let done = step("sql.undo", level)
+        // A call that no rollback takes back was refused, maybe caught by the test.
+        if done[2] != "" => throw outside(done[2])
+        // It may have ended by itself, and then the case did not run as written.
+        if done[1] != "" => throw failed(done[1])
+        return result
+    } finally {
+        if open { step("sql.undo", level) }
+    }
+}
+
+fn outside(call: string): map => {
+    type: "InTransaction",
+    message: "{call} cannot be undone, so an atomic or undone function may not call it. Call it after that function returns",
+    call: call
 }

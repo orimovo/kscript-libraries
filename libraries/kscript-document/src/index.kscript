@@ -969,7 +969,8 @@ fn listed(self: Document, blocks: list<md.Block>, at: int, end: int, slots: Slot
     }
     let first = end > at + 1 ? blocks[at + 1].level : 0
     if first > 100000 { wrong(next(self), "a list starts at a number from 0 to 100000, not {first}") }
-    return put(self, Part.items(items: found, style: blocks[at].kind == md.Kind.numbers ? ListStyle.numbers : ListStyle.bullets, start: first == 0 ? 1 : first), bytes, levels, count)
+    let lettered = blocks[at].label in ["a", "A"]
+    return put(self, Part.items(items: found, style: lettered ? ListStyle.letters : blocks[at].kind == md.Kind.numbers ? ListStyle.numbers : ListStyle.bullets, start: first == 0 ? 1 : first), bytes, levels, count)
 }
 
 fn tabled(self: Document, block: md.Block, slots: Slots): Document {
@@ -1020,11 +1021,12 @@ fn inFormulas(spans: list<md.Span>): int => spans->filter(fn(span) => span.style
 /// A value is data: nothing in it is read as Markdown. Without `values`, braces are plain text.
 /// With `sources`, `[@key]` or `[@a; @b]` cites them, and `references` writes the list.
 /// `[#id]` is a reference to the part with that id, `^[words]` a footnote and `$x^2$` a formula. `$$` around one puts it on its own line, where `\label\{id\}` at the end gives it a number. `down` lowers the headings by that many levels.
+/// `extras` also reads dashes `--` and `---`, entities, `H~2~O`, `x^2^`, `[^1]` footnotes, `> [!NOTE]` and lettered lists, as `markdown.html(extras: true)` does.
 @example {
     let doc = document.new()->markdown("**\{who\}** saw \{count\} owls.", {who: "Ann *B*", count: 3})
     assert(doc->toMarkdown() == "**Ann \\*B\\*** saw 3 owls.\n")
 }
-export fn markdown(self: Document, source: string, values: map? = null, down: int = 0, sources: list<Source>? = null): Document {
+export fn markdown(self: Document, source: string, values: map? = null, down: int = 0, sources: list<Source>? = null, extras: bool = false): Document {
     let at = next(self)
     for name in (values ?? {})->keys() {
         if not source->contains("\{" + name + "\}") { wrong(at, "the text has no place for the value '{name}'. Write \{{name}\} where it goes, or leave it out") }
@@ -1037,7 +1039,7 @@ export fn markdown(self: Document, source: string, values: map? = null, down: in
     let slots = Slots(values: values, open: spare[0], close: spare[1], at: at, cites: sources != null)
     let ready = values == null ? source : source->replace("\\\\", spare[2])->replace("\\\{", spare[0])->replace("\\\}", spare[1])->replace(spare[2], "\\\\")
     var blocks: list<md.Block> = []
-    try { blocks = md.blocks(ready, anyAddress: true, extras: true) } catch problem { wrong(at, problem.message) }
+    try { blocks = md.blocks(ready, anyAddress: true, extras: true, more: extras) } catch problem { wrong(at, problem.message) }
     let letters = blocks->map(fn(block) => block.label == "$$" ? block.text.length : inFormulas(block.spans) + block.rows->map(fn(row) => row.cells->map(fn(cell) => inFormulas(cell.spans))->sum())->sum())->sum()
     if letters > MOST_FORMULAS { tooLarge("letters in formulas", letters, MOST_FORMULAS, "Write the rest as a second document.") }
     let doc = sourced(self, sources ?? [], at)

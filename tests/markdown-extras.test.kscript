@@ -1,0 +1,105 @@
+import "kscript/markdown" as markdown
+
+// What `extras` reads, and that nothing changes without it.
+
+fn same(source: string, expected: string) {
+    let out = markdown.render(source, extras: true)
+    if out != expected { echo "{source}\n  got  {out}\n  want {expected}" }
+    assert(out == expected)
+}
+
+fn refused(source: string, most: int = 65536): bool {
+    try { let _ = markdown.render(source, most: most, extras: true) } catch MarkdownError { return true }
+    return false
+}
+
+// Dashes, between words or between spaces. Code, addresses and options stay.
+same("a -- b, 1--2 and x---y", "<p>a – b, 1–2 and x—y</p>")
+same("**a**--b --help `a--b` [c--d](/e--f) \\--", "<p><strong>a</strong>–b --help <code>a--b</code> <a href=\"/e--f\">c–d</a> --</p>")
+same("----", "<hr>")
+same("a----b", "<p>a----b</p>")
+
+// Entities are text, so a tag written with them stays text.
+same("&lt;script&gt; &amp; &copy; &#8364; &#x1F600;", "<p>&lt;script&gt; &amp; © € 😀</p>")
+same("&nope; &#0; &#1; &#127; &#xD800; &#xE000; &#1114112; `&copy;`", "<p>&amp;nope; &amp;#0; &amp;#1; &amp;#127; &amp;#xD800; &amp;#xE000; &amp;#1114112; <code>&amp;copy;</code></p>")
+same("[a](/b&amp;c) &#42;not bold&#42;", "<p>[a](/b&amp;c) *not bold*</p>")
+
+// Marked, lowered and raised.
+same("==a **b**== H~2~O x^2^ ~~c~~", "<p><mark>a <strong>b</strong></mark> H<sub>2</sub>O x<sup>2</sup> <del>c</del></p>")
+same("==a ~b c~ ^ d^ = === e", "<p>==a ~b c~ ^ d^ = === e</p>")
+same("[==a==](/b)", "<p><a href=\"/b\"><mark>a</mark></a></p>")
+
+// Notes and warnings, and boxes.
+same("> [!NOTE]\n> Read *this*.", "<blockquote class=\"md-note\"><p><strong>Note</strong><br>Read <em>this</em>.</p></blockquote>")
+same("> [!warning]\n\n- > [!TIP]", "<blockquote class=\"md-warning\"><p><strong>Warning</strong></p></blockquote><ul><li><blockquote class=\"md-tip\"><p><strong>Tip</strong></p></blockquote></li></ul>")
+same("> [!NOPE]\n> x", "<blockquote><p>[!NOPE]\nx</p></blockquote>")
+same("::: aside\nOne\n\n::: \{.inner}\n- two\n:::\n:::\nthree", "<div class=\"md-aside\"><p>One</p><div class=\"md-inner\"><ul><li>two</li></ul></div></div><p>three</p>")
+same("::: aside\nunclosed", "<div class=\"md-aside\"><p>unclosed</p></div>")
+same(":::\n::: \"><script>", "<p>:::\n::: &quot;&gt;&lt;script&gt;</p>")
+assert(markdown.render("::: a\n"->repeat(20) + "x", extras: true)->countOf("<div") == 13)
+
+// Classes, and only classes.
+same("## Title \{.wide .big}", "<h2 class=\"md-wide md-big\">Title</h2>")
+same("Words \{.lead}", "<p class=\"md-lead\">Words</p>")
+same("Words \{onclick=x .a}", "<p>Words &#123;onclick=x .a}</p>")
+same("Words \{.a style=b}", "<p>Words &#123;.a style=b}</p>")
+same("Words \{#here}", "<p>Words &#123;#here}</p>")
+same("\{.a}", "<p>&#123;.a}</p>")
+assert(markdown.render("## A \{#top .wide}", headingIds: true, extras: true) == "<h2 id=\"top\" class=\"md-wide\">A</h2>")
+
+// Terms and what they mean.
+same("Term\n: One *thing*\n: Another\nthat goes on\nSecond\n: Last", "<dl><dt>Term</dt><dd><em>thing</em></dd></dl>"->replace("<dl><dt>Term</dt><dd><em>thing</em></dd></dl>", "<dl><dt>Term</dt><dd>One <em>thing</em></dd><dd>Another\nthat goes on\nSecond</dd><dd>Last</dd></dl>"))
+same(": no term", "<p>: no term</p>")
+
+// Lettered lists. A name such as `B. Russell` stays text.
+same("a. one\nb. two", "<ol type=\"a\"><li>one</li><li>two</li></ol>")
+same("A) one\nB) two\n\n1. three", "<ol type=\"A\"><li>one</li><li>two</li></ol><ol><li>three</li></ol>")
+same("B. Russell wrote.\n\nA. Smith too.", "<p>B. Russell wrote.</p><p>A. Smith too.</p>")
+same("Words\na. not a list", "<p>Words\na. not a list</p>")
+
+// Footnotes, numbered as the text first names them.
+same("One[^b] two[^a] one[^b].\n\n[^a]: Second\n[^b]: First **bold**", "<p>One<sup>1</sup> two<sup>2</sup> one<sup>1</sup>.</p><section class=\"footnotes\"><ol><li>First <strong>bold</strong></li><li>Second</li></ol></section>")
+same("No[^x] note `[^a]`.\n\n[^a]: unused", "<p>No[^x] note <code>[^a]</code>.</p>")
+same("Self[^s].\n\n[^s]: see [^s]", "<p>Self<sup>1</sup>.</p><section class=\"footnotes\"><ol><li>see [^s]</li></ol></section>")
+same("Bad[^j].\n\n[^j]: [a](javascript:x) <b>", "<p>Bad<sup>1</sup>.</p><section class=\"footnotes\"><ol><li>[a](javascript:x) &lt;b&gt;</li></ol></section>")
+let linked = markdown.render("A[^1].\n\n[^1]: note", headingIds: true, extras: true)
+assert(linked->contains("<sup><a href=\"#fn-1\">1</a></sup>") and linked->contains("<li id=\"fn-1\">note</li>"))
+
+// A heading takes no id that a footnote has.
+let named = markdown.render("# fn 1\n\nA[^1].\n\n[^1]: note", headingIds: true, extras: true)
+assert(named->countOf(" id=\"fn-1\"") == 1 and named->countOf(" id=\"fn-1-1\"") == 1)
+// A link holds no link: the number inside one is not another.
+let inside = markdown.render("[see[^1]](/a)\n\n[^1]: note", headingIds: true, extras: true)
+assert(inside->countOf("<a ") == 1 and inside->contains("<sup>1</sup></a>"))
+// A name in code is no use of it, however the code is marked.
+let coded = markdown.render("``a ` [^b]`` then[^a] then[^b]\n\n[^a]: first\n[^b]: second", headingIds: true, extras: true)
+assert(coded->contains("<li id=\"fn-1\">first</li><li id=\"fn-2\">second</li>"))
+
+// Abbreviations, as whole words.
+same("HTML and HTMLX, not html.\n\n*[HTML]: Hyper \"Text\"", "<p><abbr title=\"Hyper &quot;Text&quot;\">HTML</abbr> and HTMLX, not html.</p>")
+
+// A picture alone in a paragraph is a figure.
+same("![An owl](/o.png)", "<figure><img src=\"/o.png\" alt=\"An owl\"><figcaption>An owl</figcaption></figure>")
+same("see ![An owl](/o.png)", "<p>see <img src=\"/o.png\" alt=\"An owl\"></p>")
+same("![](/o.png)", "<p><img src=\"/o.png\" alt=\"\"></p>")
+same("![x](javascript:a)", "<p>![x](javascript:a)</p>")
+
+// Without `extras`, all of it is as before.
+let plain = "a--b &copy; ==c== x^2^ \{.d}\n\n::: e\nf\n:::\n\na. g\n\nT\n: h\n\n![i](/j.png)"
+assert(markdown.render(plain) == "<p>a--b &amp;copy; ==c== x^2^ &#123;.d}</p><p>::: e\nf\n:::</p><p>a. g</p><p>T\n: h</p><p><img src=\"/j.png\" alt=\"i\"></p>")
+assert(markdown.html("H~2~O", extras: true)->toString() == "<p>H<sub>2</sub>O</p>" and markdown.html("H~2~O")->toString() == "<p>H<del>2</del>O</p>")
+assert(markdown.sections("# A -- b \{.c}", extras: true)[0].text == "A – b")
+
+// The values that a program draws have the same words.
+let blocks = markdown.blocks("> [!NOTE]\n> x\n\n::: box\ny\n:::\n\na. z\n\nT\n: d\n\nH~2~O[^n]\n\n[^n]: [q](javascript:x) w", more: true)
+assert(blocks->map(fn(b) => "{b.kind} {b.label}") == ["quote note", "text ", "quote box", "text ", "numbers a", "item ", "text ", "text ", "text "])
+assert(blocks->last().spans->map(fn(s) => "{s.style}:{s.text}") == [":H", "_:2", ":O", ":"])
+assert(blocks->last().spans->last()->get("note", [])->map(.url)->filter(fn(url) => url != "") == [])
+
+// Too much is a MarkdownError, never a limit of the run.
+assert(refused("x[^a] "->repeat(400) + "\n\n[^a]: " + "w"->repeat(1000)))
+assert(refused("AB "->repeat(2000) + "\n\n*[AB]: " + "w"->repeat(400)))
+assert(refused((0..101)->map(fn(i) => "*[w{i}]: x")->join("\n")))
+assert(refused((0..1001)->map(fn(i) => "[^n{i}]: x")->join("\n")))
+assert(refused(("==a== "->repeat(1000) + "\n\n")->repeat(11)))
+echo "markdown-extras"

@@ -126,6 +126,14 @@ fn allowance(values: list<string>, limit: Limit): Allowance {
     return {allowed: values[0] == "1", limit: limit, remaining: remaining, resetAfter: seconds == 0 ? 1 : seconds}
 }
 
+/// The `RateLimit` headers that tell a client how much of its limit is left, for
+/// `->withHeaders(..)` or the `headers:` of an answer. A refused call also has
+/// `Retry-After`.
+export fn headers(self: Allowance): map {
+    let told = {"RateLimit-Limit": "{self.limit}", "RateLimit-Remaining": "{self.remaining}", "RateLimit-Reset": "{self.resetAfter}"}
+    return self.allowed ? told : told->set("Retry-After", "{self.resetAfter}")
+}
+
 /// Counts cost against a fixed window of per that starts at the first hit, in one atomic
 /// step. A refused call counts nothing.
 export fn take(key: Key, limit: Limit, per: duration, cost: Limit = 1): Allowance {

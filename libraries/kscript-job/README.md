@@ -29,6 +29,7 @@ Tested by [job-blocks.test.kscript](../../tests/job-blocks.test.kscript), [job-b
 | Piece | Behaviour |
 | --- | --- |
 | `job Name(queues: [A, B]) { fields, fn handle }` | Declares `interface Name`. `queues` is one to sixteen distinct queue blocks, the first is the default |
+| `on: OrderPlaced` | Makes the job a listener of an event of [kscript/event](../kscript-event/README.md) |
 | `fn handle(item: Name): bool` | Required, inside the block. `true` acknowledges, `false` or a throw fails the attempt |
 | `Name->dispatch(fields…, on:, delay:, key:, at:)` | Queues the job. `on: Mail` must be a listed queue, otherwise `KS_ENUM`. Unknown label `KS_LABEL`, wrong type `KS_TYPE`, failed refinement `KS_REFINEMENT`. `key` dedupes while outstanding |
 | `Name->schedule(fields…, every:, on:)` | Queues it on an interval through the queue's own clock. For calendar times give `Name->prepare(…)` to [kscript/schedule](../kscript-schedule/README.md) |

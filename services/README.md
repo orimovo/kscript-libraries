@@ -50,6 +50,7 @@ Create `kscript-services.json` alongside that executable. Use a private director
 | `state` | File for what the provider keeps itself, such as mail for a worker and questions to a model. Default: `kscript-services-state.sqlite` beside the executable, made on first use |
 | `visits` | File for what [`kscript/session`](../libraries/kscript-session/README.md) keeps for visitors. Default: `kscript-services-visits.sqlite` beside the executable, made on the first value |
 | `codes` | How long each mailed code works, in seconds |
+| `passwordMinimum` | A [shorter password minimum](#a-shorter-password-minimum), 8 to 15. Requires `identity` |
 | `passkeys` | [Sign-in with a passkey](#passkeys). Requires `identity` |
 | `tokens` | The [longest life of a named token](#limit-how-long-tokens-last). Requires `identity` |
 | `accounts` | [Powers over every account](#give-an-application-powers-over-accounts) for one application. Requires `identity` |
@@ -87,7 +88,7 @@ A program reaches them by name only. Every address stands here, never in a progr
 | A password | In the address. The file is readable by its owner only |
 | TLS | The certificate authorities of the system. `databaseCa` and `jobsCa` are for the main ones |
 | Refused at the start | A file written as in another setting. A PostgreSQL database with the host, port, user and database name of another one. ⚠️ Another spelling of the same file or host is not noticed |
-| ⚠️ A server that is down | Every PostgreSQL database and job store is connected at the start. One that cannot be reached stops the whole service from starting, and one that hangs a connection later ends it. Redis servers are connected at first use |
+| ⚠️ A server that is down | Every PostgreSQL database and job store is connected when the first request arrives, after at most 10 seconds for one that never answers. One that cannot be reached stops the whole service from starting, and one that hangs a connection later ends it. Redis servers are connected at first use. From 0.1.0-rc.38 the start log of a site does not wait for them |
 | A name that is not here | The call fails, and nothing goes to the main connection |
 | ⚠️ Transactions | `->atomic()` and `parallel` do not work on a named database. Both are refused |
 
@@ -146,6 +147,7 @@ Starting with `kscript-services` 0.1.0-rc.11, the provider can act as a relying 
 | `scopes` | Defaults to `["profile", "email"]`. `openid` is always sent |
 | `sessionSeconds` | 60 to 2592000, default 2592000 |
 | `browserOrigins` | Extra origins allowed for the authorization and logout pages. Token and key requests never leave the issuer's origin |
+| `claims` | Up to 16 further claims of the ID token that the application may read, such as `["picture", "groups"]`. Not `email`. From 0.1.0-rc.37 |
 
 - Starting with `kscript-services` 0.1.0-rc.13, `oidc.begin` takes `prompt` (`login` or empty) and `maxAge` (0 to 2592000 or empty). They are stored with the pending sign-in, sent as `prompt` and `max_age`, and make the callback require a sound `auth_time`. `finish` returns it as an eighth value, empty when absent. Pending sign-ins from an older store gain the two columns on open. See the [step-up rules](../libraries/kscript-oidc/README.md#step-up-sign-in). Tests: `cargo test --locked --manifest-path services/Cargo.toml oidc` and `python3 -B tests/oidc.py KSCRIPT SERVICE`.
 - Sessions live in the identity database. Only digests of session and login secrets are stored.
@@ -155,6 +157,25 @@ Starting with `kscript-services` 0.1.0-rc.11, the provider can act as a relying 
 - After a failed discovery or key request, the provider waits 10 seconds before trying again.
 - Applications sharing an identity database keep separate sessions by `clientId`.
 - Key your own records on the account `subject`. The email address is only for display.
+
+⚠️ Update to 0.1.0-rc.37 on all workers that share the identity file at the same time, and do not go back. The update adds a column to the sign-in sessions, so an older service fails to sign anyone in with the file. A claim that `parseJson` cannot read, such as a number above 9223372036854775807 or more than 32 levels of lists, is left out.
+
+## A shorter password minimum
+
+A new password has at least 15 characters. A project can lower that for itself, never below 8:
+
+```json
+"passwordMinimum": 10
+```
+
+| What | How it works |
+| --- | --- |
+| Range | 8 to 15. Another value stops the service at the start with `configuration` |
+| Log | The service says the value when it starts. A site of a KScript after 0.17.0 also prints it in its start log, as `Service  passwordMinimum is 10. The default is 15.` |
+| Covers | Registration, password changes and resets, and accounts that you import |
+| Your form | A rule of its own, such as `hidden string with { min: 15, max: 1024 }`, still applies: change it too |
+
+⚠️ A shorter password is easier to guess. Keep [the attempt limits](#limit-password-attempts) on, and show `auth.passwordStrength(password, minimum: 10)`. It needs `kscript-services` 0.1.0-rc.37.
 
 ## Limit password attempts
 

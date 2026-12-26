@@ -1,0 +1,198 @@
+import "kscript/markdown" as markdown
+
+// A stored text of a stranger ends as a page or as a MarkdownError, never in a
+// limit of the run, which nothing catches and which would break the page on
+// every view. Each case is a test of its own, so it has the budget of one run.
+
+fn refused(source: string): bool {
+    try { let _ = markdown.html(source, extras: true)->toString() } catch MarkdownError { return true }
+    return false
+}
+
+fn refusedByBlocks(source: string): bool {
+    try { let _ = markdown.blocks(source, more: true) } catch MarkdownError { return true }
+    return false
+}
+
+fn testAbbreviationsInFootnoteWordsAreCounted() {
+    let source = "x[^a]\n\n*[AB]: " + "w"->repeat(1900) + "\n\n[^a]: " + "AB "->repeat(1000)
+    assert(refused(source) and refusedByBlocks(source))
+}
+
+fn testEntitiesMakeNoAbbreviationThatWasNotCounted() {
+    let source = "*[AB]: " + "w"->repeat(1900) + "\n\n" + "&#65;&#66; "->repeat(700)
+    let page = markdown.render(source, extras: true)
+    assert(page->countOf("<abbr") == 0 and page->contains("AB AB"))
+}
+
+fn testLinkDefinitionsInFootnoteWordsAreCounted() {
+    let source = "x[^n]\n\n[a]: /" + "u"->repeat(1000) + " '" + "t"->repeat(900) + "'\n\n[^n]: " + "[a] "->repeat(400)
+    assert(refused(source) and refusedByBlocks(source))
+}
+
+fn testLinkDefinitionsInAFootnoteUsedOftenAreCounted() {
+    let source = "x[^n]"->repeat(100) + "\n\n[a]: /" + "u"->repeat(1000) + "\n\n[^n]: " + "[a] "->repeat(5)
+    assert(refused(source) and refusedByBlocks(source))
+}
+
+// Each cell of a table is a text of its own.
+fn testManyAbbreviationsOnALongText() {
+    let names = (0..100)->map(fn(i) => "*[w{i}x]: y")->join("\n")
+    let table = "|a"->repeat(16) + "|\n" + "|-"->repeat(16) + "|\n" + ("|a"->repeat(16) + "|\n")->repeat(1500)
+    let _ = refused(names + "\n\n" + table)
+}
+
+fn testEmphasisInFootnoteWordsIsCounted() {
+    let source = "x[^n]\n\n[^n]: " + ("*a_"->repeat(3000) + "\n")->repeat(3)
+    assert(refused(source))
+    let often = "x[^m]"->repeat(200) + "\n\n[^m]: " + "*a* "->repeat(60)
+    assert(refused(often) and refusedByBlocks(often))
+}
+
+fn testFootnoteWordsUsedOftenInBlocks() {
+    for words in ["a ", "[b](/c) ", "`d` ", "~~e~~ ", "H~2~O ", "\\* "] {
+        let _ = refusedByBlocks("x[^n]"->repeat(70) + "\n\n[^n]: " + words->repeat(4000->divFloor(words.length)))
+    }
+}
+
+fn testClassesFromTheTextAreNoneOfTheSite() {
+    assert(markdown.render("## T \{.overlay .modal}", extras: true) == "<h2 class=\"md-overlay md-modal\">T</h2>")
+    assert(markdown.render("::: overlay\nx\n:::", extras: true) == "<div class=\"md-overlay\"><p>x</p></div>")
+    assert(markdown.render("x \{.overlay}", extras: true) == "<p class=\"md-overlay\">x</p>")
+    assert(markdown.render("> [!WARNING]", extras: true) == "<blockquote class=\"md-warning\"><p><strong>Warning</strong></p></blockquote>")
+}
+
+fn testAbbreviationNamesWithMarks() {
+    let page = markdown.render("*[C++]: c\n*[TCP/IP]: t\n*[a.b]: d\n*[a|b]: o\n\nC++ TCP/IP a.b a|b", extras: true)
+    assert(page->countOf("<abbr") == 4)
+    let entity = markdown.render("*[amp]: a\n\n&amp; amp", extras: true)
+    assert(entity->countOf("<abbr") == 1 and entity->contains("&amp; <abbr"))
+    let names = (0..100)->map(fn(i) => "*[{i}" + "."->repeat(7) + "]: y")->join("\n")
+    assert(refused(names + "\n\nx"))
+}
+
+// A cell is drawn without the `\` of a `\|`.
+fn testAnAbbreviationBehindAnEscapedBarIsCounted() {
+    let source = "*[a|b]: " + "w"->repeat(1900) + "\n\n|h|\n|-|\n" + "|a\\|b|\n"->repeat(700)
+    assert(refused(source) and refusedByBlocks(source))
+}
+
+fn testAFootnoteBehindAnEscapedBarIsCounted() {
+    let source = "x[^a|b]\n\n|h|\n|-|\n" + "|[^a\\|b]|\n"->repeat(300) + "\n[^a|b]: " + "w"->repeat(1100)
+    assert(refused(source) and refusedByBlocks(source))
+}
+
+fn testAbbreviationsTooManyForOnePatternAreRefused() {
+    let names = (0..100)->map(fn(i) => "*[abcdef{100 + i}]: y")->join("\n")
+    assert(refused(names + "\n\nx") and refusedByBlocks(names + "\n\nx"))
+}
+
+fn refusedAtMost(source: string, headingIds: bool = false, extras: bool = true): bool {
+    try { let _ = markdown.html(source, headingIds: headingIds, extras: extras, most: 262144)->toString() } catch MarkdownError { return true }
+    return false
+}
+
+// A picture that is a paragraph writes its description twice.
+fn testFigureDescriptionsAreCounted() {
+    assert(refusedAtMost(("![" + '"'->repeat(1985) + "](/b)\n\n")->repeat(45)))
+    // The default limit, with what a link definition adds.
+    let pictures = ("![" + '"'->repeat(1950) + "](/b)\n\n")->repeat(32)
+    assert(refused(pictures + "[a] "->repeat(299) + "\n\n[a]: /" + "u"->repeat(998)))
+}
+
+fn testAFigureWithinTheLimitIsDrawn() {
+    let page = markdown.render("![" + '"'->repeat(1985) + "](/b)\n\n"->repeat(1), extras: true)
+    assert(page->contains("<figcaption>"))
+}
+
+// The anchor of a heading writes its words again.
+fn testHeadingAnchorsAreCounted() {
+    let source = ("# " + "漢"->repeat(200) + "\n")->repeat(1250)
+    assert(refusedAtMost(source, headingIds: true))
+}
+
+// A text without `extras` has the limits that it had: these draw.
+fn testATextWithoutExtrasHasNoNewLimit() {
+    assert(not refusedAtMost(("# " + "漢"->repeat(200) + "\n")->repeat(1250), headingIds: true, extras: false))
+    assert(not refusedAtMost(("https://e.org/" + "&"->repeat(500) + " x\n")->repeat(250), extras: false))
+}
+
+fn testTheErrorNamesTheLimit() {
+    var named = false
+    try {
+        let _ = markdown.html("*[AB]: " + "w"->repeat(1900) + "\n\n" + "AB "->repeat(400), extras: true)
+    } catch MarkdownError as err {
+        named = err.message->contains("300000")
+    }
+    assert(named)
+}
+
+// The page writes a `#` address beyond ASCII as `%` codes, three bytes a byte.
+fn testEncodedAddressesInFootnoteWordsStayInAReply() {
+    let linked = "x[^n]\n\n[a]: #" + "🦉"->repeat(1000) + "\n\n[^n]: " + "[a] "->repeat(60)
+    let source = linked + "\n\n" + ('"'->repeat(7000) + "\n")->repeat(7)
+    assert(source.length < 65536 and refused(source))
+}
+
+// The anchor comes from the words that show, not from the start of the source.
+fn testAnchorsAreCountedFromTheShownWords() {
+    let heading = "# [](https://e.org/" + "a"->repeat(250) + ")" + "漢"->repeat(200) + "\n"
+    assert(refusedAtMost(heading->repeat(550), headingIds: true))
+}
+
+fn testALongTableWithExtrasIsDrawn() {
+    let table = "|a|b|c|d|e|\n|-|-|-|-|-|\n" + "|1|2|3|4|5|\n"->repeat(4000)
+    assert(not refused(table))
+    assert(not refused(table + "\nx[^a]\n\n[^a]: y"))
+}
+
+// Tags of quotes and cells take room too. With what the extras add, the page
+// stays inside the 1 MiB that a reply holds.
+fn testTagsAndWhatExtrasAddStayInAReply() {
+    let table = "|a"->repeat(8) + "|\n" + "|:-:"->repeat(8) + "|\n" + ("|"->repeat(9) + "\n")->repeat(4000)
+    let quotes = ("\n" + "> "->repeat(20) + "a\n")->repeat(300)
+    let notes = "\n" + "AB "->repeat(560) + "\n\n*[AB]: " + "w"->repeat(500) + "\n"
+    let source = table + quotes + notes
+    // Within the default limit of the text, so only its tags can stop it.
+    assert(source.length < 65536)
+    var bytes = 0
+    var stopped = false
+    try { bytes = markdown.html(source, extras: true)->toString()->toBytes().length } catch MarkdownError { stopped = true }
+    assert(stopped or bytes <= 1048576)
+}
+
+// A row without a pipe is a row of a table all the same.
+fn testRowsWithoutAPipeStayInAReply() {
+    let abbreviations = "*[HT]: " + "w"->repeat(9000) + "\n\n" + "HT "->repeat(32)
+    let links = "\n\n[r]: /" + "a"->repeat(990) + "\n\n" + "[r] "->repeat(290)
+    let table = "\n\n|h|\n|:-:|\n" + "a\n"->repeat(9000) + "\n" + ('"'->repeat(7000) + "\n")->repeat(4)
+    let source = abbreviations + links + table
+    assert(source.length < 65536 and refused(source))
+}
+
+// The page writes such an address as `%` codes, three bytes a byte.
+fn testAddressesAfterASpaceStayInAReply() {
+    let source = "*[HT]: " + '"'->repeat(1500) + "\n\n" + "HT "->repeat(33) + "\n\n" + ("[t]( #" + "🦉"->repeat(1000) + ")\n\n")->repeat(63)
+    assert(source.length < 65536 and refused(source))
+}
+
+fn testAddressesAfterALineEndStayInAReply() {
+    let source = "*[HT]: " + '"'->repeat(1500) + "\n\n" + "HT "->repeat(33) + "\n\n" + ("[t](\n#" + "🦉"->repeat(1000) + ")\n\n")->repeat(63)
+    assert(source.length < 65536 and refused(source))
+}
+
+// A box is added by `extras` too: the page is then measured.
+fn testABoxOnALargePageStaysInAReply() {
+    let table = "|a"->repeat(8) + "|\n" + "|:-:"->repeat(8) + "|\n" + ("|"->repeat(9) + "\n")->repeat(5200)
+    let source = table + "\n::: aside\nx\n:::\n"
+    assert(source.length < 65536 and refused(source))
+}
+
+// A definition line that `extras` take out can take a backtick with it: what
+// was code is then links, and nothing was added.
+fn testAPageThatExtrasChangeWithoutAddingStaysInAReply() {
+    let paragraph = "*[XY]: `\n" + ("[r] "->repeat(2000) + "\n") + "`\n\n"
+    let table = "|a"->repeat(8) + "|\n" + "|:-:"->repeat(8) + "|\n" + ("|"->repeat(9) + "\n")->repeat(1100)
+    let source = paragraph->repeat(4) + "[r]: #" + "🦉"->repeat(8) + " 't'\n\n" + table
+    assert(source.length < 65536 and markdown.render(source)->toBytes().length < 400000 and refused(source))
+}

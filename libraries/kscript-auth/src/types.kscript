@@ -8,7 +8,7 @@ export type GuestSeconds with [int] { min: 60, max: 2592000 }
 export type TokenSeconds with [int] { min: 1, max: 315360000 }
 /// Accounts in one page of `accounts->list`.
 export type PageSize with [int] { min: 1, max: 100 }
-/// Shortest password length, in characters, the package documents for accounts.
+/// Shortest password length, in characters, unless `passwordMinimum` of the provider lowers it.
 export const minimumPasswordLength: int = 15
 /// Session lifetime used when none is given, one hour.
 export const defaultSessionSeconds: SessionSeconds = 3600
@@ -61,3 +61,9 @@ export interface Identity { state: State, user?: User }
 export interface BrowserRequest { status: int, method: string, headers: map, site?: string, body?: string, parts?: list<http.Part> }
 /// Outcome of reading a browser request: the identity, a CSRF token and any Set-Cookie value to send.
 export interface Browser { identity: Identity, csrf: string, setCookie: string }
+/// Why a password is easy to guess. Show the person your own words for each.
+export enum PasswordProblem { short, long, common, repeated, sequence, personal }
+
+/// `score` goes from 0, guessed at once, to 4. `problems` says why, and is empty when
+/// none was found.
+export interface PasswordStrength { score: int, problems: list<PasswordProblem> }
