@@ -2,6 +2,10 @@
 # of a list goes through it: each test is named with its time. A list ends with
 # `list_slowest`, which names the ten slowest.
 #
+# With KSCRIPT_TEST_CARRY_ON set, a failed test does not end the list, and
+# `list_slowest` names the failed ones and fails. other-kscript.yml sets it, to
+# see every fault and not only the first.
+#
 # KSCRIPT_TEST_PART is one part of a list, so that CI can run the parts side by
 # side, here and in kscript-lang. Empty runs all. `rest` has every test that is
 # not named below, also a new one. The two long tests of `kscript make` sit in the
@@ -12,6 +16,9 @@ list_queues="tests/queue_insight.py tests/queue_ops.py tests/schedule.py tests/s
 list_slow=120
 list_times=""
 list_skipped=0
+# A file, so that a test that failed in a subshell counts too.
+list_failed=""
+if [[ -n "${KSCRIPT_TEST_CARRY_ON:-}" ]]; then list_failed=$(mktemp); fi
 
 case "${KSCRIPT_TEST_PART:-}" in
   "" | deaths | queues | rest) ;;
@@ -53,6 +60,10 @@ list_python() {
   if ((took > list_slow)); then
     echo "::warning title=Slow test::$name took $took s" >&2
   fi
+  if [[ $code != 0 && -n "$list_failed" ]]; then
+    echo "$name" >> "$list_failed"
+    return 0
+  fi
   return $code
 }
 python3() { list_python "$@"; }
@@ -61,12 +72,16 @@ python() { list_python "$@"; }
 # No trap on EXIT: with one, the bash 3.2 of macOS ends a list that it cannot
 # finish, such as at an unset variable, with success.
 list_slowest() {
-  if [[ -z "$list_times" ]]; then
-    [[ -n "${KSCRIPT_TEST_PART:-}" ]] || return 0
+  if [[ -n "$list_times" ]]; then
+    [[ $list_skipped == 0 ]] || echo "Left to the other parts: $list_skipped tests" >&2
+    echo "The slowest tests:" >&2
+    printf '%s' "$list_times" | sort -rn | sed -n '1,10p' >&2
+  elif [[ -n "${KSCRIPT_TEST_PART:-}" ]]; then
     echo "The part $KSCRIPT_TEST_PART ran no test." >&2
     return 1
   fi
-  [[ $list_skipped == 0 ]] || echo "Left to the other parts: $list_skipped tests" >&2
-  echo "The slowest tests:" >&2
-  printf '%s' "$list_times" | sort -rn | sed -n '1,10p' >&2
+  [[ -n "$list_failed" && -s "$list_failed" ]] || return 0
+  echo "Failed tests:" >&2
+  cat "$list_failed" >&2
+  return 1
 }
