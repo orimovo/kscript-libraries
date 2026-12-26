@@ -22,7 +22,7 @@ let reply = client.request(http.Method.POST, "https://api.example.org/notes",
 if reply.ok { echo reply.body }
 ```
 
-`client.get(url, timeout: 3.5s, maxBytes: 524288)` uses the same defaults. A [Response](src/types.kscript) has `ok` for 2xx, a nullable `http.StatusCode`, a UTF-8 body and ordered values for each header name. Use `reply->header("Content-Type")` for the first value or iterate `reply.headers` for all pairs. A completed non-2xx response retains the status, headers and body with code `http`. A failed transfer has null status and no partial data.
+`client.get(url, timeout: 3.5s, maxBytes: 524288, headers: null)` uses the same defaults. A [Response](src/types.kscript) has `ok` for 2xx, a nullable `http.StatusCode`, a UTF-8 body and ordered values for each header name. Use `reply->header("Content-Type")` for the first value or iterate `reply.headers` for all pairs. A completed non-2xx response retains the status, headers and body with code `http`. A failed transfer has null status and no partial data.
 
 | Code | Meaning |
 | --- | --- |
@@ -35,9 +35,9 @@ if reply.ok { echo reply.body }
 
 A `parallel` entry may call `get`, `getBytes` and `head`, but not `request` (also with `GET`), `post` or a download. `GET` is a read by convention only: a server that changes state on `GET` still does. `head` refuses method override headers with `read_only`. This needs KScript 0.12.0 or later and `kscript-services` 0.1.0-rc.15 or later.
 
-An origin grants the whole host, scheme and port. Configure trusted HTTPS origins without paths, queries, wildcards, credentials or fragments. Plain HTTP requires an explicitly listed numeric loopback origin. The provider checks TLS certificates and hostnames, ignores proxies and returns redirects to the caller. It does not retry requests. A failed write may already have taken effect.
+An origin grants the whole host, scheme and port. Configure trusted HTTPS origins without paths, queries, wildcards, credentials or fragments. Plain HTTP requires an explicitly listed numeric loopback origin. The provider checks TLS certificates and hostnames, ignores proxies and returns redirects to the caller, so see [`follow`](#redirects-and-cookies). It does not retry requests, so see [`retry`](#try-again). A failed write may already have taken effect.
 
-One deadline covers DNS through the last body chunk, from 1 ms to 15 minutes. In a web page it is at most 4 seconds. A request body is at most 1 MiB. A response body is at most 524,288 bytes, or what `maxBytes` says, up to 917,504. Over 524,288 bytes either way needs `kscript-services` 0.1.0-rc.20. URLs use ASCII and at most 8,192 bytes. Both directions allow 64 headers, 8 KiB per name/value pair and 32 KiB total. From `kscript-services` 0.1.0-rc.19 a request without a `User-Agent` header is sent with `User-Agent: KScript`. The client rejects duplicate request headers and reserves framing, connection, encoding negotiation, host and proxy headers. GET and HEAD must have empty request bodies.
+One deadline covers DNS through the last body chunk, from 1 ms to 15 minutes. In a web page it is at most 4 seconds. A request body is at most 1 MiB, or 64 MiB [in pieces](#forms-and-large-bodies). A response body is at most 524,288 bytes, or what `maxBytes` says, up to 917,504. Over 524,288 bytes either way needs `kscript-services` 0.1.0-rc.20. URLs use ASCII and at most 8,192 bytes. Both directions allow 64 headers, 8 KiB per name/value pair and 32 KiB total. From `kscript-services` 0.1.0-rc.19 a request without a `User-Agent` header is sent with `User-Agent: KScript`. The client rejects duplicate request headers and reserves framing, connection, encoding negotiation, host and proxy headers. GET and HEAD must have empty request bodies.
 
 ## Wait for a slow server
 
@@ -100,6 +100,68 @@ echo "{sent.status}"
 ```
 
 `getBytes(url, timeout, maxBytes)` and `requestBytes(method, url, body, headers, timeout, maxBytes)` have the limits of `request`. A `BytesResponse` is a `Response` whose `body` is [`bytes`](https://github.com/orimovo/kscript-lang/blob/main/docs/language.md#bytes): `body->utf8Text()` gives text, or null, and `body->toBase64()` text for any contents.
+
+## Forms and large bodies
+
+```kscript
+import "kscript/client" as client
+import "kscript/io" as io
+
+let film = fn(from: int) => io.readBytes("film.mp4", from: from, length: 1048576)
+let sent = client.postForm("https://api.example.org/videos", [
+    client.field("title", "Lunch"),
+    client.file("note", "note.txt", "Tea"->toBytes(), type: "text/plain"),
+    client.fileFrom("film", "film.mp4", film, type: "video/mp4"),
+])
+echo "{sent.status}"
+```
+
+| Call | Sends |
+| --- | --- |
+| `postForm(url, parts, headers, timeout, maxBytes)` | `multipart/form-data` with `field`, `file` and `fileFrom` parts |
+| `upload(method, url, pieces, headers, timeout, maxBytes)` | The bytes of `pieces(from)` as the whole body, until a piece is empty |
+
+- Up to 64 MiB in all. A script waits up to `timeout`, 2 minutes if you give none. A page has 4 s.
+- A function of yours that reads a file needs `"handlers": true` beside `kscript/client` in `kscript.json`, and `--read`.
+
+## Try again
+
+```kscript
+import "kscript/client" as client
+
+let reply = client.retry(fn() => client.get("https://api.example.org/notes"), tries: 4, wait: 1s)
+echo "{reply.status} {reply->reason()}"
+```
+
+- `retry` sends again after `network`, `timeout`, 429, 502, 503 and 504. It waits `wait`, then twice as long each time, or as long as `Retry-After` says, up to a minute.
+- ⚠️ A write that failed may have arrived. Repeat only what is safe to do twice.
+- Not in a page: use a [job](../kscript-job/README.md).
+
+## Redirects and cookies
+
+```kscript
+import "kscript/client" as client
+
+var jar = client.jar()
+let signedIn = client.post("https://app.example.org/login", "user=ada")
+jar = jar->keep("https://app.example.org/login", signedIn)
+let page = client.follow("https://app.example.org/me", jar: jar)
+echo "{page.reply.status} {page.url} {page.redirects}"
+```
+
+| Call | Result |
+| --- | --- |
+| `reply->cookies()` | What the answer sets: `name`, `value`, `path`, `maxAge`, `expires`, `until` (Unix milliseconds), `secure`, `httpOnly` |
+| `jar->keep(url, reply)`, `jar->headersFor(url)` | A jar between calls, and the `Cookie` header for a call |
+| `follow(url, headers, max = 5, jar, timeout, maxBytes)` | GET through redirects: `reply`, `url`, `redirects`, `jar` |
+| `reply->reason()` | The standard words of the status, such as `Not Found` |
+
+- A cookie goes back only to the host and port that set it. `Domain` is not followed.
+- A jar stops sending a cookie once its `Max-Age` or `Expires` has passed.
+- A cookie without `Path` is for the folder of the address that set it. `cookies()` shows its `path` as `""`.
+- Every address of a redirect has to be a granted origin. Another origin gets none of your headers but `Accept`, `Accept-Language` and `User-Agent`.
+
+Forms, tries, redirects and cookies need `kscript-services` 0.1.0-rc.33. Check: `python3 -B tests/client_web.py KSCRIPT SERVICE`.
 
 ## Download into a folder
 

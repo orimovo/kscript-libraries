@@ -182,22 +182,27 @@ fn digits(text: string, length: int): int {
     return text->toInt()
 }
 
-/// A YYYY-MM-DD date written out in a locale, such as "3 December 2026".
-/// Returns null for a date that does not exist. Knows the plural locales.
-export fn longDate(date: string, locale: string): string? {
-    let language = known(locale)
-    if date.length != 10 { return null }
+// The year, month and day of a date that exists, or an empty list.
+fn dateParts(date: string): list<int> {
+    if date.length != 10 { return [] }
     let parts = date->split("-")
-    if parts.length != 3 { return null }
+    if parts.length != 3 { return [] }
     let year = digits(parts[0], 4)
     let month = digits(parts[1], 2)
     let day = digits(parts[2], 2)
-    if year < 1 or month < 1 or month > 12 or day < 1 { return null }
+    if year < 1 or month < 1 or month > 12 or day < 1 { return [] }
     let leap = year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
     var last = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1]
     if month == 2 and leap { last = 29 }
-    if day > last { return null }
-    if language == "ja" or language == "zh" { return "{year}年{month}月{day}日" }
+    return day > last ? [] : [year, month, day]
+}
+
+fn two(value: int): string => ("0" + value->toString())->slice(-2)
+
+// English as written in the United States: month first, and twelve hours.
+fn american(language: string, locale: string): bool => language == "en" and regionOf(locale) == "US"
+
+fn monthName(language: string, month: int): string {
     let months = {
         en: ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"],
         es: ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"],
@@ -207,11 +212,133 @@ export fn longDate(date: string, locale: string): string? {
         it: ["gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", "agosto", "settembre", "ottobre", "novembre", "dicembre"],
         ru: ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"]
     }
-    let name: string = months->get(language, [])[month - 1]
-    if language == "de" { return "{day}. {name} {year}" }
-    if language == "es" or language == "pt" { return "{day} de {name} de {year}" }
-    if language == "ru" { return "{day} {name} {year}\u202fг." }
-    return "{day} {name} {year}"
+    let names: list<string> = months->get(language, [])
+    return names[month - 1]
+}
+
+fn shortMonth(language: string, month: int): string {
+    let months = {
+        en: "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec",
+        es: "ene feb mar abr may jun jul ago sept oct nov dic",
+        fr: "janv. févr. mars avr. mai juin juil. août sept. oct. nov. déc.",
+        it: "gen feb mar apr mag giu lug ago set ott nov dic",
+        pt: "jan. fev. mar. abr. mai. jun. jul. ago. set. out. nov. dez.",
+        ru: "янв. февр. мар. апр. мая июн. июл. авг. сент. окт. нояб. дек."
+    }
+    let names: string = months->get(language, "")
+    return names->split(" ")[month - 1]
+}
+
+// The name of the day, Monday first.
+fn weekday(language: string, year: int, month: int, day: int): string {
+    // Sakamoto's method, which counts from Sunday.
+    let early = month < 3 ? year - 1 : year
+    let shift = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4][month - 1]
+    let place = (early + early->divFloor(4) - early->divFloor(100) + early->divFloor(400) + shift + day + 6) % 7
+    let names = match language {
+        "es" => "lunes martes miércoles jueves viernes sábado domingo",
+        "fr" => "lundi mardi mercredi jeudi vendredi samedi dimanche",
+        "de" => "Montag Dienstag Mittwoch Donnerstag Freitag Samstag Sonntag",
+        "it" => "lunedì martedì mercoledì giovedì venerdì sabato domenica",
+        "pt" => "segunda-feira terça-feira quarta-feira quinta-feira sexta-feira sábado domingo",
+        "ru" => "понедельник вторник среда четверг пятница суббота воскресенье",
+        "ja" => "月曜日 火曜日 水曜日 木曜日 金曜日 土曜日 日曜日",
+        "zh" => "星期一 星期二 星期三 星期四 星期五 星期六 星期日",
+        any => "Monday Tuesday Wednesday Thursday Friday Saturday Sunday"
+    }
+    return names->split(" ")[place]
+}
+
+// The day, the month written out and the year, in the order of the language.
+fn written(language: string, locale: string, year: int, month: string, day: int): string {
+    if american(language, locale) { return "{month} {day}, {year}" }
+    if language == "de" { return "{day}. {month} {year}" }
+    if language == "es" or language == "pt" { return "{day} de {month} de {year}" }
+    if language == "ru" { return "{day} {month} {year}\u202fг." }
+    return "{day} {month} {year}"
+}
+
+/// A YYYY-MM-DD date in figures, such as "03/12/2026" in en, "12/3/26" in en-US and "03.12.26" in de.
+/// Returns null for a date that does not exist. Knows the plural locales.
+export fn shortDate(date: string, locale: string): string? {
+    let language = known(locale)
+    let parts = dateParts(date)
+    if parts.length == 0 { return null }
+    let year = parts[0]
+    let month = parts[1]
+    let day = parts[2]
+    let brief = two(year % 100)
+    if american(language, locale) { return "{month}/{day}/{brief}" }
+    return match language {
+        "es" => "{day}/{month}/{brief}",
+        "de" => "{two(day)}.{two(month)}.{brief}",
+        "it" => "{two(day)}/{two(month)}/{brief}",
+        "ru" => "{two(day)}.{two(month)}.{year}",
+        "ja" => "{year}/{two(month)}/{two(day)}",
+        "zh" => "{year}/{month}/{day}",
+        any => "{two(day)}/{two(month)}/{year}"
+    }
+}
+
+/// A YYYY-MM-DD date with a short month, such as "3 Dec 2026" in en and "Dec 3, 2026" in en-US.
+/// Returns null for a date that does not exist. Knows the plural locales.
+export fn mediumDate(date: string, locale: string): string? {
+    let language = known(locale)
+    let parts = dateParts(date)
+    if parts.length == 0 { return null }
+    let year = parts[0]
+    let month = parts[1]
+    let day = parts[2]
+    if language == "de" { return "{two(day)}.{two(month)}.{year}" }
+    if language == "ja" { return "{year}/{two(month)}/{two(day)}" }
+    if language == "zh" { return "{year}年{month}月{day}日" }
+    if language == "es" { return "{day} {shortMonth(language, month)} {year}" }
+    return written(language, locale, year, shortMonth(language, month), day)
+}
+
+/// A YYYY-MM-DD date written out in a locale, such as "3 December 2026" in en and "December 3, 2026"
+/// in en-US. Returns null for a date that does not exist. Knows the plural locales.
+export fn longDate(date: string, locale: string): string? {
+    let language = known(locale)
+    let parts = dateParts(date)
+    if parts.length == 0 { return null }
+    let year = parts[0]
+    let month = parts[1]
+    let day = parts[2]
+    if language == "ja" or language == "zh" { return "{year}年{month}月{day}日" }
+    return written(language, locale, year, monthName(language, month), day)
+}
+
+/// A YYYY-MM-DD date with its weekday, such as "Thursday, 3 December 2026".
+/// Returns null for a date that does not exist. Knows the plural locales.
+export fn fullDate(date: string, locale: string): string? {
+    let language = known(locale)
+    let text = longDate(date, locale)
+    if text == null { return null }
+    let parts = dateParts(date)
+    let name = weekday(language, parts[0], parts[1], parts[2])
+    if language == "ja" or language == "zh" { return text + name }
+    return language in ["fr", "it"] ? "{name} {text}" : "{name}, {text}"
+}
+
+/// A time of day given as HH:MM or HH:MM:SS, without the seconds: "16:05", or "4:05 PM" in en-US.
+/// Returns null for any other text. Knows the plural locales.
+export fn shortTime(time: string, locale: string): string? {
+    let language = known(locale)
+    if not (time.length in [5, 8]) { return null }
+    let parts = time->split(":")
+    if parts.length != (time.length == 5 ? 2 : 3) { return null }
+    let hour = digits(parts[0], 2)
+    let minute = digits(parts[1], 2)
+    if hour < 0 or hour > 23 or minute < 0 or minute > 59 { return null }
+    if parts.length == 3 {
+        let second = digits(parts[2], 2)
+        if second < 0 or second > 59 { return null }
+    }
+    if american(language, locale) {
+        return "{hour % 12 == 0 ? 12 : hour % 12}:{two(minute)}\u202f{hour < 12 ? "AM" : "PM"}"
+    }
+    return "{language in ["es", "ja"] ? hour->toString() : two(hour)}:{two(minute)}"
 }
 
 // The region of a locale, such as "AT" in de-AT, or "" without one.

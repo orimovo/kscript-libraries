@@ -4,6 +4,7 @@ Optional source packages for [KScript](https://github.com/orimovo/kscript-lang).
 
 | Package | Responsibility |
 | --- | --- |
+| [kscript/bucket](libraries/kscript-bucket/README.md) | Files on S3 or a server like it: read, write, list, copy, move, signed links |
 | [kscript/run](libraries/kscript-run/README.md) | Named environments, startup steps, reloads and managed services |
 | [kscript/convert](libraries/kscript-convert/README.md) | Read and write JSON, YAML and CSV as lists and maps, with the line of an error |
 | [kscript/mcp](libraries/kscript-mcp/src/index.kscript) | The assistant server of `kscript mcp`: search and read the docs, look names up, check, format and run code |
@@ -181,6 +182,8 @@ Install [kscript/ide](libraries/kscript-ide/README.md) with `kscript lib add ksc
 Add [kscript/test](libraries/kscript-test/README.md) to an application with `kscript lib add kscript/test`. Use `kscript test` for recursive discovery or `kscript test path/to/math.test.kscript` to run a single file. Each named case runs with fresh VM state.
 
 ## Versioned packages
+
+A pull request is red when an exported function changes so that an old call still builds and does something else, compared with the last `catalog/` tag. Give the function a new name or the argument a new type: `python3 -B tools/api_check.py`.
 
 After the Linux, Windows and macOS checks pass on main, CI tags new package versions together in one atomic push. For example, `http/v0.2.0` identifies the HTTP directory at its release commit. All files under each package directory are immutable for that version. Bump the package version when changing its directory. A version such as `0.3.0-beta.2` or `0.3.0-rc.1` remains a prerelease. A separate `kscript/vX.Y.Z` tag can identify the library snapshot tested with a compiler release.
 
