@@ -75,7 +75,7 @@ fn testEachVersionIsAnsweredWithItself() {
     }
     let init = request("initialize", {}).result
     assert(init.instructions->type() == "string" and init.serverInfo.version == "1.2.3")
-    assert(init.capabilities->keys() == ["logging", "resources", "tools"])
+    assert(init.capabilities->keys()->sortBy(fn(key) => key) == ["logging", "resources", "tools"])
 }
 
 // The constant instructions hold nothing of the context.

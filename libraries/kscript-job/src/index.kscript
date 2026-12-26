@@ -427,6 +427,14 @@ fn finished(row: int, known: Marks): Marks {
     return known
 }
 
+// The stored plan is compared as text, so it is written by name.
+fn sortedKeys(value: any): any {
+    if value->type() != "map" => return value
+    var found = {}
+    for name in value->keys()->sortBy(fn(key) => key) { found = found->set(name, sortedKeys(value[name])) }
+    return found
+}
+
 // One number for all jobs in their order, to notice other jobs under the same ID. It guards
 // against a mistake, not against somebody who can write the store.
 fn digest(jobs: list<store.Prepared>): int {
@@ -457,7 +465,7 @@ export fn batch(id: slug, jobs: list<store.Prepared>, whenFinished: store.Prepar
     if jobs->count(fn(item) => item.key != "") > 0 => throw JobError "A job of a batch cannot have a key"
     if whenFinished != null and (whenFinished.key != "" or whenFinished.delaySeconds != 0 or whenFinished.due != null) => throw JobError "The last job of a batch cannot have a key or a delay"
     let repeated = plan(id) != null
-    let row = store.keep(planName(id), "plan:" + {total: jobs.length, digest: digest(jobs), last: whenFinished}->toJson(), "plan")
+    let row = store.keep(planName(id), "plan:" + {digest: digest(jobs), last: sortedKeys(whenFinished), total: jobs.length}->toJson(), "plan")
     if row == null => throw JobError "A batch with this ID has other jobs"
     // Read the marks before the plan: they go only after the end is kept.
     var marked = finished(row, {numbers: {}, after: 0})

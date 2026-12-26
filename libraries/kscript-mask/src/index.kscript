@@ -97,7 +97,7 @@ export fn capture(allowed: list? = null): map {
 fn checkKind(kind: string) { if kind->isBlank() or kind.length > 128 => throw MaskError "Expected a nonblank kind up to 128 characters" }
 
 fn checkDrawing(pattern: map) {
-    if pattern->keys() != ["kind", "layout", "symbols"] => throw MaskError "Invalid drawing fields"
+    if pattern->keys()->sortBy(fn(key) => key) != ["kind", "layout", "symbols"] => throw MaskError "Invalid drawing fields"
     checkKind(pattern.kind)
     checkGrid(pattern.layout, 256)
     let cells = pattern.layout->flatten()->flatten()
@@ -109,7 +109,7 @@ fn checkDrawing(pattern: map) {
             checkOptions(rule)
         } else if rule->type() == "map" {
             if rule != any() {
-                if rule->keys() != ["allowed", "capture"] or rule.capture != true => throw MaskError "Invalid capture rule"
+                if rule->keys()->sortBy(fn(key) => key) != ["allowed", "capture"] or rule.capture != true => throw MaskError "Invalid capture rule"
                 if rule.allowed != null { checkOptions(rule.allowed) }
             }
         } else {
@@ -372,7 +372,7 @@ fn period(row: list, pattern: map, backwards: bool, blank: any): map {
 }
 
 fn findRuns(data: list, pattern: map, rotated: bool, repeated: bool, blank: any): list {
-    if pattern->keys() != ["alphabet", "kind", "symbol"] => throw MaskError "Invalid alphabet fields"
+    if pattern->keys()->sortBy(fn(key) => key) != ["alphabet", "kind", "symbol"] => throw MaskError "Invalid alphabet fields"
     run(pattern.kind, pattern.alphabet, pattern.symbol)
     if repeated {
         let row = data[0][0]
