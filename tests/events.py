@@ -204,6 +204,12 @@ def refusals(app, fresh):
     other = listener("Wrong", "id: int", "return true").replace('import "../events.kscript" as events', 'import "../events.kscript" as events\nimport "../twin.kscript" as twin')
     app.write("listeners/wrong.kscript", other.replace("on: events.OrderPlaced", "on: twin.OrderPlaced"))
     assert app.run("refused") == ["EventError"] and app.waiting() == (0, 0, 0)
+    # ⚠️ With the same fields nothing tells the two apart, as the README says: the other event
+    # reaches these listeners. A compiler that gives a block an identity changes this.
+    app.write("twin.kscript", 'import "kscript/event" as event\nexport event OrderPlaced {\n    id: int\n    note: string\n}\n')
+    app.write("listeners/wrong.kscript", other.replace("on: events.OrderPlaced", "on: twin.OrderPlaced"))
+    assert app.run("refused") != ["EventError"] and app.waiting() == (3, 0, 0)
+    fresh()
     (app.app / "twin.kscript").unlink()
     # A file of plain functions, as `kscript make listener` writes it, is no listener and no fault.
     app.write("listeners/wrong.kscript", "export fn handle(): bool => true\n")
