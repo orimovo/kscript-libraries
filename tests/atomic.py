@@ -116,15 +116,21 @@ fn sends()->undone() {
     try { queue.enqueue("undone", "x") } catch failure {}
 }
 
+fn longest()->undone(limit: 30s) {}
 fn endless()->undone(limit: 31s) {}
+fn instant()->undone(limit: 0ms) {}
 
 fn testRefusals() {
     var sent = "queued"
     try { sends() } catch failure { sent = failure.type }
     assert(sent == "InTransaction")
+    longest()
     var long = "ran"
     try { endless() } catch failure { long = failure.type }
     assert(long == "SqlError")
+    var short = "ran"
+    try { instant() } catch failure { short = failure.type }
+    assert(short == "SqlError")
 }
 """
 
