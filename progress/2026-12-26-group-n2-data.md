@@ -9,3 +9,8 @@
 | 09-109 | A migration names a seeder, `seed("2_titles")`, and one `db migrate` runs it at its place, once | `tests/database_command.py` `stepped` (SQLite and PostgreSQL), `migration.test.kscript` |
 | 09-017, 10-025, 10-060, 15-063, 15-117 (services part) | `databases`, `redisNamed`, `jobsNamed` in kscript-services.json; routed frames `sql.on`, `redis.on`, `queue.on` | `tests/service_named.rs` |
 | 09-071 | `Book->fake(3, values: {..})` saves rows that follow the field rules, with linked rows | `tests/storage-fake.test.kscript` (SQLite and PostgreSQL) |
+| 02-115 | `calendar.addSpan`, `spanBetween` with years and months | `libraries/kscript-calendar/src/calendar.test.kscript` |
+| 09-093 | `sql.sent()`: the statements a test sent, without their values | `services/src/storage/tests.rs`, `tests/storage-queries.test.kscript` |
+| 10-035 | A job may wait 366 days; `dispatch` takes `at:` last. ⚠️ A job field named `at` no longer builds | `tests/job-blocks.test.kscript`, `services/src/jobs/tests.rs` |
+| 09-052, 09-068, 09-032 | `pick`, `claim`, `handOver` | `tests/storage-queries.test.kscript` |
+
