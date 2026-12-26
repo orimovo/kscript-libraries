@@ -3367,12 +3367,15 @@ fn tableText(table: Table, look: Look, width: int): string {
         if cells[at].length > room { widths[first + count - 1] += cells[at].length - room }
     }
     let last = aboveFoot(table)
-    // Every row is as long as the longest cells.
-    let size = rows * (widths->sum() + table.columns * between.length)
+    // A line under the head, under the last row above the foot, and with a grid between all rows.
+    let rules = table.lines == TableLines.none ? 0 : grid ? (rows - 1)->max(1) : (last > 0 ? 2 : 1)
+    // Every row is as long as the longest cells, and a line counts as a row.
+    let size = (rows + rules) * (widths->sum() + table.columns * between.length)
     if size > MOST_BYTES { tooLarge("letters in a table as text", size, MOST_BYTES, "Make the cells shorter, or make a table of each part of the rows.") }
     let words = counter(look.settings.labels.table, table.number, table.caption)
-    var out: list<string> = words == "" ? [] : wrapped(words + spansText(table.caption), width)
-    if words != "" { out->push("") }
+    let caption = words == "" ? "" : wrapped(words + spansText(table.caption), width)->join("\n") + "\n\n"
+    // One piece for each row, with the line under it: a list holds 10,000 pieces.
+    var out: list<string> = []
     var bytes = 0
     for row in 0..rows {
         var line = ""
@@ -3387,11 +3390,12 @@ fn tableText(table: Table, look: Look, width: int): string {
             line += (column == 0 ? "" : between) + " "->repeat(left) + text + " "->repeat(gap - left)
         }
         // No spaces at the end of a line.
-        line = ("|" + line)->trim()->slice(1)
-        bytes = fits(bytes, line)
-        out->push(line)
-        if table.lines == TableLines.none { continue }
-        if row == 0 or row == last or grid and row < rows - 1 { out->push(widths->map(fn(size) => "-"->repeat(size))->join(grid ? "-+-" : "  ")) }
+        line = (row == 0 ? caption : "") + ("|" + line)->trim()->slice(1)
+        let ruled = table.lines != TableLines.none and (row == 0 or row == last or grid and row < rows - 1)
+        let under = ruled ? "\n" + widths->map(fn(size) => "-"->repeat(size))->join(grid ? "-+-" : "  ") : ""
+        // Both are counted before they join: a text past the limit of a value stops the run.
+        bytes = fits(fits(bytes, line), under)
+        out->push(line + under)
     }
     return joined(out, "\n")
 }

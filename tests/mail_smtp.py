@@ -84,7 +84,9 @@ def check(letter):
     people = [(one.display_name, one.addr_spec) for name in ("From", "To", "Cc", "Reply-To") for one in letter[name].addresses]
     assert people == [("Büro Books", "shop@books.test"), ("Ann Räder", "ann@books.test"), ("", "bo@books.test"),
                       ("", "cy@books.test"), ("", "help@books.test")], people
-    assert letter["Bcc"] is None and b"dee@" not in letter.data
+    # The Message-ID is 32 random hex characters and the sender's domain, so it can end in "dee@".
+    rest = b"\r\n".join(line for line in letter.data.split(b"\r\n") if not line.startswith(b"Message-ID:"))
+    assert letter["Bcc"] is None and b"dee@" not in rest
     assert letter["Subject"] == 'Tea "雪"' and letter["Date"] and letter["Message-ID"]
     assert letter.part("plain").splitlines() == [".", "At four?", ".."]
     assert "<p>At four? 雪</p>" in letter.part("html")

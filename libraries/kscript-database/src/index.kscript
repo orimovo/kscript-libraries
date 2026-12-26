@@ -53,6 +53,10 @@ fn created(all: list<orm.Table>): list {
             steps = steps->push(indexOf(table.name, list))
             count += 1
         }
+        for wanted in table->get("lowered", []) {
+            steps = steps->push(foldedIndex(table.name, wanted))
+            count += 1
+        }
     }
     if count + late.length > 256 => throw ModelError "One migration takes at most 256 statements. Make a second one for some of the models"
     return [steps, late]->flatten()
@@ -60,6 +64,15 @@ fn created(all: list<orm.Table>): list {
 
 // The index that a model's `index:` asks for.
 fn indexOf(table: string, columns: list): map => {kind: "index", table: table, name: table + "_" + columns->join("_") + "_index", columns: columns, unique: false}
+
+// An index over the lower case of email columns. Its name says so, so that a
+// later step can tell it from one of the same columns as written.
+fn foldedIndex(table: string, wanted: map): map {
+    let name = table + "_" + wanted.columns->join("_") + (wanted.unique ? "_lower_unique" : "_lower_index")
+    return {kind: "index", table: table, name: name, columns: wanted.columns, unique: wanted.unique, lower: wanted.lower}
+}
+
+fn isFolded(name: string): bool => name->endsWith("_lower_unique") or name->endsWith("_lower_index")
 
 // The first table whose rows can point to tables that are there. When tables
 // wait for each other, one with only fields that may be empty goes first.
@@ -183,7 +196,7 @@ fn problem(code: string): map {
         not_adopted: "KScript did not make the tables of this SQLite file. Run: kscript db adopt --service FILE. It keeps a copy and changes no table",
         file_mode: "Other people on this machine can open the SQLite file. Run: chmod 600 FILE",
         denied: "Name the program that opens the database: --service FILE",
-        invalid_sql: "A statement does something that a migration may not do, such as a PRAGMA, a trigger or two statements in one text",
+        invalid_sql: "A statement does something that a migration may not do, such as a PRAGMA or two statements in one text. Views, triggers and full-text tables are made only by kscript db migrate, not by a program: run it again if a seeder ran first. A table with a trigger cannot be copied: drop the trigger first",
         sql_busy: "Somebody else is writing to the database. Try again",
         sql_no_table: "A statement names a table that is not there",
         sql_no_column: "A statement names a column that is not there",
@@ -208,7 +221,11 @@ fn changed(action: sql.Action, list: list, now: sql.Status, to: int, lose: list<
     let done = sql.change(action, plan, from: from, take: action == "down" ? from - to : 0, losses: losses, dry: dry)
     if done.ok { return [] }
     if done.code != "refused" {
-        let failed = problem(done.code)
+        var failed = problem(done.code)
+        if done.code == "sql_constraint" and action == "up" {
+            let twice = doubled(list, to)
+            if not twice->isEmpty() { failed = failed->set("message", twice->join("\n")) }
+        }
         // Never the database's own text, which can quote a row.
         if done.at > 0 {
             let files = migrationFiles()
@@ -220,6 +237,30 @@ fn changed(action: sql.Action, list: list, now: sql.Status, to: int, lose: list<
     }
     let names = done.refused->map(fn(at: int): string => losses[at].name)
     return both(both(["This would delete data that is there now:"], names->map(fn(name: string): string => "  {name}")), ["Nothing was changed. To go on: {names->map(fn(name: string): string => "--lose {name}")->join(" ")}"])
+}
+
+// The rows that hold one address in two ways, which a unique index over the
+// lower case refuses. It names rows by their key and shows no address.
+fn doubled(list: list, to: int): list<string> {
+    var lines: list<string> = []
+    for table, about in migration.replay(list->slice(0, to)) {
+        let numbered = about.columns->filter(fn(column: map): bool => column.kind in ["id", "numbered"])->map(fn(column: map): string => column.name)
+        let keys = about.keys->isEmpty() ? numbered : about.keys
+        if keys.length != 1 { continue }
+        let key = keys[0]
+        for item in about.indexes {
+            let folded: list = item->get("lower", [])
+            if folded->isEmpty() or not item.unique { continue }
+            let parts = item.columns->map(fn(name) => name in folded ? "lower(\"" + name + "\")" : "\"" + name + "\"")
+            let there = item.columns->map(fn(name) => "\"" + name + "\" IS NOT NULL")
+            let text = "SELECT MIN(\"" + key + "\") AS a, MAX(\"" + key + "\") AS b FROM \"" + table + "\" WHERE " + there->join(" AND ") + " GROUP BY " + parts->join(", ") + " HAVING COUNT(*) > 1 LIMIT 5"
+            // A table or column that the migration adds is not there yet.
+            let found = sql.query(text)
+            if not found.ok { continue }
+            for row in found.rows { lines = lines->push("{table}: rows {row.a} and {row.b} have the same {folded->join(", ")} apart from letter case. Change or delete one, then run again") }
+        }
+    }
+    return lines
 }
 
 // The first migration that cannot run on these rows.
@@ -381,7 +422,12 @@ fn act(given: string, options: map): map {
             let name = migration.seeded(list[place])
             if name != null { let _ = chosen(name) }
         }
-        let done = sql.change("fresh", plan->take(first), take: all ? 1 : 0, dry: options.plan)
+        // Fresh gets every migration, so the views of those after a seeder go too.
+        // `from` is one more than the number to run, and 0 is all of them.
+        let upto = first < list.length ? first + 1 : 0
+        var done = sql.change("fresh", plan, from: upto, take: all ? 1 : 0, dry: options.plan)
+        // An older kscript-services takes no number here, and changed nothing.
+        if done.code == "stale_schema" and upto > 0 { done = sql.change("fresh", plan->take(first), take: all ? 1 : 0, dry: options.plan) }
         if done.code == "refused" {
             return said(both(["This would delete every row of:"], done.tables->map(fn(name: string): string => "  {name}"))->push("Nothing was changed. To go on: --lose all"), exitCode: 1)
         }
@@ -608,6 +654,13 @@ fn aligned(start: map, table: orm.Table, options: map): map {
     for list in table->get("indexes", []) {
         if onlyIndex(work.state[name], list, false) == null { work = taken(work, indexOf(name, list)) }
     }
+    let folded = table->get("lowered", [])->map(fn(item: map): map => foldedIndex(name, item))
+    for item in work.state[name].indexes {
+        if isFolded(item.name) and folded->count(fn(wanted) => wanted.name == item.name) == 0 { work = taken(work, {kind: "dropIndex", table: name, name: item.name}) }
+    }
+    for step in folded {
+        if work.state[name].indexes->count(fn(item) => item.name == step.name) == 0 { work = taken(work, step) }
+    }
     return work
 }
 
@@ -716,7 +769,10 @@ fn list(names: list): string => "[" + names->map(told)->join(", ") + "]"
 
 fn indexText(table: string, item: map): string {
     let usual = "{table}_{item.columns->join("_")}_{item.unique ? "unique" : "index"}"
-    return "{item.unique ? "unique" : "index"}({list(item.columns)}{item.name == usual ? "" : ", name: " + told(item.name)})"
+    let folded: list = item->get("lower", [])
+    let ordinary = folded->isEmpty() ? usual : "{table}_{item.columns->join("_")}_lower_{item.unique ? "unique" : "index"}"
+    let case = folded->isEmpty() ? "" : ", lower: " + list(folded)
+    return "{item.unique ? "unique" : "index"}({list(item.columns)}{item.name == ordinary ? "" : ", name: " + told(item.name)}{case})"
 }
 
 // The lines of one step, and the table() block they belong in, if any.

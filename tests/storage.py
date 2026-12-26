@@ -91,7 +91,13 @@ def check(cli, provider, work, name="storage.test.kscript", nested=False):
         if nested:
             # A planner that reads a subquery again for every row it looks at.
             off = " ".join(f"-c enable_{plan}=off" for plan in ("hashjoin", "hashagg", "mergejoin", "sort", "material"))
+            # A sort that cannot be left out then costs so much that PostgreSQL compiles the
+            # query. That takes seconds on a CI runner, and a service call has five.
+            off += " -c jit=off"
             postgres += ("&" if "?" in postgres else "?") + "options=" + urllib.parse.quote(off, safe="")
+            sort = "EXPLAIN ANALYZE SELECT n FROM generate_series(1, 2) AS n ORDER BY n"
+            plan = subprocess.run(["psql", postgres, "-XAtc", sort], capture_output=True, text=True, check=True).stdout
+            assert "Sort" in plan and "JIT:" not in plan, plan
         databases["PostgreSQL"] = postgres
     for name, database in databases.items():
         config.write_text(json.dumps({"database": database}), encoding="utf-8")
@@ -146,6 +152,8 @@ if __name__ == "__main__":
     parser.add_argument("--nested-loops", action="store_true", help="PostgreSQL plans without hash, merge, sort and material")
     args = parser.parse_args()
     if not newer.understands(args.kscript.resolve(strict=True)):
+        raise SystemExit
+    if args.entry == "storage-checked.test.kscript" and not newer.checks(args.kscript.resolve(strict=True)):
         raise SystemExit
     with tempfile.TemporaryDirectory() as tmp:
         check(args.kscript.resolve(strict=True), args.provider.resolve(strict=True), Path(tmp).resolve(), args.entry, args.nested_loops)

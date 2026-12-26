@@ -134,6 +134,10 @@ export fn field(self: Model, name: string, type: FieldType): Model {
         if type.unique == true or name == self.key => throw ModelError "A list or map field cannot be a key or unique"
         item = item->set("shapes", (item.shapes ?? {})->set(name, type.name))
     }
+    if type.fits != null {
+        let checks: map = item.fits->reveal() ?? {}
+        item = item->set("fits", checks->set(name, type.fits)->hide())
+    }
     // `create` leaves the field out: the database numbers the key, and the verbs write a time.
     if type.filled == true {
         if name == self.key {
@@ -336,6 +340,26 @@ fn shaped(shape: string, value: any): any {
     return field == null ? value : native(field, value)
 }
 
+// A stored value that the model does not take. The error names the field and the
+// row, and never the stored value, as the field may be hidden.
+fn mismatched(item: Model, column: string, key: any): map {
+    let id = hydrate(item.fields[item.key], key)
+    // A key that is wrong itself would be a stored value in the message.
+    let row = readBack(item, item.key, id) ? id : null
+    let place = "field " + column + " of table " + item.table + (row == null ? "" : ", row {row}")
+    return {type: "Unavailable", message: "A stored row does not fit the model: " + place, code: "schema_mismatch", path: column, row: row}
+}
+
+// Whether a value read from the database is one that the field takes. The
+// compiler's check knows what a list of records or enums holds.
+fn readBack(item: Model, name: string, value: any): bool {
+    if not valid(item, name, value) { return false }
+    let checks: map = item.fits->reveal() ?? {}
+    if value == null or not checks->has(name) { return true }
+    let check: fn(any): bool = checks[name]
+    return check(value)
+}
+
 // A stored column as the value of its field. `key` is that of the row, where
 // the read has the row.
 fn loaded(item: Model, name: string, value: any, key: any = null): any {
@@ -467,6 +491,8 @@ export fn schema(self: Model, dialect: string): string {
     if dialect != "sqlite" and dialect != "postgres" => throw ModelError "Unknown dialect"
     let rules = item.rules ?? {}
     var parts = []
+    // A constraint of the table stands after every column.
+    var lasting = []
     for name, value in item.fields {
         let kind: Field = value
         let column = quoted(name)
@@ -479,15 +505,26 @@ export fn schema(self: Model, dialect: string): string {
         var text = column + " " + columnType(kind, dialect)
         if name == item.key { text = text + " PRIMARY KEY" + (kind == Field.integer ? "" : " NOT NULL") }
         if not (name in item.nullable) and name != item.key { text = text + " NOT NULL" }
-        if name in (item.unique ?? []) { text = text + " UNIQUE" }
+        if name in (item.unique ?? []) {
+            if folds(item, name) { lasting = lasting->push(lowerUnique(item, [name], dialect)) } else { text = text + " UNIQUE" }
+        }
         if rules->has(name) {
             let clause = condition(column, kind, ruled(rules[name]), dialect)
             if clause != "" { text = text + " CHECK (" + clause + ")" }
         }
         parts = parts->push(text)
     }
-    for entry in item.sets ?? [] { parts = parts->push("UNIQUE (" + setColumns(item, entry)->map(quoted)->join(", ") + ")") }
-    return "CREATE TABLE " + quoted(item.table) + " (" + parts->join(", ") + ")"
+    for entry in item.sets ?? [] { lasting = lasting->push(lowerUnique(item, setColumns(item, entry), dialect)) }
+    return "CREATE TABLE " + quoted(item.table) + " (" + [parts, lasting]->flatten()->join(", ") + ")"
+}
+
+// A unique constraint of a table, over the lower case of an email column as
+// the index of `layout` is.
+fn lowerUnique(item: Model, columns: list<string>, dialect: string): string {
+    if columns->filter(fn(name) => folds(item, name))->isEmpty() { return "UNIQUE (" + columns->map(quoted)->join(", ") + ")" }
+    if dialect == "sqlite" { return "UNIQUE (" + columns->map(fn(name) => folds(item, name) ? quoted(name) + " COLLATE NOCASE" : quoted(name))->join(", ") + ")" }
+    // PostgreSQL takes no expression in UNIQUE.
+    return "EXCLUDE (" + columns->map(fn(name) => (folds(item, name) ? "(lower(" + quoted(name) + "))" : quoted(name)) + " WITH =")->join(", ") + ")"
 }
 
 // The fields that `unique:` and `index:` name, checked once all fields are
@@ -532,6 +569,18 @@ export fn layout(self: Model): list<Table> {
     let sets = item.sets ?? []
     let indexes = item.indexes ?? []
     let alone = fn(entries: list, name: string): bool => entries->count(fn(entry) => setColumns(item, entry) == [name]) > 0
+    // A `unique:` or `index:` over an email column is over its lower case.
+    let emails = fn(names: list): list<string> => names->filter(fn(name) => folds(item, name))
+    let plain = fn(entries: list): list => entries->map(fn(entry) => setColumns(item, entry))->filter(fn(names) => names.length > 1 and emails(names)->isEmpty())
+    var folded = []
+    for entry in sets {
+        let names = setColumns(item, entry)
+        if names.length > 1 and not emails(names)->isEmpty() { folded = folded->push({columns: names, lower: emails(names), unique: true}) }
+    }
+    for entry in indexes {
+        let names = setColumns(item, entry)
+        if names.length > 1 and not emails(names)->isEmpty() { folded = folded->push({columns: names, lower: emails(names), unique: false}) }
+    }
     var columns = []
     for name, value in item.fields {
         let kind: Field = value
@@ -549,14 +598,16 @@ export fn layout(self: Model): list<Table> {
         let to = (item.references ?? {})->get(name, null)
         let unique = name in (item.unique ?? []) or alone(sets, name)
         let numbered = name == item.key and item.numbered == true
+        let indexed = (to != null or alone(indexes, name) or name == ownerField(item)) and not unique and name != item.key
+        let fold = folds(item, name)
+        if fold and (unique or indexed) { folded = folded->push({columns: [name], lower: [name], unique: unique}) }
         columns = columns->push({
-            name: name, kind: numbered ? "numbered" : columnKind(kind), nullable: name in item.nullable, unique: unique,
-            index: (to != null or alone(indexes, name) or name == ownerField(item)) and not unique and name != item.key, check: numbered ? "" : ruleText(item, name),
+            name: name, kind: numbered ? "numbered" : columnKind(kind), nullable: name in item.nullable, unique: unique and not fold,
+            index: indexed and not fold, check: numbered ? "" : ruleText(item, name),
             fallback: given != null, value: given, references: to == null ? "" : to.table, key: to == null ? "" : to.key, onDelete: to == null ? "" : to.onDelete
         })
     }
-    let several = fn(entries: list): list => entries->map(fn(entry) => setColumns(item, entry))->filter(fn(names) => names.length > 1)
-    var tables: list<Table> = [{name: item.table, keys: [item.key], unique: several(sets), indexes: several(indexes), columns: columns}]
+    var tables: list<Table> = [{name: item.table, keys: [item.key], unique: plain(sets), indexes: plain(indexes), lowered: folded, columns: columns}]
     for name, value in item.relations ?? {} {
         let relation: Relation = value
         if relation.kind != "ManyToMany" or relation.through != null { continue }
@@ -697,10 +748,10 @@ fn written(item: Model, text: string, params: list): Written? {
     return {rows: taken(item, answered(result))}
 }
 
-fn exists(table: string, column: string, value: any, key: string = "", except: any = null): bool {
+fn exists(table: string, column: string, value: any, key: string = "", except: any = null, fold: bool = false): bool {
     let same = except == null ? "" : " AND " + quoted(key) + " <> $2"
     let params = except == null ? [value] : [value, except]
-    return answered(sql.query("SELECT 1 AS n FROM " + quoted(table) + " WHERE " + quoted(column) + " = $1" + same + " LIMIT 1", params: params)).length > 0
+    return answered(sql.query("SELECT 1 AS n FROM " + quoted(table) + " WHERE " + lowered(quoted(column), fold) + " = " + lowered("$1", fold) + same + " LIMIT 1", params: params)).length > 0
 }
 
 // Which rule refused a write. The database only says that one did, so look
@@ -710,7 +761,7 @@ fn refused(item: Model, values: map, id: any): map {
         return {type: "Conflict", message: "Another row has this key", path: item.key}
     }
     for name in item.unique ?? [] {
-        if values->get(name, null) != null and exists(item.table, name, values[name], item.key, id) { return refusal(name, "unique") }
+        if values->get(name, null) != null and exists(item.table, name, values[name], item.key, id, fold: folds(item, name)) { return refusal(name, "unique") }
     }
     for name, value in item.references ?? {} {
         let to: map = value
@@ -742,7 +793,8 @@ fn taken_together(item: Model, names: list, values: map, id: any): bool {
     for column, value in row {
         if value == null { return false }
         params = params->push(value)
-        parts = parts->push(quoted(column) + " = $" + params.length->toString())
+        let fold = folds(item, column)
+        parts = parts->push(lowered(quoted(column), fold) + " = " + lowered("$" + params.length->toString(), fold))
     }
     if id != null {
         params = params->push(id)
@@ -1186,10 +1238,11 @@ export fn pluck(self: Model, column: Self.Field, limit: PageSize = 100): list {
     let item = checked(self)
     let kind = readable(item, column)
     let clause = matching(item, "", [])
-    let result = answered(sql.query("SELECT " + quoted(column) + " AS n FROM " + quoted(item.table) + clause.text + ranked(item, clause.rank ?? "") + " LIMIT " + limit->toString(), params: clause.params))
+    let result = answered(sql.query("SELECT " + quoted(column) + " AS _kscript_value, " + quoted(item.key) + " AS _kscript_key FROM " + quoted(item.table) + clause.text + ranked(item, clause.rank ?? "") + " LIMIT " + limit->toString(), params: clause.params))
     let secret = column in (item.hidden ?? [])
     return result->map(fn(row) {
-        let value = loaded(item, column, row.n)
+        let value = loaded(item, column, row["_kscript_value"], row["_kscript_key"])
+        if not readBack(item, column, value) => throw mismatched(item, column, row["_kscript_key"])
         return secret and value != null ? value->hide() : value
     })
 }
@@ -1206,7 +1259,11 @@ export fn distinct(self: Model, column: Self.Field): list {
     let tail = " GROUP BY " + name + " ORDER BY " + name + (column in item.nullable ? " NULLS LAST" : "") + " LIMIT " + (mostGroups() + 1)->toString()
     let result = answered(sql.query("SELECT " + name + " AS n FROM " + quoted(item.table) + clause.text + tail, params: clause.params))
     if result.length > mostGroups() => throw ModelError "More than 1000 values. Narrow them with where"
-    return result->map(fn(row) => loaded(item, column, row.n))
+    return result->map(fn(row) {
+        let value = loaded(item, column, row.n)
+        if not readBack(item, column, value) => throw mismatched(item, column, null)
+        return value
+    })
 }
 
 fn mostGroups(): int => 1000
@@ -1237,6 +1294,7 @@ export fn pick(self: Model, fields: list<Self.Field>, limit: PageSize = 100, uni
         var found = {}
         for column in fields {
             let value = loaded(item, column, row[column])
+            if not readBack(item, column, value) => throw mismatched(item, column, null)
             found = found->set(column, column in (item.hidden ?? []) and value != null ? value->hide() : value)
         }
         return found
@@ -1267,15 +1325,15 @@ fn grouped(self: Model, by: string, what: string, of: string?): list<Group> {
     let clause = matching(item, "", [])
     let name = quoted(by)
     let tail = " GROUP BY " + name + " ORDER BY " + name + (by in item.nullable ? " NULLS LAST" : "") + " LIMIT " + (mostGroups() + 1)->toString()
-    let found = answered(sql.query("SELECT " + name + " AS k, " + expression + " AS n FROM " + quoted(item.table) + clause.text + tail, params: clause.params))
+    let found = answered(sql.query("SELECT " + name + " AS _kscript_key, " + expression + " AS _kscript_value FROM " + quoted(item.table) + clause.text + tail, params: clause.params))
     if found.length > mostGroups() => throw ModelError "More than 1000 groups. Narrow them with where"
     var groups: list<Group> = []
     for row in found {
-        var value: any = hydrate(result, row.n)
+        var value: any = hydrate(result, row["_kscript_value"])
         // The smallest or largest date is read as its column is.
-        if result == Field.date or result == Field.datetime { value = loaded(item, of ?? by, row.n) }
+        if result == Field.date or result == Field.datetime { value = loaded(item, of ?? by, row["_kscript_value"]) }
         if secret and value != null { value = value->hide() }
-        groups = groups->push(Group(key: loaded(item, by, row.k), value: value))
+        groups = groups->push(Group(key: loaded(item, by, row["_kscript_key"]), value: value))
     }
     return groups
 }
@@ -1580,6 +1638,11 @@ fn inner(node: map): list {
     return node->get("all", null) ?? node->get("any", null) ?? []
 }
 
+// An address in other letter case is the same one. A key stays exact.
+fn folds(item: Model, name: string): bool => item.fields->get(name, null) == Field.email and name != item.key
+
+fn lowered(text: string, fold: bool): string => fold ? "lower(" + text + ")" : text
+
 fn textual(item: Model, name: string): bool => not (item.fields[name] in [Field.integer, Field.real, Field.boolean])
 
 fn differs(item: Model, node: map): bool {
@@ -1744,23 +1807,24 @@ fn compared(item: Model, node: map, flip: bool, params: list, prefix: string, di
     }
     let column = prefix + quoted(name)
     let optional = name in item.nullable
-    if op == "in" { return listed(column, value, turned, optional, params) }
+    let fold = folds(item, name)
+    if op == "in" { return listed(column, value, turned, optional, params, fold) }
     if value == null {
         if op != "eq" => throw ModelError "Only == and != compare with null"
         return {text: column + (turned ? " IS NOT NULL" : " IS NULL"), params: params}
     }
-    let test = op == "eq" ? column + " = " + slot : (op in ["lt", "le", "gt", "ge"] ? ordered(column, op, slot, textual(item, name) and dialect == "postgres") : searched(column, op, slot, value, node->get("fold", false), dialect))
+    let test = op == "eq" ? lowered(column, fold) + " = " + lowered(slot, fold) : (op in ["lt", "le", "gt", "ge"] ? ordered(column, op, slot, textual(item, name) and dialect == "postgres") : searched(column, op, slot, value, fold or node->get("fold", false), dialect))
     // A row without a value does not pass a test, so it does pass its opposite.
     let text = turned ? (optional ? "(" + column + " IS NULL OR NOT (" + test + "))" : "NOT (" + test + ")") : test
     return {text: text, params: op != "eq" and value == "" and not (op in ["lt", "le", "gt", "ge"]) ? params : params->push(value)}
 }
 
-fn listed(column: string, values: list, turned: bool, optional: bool, params: list): Clause {
+fn listed(column: string, values: list, turned: bool, optional: bool, params: list, fold: bool): Clause {
     // An empty list holds no value, so no row matches it.
     if values->isEmpty() { return {text: turned ? "1 = 1" : "1 = 0", params: params} }
     var slots = []
-    for i in 0..values.length { slots = slots->push("$" + (params.length + i + 1)->toString()) }
-    let text = column + (turned ? " NOT IN (" : " IN (") + slots->join(", ") + ")"
+    for i in 0..values.length { slots = slots->push(lowered("$" + (params.length + i + 1)->toString(), fold)) }
+    let text = lowered(column, fold) + (turned ? " NOT IN (" : " IN (") + slots->join(", ") + ")"
     return {text: turned and optional ? "(" + column + " IS NULL OR " + text + ")" : text, params: [params, values]->flatten()}
 }
 
@@ -2012,7 +2076,7 @@ fn taken(item: Model, found: list, linked: bool = false): list {
         var record = empty
         for name, field in item.fields {
             let value: any = isTarget(item, name) ? {type: row[name + "_type"], id: hydrate(field, row[name + "_id"])} : loaded(item, name, row[name], row[item.key])
-            if not valid(item, name, value) => throw unavailable("schema_mismatch")
+            if not readBack(item, name, value) => throw mismatched(item, name, row[item.key])
             record = record->set(name, name in (item.hidden ?? []) ? value->hide() : value)
         }
         return linked ? record->set(ownerColumn(), row[ownerColumn()]) : record
@@ -2393,7 +2457,24 @@ export const findSql: string = 'WHERE id = ?'
 /// The one row that matches, or null: `User->findBy(email: address)`, or a condition as `where` takes it. More than one matching row throws ModelError, so name a unique field. A failed read throws Unavailable.
 export fn findBy(self: Model, values?: Self.Partial, test?: Self.Filter): Self? {
     let item = where(self, values, test)
-    return single(item, matching(item, "", []))
+    let clause = matching(item, "", [])
+    let rows = read(item, clause.text + " LIMIT 2", clause.params)
+    if rows.length < 2 { return rows->first() }
+    // Two spellings of an address can stand until the database is migrated: the
+    // one that is written as asked is the one.
+    var text = clause.text
+    var params = clause.params
+    for name, value in values ?? {} {
+        if folds(item, name) and value != null {
+            params = params->push(value)
+            text = text + " AND " + quoted(name) + " = $" + params.length->toString()
+        }
+    }
+    if params.length > clause.params.length {
+        let exact = read(item, text + " LIMIT 2", params)
+        if exact.length == 1 { return exact->first() }
+    }
+    throw ModelError "More than one row matches"
 }
 /// Editor hint for the SQL shape of findBy. Not used at runtime.
 export const findBySql: string = 'WHERE {match}'
@@ -2509,7 +2590,8 @@ export fn askFree(self: Model, column: Self.Field?, values: list, except: any): 
     if name != item.key and not (name in (item.unique ?? [])) => throw ModelError "Only a unique field can be asked to be free"
     let found = askable(item, name, values)
     if found.length == 0 { return true }
-    var text = quoted(name) + " = $1"
+    let fold = folds(item, name)
+    var text = lowered(quoted(name), fold) + " = " + lowered("$1", fold)
     if except != null { text = text + " AND " + quoted(item.key) + " <> $2" }
     var every: Model = (item.stamps ?? {})->has("deleted") ? item->set("trash", "with") : item
     if ownerField(every) != null { every = every->set("everyone", true)->remove("acting") }
@@ -2524,11 +2606,12 @@ export fn askExists(self: Model, column: Self.Field?, values: list, except: any)
     let given = askable(item, name, values)
     if given.length < values.length { return false }
     if given->isEmpty() { return true }
-    let found = given->unique()
+    let fold = folds(item, name)
+    let found = fold ? given->map(fn(value) => value->lower())->unique() : given->unique()
     var slots = []
-    for i in 0..found.length { slots = slots->push("$" + (i + 1)->toString()) }
-    let clause = matching(item, quoted(name) + " IN (" + slots->join(", ") + ")", found)
-    let rows = answered(sql.query("SELECT COUNT(DISTINCT " + quoted(name) + ") AS n FROM " + quoted(item.table) + clause.text, params: clause.params))
+    for i in 0..found.length { slots = slots->push(lowered("$" + (i + 1)->toString(), fold)) }
+    let clause = matching(item, lowered(quoted(name), fold) + " IN (" + slots->join(", ") + ")", found)
+    let rows = answered(sql.query("SELECT COUNT(DISTINCT " + lowered(quoted(name), fold) + ") AS n FROM " + quoted(item.table) + clause.text, params: clause.params))
     return rows.length == 1 and rows[0].n == found.length
 }
 

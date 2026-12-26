@@ -1,7 +1,7 @@
 use super::open::{Levels, UNKNOWN};
 use super::{
     BIND, CACHE_SIZE, Driver, ERROR, INVALID, LIMIT, LONG, Request, Result, Rows, UNAVAILABLE, UNDONE,
-    Value,
+    Value, makes_view,
 };
 use crate::flight::Flight;
 use postgres::{
@@ -644,6 +644,10 @@ fn encode(row: &Row, index: usize, ty: &Type) -> Result<String> {
 
 impl<C: GenericClient> Driver for Session<'_, C> {
     fn execute(&mut self, text: &str, args: &[Value<'_>]) -> Result<u64> {
+        // Only a trigger of SQLite may have a body.
+        if text.contains(';') {
+            return Err(INVALID);
+        }
         let statement = self.prepare(text)?;
         if !statement.columns().is_empty() {
             return Err(INVALID);
@@ -707,6 +711,24 @@ impl<C: GenericClient> Driver for Session<'_, C> {
     // PostgreSQL changes a table in its place.
     fn rebuild(&mut self, _: &str, _: &str, _: &[&str], _: &str) -> Result<()> {
         Err(INVALID)
+    }
+
+    // A view goes with the table that it reads: see `drop_table`. One that
+    // reads no table stays, so each that a migration makes is dropped by name.
+    fn drop_views(&mut self, statements: &[&str]) -> Result<()> {
+        let views = self.query(
+            "SELECT viewname::text AS name FROM pg_views WHERE schemaname = 'public'",
+            &[],
+        )?;
+        for cell in views.cells() {
+            let name = &cell[1..];
+            if statements.iter().any(|text| makes_view(text, name)) {
+                let quoted = name.replace('"', "\"\"");
+                // Another view that reads it can have taken it along.
+                self.execute(&format!("DROP VIEW IF EXISTS \"{quoted}\" CASCADE"), &[])?;
+            }
+        }
+        Ok(())
     }
 
     // Tables that point to each other cannot go in any order.

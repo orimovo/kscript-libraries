@@ -55,7 +55,7 @@ NOT_SQL = set("""
     migration.numberedId.name migration.primary.columns migration.reference.key
     migration.reference.name migration.reference.to migration.rename.from migration.rename.to
     migration.renameColumn.from migration.renameColumn.to migration.string.name
-    migration.table.table migration.text.name migration.unique.columns migration.unique.name
+    migration.table.table migration.text.name migration.index.lower migration.unique.columns migration.unique.lower migration.unique.name
     orm.bind.key orm.block.key orm.block.name orm.block.table orm.field.name orm.handOver.owner
     migration.date.name migration.datetime.name migration.email.name migration.enum.name
     migration.enum.values migration.json.name migration.password.name migration.seed.name

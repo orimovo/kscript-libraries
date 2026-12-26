@@ -218,6 +218,38 @@ jobs:
           path: target-artifacts
           if-no-files-found: error
 
+  # The compiler for Linux, built once for the jobs that only run it. They wait
+  # for companion-linux, which takes longer, so this adds no wait. A libraries
+  # job builds its own: there is one per system, and to wait would make it later.
+  host:
+    needs: discover
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: orimovo/kscript-lang
+          ref: ${{ needs.discover.outputs.compiler }}
+          path: toolchain
+          persist-credentials: false
+      # The cache that the libraries job on Linux saves from main.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: libraries
+          workspaces: toolchain -> target
+          save-if: false
+      - name: Build the host
+        working-directory: toolchain
+        run: cargo build --locked --release --features host,debug,ide,mcp,fast-build --bins
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: host-linux-x64-${{ needs.discover.outputs.compiler }}
+          path: toolchain/target/release/kscript*
+          if-no-files-found: error
+
   # The window program. Its toolkit needs a newer compiler than the services.
   # Then an app is packed with it, looked into and opened, each on its own system.
   desktop:
@@ -228,7 +260,12 @@ jobs:
         include:
           - { os: ubuntu-24.04, platform: linux-x64 }
           - { os: ubuntu-24.04-arm, platform: linux-arm64 }
-          - { os: macos-15-intel, platform: macos-x64 }
+          # The slowest by far, so it also keeps the crates of the release build,
+          # which has a target folder of its own. Not the others: the cache is full.
+          - os: macos-15-intel
+            platform: macos-x64
+            cache: macos-x64-window
+            workspaces: "desktop\ndesktop -> ../target/window"
           - { os: macos-15, platform: macos-arm64 }
           - { os: windows-2022, platform: windows-x64 }
           - { os: windows-11-arm, platform: windows-arm64 }
@@ -244,8 +281,8 @@ jobs:
       - run: rustup toolchain install 1.95.0 --profile minimal --component clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: ${{ matrix.platform }}
-          workspaces: desktop
+          key: ${{ matrix.cache || matrix.platform }}
+          workspaces: ${{ matrix.workspaces || 'desktop' }}
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Test and build the window program
         shell: bash
@@ -355,7 +392,7 @@ jobs:
   # The tests of the native service, with a private PostgreSQL socket and a
   # Redis. Linux only. They take long, so tools/test_list.sh has parts of them.
   services:
-    needs: [discover, catalog, companion-linux]
+    needs: [discover, catalog, companion-linux, host]
     env:
       KSCRIPT_CATALOG: ${{ github.workspace }}/target/catalog/kscript-libraries-v1.json
     strategy:
@@ -374,12 +411,6 @@ jobs:
           ref: ${{ needs.discover.outputs.compiler }}
           path: toolchain
           persist-credentials: false
-      # The cache that the libraries job on Linux saves from main.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: libraries
-          workspaces: toolchain -> target
-          save-if: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: library-catalog
@@ -388,9 +419,12 @@ jobs:
         with:
           name: native-linux-x64
           path: target/native
-      - name: Build the host
-        working-directory: toolchain
-        run: cargo build --locked --release --features host,debug,ide,mcp,fast-build --bins
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: host-linux-x64-${{ needs.discover.outputs.compiler }}
+          path: toolchain/target/release
+      # An artifact loses it.
+      - run: chmod +x toolchain/target/release/kscript*
       - name: Test the packaged service and an application with a private PostgreSQL socket
         shell: bash
         env:
@@ -403,7 +437,7 @@ jobs:
   # from this tree and the compiler of the other jobs. Nothing else runs them.
   # About six minutes of it is the real 30 s pairing and 5 min idle limits.
   relay:
-    needs: [discover, companion-linux]
+    needs: [discover, companion-linux, host]
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -416,9 +450,12 @@ jobs:
           ref: ${{ needs.discover.outputs.compiler }}
           path: toolchain
           persist-credentials: false
-      - name: Build the host
-        working-directory: toolchain
-        run: cargo build --locked --release --features host,debug,ide,mcp,fast-build --bins
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: host-linux-x64-${{ needs.discover.outputs.compiler }}
+          path: toolchain/target/release
+      # An artifact loses it.
+      - run: chmod +x toolchain/target/release/kscript*
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: native-linux-x64
@@ -479,7 +516,7 @@ jobs:
   # The one check the shared Mergify queue requires (orimovo/mergify-config).
   ci-ok:
     if: always()
-    needs: [discover, build, catalog, companion-linux, companions, desktop, programs, libraries, services, relay, cost, versions]
+    needs: [discover, build, catalog, companion-linux, companions, host, desktop, programs, libraries, services, relay, cost, versions]
     permissions:
       actions: read
     runs-on: ubuntu-24.04
@@ -491,7 +528,7 @@ jobs:
 
   tag:
     # A version tag is never moved, so it waits for every test.
-    needs: [libraries, services, relay, cost, desktop, programs, versions]
+    needs: [libraries, services, relay, cost, host, desktop, programs, versions]
     if: (github.event_name == 'push' || inputs.stable_editor || inputs.release_sha == github.sha) && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 5

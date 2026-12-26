@@ -40,6 +40,27 @@ def understands(cli):
     return found
 
 
+CHECKS = """export interface Model { asked: bool }
+export interface FieldType { name: string, nullable: bool, refinement: string?, default: any, fits?: fn(any): bool }
+export fn block(name: string): Model => {asked: false}
+export fn field(self: Model, name: string, type: FieldType): Model => {asked: type.fits != null}
+export fn asked(self: Model): bool => self.asked
+"""
+
+
+def checks(cli):
+    """Whether this compiler gives a library the check of a stored value."""
+    with tempfile.TemporaryDirectory() as tmp:
+        program = 'import "./library.kscript" as model\nstruct Name { text: string }\nmodel Book { name: Name }\necho Book->asked()\n'
+        for name, source in (("library.kscript", CHECKS), ("main.kscript", program)):
+            (Path(tmp) / name).write_text(source, encoding="utf-8")
+        found = subprocess.run([str(Path(cli).resolve()), "run", "main.kscript"], cwd=tmp, capture_output=True, text=True).stdout
+    given = '"output":"true' in found
+    if not given:
+        print("Skipped: the check of a stored value needs the next KScript release")
+    return given
+
+
 def loosen(folder):
     """Let a copied package run on a branch compiler that still has the old number."""
     path = folder / "kscript.json"

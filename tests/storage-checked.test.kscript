@@ -1,0 +1,76 @@
+// What a read says of a stored value that the field does not take. The check
+// comes from the compiler: see `newer.checks`.
+import "kscript/sql" as sql
+import "kscript/orm" as orm
+import "kscript/database" as database
+import "kscript/migration" as migration
+
+enum Color { red, blue }
+type Rating with [int] { min: 1 }
+struct Sticker { text: string, size: int = 1 }
+orm Bag { id: orm.Id, stickers: list<Sticker>? = null, shades: hidden list<Color>? = null, marks: list<Rating>? = null, pin: Sticker? = null }
+
+let plan = [database.tables([Bag])]
+assert(database.migrate(plan) == 1)
+
+// Stored values are read as the types say: a list of records, enums or refined
+// numbers and a record.
+let bag = Bag->create(stickers: [{text: "a"}], shades: [Color.red], marks: [5], pin: {text: "p"})
+assert(Bag->find(bag.id)?.marks == [5] and Bag->rows(5).length == 1 and Bag->pluck(.marks) == [[5]])
+// A record with a key that the struct does not have is still read.
+assert(sql.execute("UPDATE bags SET pin = $1", params: ["\{\"text\":\"b\",\"size\":2,\"more\":1\}"]).ok)
+assert(Bag->find(bag.id)?.pin?.size == 2 and Bag->pluck(.pin).length == 1)
+// A query with checks still writes as JSON.
+assert(Bag->where(id: bag.id)->toJson()->contains("bags"))
+// The code, field and row of the error that a read ends with.
+fn named(read: string, column: string, id: int): string {
+    try {
+        if read == "find" { let found = Bag->find(id) }
+        if read == "rows" { let found = Bag->rows(5) }
+        if read == "raw" { let found = Bag->fromSql("SELECT * FROM bags") }
+        if read == "pick" {
+            match column {
+                "stickers" => { let found = Bag->pick([.stickers]) }
+                "shades" => { let found = Bag->pick([.shades]) }
+                "marks" => { let found = Bag->pick([.marks]) }
+                any => { let found = Bag->pick([.pin]) }
+            }
+        }
+        if read == "pluck" {
+            match column {
+                "stickers" => { let found = Bag->pluck(.stickers) }
+                "shades" => { let found = Bag->pluck(.shades) }
+                "marks" => { let found = Bag->pluck(.marks) }
+                any => { let found = Bag->pluck(.pin) }
+            }
+        }
+    } catch Unavailable {
+        // The stored text is in no part of it.
+        if err.message->contains("77777") { return "told" }
+        return "{err.code} {err.path} {err.row}"
+    }
+    return "read"
+}
+let wrong = [
+    ["stickers", "[77777]"],
+    ["stickers", "[\{\"size\":77777\}]"],
+    ["shades", "[\"77777\"]"],
+    ["marks", "[-77777]"],
+    ["pin", "\{\"note\":\"77777\"\}"],
+    ["pin", "\{\"text\":\"77777\"\}"]
+]
+for case in wrong {
+    let column = case[0]
+    assert(sql.execute("UPDATE bags SET stickers = NULL, shades = NULL, marks = NULL, pin = NULL").ok)
+    let change = match column {
+        "stickers" => "UPDATE bags SET stickers = $1",
+        "shades" => "UPDATE bags SET shades = $1",
+        "marks" => "UPDATE bags SET marks = $1",
+        any => "UPDATE bags SET pin = $1",
+    }
+    assert(sql.execute(change, params: [case[1]]).ok)
+    for read in ["find", "rows", "pluck", "raw", "pick"] { assert(named(read, column, bag.id) == "schema_mismatch {column} {read == "pick" ? null : bag.id}") }
+}
+
+assert(sql.rollback(migration.plan(plan, sql.dialect())).ok)
+echo "storage passed"

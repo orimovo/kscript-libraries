@@ -98,6 +98,7 @@ It writes nothing until it knows what you mean.
 | --- | --- |
 | Renamed `note` to `text` | `--rename books.note=books.text`, or `--drop books.note` when it is another field |
 | Added a required field without a default | `--fill authors.born=1900`, the value for the rows that are there |
+| Made a field `email` | Nothing. It moves the index to `lower(..)`. Rows with both spellings stop `migrate` until you change one |
 | Gave a model another name | Nothing. It makes a new empty table and says how to say `--rename books=novels` |
 | Took a model away | Nothing. The table stays until you say `--drop notes` |
 
@@ -179,7 +180,7 @@ kscript db make
 | Then | `0001_existing.kscript` describes every table, and counts as run. No table or row changes |
 | Last | `make` writes what your models need beyond that |
 | A table that no step can say | Is written with its own SQL, for example one with a computed column |
-| Views and triggers | Stay. Migrations do not know them |
+| Views and triggers | Stay. Migrations do not know them. [Write new ones](../kscript-migration/README.md#views-triggers-and-full-text-search) with `statement()` |
 | ⚠️ Virtual tables, such as full-text search | `adopt` stops, after its copy. No table or row changes |
 | Stopped halfway | Run it again |
 
