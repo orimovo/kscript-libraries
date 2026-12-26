@@ -22,6 +22,7 @@ fi
 "$runner" -B tests/website.py "$cli"
 "$runner" -B tests/written_sql.py "$cli"
 "$runner" -B tests/test_app.py "$cli"
+"$runner" -B tests/test_calls.py "$cli"
 "$runner" -B tests/failure_log.py "$cli"
 "$runner" -B tests/reload.py "$cli"
 "$runner" -B tests/i18n.py "$cli"
