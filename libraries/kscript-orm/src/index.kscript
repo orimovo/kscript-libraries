@@ -1066,6 +1066,94 @@ fn below(count: int): int {
     return bytes->toNumber() % count
 }
 
+// --- Made-up records ---
+
+/// Saves `count` rows with made-up values that follow the rules of their fields, for tests and seeders:
+/// `Book->fake(3, values: {shelf: "new"})`. A field in `values` has that value in every row, and a field
+/// with a default keeps it. A required link to another model gets a new row there.
+export fn fake(self: Model, count: PageSize = 1, values?: Self.Partial): list<Self> {
+    let item = unfiltered(self)
+    var made: list = []
+    for i in 0..count { made = made->push(create(item, invented(item, values ?? {}, 0))) }
+    return made
+}
+
+fn invented(item: Model, given: map, depth: int): map {
+    if depth > 8 => throw ModelError "fake() made too many linked rows. Give one in values"
+    var row: map = given
+    let times = (item.stamps ?? {})->values()
+    for name, kind in item.fields {
+        if given->has(name) or (name == item.key and item.numbered == true) or name in times { continue }
+        if (item.defaults ?? {})->has(name) { continue }
+        let empty = name in item.nullable
+        if (item.references ?? {})->has(name) {
+            if not empty { row = row->set(name, linked(item, name, depth)) }
+            continue
+        }
+        let rule: list? = (item.rules ?? {})->get(name, null)
+        // A pattern, or a choice between several models, is the caller's to meet.
+        if (item.targets ?? {})->has(name) or (rule != null and rule[4] != null) {
+            if empty { continue }
+            throw ModelError "fake() cannot make up `{name}`. Give it in values"
+        }
+        row = row->set(name, invention(name, kind, rule))
+    }
+    return row
+}
+
+// The row that a required link names: a new one where the models say which model that is.
+fn linked(item: Model, name: string, depth: int): any {
+    for _, entry in item.relations ?? {} {
+        let relation: Relation = entry
+        let other = relation.model
+        if relation.kind == "BelongsTo" and relation.by == name and other != null {
+            let saved: map = create(other, invented(other, {}, depth + 1))
+            return saved[other.key]
+        }
+    }
+    let to: map = (item.references ?? {})[name]
+    let table: string = to.table
+    let key: string = to.key
+    let found = answered(sql.query("SELECT " + quoted(key) + " FROM " + quoted(table) + " LIMIT 1"))
+    if found.length == 0 => throw ModelError "fake() needs a row in {table} first, or `{name}` in values"
+    return found[0][key]
+}
+
+fn invention(name: string, kind: Field, rule: list?): any {
+    if kind == Field.boolean { return below(2) == 1 }
+    if kind == Field.real {
+        let cents: float = below(100000)
+        return cents / 100.0
+    }
+    // One of the values the field allows.
+    if rule != null and rule.length > 5 and rule[2] == true { return rule[5 + below(rule.length - 5)] }
+    let low: int? = rule == null ? null : rule[0]
+    let high: int? = rule == null ? null : rule[1]
+    if kind == Field.integer {
+        let from = low ?? (high == null ? 1 : high - 1000)
+        return from + below((high ?? from + 1000000) - from + 1)
+    }
+    let number = below(1000000000)
+    if kind == Field.email { return "person-{number}@example.com" }
+    if kind == Field.uuid { return madeUuid() }
+    if kind == Field.slug { return "{name->lower()->replace("_", "-")}-{number}" }
+    var text = "{name} {number}"
+    while text.length < (low ?? 0) { text = text + " {below(1000000000)}" }
+    // The number is what differs between rows, so a short field keeps its end.
+    if high != null and text.length > high { text = text->slice(text.length - high, text.length) }
+    return folding(rule ?? [null, null, false, 0, null], text)
+}
+
+fn madeUuid(): string {
+    var out = ""
+    for i in 0..32 {
+        if i in [8, 12, 16, 20] { out = out + "-" }
+        // The version of a random one, and its variant.
+        if i == 12 { out = out + "4" } else if i == 16 { out = out + "89ab"[below(4)] } else { out = out + "0123456789abcdef"[below(16)] }
+    }
+    return out
+}
+
 /// The fields of this record that differ from the stored row: `Book->dirty(book->set("title", "Emma"))` is `[title]`. The times that the package writes do not count. No row with that key throws NotFound. Save them with [save].
 export fn dirty(self: Model, record: Self): list<string> {
     let item = checked(self)

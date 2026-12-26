@@ -235,6 +235,7 @@ It prints `Dune`, `[Ben]`, `[2, 0]`, `new: 1`, `old: 1`, `1`, `[Dune, Emma]` and
 | `Book->pluck(.title, limit: 20)` | One column, so long texts are not read |
 | `Book->distinct(.shelf)` | Each value once, sorted |
 | `Book->random()`, `Book->sample(3)` | One row, or some, picked at random without sorting the table |
+| `Book->fake(3, values: {shelf: "new"})` | [Made-up rows](#made-up-records) for tests and seeders |
 | `Book->where(…)->toSql()` | The SQL and its values that `rows` would send. Nothing runs |
 | `Book->dirty(book)` | The fields of a changed record that differ from the stored row |
 | `Book->fresh(book)` | The stored row again |
@@ -345,3 +346,20 @@ It is stored in the columns `target_type` and `target_id`. ⚠️ One column can
 MySQL and MariaDB are not supported: `kscript-services` has no driver for them.
 
 Tested on SQLite and PostgreSQL 17 with `python3 -B tests/storage.py KSCRIPT SERVICES --entry storage-NAME.test.kscript` for `everyday`, `where`, `relations`, `many`, `targets`, `tables`, `model`, `plans` and `queries`. `python3 -B tests/orm_queries.py KSCRIPT SERVICES` counts the queries.
+
+## Made-up records
+
+`Book->fake(20)` saves 20 rows whose values follow the rules of the fields, and gives them back.
+
+| Field | Value |
+| --- | --- |
+| In `values` | That one, in every row |
+| With a default | The default |
+| `oneOf`, an enum | One of them |
+| Bounds of a number or a text | Inside them |
+| `email`, `uuid`, `slug` | A well formed one |
+| A link that must be there | A new row of the other model with `orm.BelongsTo`, else a row that is there |
+| A link that may be null | Null |
+| `pattern`, or a link to one of several models | Null where it may be, else give it in `values` |
+
+⚠️ A type with a check of its own (`fn valid`) and a rule between two fields are not met by chance: give those values.

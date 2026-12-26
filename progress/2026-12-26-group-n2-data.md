@@ -8,3 +8,4 @@
 | 09-090, 09-091 | `sql.tables`, `hasTable`, `columns`, `indexes`, `references` on both databases | `tests/storage-tables.test.kscript` |
 | 09-109 | A migration names a seeder, `seed("2_titles")`, and one `db migrate` runs it at its place, once | `tests/database_command.py` `stepped` (SQLite and PostgreSQL), `migration.test.kscript` |
 | 09-017, 10-025, 10-060, 15-063, 15-117 (services part) | `databases`, `redisNamed`, `jobsNamed` in kscript-services.json; routed frames `sql.on`, `redis.on`, `queue.on` | `tests/service_named.rs` |
+| 09-071 | `Book->fake(3, values: {..})` saves rows that follow the field rules, with linked rows | `tests/storage-fake.test.kscript` (SQLite and PostgreSQL) |
