@@ -69,7 +69,7 @@ events.OrderPlaced->happened(id: 7, note: "gift", key: "order-7")
 | `Name->happened(fields…, key:)` | Queues every listener on its first queue and returns the job IDs. Without a listener it queues nothing and asks no store |
 | `Name->listeners(fields…, key:)` | The same jobs as data: check them with `job.fake()->addAll(..)`, or send them with `job.sendAll` |
 | `key:` | A repeat adds nothing for a listener whose job still waits, runs or failed. A finished one runs again |
-| `EventError` | A listener wants a field that the event does not give, two listeners or two events have one name, or a key over 256 bytes. Nothing is queued |
+| `EventError` | A listener wants a field that the event does not give, two listeners have one name, two events have one name and different fields, or a key over 256 bytes. Nothing is queued |
 
 ## Limits
 
@@ -77,7 +77,8 @@ events.OrderPlaced->happened(id: 7, note: "gift", key: "order-7")
 | --- | --- |
 | ⚠️ Not one step | The jobs are queued one after another. When the store fails halfway, give a `key` and say it again |
 | `--jobs now` | An event with listeners stops with an error. Test with `job.fake()` |
-| Names | Give each event and each listener its own name |
+| ⚠️ Event names | An event is known by its name and fields alone. Two `event Deleted { id: int }` in two files are **one** event: saying either runs the listeners of both, and nothing warns. Name each event after its subject, such as `BookDeleted` |
+| Listener names | Give each listener its own name |
 | Rights | The same as `kscript/job`: `"service": true` for `kscript/event`, `kscript/job` and `kscript/queue` in `kscript.json` |
 
 Tested by [events.py](../../tests/events.py).

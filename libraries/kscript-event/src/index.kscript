@@ -5,6 +5,7 @@ import "kscript/queue" as store
 export interface FieldType { name: string, nullable: bool, refinement: string?, default: any }
 
 /// A declared event: its name, plus the declared field names. A listener is a job with `on:`.
+/// Nothing else tells two events apart: a library cannot see its own blocks to refuse a twin.
 export interface Event { name: string, fields: map }
 /// Why an event could not reach its listeners. Nothing was queued then.
 export error EventError {}
