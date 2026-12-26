@@ -1,0 +1,168 @@
+import "kscript/calendar" as calendar
+import "kscript/client" as client
+import "kscript/http" as http
+import "kscript/random" as random
+
+/// A report that cannot be made. `code` says why: `dsn` or `limit`.
+export error ReportError { code: string }
+
+export type Level with [string] { oneOf: ["debug", "info", "warn", "error"] }
+
+fn mostEntries(): int => 100
+fn mostText(): int => 8000
+
+/// One failure or one line of a log. Make it with `entry` or `failure`.
+export struct Entry {
+    level: Level
+    message: string
+    /// Which part of the program, such as "checkout", or "".
+    where: string
+    /// The type of a caught error, or "".
+    type: string
+    /// The code of a caught error, or "".
+    code: string
+    fields: map
+    /// Unix milliseconds.
+    at: int
+
+    /// The time in UTC, such as `2026-05-01T09:12:03Z`.
+    fn time(): string => calendar.formatDateTime(calendar.fromUnix(this.at->divFloor(1000))) ?? "{this.at}"
+
+    /// The entry as one line of JSON, for a file of the day.
+    fn line(): string => wire(this)->toJson()
+}
+
+fn wire(entry: Entry): map {
+    var found: map = {time: entry->time(), level: entry.level, message: entry.message}
+    if entry.where != "" { found = found->set("where", entry.where) }
+    if entry.type != "" { found = found->set("type", entry.type) }
+    if entry.code != "" { found = found->set("code", entry.code) }
+    if entry.fields->keys().length > 0 { found = found->set("fields", entry.fields) }
+    return found
+}
+
+fn made(level: Level, message: string, where: string, type: string, code: string, fields: map): Entry {
+    return Entry(level: level, message: message->slice(0, mostText()), where: where->slice(0, 200),
+        type: type->slice(0, 100), code: code->slice(0, 100), fields: fields, at: hostClock())
+}
+
+/// A line to send, such as `report.entry("Stock is low", level: "warn", fields: {left: 2})`.
+export fn entry(message: string, level: Level = "error", where: string = "", fields: map = {}): Entry {
+    return made(level, message, where, "", "", fields)
+}
+
+/// A caught error to send: its type, code and message, and nothing else of it.
+/// ⚠️ A message that your code put a revealed secret into goes out as it is.
+export fn failure(err: any, where: string = "", fields: map = {}): Entry {
+    let code = err->has("code") and not err.code->isHidden() ? "{err.code}" : ""
+    return made("error", "{err.message}", where, "{err.type}", code, fields)
+}
+
+/// What became of a report. It never throws, so it cannot hide the failure that
+/// you report. `code` is "" or the one of `kscript/client`, and `sent` says how
+/// many entries the other server took.
+export struct Delivery { ok: bool, code: string, status: int?, sent: int }
+
+/// Where reports go. Make one with `sentry` or `webhook`.
+export struct Target {
+    sentry: private set bool
+    url: private set string
+    headers: private set list<list<string>>
+    environment: private set string
+    release: private set string
+
+    /// Sends one entry and waits for the answer. A page has at most 4 s.
+    fn send(entry: Entry, timeout: duration = 3.5s): Delivery => sendAll(this, [entry], timeout)
+
+    /// Several entries at once, at most 100, more is `ReportError`. A webhook
+    /// gets one request, Sentry one for each, and the first that fails ends it.
+    fn sendAll(entries: list<Entry>, timeout: duration = 3.5s): Delivery => sendAll(this, entries, timeout)
+
+    /// Sends one entry and does not wait, so a page answers at once. False when
+    /// it could not be sent. Nobody learns what the other server said, and a
+    /// script that ends right after may not send it: use `send` there.
+    fn start(entry: Entry): bool {
+        try {
+            let task = client.start(http.Method.POST, this.url, body: body(this, [entry]), headers: this.headers, timeout: 10s)
+            return true
+        } catch client.ClientError {
+            return false
+        }
+    }
+}
+
+fn body(target: Target, entries: list<Entry>): string {
+    if not target.sentry => return {entries: entries->map(fn(entry) => wire(entry))}->toJson()
+    return envelope(target, entries[0])
+}
+
+// An envelope holds one event: a header, the header of the event and the event,
+// each on a line of its own.
+fn envelope(target: Target, entry: Entry): string {
+    let id = "{random.uuid()}"->replace("-", "")
+    var event: map = {event_id: id, timestamp: entry.at / 1000, platform: "other", logger: "kscript",
+        level: entry.level == "warn" ? "warning" : entry.level}
+    if entry.type == "" {
+        event = event->set("message", {formatted: entry.message})
+    } else {
+        event = event->set("exception", {values: [{type: entry.type, value: entry.message}]})
+    }
+    var tags: map = {}
+    if entry.code != "" { tags = tags->set("code", entry.code) }
+    if entry.where != "" { event = event->set("transaction", entry.where) }
+    if tags->keys().length > 0 { event = event->set("tags", tags) }
+    if entry.fields->keys().length > 0 { event = event->set("extra", entry.fields) }
+    if target.environment != "" { event = event->set("environment", target.environment) }
+    if target.release != "" { event = event->set("release", target.release) }
+    let payload = event->toJson()
+    let item = {type: "event", content_type: "application/json", length: payload->toBytes().length}
+    return {event_id: id}->toJson() + "\n" + item->toJson() + "\n" + payload + "\n"
+}
+
+fn posted(target: Target, entries: list<Entry>, timeout: duration): client.Response {
+    return client.request(http.Method.POST, target.url, body: body(target, entries), headers: target.headers, timeout: timeout)
+}
+
+fn sendAll(target: Target, entries: list<Entry>, timeout: duration): Delivery {
+    if entries.length > mostEntries() => throw ReportError "At most 100 entries go at once" {code: "limit"}
+    var sent = 0
+    var status: int? = null
+    let size = target.sentry ? 1 : entries.length->max(1)
+    for group in entries->chunk(size) {
+        let reply = posted(target, group, timeout)
+        status = reply.status
+        if not reply.ok => return {ok: false, code: reply.code, status: status, sent: sent}
+        sent += group.length
+    }
+    return {ok: true, code: "", status: status, sent: sent}
+}
+
+// The text of a DSN stays out of the error: an old one holds a secret.
+fn notDsn() { throw ReportError "This is not a DSN, such as https://KEY@host/PROJECT" {code: "dsn"} }
+
+/// Sentry, or a server that speaks its protocol, by the DSN of the project:
+/// `https://KEY@host/PROJECT`. Its host is an origin in `kscript-services.json`.
+/// Throws `ReportError` for another text.
+export fn sentry(dsn: string, environment: string = "", release: string = ""): Target {
+    let scheme = dsn->before("://")
+    let rest = dsn->after("://")
+    if not (scheme in ["https", "http"]) or not rest->contains("@") or not rest->contains("/") => notDsn()
+    let key = rest->before("@")->before(":")
+    let address = rest->after("@")
+    let project = address->after("/", last)
+    let base = address->before("/", last)
+    let letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    let badHost = base == "" or base->contains("@") or base->contains("?") or base->contains("#")
+    if key == "" or key.length > 128 or not key->containsOnly(letters) or project == "" or not project->containsOnly(letters + "-_") or badHost => notDsn()
+    let auth = "Sentry sentry_version=7, sentry_client=kscript-report/0.1, sentry_key={key}"
+    return Target(sentry: true, url: "{scheme}://{base}/api/{project}/envelope/",
+        headers: [["Content-Type", "application/x-sentry-envelope"], ["X-Sentry-Auth", auth]],
+        environment: environment, release: release)
+}
+
+/// An address that takes `{"entries": [..]}` as JSON. `headers` can hold what
+/// signs you in, such as `[["Authorization", "Bearer {key}"]]`.
+export fn webhook(url: string, headers: list<list<string>> = []): Target {
+    return Target(sentry: false, url: url, headers: headers->push(["Content-Type", "application/json"]),
+        environment: "", release: "")
+}

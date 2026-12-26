@@ -1,0 +1,55 @@
+import "kscript/report" as report
+
+error Payment { code: string, card: hidden string }
+
+fn failed(): any {
+    try { throw Payment "No money" { code: "declined", card: "4111-1111" } } catch err { return err }
+    return null
+}
+
+fn testFailureTakesTypeCodeAndMessageOnly() {
+    let entry = report.failure(failed(), where: "checkout", fields: {order: 7})
+    assert([entry.type, entry.code, entry.message, entry.where, entry.level] == ["Payment", "declined", "No money", "checkout", "error"])
+    let line = entry->line()->parseJson()
+    assert(line.fields == {order: 7})
+    assert(not entry->line()->contains("4111"))
+}
+
+fn testHiddenFieldIsLeftOut() {
+    let secret: hidden string = "pa55-word"
+    let line = report.entry("Signed in", fields: {key: secret, user: "ann"})->line()
+    assert(line->parseJson().fields == {user: "ann"})
+    assert(not line->contains("pa55-word"))
+}
+
+fn testLineOfAFileHasItsTime() {
+    let entry = report.entry("Stock is low", level: "warn")
+    let line = entry->line()->parseJson()
+    assert(line.time == entry->time() and line.level == "warn" and line.message == "Stock is low")
+    assert(not entry->line()->contains("\n"))
+}
+
+fn refused(dsn: string): string {
+    var code = ""
+    try { let target = report.sentry(dsn) } catch report.ReportError as failure { code = failure.code }
+    return code
+}
+
+fn testDsnIsChecked() {
+    for dsn in ["", "https://sentry.test/1", "ftp://k@sentry.test/1", "https://k@sentry.test", "https://k@/1",
+        "https://@sentry.test/1", "https://k k@sentry.test/1", "https://k@sentry.test/", "https://k@a@sentry.test/1",
+        "https://k,sentry_secret=x@sentry.test/1", "https://k@sentry.test?x=/1"] {
+        assert(refused(dsn) == "dsn")
+    }
+    assert(refused("https://abc123@o1.ingest.sentry.test/42") == "")
+    assert(refused("https://abc123:old@sentry.test/base/path/42") == "")
+}
+
+fn testMoreThanAHundredEntriesAreRefused() {
+    let target = report.webhook("http://127.0.0.1:1/")
+    var entries: list<report.Entry> = []
+    for index in 0..101 { entries->push(report.entry("x")) }
+    var code = ""
+    try { let sent = target->sendAll(entries) } catch report.ReportError as failure { code = failure.code }
+    assert(code == "limit")
+}
