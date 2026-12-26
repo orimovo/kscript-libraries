@@ -57,6 +57,13 @@ struct Config {
     database_password_file: Option<String>,
     #[serde(rename = "databaseCa")]
     database_ca: Option<String>,
+    /// Off by default. What the driver said about a failed request, rows and
+    /// values too, goes to `database_log`. Never to the program.
+    #[serde(rename = "logDatabaseErrors")]
+    log_database_errors: bool,
+    /// Beside the program, not a setting.
+    #[serde(skip)]
+    database_log: String,
     identity: Option<String>,
     #[serde(rename = "authThrottle", deserialize_with = "auth_throttle")]
     auth_throttle: Option<identity::AuthThrottle>,
@@ -109,6 +116,17 @@ struct Config {
     desktop: Option<desktop::Desktop>,
     oidc: Option<oidc::Settings>,
     origins: Vec<String>,
+    /// Off by default. Only this file turns it on, never a program or a
+    /// package.
+    #[serde(rename = "anyPublicOrigin")]
+    any_public_origin: bool,
+    /// A company proxy for the requests of `http`.
+    proxy: Option<String>,
+    /// Where `name:password` of the proxy is.
+    #[serde(rename = "proxyAuthFile")]
+    proxy_auth_file: Option<String>,
+    #[serde(rename = "proxyAuthEnv")]
+    proxy_auth_env: Option<String>,
 }
 
 // An omitted policy uses the defaults. Reject null and positional arrays
@@ -288,6 +306,27 @@ impl Services {
         if c.oidc.is_some() && c.identity.is_none() {
             return Err("configuration");
         }
+        let sign_in = private::Secret::new(None, c.proxy_auth_file, c.proxy_auth_env)?;
+        if c.proxy.is_none() && sign_in.is_some() {
+            return Err("configuration");
+        }
+        let log = match c.log_database_errors {
+            false => None,
+            true if c.database.is_none() => return Err("configuration"),
+            true => Some(storage::Log::open(c.database_log.into())?),
+        };
+        let client = if c.origins.is_empty() && !c.any_public_origin && c.proxy.is_none() {
+            None
+        } else {
+            let mut client = client::Client::open(&c.origins)?;
+            if let Some(address) = &c.proxy {
+                client = client.through(address, sign_in)?;
+            }
+            if c.any_public_origin {
+                client = client.any_public()?;
+            }
+            Some(client)
+        };
         let private = c.private_network;
         let databases = databases
             .into_iter()
@@ -372,15 +411,11 @@ impl Services {
             database: c
                 .database
                 .as_deref()
-                .map(|url| storage::Storage::open_with(url, c.database_ca.as_deref(), c.private_network))
+                .map(|url| storage::Storage::open_logged(url, c.database_ca.as_deref(), c.private_network, log))
                 .transpose()?,
             crypto: c.crypto,
             desktop: c.desktop,
-            client: if c.origins.is_empty() {
-                None
-            } else {
-                Some(client::Client::open(&c.origins)?)
-            },
+            client,
         })
     }
 
@@ -643,6 +678,7 @@ fn run() -> Result<(), &'static str> {
     state.get_or_insert_with(|| beside("kscript-services-state.sqlite"));
     let visits = &mut settings.visits;
     visits.get_or_insert_with(|| beside("kscript-services-visits.sqlite"));
+    settings.database_log = beside("kscript-services-database.log");
     let mut services = Services::open(settings)?;
     if checks {
         return check(&mut services, io::stdout().lock());

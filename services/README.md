@@ -39,6 +39,7 @@ Create `kscript-services.json` alongside that executable. Use a private director
 | --- | --- |
 | `database` | [SQL](../libraries/kscript-sql/README.md) and [typed models](../libraries/kscript-orm/README.md) for a private SQLite file or PostgreSQL role |
 | `databaseCa` | Certificate authority for [PostgreSQL over TLS](../libraries/kscript-sql/README.md), required for any host other than loopback, or a `privateNetwork` |
+| `logDatabaseErrors` | Set to true to write [what the database said](#see-what-the-database-said) to a file. Off by default. ⚠️ Rows and values can appear in it |
 | `databasePasswordFile`, `jobsPasswordFile`, `redisPasswordFile` | The [file with the password](#a-password-in-a-file) of that address. In `shared` it is `passwordFile` |
 | `identity` | [Accounts and sessions](../libraries/kscript-auth/README.md) in their own SQLite file |
 | `authThrottle` | Optional [password attempt limits](#limit-password-attempts) shared by all workers using the same `identity` database |
@@ -60,6 +61,8 @@ Create `kscript-services.json` alongside that executable. Use a private director
 | `databases`, `redisNamed`, `jobsNamed` | [Further connections by name](#further-connections) |
 | `privateNetwork` | Set to true to allow Redis and PostgreSQL without TLS on private addresses as well as this machine, such as on a container network |
 | `origins` | Array of exact [HTTP client origins](../libraries/kscript-client/README.md) |
+| `anyPublicOrigin` | Set to true to let `kscript/client` call [any public HTTPS address](#call-any-public-address). Off by default |
+| `proxy` | [Proxy](#send-requests-through-a-proxy) of `kscript/client`, with `proxyAuthFile` or `proxyAuthEnv` for its sign-in |
 | `crypto` | Set to true for [password hashing, random tokens, HMAC-SHA256 and Ed25519](../libraries/kscript-crypto/README.md) |
 | `desktop` | Explicit local [Linux display](../libraries/kscript-desktop/README.md) for short, public dialogs |
 
@@ -105,6 +108,20 @@ Docker, Kubernetes and `kscript/server` give a program its password as a file. L
 | The file | One line of at most 4,096 bytes, read at each start. One line end is removed |
 | Who may read it | Anybody that its folder lets in. Only the owner may change it |
 | Refused | A password in the address too, an empty or missing file, a link out of its folder. The error names the setting and never the content |
+
+## See what the database said
+
+A program gets a code such as `sql_error`, never the database's own text. To read that text, set `"logDatabaseErrors": true`. It needs `kscript-services` 0.1.0-rc.36.
+
+⚠️ Rows and values can appear in the log, such as the one that broke a unique rule. Protect it as you protect the database, and turn it off again when you have what you need.
+
+| Rule | |
+| --- | --- |
+| Where | `kscript-services-database.log` beside the executable, mode 0600. Keep it outside script grants |
+| What | One line for a request or a sign-in that failed: seconds since 1970, the operation or `open`, and the driver's text. Not the statement and not the password of the connection |
+| Which | `database` only, not `databases`, jobs or shared state |
+| Size | At 1 MiB the file starts again |
+| Refused | A file that others can open, or a link, stops the provider at the start |
 
 ## Sign in with OpenID Connect
 
@@ -678,9 +695,41 @@ The same program runs with either. Workers and servers that name the same place 
 - Recent writes to a file can be lost on power failure. The request deadline still applies: a timed-out call may already have counted or taken a lease.
 - Anyone who can create many distinct keys can fill a table. Prefer keys for signed-in users and limit clients at the proxy too.
 
+## Call any public address
+
+`"anyPublicOrigin": true` lets the application and every library that may use the service call any public HTTPS address, listed or not. ⚠️ Any of them can then send what it holds anywhere on the internet. Leave it off when you can name the origins. No program or package can turn it on. It needs `kscript-services` 0.1.0-rc.36.
+
+| Rule for an unlisted origin | |
+| --- | --- |
+| Scheme | HTTPS only |
+| Address | Public. This machine and the addresses of its interfaces, private and local networks, the addresses of cloud platforms for their own data and special blocks are refused with `denied` |
+| Names | Looked up before the connection, which then uses the checked addresses. One refused address refuses the name |
+| Redirects | Never followed by the provider. [`follow`](../libraries/kscript-client/README.md#redirects-and-cookies) asks again, so every address is checked |
+
+⚠️ Listed `origins` keep their own rules, private ones too. A URL that comes from a user can name one of them, directly or through a redirect that `follow` takes. Check such a URL in the program before you ask for it.
+
+List a private API in `origins`. The check knows address ranges and the interfaces of this machine, not your network: a public address that leads back to either passes. On a machine with `ip_nonlocal_bind` every unlisted origin is refused. In an IPv6-only network with DNS64, a name with only IPv4 is refused. It cannot be used with `proxy`, which looks names up itself.
+
+## Send requests through a proxy
+
+```json
+{ "origins": ["https://api.example.org"], "proxy": "http://proxy.corp:3128", "proxyAuthFile": "/run/secrets/PROXY_AUTH" }
+```
+
+| Rule | |
+| --- | --- |
+| Who | `kscript/client` only, from `kscript-services` 0.1.0-rc.36. Mail, models, sign-in and buckets connect directly |
+| What | HTTPS through a `CONNECT` tunnel, so TLS stays end to end and `origins` are checked as before. Plain HTTP to this machine, `localhost`, `127.0.0.1` and `::1` go directly |
+| Address | `http://host:port`, with no name, password or path |
+| Sign-in | `proxyAuthFile` or `proxyAuthEnv` holds `name:password`. A file is read when the connection is set up |
+
+⚠️ The sign-in reaches an `http://` proxy unencrypted.
+
+⚠️ `proxyAuthEnv` does not work yet with `kscript --service`, as for other variables.
+
 ## Check HTTPS behaviour
 
-The [client](src/client.rs) permits outbound connections to configured origins. Use HTTPS for external services. An origin includes the scheme, hostname and port, and applies to all paths there. The provider disables automatic redirects, retries and proxy discovery. A certificate failure ends the request. Do not retry with HTTP. The only permitted cleartext origins are explicitly allowed numeric loopback addresses.
+The [client](src/client.rs) permits outbound connections to configured origins, unless [`anyPublicOrigin`](#call-any-public-address) is on. Use HTTPS for external services. An origin includes the scheme, hostname and port, and applies to all paths there. The provider disables automatic redirects, retries and proxy discovery. It uses a [proxy](#send-requests-through-a-proxy) only when the settings name one. A certificate failure ends the request. Do not retry with HTTP. The only permitted cleartext origins are explicitly allowed numeric loopback addresses.
 
 Run the [certificate checks](../tests/client_tls.rs) from the repository root with Python 3 and OpenSSL available to the test runner.
 

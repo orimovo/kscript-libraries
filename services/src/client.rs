@@ -1,10 +1,14 @@
 //! Per-worker, origin-scoped HTTP transport. All callers, including raw
 //! service messages, go through the same checks before opening a connection.
 mod later;
+mod web;
 
 pub(crate) use later::Later;
 
-use crate::flight::{CANCELLED, Flight};
+use crate::{
+    flight::{CANCELLED, Flight},
+    private::Secret,
+};
 use reqwest::{
     Method, Url,
     header::{HeaderMap, HeaderName, HeaderValue},
@@ -48,12 +52,31 @@ type Result<T> = std::result::Result<T, &'static str>;
 
 pub struct Client {
     origins: BTreeSet<String>,
-    /// The client goes after a stopped read. The runtime stays: it limits the
+    /// `anyPublicOrigin` of the settings: which addresses a request to an
+    /// unlisted origin may reach. Without it there is no such request.
+    anywhere: Option<fn(IpAddr) -> bool>,
+    proxy: Option<Proxy>,
+    /// The clients go after a stopped read. The runtime stays: it limits the
     /// threads that wait for the resolver.
-    transport: Option<(Runtime, Option<reqwest::Client>)>,
+    transport: Option<(Runtime, Transports)>,
     parts: Option<Parts>,
     /// The body of the next `http.send`, as far as it has arrived.
     held: Vec<u8>,
+}
+
+/// The listed and the unlisted origins have a client each, so that a
+/// connection to a listed address is never used again for an unlisted one.
+#[derive(Default)]
+struct Transports {
+    listed: Option<reqwest::Client>,
+    open: Option<reqwest::Client>,
+}
+
+/// `proxy` of the settings, with where its name and password are.
+#[derive(Clone)]
+struct Proxy {
+    address: String,
+    sign_in: Option<Arc<Secret>>,
 }
 
 /// An answer that the host takes in parts.
@@ -111,6 +134,8 @@ struct Checked {
     url: Url,
     headers: HeaderMap,
     duration: Duration,
+    /// The origin is not listed, so only a public address may answer.
+    open: bool,
 }
 
 impl Client {
@@ -134,10 +159,69 @@ impl Client {
         }
         Ok(Self {
             origins: allowed,
+            anywhere: None,
+            proxy: None,
             transport: None,
             parts: None,
             held: Vec::new(),
         })
+    }
+
+    /// Lets an unlisted HTTPS origin with a public address be called.
+    pub fn any_public(mut self) -> Result<Self> {
+        // A proxy looks a name up itself, so its addresses cannot be checked.
+        if self.proxy.is_some() {
+            return Err("configuration");
+        }
+        self.anywhere = Some(web::reachable);
+        Ok(self)
+    }
+
+    /// Sends HTTPS requests through a proxy. TLS stays end to end: the proxy
+    /// only carries the connection (`CONNECT`).
+    pub fn through(mut self, address: &str, sign_in: Option<Secret>) -> Result<Self> {
+        if self.anywhere.is_some() {
+            return Err("configuration");
+        }
+        let url = Url::parse(address).map_err(|_| "configuration")?;
+        // A name or password belongs in `sign_in`, never in the address.
+        if !address.bytes().all(|b| b.is_ascii_graphic())
+            || address.contains(['@', '?', '#', '\\'])
+            || url.scheme() != "http"
+            || url.host_str().is_none()
+            || url.path() != "/"
+        {
+            return Err("configuration");
+        }
+        if let Some(secret) = &sign_in {
+            proxy_sign_in(secret)?;
+        }
+        self.proxy = Some(Proxy {
+            address: url.to_string(),
+            sign_in: sign_in.map(Arc::new),
+        });
+        Ok(self)
+    }
+
+    /// The HTTP client of a request: to a listed origin, or to any public one.
+    fn builder(&self, open: bool) -> Result<reqwest::ClientBuilder> {
+        let builder = http_client();
+        if open {
+            let allowed = self.anywhere.ok_or("denied")?;
+            return Ok(builder.dns_resolver(Arc::new(web::Public(allowed))));
+        }
+        let Some(proxy) = &self.proxy else {
+            return Ok(builder);
+        };
+        let mut through = reqwest::Proxy::https(&proxy.address)
+            .map_err(|_| "unavailable")?
+            // This machine is not behind the proxy.
+            .no_proxy(reqwest::NoProxy::from_string("localhost,127.0.0.1,::1"));
+        if let Some(secret) = &proxy.sign_in {
+            let (name, password) = proxy_sign_in(secret)?;
+            through = through.basic_auth(&name, &password);
+        }
+        Ok(builder.proxy(through))
     }
 
     #[cfg(test)]
@@ -281,9 +365,10 @@ impl Client {
             url,
             headers,
             duration,
+            open,
         } = self.checked(&ask, longest)?;
         self.stop_parts();
-        let (runtime, client) = self.transport()?;
+        let (runtime, client) = self.transport(open)?;
         let request = client.request(method, url).headers(headers).body(ask.body);
         // One timer covers DNS, connect, TLS, upload and every response
         // chunk. Reading another byte never resets the budget.
@@ -310,8 +395,10 @@ impl Client {
         if !known || (!ask.body.is_empty() && matches!(ask.method, "GET" | "HEAD")) {
             return Err("input");
         }
+        let (url, open) = self.allowed(ask.url)?;
         Ok(Checked {
-            url: self.allowed(ask.url)?,
+            url,
+            open,
             duration: Duration::from_millis(number(ask.timeout, longest)? as u64),
             method: Method::from_bytes(ask.method.as_bytes()).map_err(|_| "input")?,
             headers: request_headers(ask.headers)?,
@@ -337,9 +424,9 @@ impl Client {
         if !(1..=MAX_FILE).contains(&left) || *limit != left.to_string() {
             return Err("input");
         }
-        let url = self.allowed(url)?;
+        let (url, open) = self.allowed(url)?;
         let headers = request_headers(headers)?;
-        let (runtime, client) = self.transport()?;
+        let (runtime, client) = self.transport(open)?;
         let request = client.get(url).headers(headers);
         let left_to_it = flight.left();
         let work = async move {
@@ -373,7 +460,7 @@ impl Client {
         }
         let mut parts = self.parts.take().ok_or("not_running")?;
         let flight = Arc::clone(&parts.flight);
-        let (runtime, _) = self.transport()?;
+        let runtime = self.runtime()?;
         match during(runtime, &flight, parts.next()) {
             Ok(data) if data.is_empty() => flight.finish(Ok((vec![], None))),
             Ok(data) => {
@@ -394,30 +481,63 @@ impl Client {
         }
     }
 
-    fn allowed(&self, raw: &str) -> Result<Url> {
+    /// The URL, and whether its origin is not listed.
+    fn allowed(&self, raw: &str) -> Result<(Url, bool)> {
         if raw.len() > MAX_FIELD {
             return Err("limit");
         }
         let url = address(raw)?;
-        if !self.origins.contains(&url.origin().ascii_serialization()) {
+        if self.origins.contains(&url.origin().ascii_serialization()) {
+            return Ok((url, false));
+        }
+        let allowed = self.anywhere.ok_or("denied")?;
+        if url.scheme() != "https" {
             return Err("denied");
         }
-        Ok(url)
+        // An address needs no lookup, so the resolver never sees it.
+        let host = url.host_str().ok_or("input")?;
+        if let Ok(ip) = host.trim_matches(['[', ']']).parse::<IpAddr>()
+            && !allowed(ip)
+        {
+            return Err("denied");
+        }
+        Ok((url, true))
     }
 
     /// Workers that never make an HTTP request pay no TLS or runtime setup.
-    fn transport(&mut self) -> Result<(&Runtime, &reqwest::Client)> {
+    fn runtime(&mut self) -> Result<&Runtime> {
         if self.transport.is_none() {
             let runtime = Builder::new_current_thread()
                 .enable_all()
                 .max_blocking_threads(2)
                 .build()
                 .map_err(|_| "unavailable")?;
-            self.transport = Some((runtime, None));
+            self.transport = Some((runtime, Transports::default()));
         }
-        let (runtime, slot) = self.transport.as_mut().ok_or("unavailable")?;
-        if slot.is_none() {
-            *slot = Some(http_client().build().map_err(|_| "unavailable")?);
+        let (runtime, _) = self.transport.as_ref().ok_or("unavailable")?;
+        Ok(runtime)
+    }
+
+    fn transport(&mut self, open: bool) -> Result<(&Runtime, &reqwest::Client)> {
+        self.runtime()?;
+        let missing = match &self.transport {
+            Some((_, made)) if open => made.open.is_none(),
+            Some((_, made)) => made.listed.is_none(),
+            None => return Err("unavailable"),
+        };
+        let built = if missing {
+            Some(self.builder(open)?.build().map_err(|_| "unavailable")?)
+        } else {
+            None
+        };
+        let (runtime, made) = self.transport.as_mut().ok_or("unavailable")?;
+        let slot = if open {
+            &mut made.open
+        } else {
+            &mut made.listed
+        };
+        if built.is_some() {
+            *slot = built;
         }
         Ok((runtime, slot.as_ref().ok_or("unavailable")?))
     }
@@ -425,8 +545,8 @@ impl Client {
     /// The task that owns the socket only runs inside `block_on`. Without
     /// this the origin would keep an open connection until the next call.
     fn disconnect(&mut self) {
-        if let Some((runtime, slot)) = &mut self.transport {
-            *slot = None;
+        if let Some((runtime, made)) = &mut self.transport {
+            *made = Transports::default();
             runtime.block_on(async { tokio::time::sleep(Duration::from_millis(1)).await });
         }
     }
@@ -483,6 +603,22 @@ pub(super) fn http_client() -> reqwest::ClientBuilder {
         .retry(reqwest::retry::never())
         .pool_max_idle_per_host(1)
         .pool_idle_timeout(Duration::from_secs(30))
+}
+
+/// `name:password`, read at each use of the proxy.
+fn proxy_sign_in(secret: &Secret) -> Result<(String, String)> {
+    let text = secret.read()?;
+    let (name, password) = text.split_once(':').ok_or("configuration")?;
+    Ok((name.to_owned(), password.to_owned()))
+}
+
+/// Why a request got no answer at all.
+fn unsent(error: reqwest::Error) -> &'static str {
+    if web::refused(&error) {
+        "denied"
+    } else {
+        "network"
+    }
 }
 
 /// Whether a key can go into a header as it is.
@@ -608,7 +744,7 @@ async fn begin(
     request: reqwest::RequestBuilder,
     limit: u64,
 ) -> Result<(Vec<String>, reqwest::Response)> {
-    let response = request.send().await.map_err(|_| "network")?;
+    let response = request.send().await.map_err(unsent)?;
     let status = response.status().as_u16();
     if !(200..=599).contains(&status) {
         return Err("protocol");
@@ -654,6 +790,10 @@ async fn exchange(
 #[cfg(test)]
 #[path = "../../tests/client_tls.rs"]
 mod tls;
+
+#[cfg(test)]
+#[path = "../../tests/client_public.rs"]
+mod public;
 
 #[cfg(test)]
 mod tests {

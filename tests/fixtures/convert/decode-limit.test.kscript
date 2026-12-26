@@ -1,0 +1,21 @@
+import "kscript/convert" as formats
+
+fn raw(code: string): bytes {
+    let data = code->fromBase64()
+    assert(data != null)
+    return data ?? ""->toBytes()
+}
+
+// The largest file that is read, and one unit more. It has a program of its
+// own, because it takes many of the steps that a run has.
+fn testDecodesUtf16UpToItsLimit() {
+    let mark = raw("//4=")
+    var body = raw("YQAKAA==")
+    for i in 0..17 { body = body->join(body) }
+    assert(body.length == 524288)
+    assert((formats.decodeText(mark->join(body)) ?? "").length == 262144)
+    let over = formats.decodeText(mark->join(body)->join(raw("YQA="))) catch Limit => "limit"
+    assert(over == "limit")
+}
+
+testDecodesUtf16UpToItsLimit()
