@@ -171,8 +171,11 @@ impl Later {
 
 /// A new request without an answer.
 fn add(db: &mut Connection) -> Result<String> {
-    let (id, now) = (token()?, now_ms());
+    let id = token()?;
     let tx = write(db)?;
+    // Read once nothing else can be written: an answer that ended while this
+    // waited for the file would otherwise look as if it came from the future.
+    let now = now_ms();
     // Also one of a clock that ran far ahead.
     tx.execute(
         "DELETE FROM calls WHERE until_ms<?1 AND code IS NOT NULL OR until_ms>?1+?2 OR made_ms<?1-2*?2",
