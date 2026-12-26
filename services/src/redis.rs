@@ -817,6 +817,15 @@ impl Row {
         Ok(self.number()? != 0)
     }
 
+    /// Every item that is left, as text.
+    pub(crate) fn texts(mut self) -> Result<Vec<String>> {
+        let mut found = vec![];
+        while self.0.len() > 0 {
+            found.push(self.text()?);
+        }
+        Ok(found)
+    }
+
     pub(crate) fn numbers(mut self) -> Result<Vec<i64>> {
         let mut found = vec![];
         while self.0.len() > 0 {

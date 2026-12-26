@@ -41,6 +41,38 @@ Give `kscript/redis` the right `"service": true` in `kscript.json`. `kscript-ser
 | `items(key, from:, limit:)` | Part of a list, 100 texts unless told otherwise, at most 1000 |
 | `ping()` | True when the server answers |
 
+## Scripts of your own
+
+`redis.run(script, keys:, args:)` runs Lua in one step on the server. It returns text, a whole number, null or a list.
+
+```text
+let left = redis.run("return redis.call('DECRBY', KEYS[1], ARGV[1])", keys: ["stock"], args: ["2"])
+```
+
+Scripts are **off**. Only the person who runs the server turns them on, in `kscript-services.json`. No program or package can.
+
+```json
+{ "redis": { "url": "rediss://shop:PASSWORD@redis.example.org:6380", "scripts": true } }
+```
+
+| ⚠️ With scripts on | |
+| --- | --- |
+| Reach | A script reaches **every key** the Redis user may, also those of queues, limits and locks, past `name`. It can run any command that user may |
+| Who | Your program and **any** package with a service grant, also one with no right on `kscript/redis` |
+| Which | Every script the program sends then runs, also one built at run time: only `redis.run` insists on written text, a service call sent by hand does not |
+| A loop without end | Stops the whole Redis server for everybody until `SCRIPT KILL` |
+| After 4 seconds | The call says `unavailable`. The script may still be running |
+
+| Rule | |
+| --- | --- |
+| The script | Written in the program. A built one fails with `KS_SQL`. What changes goes into `args` |
+| `keys` | Get `name` like every key. Without `name`, none may begin with `{kscript_` |
+| Bounds | Script 64 KiB, 1000 keys, 1000 arguments of 1000000 bytes together, and an answer of about as much |
+| Answers | Lua `false` is null, `true` is 1, and a number loses its fraction |
+| Errors | `script` when Redis refuses it or it raises. What Redis says is not passed on, so try it with `redis-cli --eval` |
+| Rights | The Redis user needs `+eval` |
+| Needs | `kscript-services` 0.1.0-rc.35. Named connections have no scripts |
+
 ## When Redis is away
 
 Every call throws a `RedisError`, which `catch` sees. So a page can go on without its cache.

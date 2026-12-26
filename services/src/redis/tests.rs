@@ -182,6 +182,8 @@ impl Mirror {
             ("limits", "limitEnds"),
         ];
         let mut counts = vec![];
+        let names = self.map("names");
+        assert_eq!(self.set("named").len(), names.len());
         for (rows, ends) in tables {
             let (rows, ends) = (self.map(rows), self.set(ends));
             counts.push(ends.len() as i64);
@@ -190,7 +192,13 @@ impl Mirror {
                 match counts.len() {
                     1 => db.execute(
                         "INSERT INTO entries VALUES (?1,?2,?3,?4)",
-                        params![key, value.as_bytes(), value.len() as i64, until],
+                        params![
+                            key,
+                            value.as_bytes(),
+                            (value.len() + names.get(&key).map_or(0, |m| m.len() - key.len() - 2))
+                                as i64,
+                            until
+                        ],
                     ),
                     2 => db.execute(
                         "INSERT INTO locks VALUES (?1,?2,?3)",

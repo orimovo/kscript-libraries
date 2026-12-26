@@ -495,6 +495,63 @@ def seeders(project):
     project.db("rollback", "--steps", "2")
 
 
+def stepped(project):
+    """A migration names a seeder, and one `db migrate` runs it at that place, once."""
+    (project.work / "models.kscript").write_text('import "kscript/orm" as orm\nexport orm Book { id: orm.Id, title: string }\n', encoding="utf-8")
+    project.models('import "./models.kscript" { Book }')
+    project.db("make", service=False)
+    folder = project.work / "database" / "seeders"
+    folder.mkdir(parents=True)
+
+    def seeder(name, work):
+        (folder / f"{name}.kscript").write_text(
+            'import "kscript/database" as seeder\nimport "kscript/orm" as orm\nimport "../../models.kscript" { Book }\n\n'
+            f'export seeder {name} {{\n    fn run() {{ {work} }}\n}}\n', encoding="utf-8")
+
+    def migration(file, name, steps):
+        (project.files / f"{file}.kscript").write_text(
+            f'import "kscript/migration" as migration\nexport migration {name} {{ {steps} }}\n', encoding="utf-8")
+
+    seeder("titles", 'Book->create(title: "Dune")')
+    seeder("sample", 'Book->create(title: "Emma")')
+    migration("0002_titles", "titles", 'seed("titles")')
+    migration("0003_later", "later", 'create("later") { numberedId() }')
+    count = "echo Book->count()"
+    project.db("fresh", "--lose", "all")
+    assert project.run(count) == "1"
+    project.db("migrate")
+    assert project.run(count) == "1"
+    # Only the other seeder fills the database.
+    project.db("seed")
+    assert project.run(count) == "2"
+
+    project.db("rollback", "--steps", "2")
+    assert project.run(count) == "2"
+    said = project.db("migrate", "--plan")["text"]
+    assert "titles" in said and project.run(count) == "2", said
+    # A failure stops there. What ran stays, and the next run goes on from that step.
+    seeder("titles", 'throw Missing "no titles"')
+    said = project.db("migrate", code=1)["text"]
+    assert "titles" in said and project.run("echo database.status().version") == "1", said
+    seeder("titles", 'Book->create(title: "Dune")')
+    project.db("migrate")
+    assert project.run(count) == "3" and project.run("echo database.status().version") == "3"
+
+    # In a program too.
+    project.db("rollback", "--steps", "2")
+    assert project.run("database.migrate()\n" + count) == "4"
+
+    # A name that no file has is refused before anything runs.
+    project.db("rollback", "--steps", "2")
+    migration("0002_titles", "titles", 'seed("nothing")')
+    project.db("migrate", code=1)
+    assert project.run("echo database.status().version") == "1"
+    migration("0002_titles", "titles", 'seed("titles"); create("more") { numberedId() }')
+    project.db("migrate", code=1)
+    migration("0002_titles", "titles", 'seed("titles")')
+    assert project.run("echo database.status().version") == "1"
+
+
 def adopted(project, path):
     connection = sqlite3.connect(path)
     connection.executescript(FOREIGN)
@@ -565,6 +622,9 @@ if __name__ == "__main__":
             with tempfile.TemporaryDirectory() as folder:
                 place = Path(folder).resolve()
                 seeders(Project(binary, services, place, url or str(place / "app.db")))
+            with tempfile.TemporaryDirectory() as folder:
+                place = Path(folder).resolve()
+                stepped(Project(binary, services, place, url or str(place / "app.db")))
             print(f"{kind}: migrations were written, run, stopped and undone with every row")
     with tempfile.TemporaryDirectory() as folder:
         place = Path(folder).resolve()

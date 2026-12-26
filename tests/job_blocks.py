@@ -15,7 +15,7 @@ import tempfile
 
 LIBS = Path(__file__).resolve().parents[1] / "libraries"
 TESTS = Path(__file__).resolve().parent
-JOB_LIBS = ("job", "worker", "queue", "convert", "json", "csv", "service")
+JOB_LIBS = ("job", "worker", "queue", "calendar", "convert", "json", "csv", "service")
 HEAD = 'import "kscript/job" as job\nimport "kscript/queue" as queue\n'
 DECL = '''queue Reading {}
 queue Mail {}

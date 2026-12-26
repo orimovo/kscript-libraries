@@ -97,6 +97,27 @@ if not result.ok or result.affected != 2 => throw ExampleError "Unexpected numbe
 
 `transaction` takes a list that is ready and sends it once. It accepts 1–128 writes. The service commits all writes or rolls them back together on error. An update that matches zero rows succeeds. Inspect `ok` and `code` before using results. Codes include `sql_bind`, `sql_constraint`, `sql_columns`, `sql_limit`, `sql_busy`, `sql_type`, `invalid_sql`, `sql_no_table`, `sql_no_column`, `sql_syntax` and `sql_error`, which is any other refusal. A code never carries the database's own text. From `kscript-services` 0.1.0-rc.30 the last three say what is wrong. A transport failure after a commit can leave its outcome unknown. Use a unique operation identifier before retrying writes.
 
+## Count the queries in a test
+
+A page that reads one row at a time works, and is slow. `sql.sent()` lets a test catch it.
+
+```kscript fragment
+import "kscript/sql" as sql
+
+fn testListCostsTwoQueries() {
+    let before = sql.sent().count
+    showBooks()
+    assert(sql.sent().count - before <= 2)
+}
+```
+
+| `sql.sent()` | |
+| --- | --- |
+| `count` | Statements sent to the database so far, also through kscript/orm. Migrations are not counted |
+| `texts` | The last 100, oldest first, each cut to 300 characters. Never a value |
+| Server | Each worker counts its own, so compare two calls inside one request |
+| ⚠️ Written SQL | A text that you wrote yourself shows as you wrote it, so keep secrets in parameters |
+
 ## Read, decide and write as one change
 
 ```kscript
@@ -128,6 +149,36 @@ Everything the function reads and writes is one change, models included. It is s
 | `Unavailable` with a code | `transaction_expired`: over its limit. `transaction_lost`: no connection. `unknown_outcome`: the connection broke while it was saving, so look before you do it again |
 
 SQLite lets one writer in at a time. PostgreSQL uses `SERIALIZABLE`. Needs KScript 0.17.0 and `kscript-services` 0.1.0-rc.20.
+
+## Another database
+
+`databases` in [kscript-services.json](../../services/README.md#further-connections) names further ones. The address stays there.
+
+```text
+let reports = sql.on("reports")
+let found = reports->query("SELECT name, total FROM sales WHERE total > $1", params: [100])
+```
+
+| | |
+| --- | --- |
+| Calls | `->query`, `->execute`, `->executeReturning`, `->transaction([..])`, with written SQL only, like the others |
+| The name | Written in the program. A name from data fails to build with `KS_SQL` |
+| A name that is not in the settings | The reply has code `no_connection` |
+| ⚠️ `->atomic()` | Not yet. A call in an atomic function throws `InTransaction`, and nothing is saved |
+| ⚠️ `parallel` | Not yet. The compiler refuses `->query` in an entry |
+| Models and migrations | Not yet: they use the database of `database` |
+| Needs | `kscript-services` 0.1.0-rc.35 or later |
+
+## Look at the tables
+
+The same calls on SQLite and PostgreSQL. `_kscript_` tables are left out, and an unknown table gives an empty list.
+
+| Call | Gives |
+| --- | --- |
+| `sql.tables()`, `sql.hasTable("books")` | The table names, or whether one is there |
+| `sql.columns("books")` | `name`, `type` (the database's own word), `nullable`, `default`, `key` |
+| `sql.indexes("books")` | `name`, `columns`, `unique` |
+| `sql.references("books")` | `columns`, `table`, `keys` |
 
 ## Migrations
 
