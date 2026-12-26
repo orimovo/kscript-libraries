@@ -89,7 +89,7 @@ class Workflow(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
         self.assertIn('"$RELEASE_SHA" != "$GITHUB_SHA"', workflow)
         tag = workflow.split("\n  tag:\n")[1].split("\n  publish:\n")[0]
-        self.assertIn("needs: [libraries, services, versions]", tag)
+        self.assertIn("needs: [libraries, services, relay, cost, desktop, versions]", tag)
         self.assertIn("inputs.release_sha == github.sha", tag)
         self.assertIn("github.ref == 'refs/heads/main'", tag)
 
