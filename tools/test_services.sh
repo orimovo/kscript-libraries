@@ -72,6 +72,8 @@ python3 -B tests/redis.py "$cli" "$service"
 for entry in relations many where targets everyday model tables plans atomic changes stamps queries fields search fake; do
   python3 -B tests/storage.py "$cli" "$service" --entry "storage-$entry.test.kscript"
 done
+python3 -B tests/storage.py "$cli" "$service" --entry storage-claim.test.kscript --nested-loops
+python3 -B tests/claim_race.py "$cli" "$service"
 "${redis[@]}" tests/atomic.py "$cli" "$service"
 python3 -B tests/orm_queries.py "$cli" "$service"
 # Meilisearch: a loopback stand-in, and with Docker the pinned image too.

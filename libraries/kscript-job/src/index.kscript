@@ -186,7 +186,10 @@ export fn ran(ok: bool): int => ok ? 0 : throw JobError "The handler of this job
 export fn prepare(self: Spec, payload: Self, on: Self.queues? = null, delay: duration = 0s, key: string = "", at: calendar.DateTime? = null): store.Prepared {
     let target = chosen(self, on)
     let text = stored(self, payload)
-    return {job: self.name, queue: target.name, payload: text, attempts: target.retries, delaySeconds: wait(delay, at), key: key, connection: target.connection}
+    // The moment is kept, so a job that is sent later does not run later.
+    let seconds = wait(delay, at)
+    let due = at == null ? null : (calendar.toUnix(at) ?? 0) * 1000
+    return {job: self.name, queue: target.name, payload: text, attempts: target.retries, delaySeconds: seconds, key: key, connection: target.connection, due: due}
 }
 
 /// Jobs that run one after another, each only when the one before succeeded. A job that fails
@@ -204,11 +207,12 @@ export fn chain(steps: list<store.Prepared>): store.Prepared {
     let head = version + ":"
     if steps->count(fn(item) => not item.payload->startsWith(head)) > 0 => throw JobError "A chain holds typed jobs only"
     if steps->skip(1)->count(fn(item) => item.key != "") > 0 => throw JobError "Only the first job of a chain can have a key"
+    if steps->skip(1)->count(fn(item) => item.due != null) > 0 => throw JobError "Only the first job of a chain can have at:. The others wait with delay:"
     let first = steps[0]
     if steps.length == 1 => return first
     let text = store.linked(steps)
     if text.length > maxPayload => throw JobError "Job payload is too large"
-    return {job: first.job, queue: first.queue, payload: text, attempts: first.attempts, delaySeconds: first.delaySeconds, key: first.key, connection: first.connection}
+    return {job: first.job, queue: first.queue, payload: text, attempts: first.attempts, delaySeconds: first.delaySeconds, key: first.key, connection: first.connection, due: first.due}
 }
 
 /// The job that a worker runs now: its `id`, the `attempt` (1 on the first try), the `attempts`
@@ -449,7 +453,7 @@ export fn batch(id: slug, jobs: list<store.Prepared>, whenFinished: store.Prepar
     let head = version + ":"
     if jobs->count(fn(item) => item.payload.length > maxPayload or not item.payload->startsWith(head)) > 0 => throw JobError "A batch holds typed jobs only"
     if jobs->count(fn(item) => item.key != "") > 0 => throw JobError "A job of a batch cannot have a key"
-    if whenFinished != null and (whenFinished.key != "" or whenFinished.delaySeconds != 0) => throw JobError "The last job of a batch cannot have a key or a delay"
+    if whenFinished != null and (whenFinished.key != "" or whenFinished.delaySeconds != 0 or whenFinished.due != null) => throw JobError "The last job of a batch cannot have a key or a delay"
     let repeated = plan(id) != null
     let row = store.keep(planName(id), "plan:" + {total: jobs.length, digest: digest(jobs), last: whenFinished}->toJson(), "plan")
     if row == null => throw JobError "A batch with this ID has other jobs"
@@ -467,7 +471,7 @@ export fn batch(id: slug, jobs: list<store.Prepared>, whenFinished: store.Prepar
                     let item = jobs[number]
                     // The worker counts the attempts itself, so a job always gets its mark. Null means
                     // that the first call sent this job and it is still there.
-                    let queued = store.offer(store.lane(item.queue), head + "{number}:" + item.payload, 100, "{row}-{number}", item.delaySeconds, item.connection ?? "")
+                    let queued = store.offer(store.lane(item.queue), head + "{number}:" + item.payload, 100, "{row}-{number}", store.waitFor(item), item.connection ?? "")
                 }
             }
             let sent = store.keep(planName(id), "sent:{row}", "sent-{row}")

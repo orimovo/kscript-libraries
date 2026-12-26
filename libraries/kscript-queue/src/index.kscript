@@ -101,7 +101,14 @@ export fn enqueue(name: slug, payload: string, delaySeconds: EnqueueSeconds = 0,
 
 /// Queues a prepared job and returns its ID. With a key, sending it again while the first is
 /// still queued adds nothing.
-export fn send(self: Prepared): int => enqueue(self.queue, self.payload, self.delaySeconds, self.attempts, self.key, self.connection ?? "")
+export fn send(self: Prepared): int => enqueue(self.queue, self.payload, waitFor(self), self.attempts, self.key, self.connection ?? "")
+
+/// Support for `kscript/job`. How long a prepared job still has to wait: up to its `due` moment, or `delaySeconds`.
+export fn waitFor(item: Prepared): EnqueueSeconds {
+    if item.due == null { return item.delaySeconds }
+    // Rounded up, so that a job never runs early.
+    return ((item.due - now(item.connection ?? ""))->max(0)->min(31622400000) + 999)->divFloor(1000)
+}
 
 /// Support for `kscript/job`. Queues a job once for its key. Null when the key holds another payload.
 export fn offer(name: slug, payload: string, maxAttempts: Attempts, key: string, delaySeconds: EnqueueSeconds = 0, connection: string = ""): int? {

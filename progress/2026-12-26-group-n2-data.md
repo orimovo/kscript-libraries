@@ -15,3 +15,11 @@
 | 10-035 | A job may wait 366 days; `dispatch` takes `at:` last. ⚠️ A job field named `at` no longer builds | `tests/job-blocks.test.kscript`, `services/src/jobs/tests.rs` |
 | 09-052, 09-068, 09-032 | `pick`, `claim`, `handOver` | `tests/storage-queries.test.kscript` |
 
+## After the read of 242
+
+| Change | Test |
+| --- | --- |
+| `claim` takes no more than its limit on PostgreSQL (`= ANY(ARRAY(..))`; `IN` took 40 of 40 for `claim(2)` under nested loops) | `tests/storage-claim.test.kscript` with `--nested-loops` |
+| Two programs claim at once; a held row is skipped | `tests/claim_race.py` |
+| A prepared job keeps the moment of `at:` (`due`), so a later send does not run late. `at:` only on the first job of a chain | `tests/job-blocks.test.kscript` |
+| The `handOver` example forgets the guest id and says to call it after the sign-in check | README |

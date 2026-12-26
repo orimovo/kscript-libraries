@@ -150,3 +150,13 @@ fn stops(work: fn(): int): bool {
 let tooFar = calendar.add(calendar.fromUnix(queue.clock()->divFloor(1000)), 367d)
 assert(stops(fn() => PlanReading->dispatch(title: "Far", pages: 1, note: null, at: tooFar)))
 assert(stops(fn() => PlanReading->dispatch(title: "Both", pages: 1, note: null, delay: 1m, at: past)))
+
+// A job prepared now and sent later still runs at its moment, not later.
+let soon = calendar.fromUnix(queue.clock()->divFloor(1000) + 3)
+let held = PlanReading->prepare(title: "Held", pages: 1, note: null, on: Mail, at: soon)
+let until = (calendar.toUnix(soon) ?? 0) * 1000
+while queue.clock() < until { }
+assert(held->send() > 0)
+assert(worker(queue: Mail, jobs: [PlanReading], maxIdlePolls: 1) { }.status == worker.Status.done)
+// A later job of a chain waits from the job before it, so it takes no moment.
+assert(stops(fn() => job.chain([PlanReading->prepare(title: "One", pages: 1, note: null), PlanReading->prepare(title: "Two", pages: 1, note: null, at: past)])->send()))
