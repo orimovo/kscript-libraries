@@ -240,6 +240,18 @@ fn seconds(value: any): int? {
     return number < 0.0 or number > 1000000000000.0 ? null : number->floor()
 }
 
+/// Whether `given` is your secret, compared in a time that does not tell how much of
+/// it was right. For one token that a script or a cron call sends, read from your
+/// settings. A secret under 16 characters throws `CryptoService`.
+export fn sameSecret(given: string, secret: hidden string): bool {
+    let held: string = secret->reveal()
+    if held.length < 16 => throw CryptoService "A shared secret has at least 16 characters"
+    if given.length > 4096 { return false }
+    // Two digests under a key of this call: the service compares them in constant time.
+    let key = randomToken()
+    return holds(["crypto.verifyHmac", "sha256", "hex", key, given, hmacSha256(key, held)])
+}
+
 // Re-encodes the service's 64 hex digits. `toBase64Url` reads text, so it
 // cannot carry raw bytes. Three digits (12 bits) make two characters and the
 // last digit, padded with two zero bits, makes one.

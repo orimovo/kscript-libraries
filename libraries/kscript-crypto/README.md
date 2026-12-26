@@ -165,3 +165,31 @@ Signing is for applications and test fixtures. A relay only verifies. Needs `ksc
 ⚠️ `privateKey` is a secret. The package and service never log it or echo it in an error, but your script can: do not `echo` a key pair, keep keys out of source and load them from a secret store. The service clears its copy of the seed after use on a best-effort basis (the signing library may keep its own).
 
  Keep secrets out of source, logs and debugger views. Service failures stop execution.
+
+## One shared secret for a script or cron call
+
+A job of another computer sends one token. Keep it in your settings, as `CRON_TOKEN` in `.env` or with `--read-env CRON_TOKEN`, and check it in a guard.
+
+```kscript
+import "kscript/crypto" as crypto
+import "kscript/settings" as settings
+
+settings App {
+    cronToken: hidden string?
+}
+
+fn fromCron(authorization: string): bool {
+    let secret = App.cronToken
+    if secret == null or not authorization->startsWith("Bearer ") { return false }
+    return crypto.sameSecret(authorization->slice(7), secret)
+}
+
+echo fromCron("Bearer not-the-token")
+```
+
+| Rule | |
+| --- | --- |
+| A guard of a route | `fn cron(request: http.Request): bool => fromCron(request.headers->get("authorization", ""))`, then `group("/cron", use: cron)` |
+| The token | 16 characters or more, such as one `randomToken()`. A shorter one throws `CryptoService` |
+| Compare | In a time that does not tell how much of a guess was right |
+
