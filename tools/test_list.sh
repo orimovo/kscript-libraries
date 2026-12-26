@@ -8,10 +8,10 @@
 #
 # KSCRIPT_TEST_PART is one part of a list, so that CI can run the parts side by
 # side, here and in kscript-lang. Empty runs all. `rest` has every test that is
-# not named below, also a new one. The two long tests of `kscript make` sit in the
-# two shorter parts, so that each part ends in its job's time.
-list_deaths="tests/worker_deaths.py tests/make_files.py"
-list_queues="tests/queue_insight.py tests/queue_ops.py tests/schedule.py tests/shared_state.py tests/worker_command.py tests/workers.py tests/new_projects.py"
+# not named below, also a new one. Use the times from all three jobs to spread the slow tests.
+list_deaths="tests/worker_deaths.py tests/make_files.py tests/client_waits.py tests/ai_slow.py"
+# The two image tests share the Meilisearch download.
+list_queues="tests/queue_insight.py tests/queue_ops.py tests/schedule.py tests/shared_state.py tests/worker_command.py tests/workers.py tests/new_projects.py tests/real_images.py tests/search_server.py"
 # Seconds after which a test is a warning in the run.
 list_slow=120
 list_times=""

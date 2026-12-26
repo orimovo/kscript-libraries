@@ -122,6 +122,20 @@ class Workflow(unittest.TestCase):
         # Its upload and the two jobs that take it. Never `native-`, which a release collects.
         self.assertEqual(names, ["host-linux-x64-${{ needs.discover.outputs.compiler }}"] * 3)
 
+    def test_branch_service_jobs_share_one_build(self):
+        workflow = (ROOT / ".github/workflows/branch.yml").read_text()
+        build, jobs = workflow.split("\n  service-build:\n")[1].split("\n  services:\n")
+        services = jobs.split("\n  companion-linux:\n")[0]
+        self.assertNotIn("matrix:", build)
+        self.assertIn("cargo build", build)
+        self.assertIn("cargo +1.91.1 build", build)
+        self.assertNotIn("cargo ", services)
+        self.assertIn("needs: service-build", services)
+        self.assertIn("ref: ${{ needs.service-build.outputs.compiler }}", services)
+        # A retry of a failed shard can be on a later attempt than its build.
+        self.assertIn("name: service-tests-${{ github.run_attempt }}", build)
+        self.assertIn("name: service-tests-${{ needs.service-build.outputs.attempt }}", services)
+
     def test_each_part_of_the_service_tests_has_a_job(self):
         lists = (ROOT / "tools/test_list.sh").read_text()
         parts = {*re.findall(r'(?m)^list_(\w+)="tests/', lists), "rest"}
