@@ -37,9 +37,10 @@ fn testMalformed() {
         assert(result.error == query.Error.escape and result.pairs == [])
         assert(query.decode(raw + "=v").error == query.Error.escape)
     }
-    for raw in ["key", "&a=1", "a=1&&b=2", "a=1&"] {
-        assert(query.decode(raw).error == query.Error.pair)
-    }
+    // A name alone has no value, and nothing between two `&` is no pair.
+    assert(query.decode("draft&a=1").pairs == [["draft", ""], ["a", "1"]])
+    for raw in ["&a=1", "a=1&&", "a=1&"] { assert(query.decode(raw).pairs == [["a", "1"]]) }
+    for raw in ["key", "&a=1", "a=1&&b=2", "a=1&"] { assert(query.decode(raw, form: true).error == query.Error.pair) }
     for raw in ["q=a b", "q=雪", "a=#x", "q=\r\n"] {
         assert(query.decode(raw).error == query.Error.character)
     }
