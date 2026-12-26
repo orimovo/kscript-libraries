@@ -152,6 +152,17 @@ let _ = markdown.render(text, headingIds: true, most: 262144)
 echo "ok"
 ''', encoding="utf-8")
         assert cli("run")["output"] == "ok", url
+    # A definition is checked once, however often it is used.
+    for url in ('"%25"->repeat(340)', '"/" + "%25"->repeat(340)'):
+        for more in ("", ", anyLinks: true"):
+            entry.write_text(f'''import "kscript/markdown" as markdown
+
+let u = {url}
+let text = "[a]: " + u + "\\n\\n" + ("# " + "[a]"->repeat(36) + "\\n")->repeat(8) + ("# [b](" + u + ") [b](" + u + ") [b](" + u + ")\\n")->repeat(20)
+let _ = markdown.render(text, headingIds: true{more})
+echo "ok"
+''', encoding="utf-8")
+            assert cli("run")["output"] == "ok", (url, more)
     validate("appdata", ("cache", "storage"), [
         'cache.memory()->put("key", "x", 0, 0s)',
         'cache.memory()->put("key", "x", 0, 1s, [""])',

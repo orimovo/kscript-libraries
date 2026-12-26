@@ -228,8 +228,14 @@ fn destination(url: string): bool {
             and not host->startsWith(".") and not host->endsWith(".") and not host->contains("..")
             and address->before("@")->containsOnly(names + "_+") and host->containsOnly(names)
     }
-    if not url->containsOnly(webCharacters()) or not paired(url) { return false }
-    let read = decoded(url)
+    // Reading the codes takes many steps, so no other address gets that far.
+    if not url->startsWith("/") and not url->startsWith("https://") { return false }
+    // An address without `%` or brackets reads as it stands, and costs less.
+    var read: string? = url
+    if not url->containsOnly(names + "_~:/?#=&+") {
+        if not url->containsOnly(webCharacters()) or not paired(url) { return false }
+        read = decoded(url)
+    }
     if read == null { return false }
     if url->startsWith("/") { return not read->startsWith("//") }
     return url->startsWith("https://") and hosted(url->slice(8))
@@ -452,17 +458,19 @@ fn target(chars: list<string>, from: int): Target? {
     var depth = 0
     while at < chars.length and (angled ? chars[at] != ">" : (chars[at] != ")" or depth > 0) and not chars[at]->isBlank()) {
         // No address with one of these, or a longer one, is accepted.
-        if url.length > 1024 or "<\n"->contains(chars[at]) => return null
-        if escaped(chars, at) {
-            at += 1
-        } else if "()"->contains(chars[at]) and not angled {
+        if url.length > 1024 => return null
+        if "<()\n"->contains(chars[at]) {
             if chars[at] == ")" {
                 depth -= 1
-            } else {
+            } else if chars[at] != "(" {
+                return null
+            } else if not angled {
                 // No address holds `](`, so half-written links are each read once.
                 if depth == 4 or url->endsWith("]") => return null
                 depth += 1
             }
+        } else if escaped(chars, at) {
+            at += 1
         }
         url += chars[at]
         at += 1
@@ -719,7 +727,7 @@ fn referred(chars: list<string>, from: int, at: int, picture: bool, options: Opt
         name = chars->slice(from, at)->join("")
     }
     let known = options.refs->get(refName(name), null)
-    if known == null or not allowed(known[0], picture, options) => return Found(end: at + 1)
+    if known == null or not known[picture ? 3 : 2] => return Found(end: at + 1)
     return Found(kind: picture ? "picture" : "label", url: known[0], title: known[1], end: end)
 }
 
@@ -1235,11 +1243,23 @@ fn definitions(body: list<string>): Definitions {
 }
 
 // The names that are known, with `found` added. The first definition of a name wins.
-fn known(refs: map, found: list<Definition>): map {
+fn known(refs: map, found: list<Definition>, options: Options): map {
     var all = refs
     for one in found {
         if all.length >= 1000 { throw MarkdownError "Expected at most 1000 link definitions" }
-        if not all->has(one.name) { all = all->set(one.name, [one.url, one.title]) }
+        if all->has(one.name) { continue }
+        // Its address is checked here, once for all its uses: as a link and as
+        // a picture, whose rules are narrower.
+        let url = one.url
+        var link = options.anyAddress and url != ""
+        var picture = link
+        if not options.anyAddress {
+            let plain = destination(url)
+            let more = not plain and options.anyLinks and beside(url)
+            link = plain or more
+            picture = plain and (url->startsWith("/") or url->startsWith("https://")) or more and not url->startsWith("tel:")
+        }
+        all = all->set(one.name, [url, one.title, link, picture])
     }
     return all
 }
@@ -1455,18 +1475,18 @@ fn blocksOf(lines: list<string>, options: Options): Page {
                 let named = definitions(body)
                 if named.lines == body.length {
                     // Only definitions stand above, so the line is text.
-                    refs = known(refs, named.found)
                     held += heft(named.found)
                     if held > 200000 { throw MarkdownError "Expected at most 200000 characters in link definitions" }
+                    refs = known(refs, named.found, options)
                     // Under only definitions, `---` is a line across and `===` is text.
                     leaf = ruled(inner->trim()) ? "rule" : "text"
                     body = [leaf == "rule" ? "" : inner]
                     label = ""
                     start = n
                 } else {
-                    refs = known(refs, named.found)
                     held += heft(named.found)
                     if held > 200000 { throw MarkdownError "Expected at most 200000 characters in link definitions" }
+                    refs = known(refs, named.found, options)
                     body = body->skip(named.lines)
                     leaf = "heading"
                     label = found.label
@@ -1485,9 +1505,9 @@ fn blocksOf(lines: list<string>, options: Options): Page {
             if found.kind != "blank" and not next and matched > 0 and boxes[matched - 1] == "list" { matched -= 1 }
             if leaf == "text" and body.length > 0 and body[0]->startsWith("[") {
                 let named = definitions(body)
-                refs = known(refs, named.found)
                 held += heft(named.found)
                 if held > 200000 { throw MarkdownError "Expected at most 200000 characters in link definitions" }
+                refs = known(refs, named.found, options)
                 body = body->skip(named.lines)
                 start += named.lines
                 if body.length == 0 { leaf = "" }
