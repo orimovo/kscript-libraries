@@ -3392,9 +3392,10 @@ fn tableText(table: Table, look: Look, width: int): string {
         // No spaces at the end of a line.
         line = (row == 0 ? caption : "") + ("|" + line)->trim()->slice(1)
         let ruled = table.lines != TableLines.none and (row == 0 or row == last or grid and row < rows - 1)
-        if ruled { line += "\n" + widths->map(fn(size) => "-"->repeat(size))->join(grid ? "-+-" : "  ") }
-        bytes = fits(bytes, line)
-        out->push(line)
+        let under = ruled ? "\n" + widths->map(fn(size) => "-"->repeat(size))->join(grid ? "-+-" : "  ") : ""
+        // Both are counted before they join: a text past the limit of a value stops the run.
+        bytes = fits(fits(bytes, line), under)
+        out->push(line + under)
     }
     return joined(out, "\n")
 }

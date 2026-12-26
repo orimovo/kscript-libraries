@@ -34,6 +34,13 @@ assert(over(fn() => tall(1300)->toText()) != "")
 // Letters of several bytes pass the count of characters and stop at the count of bytes.
 assert(over(fn() => document.new()->table(["a", "b"], (0..700)->map(fn(r): list => ["猫"->repeat(400), "x"]), lines: grid)->toText()) != "")
 
+// A row is counted before the line under it joins it: one long head cell, alone or
+// below a caption, ends the same way.
+assert(over(fn() => document.new()->table(["猫"->repeat(300000)], [])->toText()) != "")
+assert(over(fn() => document.new()->table(["猫"->repeat(300000)], [], lines: grid)->toText()) != "")
+assert(over(fn() => document.new()->table(["🦉"->repeat(240000)], [], lines: grid)->toText()) != "")
+assert(over(fn() => document.new()->table(["猫"->repeat(200000)], [], caption: "猫"->repeat(100000))->toText()) != "")
+
 // The lines of a grid do not count against the 10,000 pieces that a list holds.
 let long = document.new()->table(["a"], (0..5001)->map(fn(r): list => ["x"]), caption: "Rows", lines: grid)->toText()
 assert(long->contains("Rows\n\na\n-\nx") and long->endsWith("x\n"))
