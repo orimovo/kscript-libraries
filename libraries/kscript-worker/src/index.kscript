@@ -136,11 +136,14 @@ fn opened(queue: store.Queue, jobs: list<kjob.Spec>, held: store.Job): Taken {
 }
 
 // Queue the rest of a chain before this job goes. The key is this job's ID, so a worker that
-// died in between does not queue it twice.
+// died in between does not queue it twice. Each store numbers its own jobs, so a named store is
+// part of the key.
 fn follow(self: Taken) {
     if self.then.length == 0 => return
     let next = kjob.chain(self.then)
-    let queued = store.offer(next.queue, next.payload, next.attempts, "ks-chain-{self.held.id}", next.delaySeconds, next.connection ?? "")
+    let from = self.queue.connection ?? ""
+    let key = from == "" ? "ks-chain-{self.held.id}" : "ks-chain-{from}-{self.held.id}"
+    let queued = store.offer(next.queue, next.payload, next.attempts, key, next.delaySeconds, next.connection ?? "")
     // The job stays, so the rest of the chain is not lost without a word.
     if queued == null => throw WorkerError "Another job has the key of the next job of this chain"
 }

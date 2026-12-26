@@ -23,3 +23,12 @@
 | Two programs claim at once; a held row is skipped | `tests/claim_race.py` |
 | A prepared job keeps the moment of `at:` (`due`), so a later send does not run late. `at:` only on the first job of a chain | `tests/job-blocks.test.kscript` |
 | The `handOver` example forgets the guest id and says to call it after the sign-in check | README |
+
+## Read findings and red checks, 26 December
+
+| Finding | Repair | Test |
+| --- | --- | --- |
+| Chains from two job stores used one key, as each store numbers its own jobs: a next job was lost. New with named stores | The key names the store | `tests/queue_connections.py` |
+| `dispatch(on:, at:)` read the clock of `jobs`, so it failed with only `jobsNamed` | It reads the clock of the job's store | `tests/queue_connections.py` |
+| The examples of `kscript/job` got `KS_IMPORT`: `libraries/kscript.json` did not declare `kscript/calendar` | Declared | `tests/library_examples.py` without a service |
+

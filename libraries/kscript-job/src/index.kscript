@@ -86,13 +86,14 @@ fn encoded(value: any, depth: int): string {
 
 fn seconds(span: duration): int => (span / 1s)->floor()
 
-// The wait before a job may run: `delay`, or up to the moment `at`, by the store's own clock.
-fn wait(delay: duration, at: calendar.DateTime?): int {
+// The wait before a job may run: `delay`, or up to the moment `at`, by the clock of the store that
+// gets the job.
+fn wait(delay: duration, at: calendar.DateTime?, connection: string): int {
     if at == null => return seconds(delay)
     if delay != 0s => throw JobError "Give delay or at, not both"
     let due = calendar.toUnix(at) ?? throw JobError "at is not a date and time that exists"
     // Rounded up, so that a job never runs early. A moment that has passed waits for nothing.
-    let ahead = ((due * 1000 - store.clock())->max(0) + 999)->divFloor(1000)
+    let ahead = ((due * 1000 - store.clock(connection))->max(0) + 999)->divFloor(1000)
     if ahead > 31622400 => throw JobError "at may be at most 366 days ahead"
     return ahead
 }
@@ -161,7 +162,7 @@ fn chosen(self: Spec, on: string?): store.Queue {
 export fn dispatch(self: Spec, payload: Self, on: Self.queues? = null, delay: duration = 0s, key: string = "", at: calendar.DateTime? = null): int {
     let target = chosen(self, on)
     let text = stored(self, payload)
-    return store.enqueue(target.name, text, wait(delay, at), target.retries, key, target.connection ?? "")
+    return store.enqueue(target.name, text, wait(delay, at, target.connection ?? ""), target.retries, key, target.connection ?? "")
 }
 
 /// Support for `kscript run --jobs now`: the fields of a prepared job as its handler gets them.
@@ -187,7 +188,7 @@ export fn prepare(self: Spec, payload: Self, on: Self.queues? = null, delay: dur
     let target = chosen(self, on)
     let text = stored(self, payload)
     // The moment is kept, so a job that is sent later does not run later.
-    let seconds = wait(delay, at)
+    let seconds = wait(delay, at, target.connection ?? "")
     let due = at == null ? null : (calendar.toUnix(at) ?? 0) * 1000
     return {job: self.name, queue: target.name, payload: text, attempts: target.retries, delaySeconds: seconds, key: key, connection: target.connection, due: due}
 }
