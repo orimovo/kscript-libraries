@@ -80,9 +80,11 @@ echo crypto.thumbprint(pair.publicKey)
 | `sign(privateKey, message)` | ES256 for a P-256 key, RS256 for an RSA key, in base64url as a web token holds it |
 | `verify(publicKey, message, signature)` | True when it fits. The key decides the algorithm, never a token's header |
 | `publicKey(privateKey)` | The public PEM |
-| `jwk(publicKey)`, `publicKeyFromJwk(jwk)` | To and from a JSON web key, such as one of a JWKS address |
+| `jwk(publicKey)`, `publicKeyFromJwk(jwk)` | To and from a JSON web key, such as one of a JWKS address. A `use` other than `sig` is refused |
 | `thumbprint(publicKey)` | The thumbprint of RFC 7638 |
 | `certificateRequest(privateKey, names)` | A certificate request (PKCS #10) for up to 100 host names |
+
+Never use a signature as a unique id: one message can have more than one signature that verifies. Store an id of your own.
 
 Keys are PEM text: `PRIVATE KEY`, `EC PRIVATE KEY` or `RSA PRIVATE KEY`, and `PUBLIC KEY` or `RSA PUBLIC KEY`. A settings file may hold one on a line with `\n` for the line ends. `jwk` and `thumbprint` take an Ed25519 key too. RSA keys are read, not made: 2048 to 4096 bits to sign, up to 8192 to verify. A key of another kind or size throws `CryptoService`.
 

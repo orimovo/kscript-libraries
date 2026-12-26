@@ -105,7 +105,9 @@ export fn publicKey(privateKey: string): string => request(["crypto.publicKey", 
 export fn jwk(publicKey: string): map => request(["crypto.jwk", publicKey])->parseJson()
 
 /// The PEM public key of a JSON web key with an `EC` (P-256) or `RSA` key, as a JWKS address lists them.
+/// A key with a `use` other than `sig` is refused.
 export fn publicKeyFromJwk(jwk: map): string {
+    if jwk->has("use") and jwk->get("use") != "sig" => throw CryptoService "The JSON web key is not for signatures"
     var fields: list<string> = ["crypto.publicKeyFromJwk"]
     for member in ["kty", "crv", "x", "y", "n", "e"] { fields->push("{jwk->get(member, "")}") }
     return request(fields)

@@ -53,6 +53,12 @@ assert(crypto.publicKey(private) == pair.publicKey)
 let jwk = crypto.jwk(pair.publicKey)
 assert(jwk->get("kty") == "EC" and jwk->get("crv") == "P-256")
 assert(crypto.publicKeyFromJwk(jwk) == pair.publicKey)
+// A JWKS says what a key is for. One for encryption checks no signature.
+var named = jwk
+named["use"] = "sig"
+assert(crypto.publicKeyFromJwk(named) == pair.publicKey)
+named["use"] = "enc"
+assert((crypto.publicKeyFromJwk(named) catch CryptoService => "refused") == "refused")
 assert(crypto.thumbprint(pair.publicKey).length == 43)
 assert(crypto.jwk("11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=")->get("kty") == "OKP")
 
