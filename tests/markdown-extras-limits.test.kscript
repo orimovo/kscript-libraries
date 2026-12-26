@@ -86,3 +86,52 @@ fn testAbbreviationsTooManyForOnePatternAreRefused() {
     let names = (0..100)->map(fn(i) => "*[abcdef{100 + i}]: y")->join("\n")
     assert(refused(names + "\n\nx") and refusedByBlocks(names + "\n\nx"))
 }
+
+fn refusedAtMost(source: string, headingIds: bool = false, extras: bool = true): bool {
+    try { let _ = markdown.html(source, headingIds: headingIds, extras: extras, most: 262144)->toString() } catch MarkdownError { return true }
+    return false
+}
+
+// A picture that is a paragraph writes its description twice.
+fn testFigureDescriptionsAreCounted() {
+    assert(refusedAtMost(("![" + '"'->repeat(1985) + "](/b)\n\n")->repeat(45)))
+    // The default limit, with what a link definition adds.
+    let pictures = ("![" + '"'->repeat(1950) + "](/b)\n\n")->repeat(32)
+    assert(refused(pictures + "[a] "->repeat(299) + "\n\n[a]: /" + "u"->repeat(998)))
+}
+
+fn testAFigureWithinTheLimitIsDrawn() {
+    let page = markdown.render("![" + '"'->repeat(1985) + "](/b)\n\n"->repeat(1), extras: true)
+    assert(page->contains("<figcaption>"))
+}
+
+// The anchor of a heading writes its words again.
+fn testHeadingAnchorsAreCounted() {
+    let source = ("# " + "漢"->repeat(200) + "\n")->repeat(1250)
+    assert(refusedAtMost(source, headingIds: true))
+}
+
+fn testHeadingAnchorsAreCountedWithoutExtras() {
+    let source = ("# " + "漢"->repeat(200) + "\n")->repeat(1250)
+    assert(refusedAtMost(source, headingIds: true, extras: false))
+}
+
+// Each list inside a list is more tags from a few characters. The 10,000 blocks
+// of a page bound that.
+fn testListsInListsAreCounted() {
+    let source = ("a. "->repeat(12) + "a\n")->repeat(6800)
+    assert(refusedAtMost(source))
+}
+
+// An address that is a link stands in `href` and as its own text.
+fn testAddressesWrittenTwiceAreCounted() {
+    let source = ("https://e.org/" + "&"->repeat(500) + " x\n")->repeat(250)
+    assert(refusedAtMost(source, extras: false))
+}
+
+// An ordinary long text with lists is still drawn.
+fn testALongTextWithListsIsDrawn() {
+    let section = "## Title\n\nSome *words* and [a link](/b).\n\n- one\n  - two\n    - three\n\n1. four\n\n"
+    let page = markdown.render(section->repeat(700), headingIds: true, extras: true, most: 262144)
+    assert(page->contains("<ul>"))
+}

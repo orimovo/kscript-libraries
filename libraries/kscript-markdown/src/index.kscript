@@ -1563,6 +1563,8 @@ fn weigh(text: string): int {
     if marks > 20000 or text->countOf("(") + text->countOf("%") > 20000 => return 800001
     var size = escapedSize(text) + 40 * marks + 20 * text->countOf("\n")
     for mark in ["*", "_", "~"] { size += 10 * text->countOf(mark) }
+    // An address that is a link stands twice, in `href` and as its text.
+    if text->contains("://") or text->contains("@") { size += 4 * text->countOf("&") }
     // Each keyword of KScript code sits in a `span`.
     if text->contains("kscript") {
         for word in ["export", "import", "fn", "let", "var", "if", "else", "for", "in", "while", "return", "echo"] { size += 30 * text->countOf(word) }
@@ -2061,9 +2063,11 @@ fn parse(source: string, options: Options, most: int = 65536): Page {
     for line in lines {
         if line.length > 9999 => throw MarkdownError "Expected at most 9999 characters in a line"
     }
-    // Ordinary text is far below this.
+    // One bound for the whole page: what the source takes, and all that is
+    // written again. Ordinary text is far below it. A short text is weighed only
+    // with `extras`, which writes more of it twice.
     let long = source.length > 65536
-    let weight = long ? weigh(text) : 0
+    let weight = long or options.more ? weigh(text) : 0
     if weight > 800000 => throw MarkdownError "Expected a shorter text: this long one has too many marks, quotes or keywords for one page"
     let page = blocksOf(lines, options)
     // What is written once and shown often is counted before anything is drawn.
@@ -2080,7 +2084,7 @@ fn parse(source: string, options: Options, most: int = 65536): Page {
         for name, note in page.options.notes {
             let uses = shown->countOf("[^" + name + "]")
             added += uses * noteSize(note[1])
-            if added > 300000 or long and weight + added > 800000 => throw MarkdownError "Expected at most 300000 characters of footnotes on the page"
+            if added > 300000 or weight > 0 and weight + added > 800000 => throw MarkdownError "Expected at most 300000 characters of footnotes on the page"
             said->push((note[1] + "\u0000")->repeat(uses))
         }
     }
@@ -2095,8 +2099,18 @@ fn parse(source: string, options: Options, most: int = 65536): Page {
         for name, words in page.options.short { added += shown->countOf(name) * (escapedSize(words) + 30) }
     }
     if added > 300000 => throw MarkdownError "Expected at most 300000 characters of footnotes, abbreviations and addresses on the page"
-    // It all stands on the same page.
-    if long and weight + added > 800000 => throw MarkdownError "Expected a shorter text: with what its definitions add this one is too much for one page"
+    // It all stands on the same page. A figure writes its description twice,
+    // and an anchor the words of its heading.
+    if weight > 0 {
+        for at in 0..page.kinds.length {
+            if page.kinds[at] == "figure" { added += escapedSize(page.texts[at]) + 60 }
+            if options.headingIds and page.kinds[at] == "heading" {
+                let title = page.texts[at]
+                added += escapedSize(title.length > 200 ? title->slice(0, 200) : title) + 10
+            }
+        }
+        if weight + added > 800000 => throw MarkdownError "Expected a shorter text: with what is written twice this one is too much for one page"
+    }
     // Emphasis takes the most steps to read. Headings full of it, read once for
     // the anchor and once for the page, would go beyond the steps of a run, and
     // that cannot be caught.

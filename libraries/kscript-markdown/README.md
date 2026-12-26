@@ -170,6 +170,7 @@ let block: view.Html = view.unsafeRaw(about)
 | --- | --- |
 | Whole text | 65,536 characters and 10,000 lines. `most` raises the characters to at most 262,144 |
 | A text over 65,536 characters | Also 20,000 marks of links, code, cells, formulas and backslashes together, 20,000 `(` and `%` together, and about 800,000 bytes of page. Ordinary guides are far below both |
+| A page with `extras` | About 800,000 bytes, also for a short text. A figure counts its description twice, and an anchor the words of its heading |
 | Link definitions | 1,000, with 200,000 characters of addresses and titles. Their uses add at most 300,000 characters to a page |
 | One line | 9,999 characters |
 | Blocks | 10,000. Each list, item, quote and paragraph is one, so the longest list has 4,999 items |
