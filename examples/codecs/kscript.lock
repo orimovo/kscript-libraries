@@ -5,10 +5,10 @@
       "imports": {},
       "manifest": {
         "name": "kscript/csv",
-        "sha256": "34a736af2f70b9b4a818d07da80b01775a927372b9e7851d5bd2c5d695ddc6c4",
-        "version": "0.2.0"
+        "sha256": "c6fe5ce252f90ec5ac8bfc878887bd1632516123d5123dc326ce698d3c6b0aa1",
+        "version": "0.3.0"
       },
-      "sha256": "8f91a9689da7ed84e2a3900c89d5156d4e8fb66ae38dc25d342faf500435ba86"
+      "sha256": "1dc663955bc95ba7aae2d8973373e279e572b01cc3c4aca7c56687661cff0faf"
     },
     "kscript-query/src/index.kscript": {
       "imports": {},
