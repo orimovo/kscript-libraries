@@ -53,16 +53,39 @@ Each match has `.kind`, `.points`, `.captures` and `.copies` (normally 1). Each 
 
 `mask.run(kind, alphabet, symbol: "cell")` matches maximal spans of one or more whole cells. Every character of a cell's text must belong to the alphabet. For example, `mask.run("PartNumber", "0123456789", symbol: "digit")` finds both `12` and `34` in `"12.34"` and treats `["12", "34"]` as one run of two cells.
 
-Runs read each layer by row, then by column with `rotated`. With `repeated`, supply a single row to find its shortest repeating prefix. For example, `mask.find("rgbrgbrgbr", mask.run("Colours", "rgb"), repeated)` returns three points and four copies. Adding `rotated` also tries the row backwards. Runs support explicit alphabets only. General regex syntax, predicate callbacks and geometric shape detection are outside this package.
+Runs read each layer by row, then by column with `rotated`. With `repeated`, supply a single row to find its shortest repeating prefix. For example, `mask.find("rgbrgbrgbr", mask.run("Colours", "rgb"), repeated)` returns three points and four copies. Adding `rotated` also tries the row backwards. Runs support explicit alphabets only. A layout with parts, such as letters and then digits, is a [pattern of the language](https://github.com/orimovo/kscript-lang/blob/main/docs/native-types.md#regular-expressions): `text->findAll(/[A-Z]+\d+/)`. A text given to this package is always a drawing, never a pattern.
+
+## Shapes
+
+```kscript
+import "kscript/mask" as mask
+
+let plan = "####\n#..#\n####"
+echo mask.find(plan, mask.rectangle(4, 3)).length          // 1
+
+// A list of points is searched as a grid.
+let points = [{column: 1, row: 1}, {column: 2, row: 2}, {column: 3, row: 3}]
+echo mask.find(mask.plot(points), mask.diagonal(3), rotated).length   // 1
+```
+
+| Call | Draws |
+| --- | --- |
+| `line(length)` | A row of cells. With `rotated` also a column |
+| `diagonal(length)` | A slanting row. With `rotated` both ways |
+| `rectangle(width, height, filled)`, `square(side, filled)` | The edge, or all of it with `filled` |
+| `diamond(radius)` | A square on a corner |
+| `circle(radius)` | A ring of the cells that are `radius` from the middle |
+
+Cells of a shape are `#`, and cells beside it may hold anything. A shape is a drawing of at most 256 cells: a square has up to 16 a side, a diamond or circle a radius up to 7. `plot(points)` takes `{column, row}` from 0 and gives a grid of at most 40,000 cells.
 
 ## Limits and checks
 
-Use nonempty rectangular inputs and drawings. All layers must have equal dimensions. Each cell must be a string, integer, float or Boolean. Matching uses KScript equality. Empty or ragged layouts, tabs in drawings, unused symbol keys, all-ignored masks, extra drawing layers and invalid options fail validation. Structural checks run during execution and report `MaskError`. Invalid argument types can report `KS_TYPE`.
+Use nonempty rectangular inputs and drawings, or give `find` a `pad` value for input with short rows: `mask.find("##\n#", pattern, pad: " ")`. All layers must have equal dimensions. Each cell must be a string, integer, float or Boolean. Matching uses KScript equality. Empty or ragged layouts, tabs in drawings, unused symbol keys, all-ignored masks, extra drawing layers and invalid options fail validation. Structural checks run during execution and report `MaskError`. Invalid argument types can report `KS_TYPE`.
 
 | Item | Maximum |
 | --- | --- |
 | Source text | 8,192 Unicode scalars |
-| Input | 4,096 cells |
+| Input | 4,096 cells, or up to 40,000 with `most: 40000` |
 | Drawing or repeated run | 256 cells |
 | String cell, run alphabet or choice list | 256 scalars or choices |
 | Kind or run symbol | 128 scalars |
