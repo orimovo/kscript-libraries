@@ -6,6 +6,7 @@ use base64::{
     engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE_NO_PAD},
 };
 use ring::{
+    agreement,
     rand::SystemRandom,
     signature::{
         ECDSA_P256_SHA256_ASN1_SIGNING, ECDSA_P256_SHA256_FIXED, ECDSA_P256_SHA256_FIXED_SIGNING,
@@ -255,7 +256,9 @@ fn rsa(n: Vec<u8>, e: Vec<u8>) -> Result<Public, &'static str> {
     // 2048 to 8192 bits, the range that signatures are checked for. `n` has no
     // leading zero, so 256 bytes are 2048 bits only with the top bit set.
     let short = n.len() < 256 || (n.len() == 256 && n[0] < 0x80);
-    if short || n.len() > 1024 || e.len() > 5 {
+    // An exponent is odd and at least 3.
+    let weak = e.last().is_none_or(|last| last & 1 == 0) || e == [1];
+    if short || weak || n.len() > 1024 || e.len() > 5 {
         return Err("input");
     }
     Ok(Public::Rsa(n, e))
@@ -266,6 +269,13 @@ fn point(bytes: &[u8]) -> Result<Public, &'static str> {
     if point[0] != 4 {
         return Err("input");
     }
+    // ring checks a point only when it uses one. An agreement with a key that is
+    // thrown away refuses a point that is not on the curve.
+    let random = SystemRandom::new();
+    let spare = agreement::EphemeralPrivateKey::generate(&agreement::ECDH_P256, &random)
+        .map_err(|_| "random")?;
+    let peer = agreement::UnparsedPublicKey::new(&agreement::ECDH_P256, point);
+    agreement::agree_ephemeral(spare, &peer, |_| ()).map_err(|_| "input")?;
     Ok(Public::Ec(point))
 }
 

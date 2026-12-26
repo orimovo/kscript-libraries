@@ -201,3 +201,49 @@ fn damaged_der_never_panics() {
         }
     }
 }
+
+#[test]
+fn a_point_off_the_curve_is_refused() {
+    let public = ask(&["crypto.es256KeyPair"]).unwrap().remove(0);
+    let jwk = one(&["crypto.jwk", &public]);
+    let member = |name: &str| {
+        let (_, rest) = jwk.split_once(&format!(r#""{name}":""#)).unwrap();
+        URL_SAFE_NO_PAD.decode(rest.split('"').next().unwrap()).unwrap()
+    };
+    let (x, y) = (member("x"), member("y"));
+    let mut moved = y.clone();
+    moved[31] ^= 1;
+    let from = |x: &[u8], y: &[u8]| {
+        let (x, y) = (URL_SAFE_NO_PAD.encode(x), URL_SAFE_NO_PAD.encode(y));
+        ask(&["crypto.publicKeyFromJwk", "EC", "P-256", &x, &y, "", ""])
+    };
+    assert!(from(&x, &y).is_ok());
+    assert_eq!(from(&x, &moved), Err("input"));
+    assert_eq!(from(&[0; 32], &[0; 32]), Err("input"));
+    assert_eq!(from(&[0xff; 32], &y), Err("input"));
+    // The same point inside a PEM, which ends with the y coordinate.
+    let body: String = public.lines().filter(|line| !line.starts_with('-')).collect();
+    let mut der = STANDARD.decode(body).unwrap();
+    *der.last_mut().unwrap() ^= 1;
+    let changed = format!(
+        "-----BEGIN PUBLIC KEY-----\n{}\n-----END PUBLIC KEY-----\n",
+        STANDARD.encode(der)
+    );
+    assert_eq!(ask(&["crypto.jwk", &changed]), Err("input"));
+    assert_eq!(ask(&["crypto.verify", &changed, "m", "AAAA"]), Err("input"));
+}
+
+#[test]
+fn an_even_or_tiny_rsa_exponent_is_refused() {
+    let n = URL_SAFE_NO_PAD.encode([0xff; 256]);
+    let with = |e: &[u8]| {
+        let e = URL_SAFE_NO_PAD.encode(e);
+        ask(&["crypto.publicKeyFromJwk", "RSA", "", "", "", &n, &e])
+    };
+    for e in [&[3][..], &[1, 0, 1]] {
+        assert!(with(e).is_ok(), "{e:?}");
+    }
+    for e in [&[][..], &[0], &[1], &[0, 1], &[2], &[4], &[1, 0, 0]] {
+        assert_eq!(with(e), Err("input"), "{e:?}");
+    }
+}
