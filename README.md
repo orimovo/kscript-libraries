@@ -4,6 +4,7 @@ Optional source packages for [KScript](https://github.com/orimovo/kscript-lang).
 
 | Package | Responsibility |
 | --- | --- |
+| [kscript/bucket](libraries/kscript-bucket/README.md) | Files on S3 or a server like it: read, write, list, copy, move, signed links |
 | [kscript/run](libraries/kscript-run/README.md) | Named environments, startup steps, reloads and managed services |
 | [kscript/convert](libraries/kscript-convert/README.md) | Read and write JSON, YAML and CSV as lists and maps, with the line of an error |
 | [kscript/mcp](libraries/kscript-mcp/src/index.kscript) | The assistant server of `kscript mcp`: search and read the docs, look names up, check, format and run code |
@@ -47,7 +48,7 @@ The [notebook walkthrough](examples/notebook/README.md) builds an API with a pri
 | Markdown and scoped styles | [markdown](libraries/kscript-markdown/README.md), [style](libraries/kscript-style/README.md) |
 | Test helpers, and tests that open pages of your site | [test](libraries/kscript-test/README.md), [test-app](libraries/kscript-test-app/README.md) from KScript 0.17.0 |
 | Offline guide and library reference for `kscript docs` | [docs](libraries/kscript-docs/README.md) |
-| Ranked search, cache entries and disk storage | [search](libraries/kscript-search/README.md), [cache](libraries/kscript-cache/README.md), [storage](libraries/kscript-storage/README.md) |
+| Ranked search, cache entries and disk storage | [search](libraries/kscript-search/README.md), [search server](libraries/kscript-search-server/README.md), [cache](libraries/kscript-cache/README.md), [storage](libraries/kscript-storage/README.md) |
 | Mail through SMTP or SendGrid, from a queue, with files, caught in tests, and failures by mail | [mail](libraries/kscript-mail/README.md) |
 | Language models: answers, checked values and tools | [ai](libraries/kscript-ai/README.md) |
 | Managed workers, interval schedules, retries, and failed jobs with their reasons | [queue](libraries/kscript-queue/README.md) |
@@ -182,6 +183,8 @@ Add [kscript/test](libraries/kscript-test/README.md) to an application with `ksc
 
 ## Versioned packages
 
+A pull request is red when an exported function changes so that an old call still builds and does something else, compared with the last `catalog/` tag. Give the function a new name or the argument a new type: `python3 -B tools/api_check.py`.
+
 After the Linux, Windows and macOS checks pass on main, CI tags new package versions together in one atomic push. For example, `http/v0.2.0` identifies the HTTP directory at its release commit. All files under each package directory are immutable for that version. Bump the package version when changing its directory. A version such as `0.3.0-beta.2` or `0.3.0-rc.1` remains a prerelease. A separate `kscript/vX.Y.Z` tag can identify the library snapshot tested with a compiler release.
 
 `kscript lib add kscript/http@latest` selects the stable version in the local CLI catalogue. Use an explicit version or range for a narrower requirement. The CLI fails if its snapshot has no match. No moving Git tag or network lookup changes an existing application.
@@ -207,6 +210,11 @@ It does not change package versions. Bump them in a pull request. The compiler v
 | [kscript/calendar](libraries/kscript-calendar/README.md) | Read, write, move and compare dates, with patterns, UTC offsets and cron schedules | None |
 | [kscript/clock](libraries/kscript-clock/README.md) | The time now, today, and whether a date is past or to come | None |
 | [kscript/random](libraries/kscript-random/README.md) | Secure random numbers and new ids, also time-ordered | None |
+| [kscript/money](libraries/kscript-money/README.md) | Read, share and convert money, currencies, account and card numbers | None |
+| [kscript/url](libraries/kscript-url/README.md) | Check and tidy web addresses, domain names and paths | None |
+| [kscript/country](libraries/kscript-country/README.md) | Countries, languages and telephone numbers | None |
+| [kscript/color](libraries/kscript-color/README.md) | Read, mix and write colours, and test their contrast | None |
+| [kscript/units](libraries/kscript-units/README.md) | Convert between units of length, mass, volume and more | None |
 | [kscript/timezone](libraries/kscript-timezone/README.md) | Offsets of every IANA time zone from 2000 to 2040, and cron lines that follow summer time | None |
 | [kscript/csv](libraries/kscript-csv/README.md) | CSV reading and writing with quoted fields and a choice of separator | None |
 | [kscript/document](libraries/kscript-document/README.md) | A document from parts, written as HTML, Markdown, LaTeX or text | None |
@@ -304,4 +312,4 @@ Review the program, arguments, input and required variable names for each plan. 
 
 The [dispatch test](tests/provider_dispatch.py) checks all 17 providers together on Linux using disposable executables. Live deployments, image publishing and cross-provider recovery are outside that test.
 
-Pull requests merge through the Mergify queue. It takes one with the label `ready-to-land`, which whoever read it sets, and waits for the `ci-ok` check (see mergify-config).
+Pull requests merge through the Mergify queue. It takes one with the label `ready-to-land`, which whoever read it sets, and waits for the `ci-ok` check (see mergify-config). It tests up to four at once, each on a draft pull request on top of those ahead of it, and merges them in order ([.mergify.yml](.mergify.yml)).

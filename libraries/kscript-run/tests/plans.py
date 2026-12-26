@@ -116,6 +116,13 @@ echo "checked"
             # The providers name a password after the database, and an environment names it once.
             same = f'assert(defaults.settings == environment.settings(target))\nassert(defaults->run(in: setup.docker).settings == environment.settings(target, local: false))\n'
             SAME = "" if slug in ("mysql", "mariadb", "postgres") else same
+            if slug in ("redis-provider", "valkey"):
+                # The provider gives the lines of kscript-services.json and kscript/run gives settings of the
+                # application. Both have to reach the same server with the same password variable.
+                SAME = '''assert("{environment.settings(target).redis}"->contains("@{defaults.settings.redis.connections.main.host}:{defaults.settings.redis.connections.main.port}"))
+assert("{environment.settings(target, local: false).redis}"->contains("@{defaults->run(in: setup.docker).settings.redis.connections.main.host}:6379"))
+assert(environment.deploy("staging", target).required == [defaults.settings.redis.connections.main.password.env])
+'''
             source += f'''import "kscript/{slug}" as environment
 let image = "registry.example.org/team/db@sha256:" + "a"->repeat(64)
 let target = environment.block("staging", image)

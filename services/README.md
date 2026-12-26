@@ -257,6 +257,27 @@ On your own machine, with the sign-in of the [ant command](https://platform.clau
 - The state file holds a question until it is answered and the answer for a day, at most 256 MiB, in plain form. The next question removes what is older. Use a private directory.
 - The key, and the token of `ant`, are taken out of the errors of a server before a program hears them.
 
+## Buckets
+
+From 0.1.0-rc.33 the provider signs requests to an S3-compatible server for [kscript/bucket](../libraries/kscript-bucket/README.md). The program names an entry of `buckets` and never sees its key.
+
+```json
+{"buckets": {"files": {"origin": "http://127.0.0.1:9000", "bucket": "shop-files",
+  "keyId": "shop", "secretFile": "/etc/shop/s3-secret"}}}
+```
+
+| Setting | Meaning |
+| --- | --- |
+| `origin` | HTTPS, or plain HTTP to a numeric address of this machine. It does not need to be in `origins` |
+| `bucket` | The one bucket of this entry |
+| `region` | Default `us-east-1`. `auto` for Cloudflare R2 |
+| `keyId` | The access key id |
+| `secret`, `secretFile` or `secretEnv` | One of them. ⚠️ `secretEnv` does not work with `kscript --service`, which gives the provider no variables |
+
+- A program reaches only the named buckets, with the signature of AWS version 4. Redirects are not followed.
+- Every package with `"service": true` can use every bucket in it, and can make links to their files that last up to 7 days. Give an application its own key with no more rights than it needs.
+- Tests: [bucket.py](../tests/bucket.py), and the published AWS example signatures in [sign.rs](src/bucket/sign.rs).
+
 ## Mail links to people
 
 From 0.1.0-rc.18 the provider writes and sends the messages of [kscript/auth](../libraries/kscript-auth/README.md#links-by-mail). An application cannot choose the link, the sender or the text.
@@ -450,6 +471,9 @@ From 0.1.0-rc.20 a frame may end with bytes, and an answer may come in parts.
 | `http.requestBytes`, method, URL, milliseconds, `maxBytes`, an empty field, headers … | Status, an empty field, headers …, and the body as bytes |
 | `stream`, id, milliseconds, `http.download`, URL, `maxBytes`, headers … | Status, an empty field, headers …, and the first part of a 2xx answer |
 | `next`, id | The next part of up to 256 KiB, or no bytes: that was all |
+| `http.add`, then bytes | From 0.1.0-rc.33: a piece of a body, up to 64 MiB together. `http.drop` forgets them |
+| `http.startHeld`, method, URL, milliseconds, `maxBytes`, an empty field, headers … | As `http.start`, with the pieces as the body |
+| `http.pause`, milliseconds | Waits, at most 60 s. For a next try |
 | `cancel`, id | Drops the download and closes its connection |
 
 | Limit | Value |
@@ -622,7 +646,7 @@ The same program runs with either. Workers and servers that name the same place 
 - The cache holds at most `maxEntries` values and `maxBytes` of value data. Expired values go first, then those closest to expiry. A value is at most 1,000,000 bytes. One write evicts a bounded number of values, 8,192 in a file and 8,000 in Redis: a large value that needs more is refused, keeps the space it freed and succeeds on a later try.
 - Stored values are cache data and can be evicted at any time. Keep records that must survive in a database. `put` and `forget` ignore locks, so only writers that use `save` are fenced.
 - Locks and limit counters each hold at most `maxKeys` keys. A full table refuses new locks and hits, and a new limit key stays refused until a window ends, up to its `per`. Live leases and counts are never evicted.
-- A lease lasts at most 60 seconds and a wait at most 2 seconds. Waiting polls without holding a database lock and is not first come, first served.
+- A lease lasts at most a day and one call waits at most 2 seconds. `kscript/shared` asks again for up to an hour. Waiting polls without holding a database lock and is not first come, first served. `shared.free` ends a lease by its key, so any library with the grant can end any lock. Before 0.1.0-rc.34 a lease lasts at most 60 seconds, and there is no `free` or `timeLeft`.
 - Keys and lease tokens are stored as SHA-256 digests. Key digests are unsalted, so addresses and other guessable keys can be recovered. Protect the store. **Values are stored as plain text.** Keep secrets out.
 - Expiry follows the clock of the host, or of the PostgreSQL or Redis server. Stepping it back keeps leases, values and windows alive longer. Stepping it forward ends them early.
 - Every service-enabled library in the application can read and change every key. Key prefixes are not a boundary.

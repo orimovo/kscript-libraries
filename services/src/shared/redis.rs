@@ -118,6 +118,17 @@ impl Store for Redis {
         self.step(&["acquire", key, lease, &ttl, &most])?.end()
     }
 
+    fn free(&mut self, key: &str) -> Result<bool> {
+        self.change(&["free", key])
+    }
+
+    fn left(&mut self, key: &str) -> Result<Option<i64>> {
+        let millis = self.run(&["left", key])?.maybe()?;
+        millis
+            .map(|millis| millis.parse().map_err(|_| "storage"))
+            .transpose()
+    }
+
     fn unlock(&mut self, key: &str, lease: &str) -> Result<bool> {
         self.change(&["unlock", key, lease])
     }

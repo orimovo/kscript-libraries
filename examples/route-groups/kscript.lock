@@ -11,11 +11,11 @@
       "manifest": {
         "name": "kscript/component",
         "parts": {
-          "client.kscript": "a18936e690cf3c42f6ba700d625e21c9eb11b44f3f92dd12221937f3d7974b17",
+          "client.kscript": "dfcc7ad42748c15537d052f31b9fa270315d66b58459d72ec941f2233ada9855",
           "types.kscript": "a9109f9b38f575f562f4fe9205a5aba616028480cfaa8482425b60419f3b043f"
         },
-        "sha256": "e41ed2d2f2dbf2b10e4546777b989b396f0fcade54eea1e05c0d940f113461dc",
-        "version": "0.1.0-rc.16"
+        "sha256": "61a1cfad04af8908bb6e27e45cc0faf19399f17a61ee75ee1268394b89738931",
+        "version": "0.1.0-rc.17"
       },
       "sha256": "644119450c3acd2aaf1bcdb6bf546f434113b03e101f437944228b80a02bbbaa"
     },
@@ -39,7 +39,7 @@
         "sha256": "e5c0339bf4ff263e02b7b6b1849762703a95bbf9f0edc81f619956e16b8b4b10",
         "version": "0.3.0-rc.16"
       },
-      "sha256": "50f371840d6306c9421aff3e4ea6e743fa5098f9998e0681cf30237d6336f1a4"
+      "sha256": "c6a4b7df7f883f55c256762766751c9ecd37e89c9571b85b8ce6ddda58b92f6a"
     },
     "kscript-middleware/src/index.kscript": {
       "imports": {

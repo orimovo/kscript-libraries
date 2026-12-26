@@ -26,12 +26,22 @@ fn file(id: int): string => "file {id}"
 fn link(): string => crypto.signLink(routes.url(fileShow, id: 7), key())
 fn asked(): string => crypto.signLink(routes.url(fileShow, id: 7, title: "a b"), key(), expires: 1h)
 fn brief(): string => crypto.signLink("/files/7", key(), expires: 1s)
+fn report(): string => "report"
+fn doc(name: string): string => name
+fn unasked(): string => crypto.signLink("/docs/may", key())
+fn held(): string => crypto.signLink("/report?readonly=true", key())
+fn signs(kind: int): string => crypto.signLink(["/files/7", "//evil.test/a", "/\\\\evil.test/a", "/\\t/evil.test", "/\\n/evil.test", "https://evil.test/a"][kind], key())
 
 routes {
     get("/files/:id", file)->use(linked)->name(fileShow)
     get("/link", link)
     get("/asked", asked)
     get("/brief", brief)
+    get("/report", report)->use(linked)
+    get("/docs/:name", doc)->use(linked)
+    get("/unasked", unasked)
+    get("/held", held)
+    get("/signs/:kind", signs)
 }
 """
 
@@ -79,6 +89,17 @@ def run(kscript, provider, root):
                         link + "&page=2", asked.replace("a%20b", "a%20c"), asked.replace("expires=", "expires=9"),
                         "/files/7?signature=", link.replace("signature=", "other=")):
             assert status(changed) == 403, changed
+        # The separator before the signature is not signed, so only the one that
+        # `signLink` writes counts.
+        unasked, held = signed("/unasked"), signed("/held")
+        assert status(unasked) == 200 and status(held) == 200, (unasked, held)
+        for changed in (unasked.replace("?signature=", "&signature="), held.replace("&signature=", "?signature="),
+                        asked.replace("&signature=", "?signature=")):
+            assert status(changed) == 403, changed
+        # Another site is not a path of this one.
+        assert status("/signs/0") == 200
+        for kind in range(1, 6):
+            assert status(f"/signs/{kind}") == 500, kind
         brief = signed("/brief")
         assert status(brief) == 200, brief
         time.sleep(2.1)

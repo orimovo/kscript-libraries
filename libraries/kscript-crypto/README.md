@@ -31,7 +31,7 @@ A signed link cannot be changed. Anyone who has it can open it, until it runs ou
 | `signLink(link, key, expires?)` | Adds `signature=`, and `expires=` when `expires:` such as `1h` is given |
 | `validLink(link, key)` | Whether the link is as signed and has not run out |
 
-`link` is a path and query of your site, such as `/invoices/7`, without `#`, `signature` or `expires`. Give `validLink` the address as it was sent, `request->target()`. The key has at least 32 characters and belongs in a hidden setting. The [HTTP guide](https://github.com/orimovo/kscript-lang/blob/main/docs/http.md#links-that-cannot-be-changed) has a whole example. Check: `python3 -B tests/signed_links.py /path/to/kscript /path/to/kscript-services`.
+`link` is a path and query of your site, such as `/invoices/7`, without `#`, `signature` or `expires`. It starts with one `/`: `//host` is another site and is refused. Give `validLink` the address as it was sent, `request->target()`. The key has at least 32 characters and belongs in a hidden setting. The [HTTP guide](https://github.com/orimovo/kscript-lang/blob/main/docs/http.md#links-that-cannot-be-changed) has a whole example. Check: `python3 -B tests/signed_links.py /path/to/kscript /path/to/kscript-services`.
 
 ## Ed25519 signatures
 

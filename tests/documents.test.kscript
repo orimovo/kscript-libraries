@@ -138,6 +138,11 @@ assert(wrong(fn() => document.new(titlePage: true)) == 0 and wrong(fn() => docum
 let sent = document.letter(from: "Ann\nHill 1", to: "Joe", subject: "Books", greeting: "Dear Joe,", body: ["One.\n\n\n\nTwo.", document.part()->list(["a"]), "**b**"], closing: "Yours,", name: "Ann M")
 assert(sent->toText() == "Ann\nHill 1\n\nJoe\n\nBooks\n\nDear Joe,\n\nOne.\n\nTwo.\n\n- a\n\n**b**\n\nYours,\n\nAnn M\n")
 
+// A date of kscript/clock or kscript/calendar is written out.
+fn dated(language: string): string => document.letter(from: "Ann", to: "Joe", body: "Hi.", date: {year: 2026, month: 5, day: 3}, language: language)->toText()
+assert(dated("en")->contains("\n\n3 May 2026\n\n") and dated("cs")->contains("\n\n2026-05-03\n\n"))
+assert(wrong(fn() => document.letter(from: "Ann", to: "Joe", body: "Hi.", date: {year: 2026, month: 13, day: 3})) == 0)
+
 // Text that a format would read as something else, or lose.
 fn bare(): document.Document => document.new(titleBlock: false)
 fn reread(doc: document.Document): string => bare()->markdown(doc->toMarkdown())->toHtml(fragment: true)

@@ -31,6 +31,12 @@ const MAX_BYTES: usize = 1 << 20;
 /// An answer that the host takes in parts goes into a file.
 const MAX_FILE: u64 = 4 << 30;
 const PART: usize = 256 * 1024;
+/// A body that arrives in pieces, so that it can be larger than one value.
+const MAX_HELD: usize = 64 << 20;
+/// For a request that a script waits for.
+const LONGEST: usize = 900_000;
+/// The longest wait before the next try.
+const MAX_PAUSE: usize = 60_000;
 /// An origin that sends nothing for this long is not waited for.
 const STALL: Duration = Duration::from_secs(5);
 /// How long a part that has something waits for more.
@@ -46,6 +52,8 @@ pub struct Client {
     /// threads that wait for the resolver.
     transport: Option<(Runtime, Option<reqwest::Client>)>,
     parts: Option<Parts>,
+    /// The body of the next `http.send`, as far as it has arrived.
+    held: Vec<u8>,
 }
 
 /// An answer that the host takes in parts.
@@ -128,6 +136,7 @@ impl Client {
             origins: allowed,
             transport: None,
             parts: None,
+            held: Vec::new(),
         })
     }
 
@@ -208,14 +217,71 @@ impl Client {
         Ok((values, Some(data)))
     }
 
+    /// Takes a piece of a body that `http.startHeld` sends, or drops them all.
+    pub fn hold(&mut self, op: &str, data: Vec<u8>) -> Result<Vec<String>> {
+        match op {
+            "http.add" if data.len() <= MAX_HELD - self.held.len() => {
+                self.held.extend_from_slice(&data);
+                Ok(vec![self.held.len().to_string()])
+            }
+            "http.add" => {
+                self.held = Vec::new();
+                Err("limit")
+            }
+            "http.drop" if data.is_empty() => {
+                self.held = Vec::new();
+                Ok(vec![])
+            }
+            _ => Err("input"),
+        }
+    }
+
+    /// The pieces so far. They go into one request only.
+    pub fn take_held(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.held)
+    }
+
+    /// For `bucket`: a request that it built and signed, to one of the origins
+    /// of its own settings.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn signed(
+        &mut self,
+        method: &str,
+        url: &str,
+        headers: &[String],
+        body: Vec<u8>,
+        timeout: &str,
+        limit: usize,
+        flight: Option<&Arc<Flight>>,
+    ) -> Result<(Vec<String>, Vec<u8>)> {
+        let ask = Ask {
+            method,
+            url,
+            timeout,
+            limit,
+            body,
+            headers,
+        };
+        self.send_within(ask, LONGEST, flight)
+    }
+
     /// The status, an empty text and the headers, then the body.
     fn send(&mut self, ask: Ask, flight: Option<&Arc<Flight>>) -> Result<(Vec<String>, Vec<u8>)> {
+        self.send_within(ask, 4000, flight)
+    }
+
+    fn send_within(
+        &mut self,
+        ask: Ask,
+        longest: usize,
+        flight: Option<&Arc<Flight>>,
+    ) -> Result<(Vec<String>, Vec<u8>)> {
         let Checked {
             method,
             url,
             headers,
             duration,
-        } = self.checked(&ask, 4000)?;
+        } = self.checked(&ask, longest)?;
         self.stop_parts();
         let (runtime, client) = self.transport()?;
         let request = client.request(method, url).headers(headers).body(ask.body);
@@ -398,6 +464,13 @@ impl Drop for Client {
             runtime.shutdown_background();
         }
     }
+}
+
+/// A wait before another try, for a language that cannot sleep.
+pub(crate) fn pause(millis: &str) -> Result<()> {
+    let millis = number(millis, MAX_PAUSE)?;
+    std::thread::sleep(Duration::from_millis(millis as u64));
+    Ok(())
 }
 
 pub(super) fn http_client() -> reqwest::ClientBuilder {
@@ -607,6 +680,28 @@ mod tests {
         assert_eq!(read("[", ""), Err("protocol"));
         assert_eq!(read(&"[".repeat(256), ""), Err("protocol"));
         assert_eq!(read(&" ".repeat(MAX_BODY + 1), ""), Err("limit"));
+        assert!(client.transport.is_none());
+    }
+
+    #[test]
+    fn a_held_body_is_bounded_and_ends_with_its_request() {
+        let mut client = Client::open(&["https://example.org".into()]).unwrap();
+        let piece = || vec![0; MAX_BYTES];
+        for n in 1..=MAX_HELD / MAX_BYTES {
+            let values = client.hold("http.add", piece()).unwrap();
+            assert_eq!(values, [(n * MAX_BYTES).to_string()]);
+        }
+        assert_eq!(client.hold("http.add", vec![0]), Err("limit"));
+        assert!(client.held.is_empty());
+        client.hold("http.add", piece()).unwrap();
+        assert_eq!(client.take_held().len(), MAX_BYTES);
+        assert!(client.held.is_empty());
+        client.hold("http.add", piece()).unwrap();
+        client.hold("http.drop", vec![]).unwrap();
+        assert!(client.held.is_empty());
+        for millis in ["0", "60001", "-1", "1s"] {
+            assert_eq!(pause(millis), Err("input"), "{millis}");
+        }
         assert!(client.transport.is_none());
     }
 

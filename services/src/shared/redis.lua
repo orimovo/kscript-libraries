@@ -76,6 +76,11 @@ local run = {}
 
 function run.get(key) return {'', live(ends, key) and call('HGET', values, key)} end
 
+function run.left(key)
+  local at = live(ends, key)
+  return {'', at and tostring(math.max(math.ceil((at - now) / 1000), 1))}
+end
+
 function run.put(key, value, ttl, rows, bytes, keep)
   if keep == '1' and live(ends, key) then return {'', call('HGET', values, key)} end
   if not store(key, value, ttl, tonumber(rows), tonumber(bytes)) then return {'full'} end
@@ -112,6 +117,13 @@ function run.unlock(key, lease)
   call('HDEL', locks, key)
   call('ZREM', lockEnds, key)
   return {'', 1}
+end
+
+function run.free(key)
+  local there = live(lockEnds, key)
+  call('HDEL', locks, key)
+  call('ZREM', lockEnds, key)
+  return {'', there and 1 or 0}
 end
 
 function run.extend(key, lease, ttl)

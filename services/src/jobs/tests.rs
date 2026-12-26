@@ -75,6 +75,24 @@ fn race<T: Send>(lab: &Lab, work: impl Fn(&mut Jobs, usize) -> T + Sync) -> Vec<
     lab::race(|| lab.open(), work)
 }
 
+#[test]
+fn the_provider_knows_the_job_that_its_program_runs() {
+    each(|lab| {
+        let mut jobs = lab.open();
+        assert!(ask(&mut jobs, "queue.held").unwrap().is_empty());
+        assert!(ask(&mut jobs, "queue.holding 7 2 5 mail").unwrap().is_empty());
+        assert_eq!(
+            ask(&mut jobs, "queue.held").unwrap(),
+            ["7", "2", "5", "mail"]
+        );
+        for line in ["queue.holding 0 1 1 mail", "queue.holding 7 2 101 mail"] {
+            assert!(ask(&mut jobs, line).is_err(), "{line}");
+        }
+        assert!(ask(&mut jobs, "queue.holding").unwrap().is_empty());
+        assert!(ask(&mut jobs, "queue.held").unwrap().is_empty());
+    });
+}
+
 /// One call of a store can take more than a second on a busy machine. What is
 /// asked about a held job is asked of a long lease, and a short one is only
 /// used where the test waits until it has ended.
@@ -128,6 +146,44 @@ fn a_lease_belongs_to_one_worker_until_its_deadline() {
         );
         let done = run(&mut jobs, &["queue.ack", &second, &other[3]]);
         assert_eq!(done.unwrap(), ["1"]);
+    });
+}
+
+#[test]
+fn a_job_that_is_given_up_stays_where_it_is() {
+    each(|lab| {
+        let mut jobs = lab.open();
+        let id = add(&mut jobs, "given", "text", "0", "5", "once");
+        let held = ask(&mut jobs, "queue.reserve given 60").unwrap();
+        let wrong = run(&mut jobs, &["queue.giveUp", &id, &"0".repeat(64)]);
+        assert_eq!(wrong.unwrap(), ["0"]);
+        let gone = run(&mut jobs, &["queue.giveUp", &id, &held[3]]);
+        assert_eq!(gone.unwrap(), ["1"]);
+        assert_eq!(ask(&mut jobs, "queue.reserve given 60"), Err("empty"));
+        assert_eq!(
+            ask(&mut jobs, "queue.failedIds given 0 100").unwrap(),
+            [id.as_str()]
+        );
+        // The key holds as for any failed job, and a rerun has all attempts again.
+        assert_eq!(add(&mut jobs, "given", "text", "0", "5", "once"), id);
+        let rerun = run(&mut jobs, &["queue.retryFailed", "given", &id]);
+        assert_eq!(rerun.unwrap(), ["1"]);
+        for attempt in ["1", "2"] {
+            let held = ask(&mut jobs, "queue.reserve given 60").unwrap();
+            assert_eq!(held[2], attempt);
+            run(&mut jobs, &["queue.retry", &id, &held[3], "0"]).unwrap();
+        }
+        // A handler that ran past its lease still ends the job, unless another has it.
+        let id = add(&mut jobs, "late", "", "0", "5", "");
+        let old = ask(&mut jobs, "queue.reserve late 1").unwrap();
+        pause(1100);
+        let new = ask(&mut jobs, "queue.reserve late 1").unwrap();
+        let gone = run(&mut jobs, &["queue.giveUp", &id, &old[3]]);
+        assert_eq!(gone.unwrap(), ["0"]);
+        pause(1100);
+        let gone = run(&mut jobs, &["queue.giveUp", &id, &new[3]]);
+        assert_eq!(gone.unwrap(), ["1"]);
+        assert_eq!(ask(&mut jobs, "queue.reserve late 60"), Err("empty"));
     });
 }
 

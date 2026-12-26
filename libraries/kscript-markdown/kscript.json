@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "name": "kscript/markdown",
   "kind": "library",
-  "version": "0.1.0-rc.8",
+  "version": "0.1.0-rc.10",
   "exports": { ".": "src/index.kscript" },
   "dependencies": {"kscript/view": {"shared": true}},
   "capabilities": []

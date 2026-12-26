@@ -341,6 +341,174 @@ def check_edges(kscript, root):
     print("A test read pages, followed links and kept cookies, and a failed check said both values")
 
 
+# Pressing buttons and reading elements, as a person does on a page.
+FORMS = '''import "kscript/http" as http
+import "kscript/routes" as routes
+import "kscript/web" as web
+
+fn page(): web.Response => routes.html(PAGE)
+fn sent(request: http.Request): web.Response => routes.text("{request.method} {request.path}?{request.query} {request.body}")
+struct Upload { a: string }
+fn upload(input: Upload): web.Response => routes.text("up {input.a}")
+fn saved(request: http.Request): web.Response => routes.text("{request.body} from {request.headers->get("origin", "")}")
+fn add(request: http.Request): routes.Redirect => routes.redirect(shelf)
+fn books(): web.Response => routes.html("<p class='flash good'>Saved</p>")
+
+routes {
+    get("/form", page)
+    get("/sent", sent)
+    post("/sent", sent)
+    post("/saved", saved)
+    post("/upload", upload)
+    post("/add", add)
+    get("/books", books)->name(shelf)
+}
+'''
+
+FORM = """<h1>Books</h1>
+<form method="post" action="/saved">
+  <input type="hidden" name="proof" value="a&amp;b">
+  <label>Title <input name="title" value="Dune"></label>
+  <label for="notes">Notes:</label> <textarea id="notes" name="notes">
+one &lt; two</textarea>
+  <label><input type="checkbox" name="gift"> Gift</label>
+  <fieldset><legend>Size</legend>
+    <label><input type="radio" name="size" value="s" checked> Small</label>
+    <label><input type="radio" name="size" value="l"> Large</label></fieldset>
+  <label>Tags <select name="tags" multiple><option value="new">New</option><option selected>Old</option></select></label>
+  <label>Shelf <select name="shelf"><option value="1">Front<option value="2">Back</select></label>
+  <input name="off" value="x" disabled>
+  <button name="go" value="save">Save</button>
+  <button name="go" value="draft">Save a draft</button>
+  <button disabled>Delete</button>
+  <p hidden><button>Secret</button></p>
+  <button type="button">Script only</button>
+</form>
+<ul id="list"><li class="book done" data-key="1">Dune</li><li class="book" data-key="2">Emma <button form="pick" name="id" value="2">Pick</button></li></ul>
+<ul><li data-key="3">Ulysses <button form="pick" name="id" value="3">Pick</button></li></ul>
+<form id="pick" action="/sent"><input type="hidden" name="from" value="list"></form>
+<form method="post" action="/add"><button aria-label="Add a book">+</button></form>
+<form method="post" action="/upload" enctype="multipart/form-data"><input name="a" value="1"><input type="submit" value="Upload"></form>
+<form method="post" action="sent?x=1"><input name="q"><input type="submit" value="Search"></form>
+<button>Loose</button>"""
+
+PRESS = '''import "kscript/test-app" as app
+
+fn testFill() {
+    let page = app.get("/form")
+    let saved = page->press("Save")
+    assert(saved->text() == "proof=a%26b&title=Dune&notes=one+%3C+two&size=s&tags=Old&shelf=1&go=save from http://localhost")
+    let filled = page->press("Save a draft", {title: "Emma", notes: "", gift: true, size: "Large", tags: ["new", "Old"], shelf: "Back"})
+    assert(filled->text()->startsWith("proof=a%26b&title=Emma&notes=&gift=on&size=l&tags=new&tags=Old&shelf=2&go=draft "))
+}
+fn testByLabel() {
+    let saved = app.get("/form")->press("Save", {Title: "Emma", Notes: "n", Gift: true, Size: "l", Shelf: 2, Tags: []})
+    assert(saved->text()->startsWith("proof=a%26b&title=Emma&notes=n&gift=on&size=l&shelf=2&go=save "))
+}
+fn testOtherForms() {
+    let page = app.get("/form")
+    assert(page->press("Pick", inside: "#list").status == 200)
+    assert(page->press("Pick", inside: "li[data-key=3]")->text() == "GET /sent?from=list&id=3 ")
+    assert(page->press("Search", {q: "a b"})->text() == "POST /sent?x=1 q=a+b")
+    let added = page->press("Add a book")
+    assert(added.path == "/books" and added->element(".flash")->hasClass("good"))
+    assert(page->press("Upload")->text() == "up 1")
+}
+fn testElements() {
+    let page = app.get("/form")
+    assert(page->element("h1").text == "Books")
+    assert(page->element("#list li.done").classes == ["book", "done"])
+    assert(page->element("li[data-key=2]").text == "Emma Pick")
+    assert(page->element("input[name=title]")->attribute("value") == "Dune")
+    assert(page->element("button[disabled]").text == "Delete")
+    assert(page->elements("li").length == 3)
+    assert(page->elements("ul li.book button").length == 1)
+    assert(page->elements(".missing").length == 0)
+}
+fn testReasons() {
+    fn reason(work: fn(): app.Reply): string {
+        try { let _ = work() } catch TestFailure as failure { return failure.reason }
+        return "none"
+    }
+    let page = app.get("/form")
+    assert(reason(fn(): app.Reply => page->press("Nothing")) == "noButton")
+    assert(reason(fn(): app.Reply => page->press("Secret")) == "noButton")
+    assert(reason(fn(): app.Reply => page->press("Script only")) == "noButton")
+    assert(reason(fn(): app.Reply => page->press("Pick")) == "buttons")
+    assert(reason(fn(): app.Reply => page->press("Delete")) == "disabled")
+    assert(reason(fn(): app.Reply => page->press("Loose")) == "noForm")
+    assert(reason(fn(): app.Reply => page->press("Save", {titel: "x"})) == "noField")
+    assert(reason(fn(): app.Reply => page->press("Save", {off: "x"})) == "noField")
+    assert(reason(fn(): app.Reply => page->press("Save", {proof: "x"})) == "hidden")
+    assert(reason(fn(): app.Reply => page->press("Save", {size: "xl"})) == "choice")
+    assert(reason(fn(): app.Reply => page->press("Save", {shelf: ["1", "2"]})) == "choice")
+    try { let _ = page->element(".missing") } catch TestFailure as failure { assert(failure.reason == "noElement") }
+}
+'''
+
+# A live component works without its script, and a test presses its buttons too.
+LIVE = '''import "kscript/component" as component
+import "kscript/routes" as routes
+import "kscript/view" as view
+
+type Title with [string] { min: 3, max: 20 }
+struct Item { id: int, name: string }
+fn stock(): list<Item> => [{id: 1, name: "Tea"}, {id: 2, name: "Bread"}]
+
+component Basket {
+    gone: list<int> = []
+    saved: string = ""
+    query: string = ""
+    computed items(): list<Item> => stock()->filter(fn(item) => not (item.id in gone))
+    action remove(id: int) => {gone: gone->push(id)}
+    action add(title: Title) => {saved: title}
+    ```html
+    <ul><k:for item in items()><li data-key="{item.id}">{item.name} <button on:click={remove(item.id)}>Remove {item.name}</button></li></k:for></ul>
+    <form on:submit={add}><p><label>Title <input bind={title}></label> <span class="wrong">{error(title)}</span></p><button>Add</button></form>
+    <label>Search <input bind={query}></label> <button on:click={draw}>Look</button>
+    <p role="status">{saved} {query}</p>
+    ```
+}
+
+fn basket() => ```html
+    <h1>Basket</h1>{Basket()}
+```
+
+routes { get("/basket", basket) }
+'''
+
+CLICKS = '''import "kscript/test-app" as app
+
+fn testClicks() {
+    let page = app.get("/basket")
+    let fewer = page->press("Remove Tea")
+    assert(fewer.status == 200 and fewer->elements("li").length == 1)
+    assert(fewer->press("Remove Bread")->elements("li").length == 0)
+}
+fn testSubmit() {
+    let short = app.get("/basket")->press("Add", {Title: "ab"})
+    assert(short.status == 422 and short->element(".wrong").text != "")
+    let added = short->press("Add", {title: "Coffee"})
+    assert(added.status == 200 and added->element("p[role=status]").text == "Coffee")
+    assert(added->press("Look", {Search: "tea"})->element("p[role=status]").text == "Coffee tea")
+}
+'''
+
+
+def check_forms(kscript, root):
+    project(root, FORMS.replace("PAGE", quoted(FORM)), {"press": PRESS})
+    found = cases(kscript, root, "tests/press.test.kscript")
+    assert len(found) == 5 and all(case["passed"] for case in found.values()), found
+    print("A test filled in forms, pressed their buttons and read elements")
+
+
+def check_live(kscript, root):
+    project(root, LIVE, {"clicks": CLICKS})
+    found = cases(kscript, root, "tests/clicks.test.kscript")
+    assert len(found) == 2 and all(case["passed"] for case in found.values()), found
+    print("A test clicked and submitted a live component")
+
+
 def check_other(kscript, root):
     """Only a test may ask the app."""
     project(root, 'import "kscript/test-app" as app\nimport "kscript/routes" as routes\necho app.get("/").status\n', {})
@@ -473,7 +641,68 @@ fn testSignIn() {
     test.expect(not open(cookie(guest)).body->contains("jo@example.test"))
 }
 fn testNobody() { test.expect(not open().body->contains("jo@example.test")) }
+
+// Signing in as a chosen person is three presses: the pages send their own proof.
+fn testActAsAPerson() {
+    let guest = open()
+    let person = {address: "ann@example.test", password: "fixture passphrase only"}
+    test.equal(guest->press("Register", person->set("name", "Ann")).status, 202)
+    let ann = guest->press("Sign in", {Email: person.address, Password: person.password})
+    test.equal(ann->element("p").text, "Done.")
+    let account = ann->visit("/")
+    test.equal(account->element("h1").text, "Hello Ann")
+    let saved = account->press("Save", {City: "Leeds"})
+    test.equal(saved.status, 200)
+    test.equal(ann->visit("/")->element("input[name=city]")->attribute("value"), "Leeds")
+    test.expect(not open().body->contains("ann@example.test"))
+}
 '''
+
+
+# A test reads what a real `->dispatch` queued in its own store. Queues and jobs
+# stand in the file of the app, and a block of another file is called: `jobs.Mail()`.
+JOBS = '''import "kscript/job" as job
+import "kscript/queue" as queue
+
+export queue Mail {}
+export job Greet(queues: [Mail]) {
+    name: string
+    fn handle(item: Greet): bool => true
+}
+
+export fn signUp(name: string) {
+    let _ = Greet->dispatch(name: name)
+}
+'''
+QUEUED = '''import "kscript/job" as job
+import "../jobs.kscript" as jobs
+
+fn testSignUpQueuesAGreeting() {
+    jobs.signUp("Ann")
+    let seen = job.fake()->collect(jobs.Mail())
+    assert(seen->count(jobs.Greet()) == 1)
+    assert(seen->pushed(jobs.Greet())[0].name == "Ann")
+}
+'''
+
+
+def check_dispatch(kscript, root, service):
+    application(root, ["job", "queue"], {"jobs.kscript": JOBS})
+    path = root / "kscript.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    for name in ("kscript/job", "kscript/queue", "kscript/service"):
+        data["dependencies"][name]["service"] = True
+    path.write_text(json.dumps(data), encoding="utf-8")
+    env = dict(os.environ, KSCRIPT_HOME=str(root.parent / "home"))
+    env.pop("KSCRIPT_ENV", None)
+    (root / "tests").mkdir()
+    (root / "tests/queue.test.kscript").write_text(QUEUED, encoding="utf-8")
+    for args in (["lock", "--tests"], ["test", "--service", str(service), "--temp-data", "--json"]):
+        proc = subprocess.run([kscript, *args], cwd=root, env=env, capture_output=True, timeout=240)
+        assert proc.returncode == 0, proc.stdout
+    case, = json.loads(proc.stdout)["result"]["cases"]
+    assert case["passed"], case
+    print("A test read what a real dispatch had queued")
 
 
 def check_sign_in(kscript, root, service):
@@ -493,9 +722,9 @@ def check_sign_in(kscript, root, service):
     config.touch(mode=0o600)
     config.write_text(json.dumps({"identity": str(real)}), encoding="utf-8")
     cases, _ = run_tests(kscript, root, {"person.test.kscript": PERSON}, ["--service", str(program), "--temp-data"])
-    assert len(cases) == 2 and all(case["passed"] for case in cases.values()), cases
+    assert len(cases) == 3 and all(case["passed"] for case in cases.values()), cases
     assert not real.exists()
-    print("A test signed a person in, and no other request was theirs")
+    print("A test signed a person in, also by pressing the buttons, and no other request was theirs")
 
 
 if __name__ == "__main__":
@@ -510,6 +739,7 @@ if __name__ == "__main__":
         root = Path(folder).resolve() / "app"
         if args.service:
             check_sign_in(cli_path, root, args.service.resolve(strict=True))
+            check_dispatch(cli_path, root.parent / "queued", args.service.resolve(strict=True))
             raise SystemExit
-        for step in (check_guide, check_served, check_edges, check_other, check_same_answers, check_secrets, check_silent):
+        for step in (check_guide, check_served, check_edges, check_forms, check_live, check_other, check_same_answers, check_secrets, check_silent):
             step(cli_path, root.parent / step.__name__)

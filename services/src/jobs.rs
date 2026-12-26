@@ -73,6 +73,9 @@ trait Store: Send {
     ) -> Result<Taken>;
     fn ack(&mut self, id: i64, lease: &str) -> Result<bool>;
     fn retry(&mut self, id: i64, lease: &str, delay: i64) -> Result<bool>;
+    /// Ends a job where it is: it counts as failed, with its ID and key. Also after the lease, while
+    /// nobody else has reserved the job.
+    fn give_up(&mut self, id: i64, lease: &str) -> Result<bool>;
 
     fn failed(&mut self, name: &str) -> Result<i64>;
     fn failed_ids(&mut self, name: &str, after: i64, limit: i64) -> Result<Vec<i64>>;
@@ -129,7 +132,11 @@ trait Store: Send {
     fn rewind(&mut self, millis: i64);
 }
 
-pub struct Jobs(Box<dyn Store>);
+pub struct Jobs(Box<dyn Store>, Held);
+
+/// The job that the program of this provider runs now: its ID, attempt,
+/// attempts and queue. Only that program is told, and nothing is stored.
+type Held = Vec<String>;
 
 /// Where the queue is kept. The scheme of `url` decides.
 pub struct Place {
@@ -213,6 +220,10 @@ fn all(values: impl IntoIterator<Item = i64>) -> Reply {
 }
 
 impl Jobs {
+    fn of(store: Box<dyn Store>) -> Self {
+        Self(store, vec![])
+    }
+
     #[cfg(test)]
     pub fn open(path: &str) -> Result<Self> {
         Self::open_with(Place {
@@ -227,7 +238,7 @@ impl Jobs {
         let name = place.name.as_deref();
         if place.url.starts_with("postgres://") || place.url.starts_with("postgresql://") {
             let store = pg::Postgres::open(&place.url, (place.ca.as_deref(), place.private), name)?;
-            return Ok(Self(Box::new(store)));
+            return Ok(Self::of(Box::new(store)));
         }
         if crate::redis::named(&place.url) {
             let place = crate::redis::Place {
@@ -235,12 +246,12 @@ impl Jobs {
                 ca: place.ca.as_deref(),
                 private: place.private,
             };
-            return Ok(Self(Box::new(redis::Redis::open(place, name)?)));
+            return Ok(Self::of(Box::new(redis::Redis::open(place, name)?)));
         }
         if place.ca.is_some() || name.is_some() || place.url.contains("://") {
             return Err("configuration");
         }
-        Ok(Self(Box::new(sqlite::Sqlite::open(&place.url)?)))
+        Ok(Self::of(Box::new(sqlite::Sqlite::open(&place.url)?)))
     }
 
     pub fn lost(&self) -> bool {
@@ -249,6 +260,22 @@ impl Jobs {
 
     pub fn call(&mut self, fields: &[String]) -> Reply {
         let (op, rest) = fields.split_first().ok_or("operation")?;
+        match (op.as_str(), rest) {
+            ("queue.holding", []) => {
+                self.1.clear();
+                return Ok(vec![]);
+            }
+            ("queue.holding", [job, attempt, attempts, name]) => {
+                id(job)?;
+                bound(attempt, 1, i64::MAX)?;
+                bound(attempts, 1, 100)?;
+                queue(name)?;
+                self.1 = rest.to_vec();
+                return Ok(vec![]);
+            }
+            ("queue.held", []) => return Ok(self.1.clone()),
+            _ => {}
+        }
         let store = &mut self.0;
         match (op.strip_prefix("queue.").ok_or("operation")?, rest) {
             ("now", []) => one(store.now()?),
@@ -271,6 +298,7 @@ impl Jobs {
                 self.reserve(name, ttl, Some((queue(owner)?, bound(rest, 0, i64::MAX)?)))
             }
             ("ack", [job, lease]) => flag(store.ack(id(job)?, &digest(lease))?),
+            ("giveUp", [job, lease]) => flag(store.give_up(id(job)?, &digest(lease))?),
             // A failed final attempt is terminal even if the caller asks for a delay.
             ("retry", [job, lease, delay]) => {
                 flag(store.retry(id(job)?, &digest(lease), bound(delay, 0, MONTH)?)?)

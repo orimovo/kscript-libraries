@@ -69,11 +69,17 @@ command -v redis-server || { sudo apt-get update -q; sudo apt-get install -y --n
 # With a Redis server of its own beside the file and PostgreSQL.
 redis=(python3 -B tests/redis_server.py python3 -B)
 python3 -B tests/redis.py "$cli" "$service"
-for entry in relations many where targets everyday model tables plans atomic changes; do
+for entry in relations many where targets everyday model tables plans atomic changes stamps queries fields search; do
   python3 -B tests/storage.py "$cli" "$service" --entry "storage-$entry.test.kscript"
 done
 "${redis[@]}" tests/atomic.py "$cli" "$service"
 python3 -B tests/orm_queries.py "$cli" "$service"
+# Meilisearch: a loopback stand-in, and with Docker the pinned image too.
+if command -v docker > /dev/null; then
+  python3 -B tests/search_server.py "$cli" "$service" --real
+else
+  python3 -B tests/search_server.py "$cli" "$service"
+fi
 python3 -B tests/form_asks.py "$cli" "$service"
 python3 -B tests/migration.py "$cli" "$service"
 python3 -B tests/database_command.py "$cli" "$service"
@@ -96,6 +102,8 @@ python3 -B tests/portable.py "$cli"
 python3 -B tests/openapi.py "$cli" "$service"
 python3 -B tests/client_files.py "$cli" "$service"
 python3 -B tests/client_waits.py "$cli" "$service"
+python3 -B tests/client_web.py "$cli" "$service"
+python3 -B tests/bucket.py "$cli" "$service"
 python3 -B tests/mail.py "$cli" "$service"
 python3 -B tests/mail_modes.py "$cli" "$service"
 python3 -B tests/mail_smtp.py "$cli" "$service"

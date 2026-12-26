@@ -22,6 +22,7 @@ PACKAGES = ("database", "migration", "orm", "sql")
 CALLS = {
     "migration.modifyCheck.condition": 'migration.block("m")->modifyCheck({})',
     "migration.statement.text": 'migration.block("m")->statement({})',
+    "orm.fromSql.text": "Book->fromSql({})",
     "sql.execute.text": "sql.execute({})",
     "sql.executeReturning.text": "sql.executeReturning({})",
     "sql.migration.down": "sql.migration(1, [], [{}])",
@@ -47,8 +48,8 @@ NOT_SQL = set("""
     migration.renameColumn.from migration.renameColumn.to migration.string.name
     migration.table.table migration.text.name migration.unique.columns migration.unique.name
     orm.bind.key orm.block.key orm.block.name orm.block.table orm.field.name
-    orm.linkSchema.dialect orm.model.key orm.model.nullable orm.model.table orm.rules.terms
-    orm.schema.dialect sql.adopt.ending
+    orm.linkSchema.dialect orm.model.key orm.ownedBy.owner orm.model.nullable orm.model.table orm.rules.terms
+    orm.schema.dialect orm.search.text sql.adopt.ending
 """.split())
 
 # A list, map or value of any type can hold text too. These take migrations and
@@ -65,7 +66,9 @@ BOUND = set("""
     migration.modifyDefault.value migration.modifyFill.value orm.askExists.except
     orm.askExists.values orm.askFree.except orm.askFree.values orm.delete.id orm.find.id
     orm.link.id orm.link.other orm.model.fields orm.paginate.page orm.unlink.id
-    orm.unlink.other orm.update.id sql.execute.params sql.executeReturning.params
+    orm.unlink.other orm.update.id orm.restore.id orm.forceDelete.id orm.touch.id sql.execute.params sql.executeReturning.params
+    orm.sync.id orm.sync.others orm.toggle.id orm.toggle.other
+    orm.block.index orm.block.unique orm.fromSql.params
     sql.query.params sql.statement.params
 """.split())
 
@@ -134,6 +137,7 @@ def check(cli, work):
     def codes(line):
         (work / "app.kscript").write_text(
             'import "kscript/migration" as migration\nimport "kscript/sql" as sql\n'
+            'import "kscript/orm" as orm\norm Book { id: orm.Id }\n'
             f'let built = "x"->repeat(2)\n{line}\n', encoding="utf-8")
         proc = subprocess.run([cli, "check", "app.kscript"], cwd=work, capture_output=True,
                               text=True, timeout=120)

@@ -39,6 +39,72 @@ Follow the [SQL setup](../kscript-sql/README.md) first, and give the program ser
 
 The table name is the model name in snake case and plural: `BlogPost` is `blog_posts`, `Category` is `categories`. Write `orm Shelf(table: "shelves")` for another one. A key of your own is `key: "code"` in the header, and then `create` takes it.
 
+## Lists, unique sets and indexes
+
+```kscript
+import "kscript/orm" as orm
+import "kscript/database" as database
+
+orm Vote(unique: [["poll_id", "voter"]], index: ["voter"]) { id: orm.Id, poll_id: int, voter: string, tags: list<string>, meta: map? = null }
+database.migrate([database.tables([Vote])])
+
+let vote = Vote->create(poll_id: 1, voter: "ada", tags: ["early"], meta: {from: "web"})
+echo Vote->find(vote.id)?.tags
+
+fn again(): string {
+    let copy = Vote->create(poll_id: 1, voter: "ada", tags: []) catch Validation => return err.errors[0].code
+    return "saved"
+}
+echo again()
+```
+
+It prints `[early]` and `unique`.
+
+| In the model | Meaning |
+| --- | --- |
+| `tags: list<string>`, `meta: map?`, a struct | Kept as JSON text and read back typed. A condition compares it with `null` only, and no order, group or index takes it |
+| `unique: [["poll_id", "voter"]]` | No two rows with the same pair. One name alone is `name: string(unique)` |
+| `index: ["voter", ["poll_id", "voter"]]` | An index to read by, on one field or several |
+
+`database.tables` and `kscript db make` write both. ⚠️ Taking one out of the model leaves it in the database.
+
+## Owned rows
+
+```kscript
+import "kscript/orm" as orm
+import "kscript/database" as database
+
+orm Note with [orm.Owned] { id: orm.Id, text: string }
+database.migrate([database.tables([Note])])
+
+let mine = Note->ownedBy("ann")
+let note = mine->create(text: "milk")
+Note->ownedBy("bob")->create(text: "bread")
+echo mine->all()->map(fn(found) => found.text)
+echo "{note.owner} {Note->ownedBy("bob")->find(note.id)} {Note->anyOwner()->count()}"
+```
+
+It prints `[milk]` and `ann null 2`.
+
+`with [orm.Owned]` adds `owner`, the user's subject or any other text. Forgetting whose rows you read is an error, not a leak.
+
+| Call | Result |
+| --- | --- |
+| `Note->ownedBy(user.subject)` | Only that owner's rows, for every read, count, change and delete. `create` writes the owner |
+| `Note->anyOwner()` | Every row, for a task or an administrator. It cannot `create` |
+| `Note` without either | Refused with `ModelError`, also in route-model binding: find the row in the handler |
+
+| Rule | |
+| --- | --- |
+| Changing the owner | Refused. Only `anyOwner()->update(id, owner: …)` gives a row away |
+| Relations, `having`, `counts` | Owned rows on the other side keep to the same owner. From a model that has no owner, say it: `from: Note->ownedBy(me)` |
+| `link`, `unlink`, `toggle`, `sync` | Both rows must be the owner's. So from a model that has no owner they are refused for owned rows: call them on the owned model |
+| An ID in a row of an owner | `create`, `update`, `save` and `updateAll` take the ID of your own row, or of a row without an owner. Another's reads as a missing one: `Validation` `reference` |
+| ⚠️ A bare `Note.Id` | It is checked against a column named `owner`. When the other model's owner field has another name, or `owner` there means something else, add its `BelongsTo` relation |
+| ⚠️ A model without an owner | Nothing checks whose row its ID names, link models included. Check `Note->ownedBy(me)->find(id)` first |
+| ⚠️ Written SQL | `sql.query` knows no owner. `fromSql` needs `anyOwner()` alone |
+| Unique values | Unique among all owners. `unique: [["owner", "slug"]]` makes them unique for each owner |
+
 ## Save
 
 | Call | Result |
@@ -82,6 +148,56 @@ It prints `stay 1` and `taken: guest`.
 | ⚠️ Data from outside | JSON and forms never take a default. A field that is missing there is refused |
 | ⚠️ IDs have gaps | PostgreSQL uses up a number when a `create` fails |
 
+## Time stamps and soft deletes
+
+Add `with [..]` to a model. The library keeps the times, and `delete` then keeps the row.
+
+```kscript
+import "kscript/orm" as orm
+import "kscript/database" as database
+
+orm Post with [orm.Timestamps, orm.SoftDeletes] { id: orm.Id, title: string }
+database.migrate([database.tables([Post])])
+
+let post = Post->create(title: "Hello")
+echo post.created_at == post.updated_at
+
+Post->delete(post.id)
+echo "{Post->count()} {Post->withDeleted()->count()}"
+
+Post->restore(post.id)
+echo Post->count()
+```
+
+It prints `true`, `0 1` and `1`.
+
+| `with [..]` | Fields | What happens |
+| --- | --- | --- |
+| `orm.Timestamps` | `created_at`, `updated_at` | `create` writes both. `update`, `save`, `delete` and `restore` move `updated_at` |
+| `orm.SoftDeletes` | `deleted_at` | `delete` writes it. Every read, count, relation and `ask` line leaves the row out |
+
+| Call | Result |
+| --- | --- |
+| `Post->touch(id)` | The row with `updated_at` set to now |
+| `Post->withDeleted()->find(id)` | Reads deleted rows too |
+| `Post->onlyDeleted()->rows(20)` | Only the deleted rows |
+| `Post->restore(id)` | Takes a delete back. True, or false when there was nothing to take back |
+| `Post->forceDelete(id)` | Removes the row for good |
+
+| Good to know | |
+| --- | --- |
+| A time | Text in UTC, `2026-12-25T10:00:00Z`, so it sorts by time: `Post->latest(.created_at)` |
+| ⚠️ A unique value | Stays taken by a deleted row |
+| ⚠️ A person's data | A soft delete keeps it. Use `forceDelete` when it must go |
+| ⚠️ Rows that point to it | A soft delete leaves them, also with `cascade`: `cascade` and `setNull` run only on `forceDelete` |
+| ⚠️ Tokens and memberships | Those of a deleted owner are still there. Check the owner too: `User->find(token.user_id)` is null |
+| A new pointer to it | `create` and `update` refuse the ID of a deleted row (`Validation`), and `link` throws `NotFound`. A column that is not `deleted_at` is known only through a `BelongsTo` |
+| `with` and a relation | A deleted row is not loaded. Say `from: Post->withDeleted()` to load it |
+| The three times | `create`, `update` and `save` leave yours out, so a request cannot choose them. Bring in old times with SQL |
+| A table that is there | `timestamps()` and `softDeletes()` of [kscript/migration](../kscript-migration/README.md) add the columns. Old rows hold `null` |
+| Your own fields | `made: orm.CreatedAt?`, `changed: orm.UpdatedAt?` and `gone: orm.DeletedAt?` work without `with` |
+| ⚠️ The name `deleted_at` | Belongs to soft delete. A model that has it without soft delete is refused where it is declared. Add `with [orm.SoftDeletes]` and leave the field out, or name yours otherwise, such as `removed_at` |
+
 ## Find and filter
 
 | Call | Result |
@@ -90,6 +206,7 @@ It prints `stay 1` and `taken: guest`.
 | `User->findBy(email: address)` | The one row that matches, or null. Two matching rows throw `ModelError`, so name a unique field |
 | `Book->where(author_id: 1, pages: 412)` | Every named field must be equal. `null` means the field is null |
 | `Book->where(.pages > 300 and .title->contains("sea", ignoreCase))` | A condition over the fields |
+| `Book->search(text, [.title, .body])` | The rows that hold every word, best match first. See [Search by words](#search-by-words) |
 | `->rows(20, offset: 40)` | At most 100 rows |
 | `->paginate(20, page: text)` | `items`, `page`, `lastPage`, `total`, `from`, `to`, `hasMore`. Text that is no page number is page 1 |
 | `->orderBy(.price, desc)`, `->latest()`, `->oldest(.day)` | The order. A second `orderBy` sorts the rows the first left equal |
@@ -137,6 +254,105 @@ A condition is made of these. The compiler refuses any other.
 | Limits | 64 tests, 8 levels of brackets, 200 values in a list, 256 values together |
 | ⚠️ Text order | `orderBy` sorts text as the database does. SQLite puts capitals first. `<` and `>` in a condition compare by character code on both |
 
+## Many rows, groups and counts
+
+```kscript
+import "kscript/orm" as orm
+import "kscript/database" as database
+
+orm Author { id: orm.Id, name: string, books: orm.HasMany<Book> }
+orm Book { id: orm.Id, author_id: Author.Id, title: string, pages: int = 100, shelf: string = "new", tags: orm.ManyToMany<Tag> }
+orm Tag { id: orm.Id, name: string, books: orm.ManyToMany<Book> }
+database.migrate([database.tables([Author, Book, Tag])])
+
+let ada = Author->create(name: "Ada")
+let ben = Author->create(name: "Ben")
+let dune = Book->create(author_id: ada.id, title: "Dune", pages: 412)
+Book->create(author_id: ada.id, title: "Emma", pages: 474, shelf: "old")
+let maths = Tag->create(name: "maths")
+Book->sync(dune.id, .tags, [maths.id])
+
+for book in Book->having(.tags, Tag->where(name: "maths"))->all() => echo book.title
+echo Author->notHaving(.books)->all()->map(fn(author) => author.name)
+
+let authors = Author->orderBy(.name)->rows(20)
+echo Author->counts(.books, authors)
+for shelf in Book->countBy(.shelf) => echo "{shelf.key}: {shelf.value}"
+
+echo Book->where(.pages > 450)->updateAll(shelf: "long")
+echo Book->orderBy(.title)->pluck(.title)
+echo Book->distinct(.shelf)
+```
+
+It prints `Dune`, `[Ben]`, `[2, 0]`, `new: 1`, `old: 1`, `1`, `[Dune, Emma]` and `[long, new]`.
+
+| Call | Result |
+| --- | --- |
+| `Book->all()` | Every row that matches, in the order of `orderBy`, as far as memory goes. ⚠️ One list still holds at most 10,000 items |
+| `Book->after(last)->rows(500)` | The rows after the record `last`, to go through any number of rows piece by piece |
+| `Book->where(…)->updateAll(shelf: "old")` | Changes every matching row in one statement and gives the number |
+| `->where(…)->deleteAll()` | Deletes them, or marks them with `orm.SoftDeletes` |
+| `->where(…)->forceDeleteAll()` | Removes them for good, deleted or not |
+| `Book->deleteAll(everyRow: true)` | Really every row. `updateAll` and `forceDeleteAll` take it too |
+| `Book->countBy(.shelf)` | `key` and `value` for each shelf, `null` last |
+| `->sumBy(.shelf, .pages)`, `averageBy`, `minBy`, `maxBy` | The same with a figure of another field |
+| `Author->counts(.books, authors)` | How many books each of these authors has, in their order. `from:` counts only some |
+| `Book->having(.tags, Tag->where(…))` | Only rows with such a related row. `Book->having(.tags)` takes any |
+| `Author->notHaving(.books)` | Only rows without one |
+| `Book->pluck(.title, limit: 20)` | One column, so long texts are not read |
+| `Book->distinct(.shelf)` | Each value once, sorted |
+| `Book->random()`, `Book->sample(3)` | One row, or some, picked at random without sorting the table |
+| `Book->where(…)->toSql()` | The SQL and its values that `rows` would send. Nothing runs |
+| `Book->dirty(book)` | The fields of a changed record that differ from the stored row |
+| `Book->fresh(book)` | The stored row again |
+| `Book->create(book->set("title", "Dune II"))` | A copy of a row, with a new ID |
+| `Book->sync(id, .tags, [1, 2])` | The links are exactly these |
+| `Book->fromSql("SELECT * FROM books WHERE pages > $1", params: [300])` | Your SQL, read as records with their relations. All columns, no `where` |
+| `Book->toggle(id, .tags, 1)` | Links them, or unlinks them. True when linked now |
+
+| Good to know | |
+| --- | --- |
+| ⚠️ No `where` | `updateAll`, `deleteAll` and `forceDeleteAll` refuse, so a forgotten one never changes every row. A search for no text (`startsWith("")`) or `not in []` is no `where`. To mean every row, write `everyRow: true` |
+| A rule between fields | `updateAll` must name every field that the rule reads |
+| Through another relation | `Note->having(.book, Book->where(author_id: ada.id))` reads the notes of an author. `with([.books], from: Book->where(…))` limits what is loaded |
+| A hidden field | `distinct` and grouping by it are refused, and `toSql` shows `[hidden]` |
+| Limits | 1,000 groups or distinct values, 200 links in one `sync`, 4 relation conditions inside each other |
+
+## Search by words
+
+`Book->search(text, [.title, .body])` is for a search box. It works on the table itself, so there is no index to build, fill or clear.
+
+```kscript
+import "kscript/orm" as orm
+import "kscript/database" as database
+
+orm Book { id: orm.Id, title: string, body: string, pages: int }
+database.migrate([database.tables([Book])])
+Book->create(title: "Café Cosmos", body: "A diner among the stars", pages: 120)
+Book->create(title: "Dune", body: "Frank Herbert", pages: 412)
+Book->create(title: "Frank Herbert", body: "Wrote Dune and more", pages: 90)
+
+echo Book->search("cafe cosm", [.title, .body])->rows(10)->map(fn(book) => book.title)
+echo Book->search("dune", [.title, .body])->rows(10)->map(fn(book) => book.title)
+echo Book->search("herbert", [.title, .body])->where(.pages > 100)->count()
+
+let page = Book->search("", [.title])->orderBy(.pages, desc)->paginate(2, page: "1")
+echo page.items->map(fn(book) => book.pages)
+```
+
+It prints `[Café Cosmos]`, `[Dune, Frank Herbert]`, `1` and `[412, 120]`.
+
+| Rule | |
+| --- | --- |
+| Words | A row must hold every word, each in any of the fields |
+| Match | Part of a word is enough. Letter case and accents do not count |
+| Order | The best match first: a word in an earlier field counts for more. After `orderBy` your order comes first |
+| No text | `null`, `""` or only spaces keeps every row |
+| With `where` | Both hold, in either order. Every read and write keeps to them |
+| Fields | 1 to 8 text fields. A `hidden` field is refused |
+| Long input | The first 8 words of the first 512 characters. A word is cut at 64 |
+| Speed | The database reads every row that `where` leaves. For many thousands of rows narrow with `where`, or use a search server |
+
 ## Relations
 
 ```kscript
@@ -168,7 +384,7 @@ It prints `Dune: 1 note, 1 tag` and `Dune by Ada`.
 | `books: orm.HasMany<Book>` | The books with this author's ID | `->all()` |
 | `profile: orm.HasOne<Profile>` | The one row with this ID | `->one()`, null when there is none |
 | `author: orm.BelongsTo<Author>` | The row that `author_id` points to | `->one()` |
-| `tags: orm.ManyToMany<Tag>` | Rows linked by a table that KScript makes. `link` and `unlink` change the links | `->all()` |
+| `tags: orm.ManyToMany<Tag>` | Rows linked by a table that KScript makes. `link`, `unlink`, `sync` and `toggle` change the links | `->all()` |
 
 | Rule | |
 | --- | --- |
@@ -231,4 +447,4 @@ It is stored in the columns `target_type` and `target_id`. ⚠️ One column can
 
 MySQL and MariaDB are not supported: `kscript-services` has no driver for them.
 
-Tested on SQLite and PostgreSQL 17 with `python3 -B tests/storage.py KSCRIPT SERVICES --entry storage-NAME.test.kscript` for `everyday`, `where`, `relations`, `many`, `targets`, `tables`, `model` and `plans`. `python3 -B tests/orm_queries.py KSCRIPT SERVICES` counts the queries.
+Tested on SQLite and PostgreSQL 17 with `python3 -B tests/storage.py KSCRIPT SERVICES --entry storage-NAME.test.kscript` for `everyday`, `where`, `relations`, `many`, `targets`, `tables`, `model`, `plans`, `queries`, `fields` and `search`. `python3 -B tests/orm_queries.py KSCRIPT SERVICES` counts the queries.

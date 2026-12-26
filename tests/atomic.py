@@ -66,7 +66,7 @@ import "kscript/queue" as queue
 import "kscript/shared" as state
 fn send(name: string): bool {
     if name == "redis" => return redis.set("atomic", "x")
-    if name == "queue" => return queue.enqueue("atomic", "x") != ""
+    if name == "queue" => return queue.enqueue("atomic", "x") > 0
     return state.put("atomic", "x", ttl: 1m) != ""
 }
 fn both(name: string, hide: bool): bool->atomic() {

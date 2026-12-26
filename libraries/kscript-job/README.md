@@ -95,6 +95,50 @@ echo job.forgetBatch("books-june")
 | Retries | The queue's `retries`, at most 90. `lost` is the code when a worker died in the last attempt, also just before your code ran |
 | Upgrade | ⚠️ Only workers with `kscript/worker` 0.2.0-rc.2 or newer run batch jobs. Older ones leave them alone |
 
+## One job after another
+
+```kscript
+import "kscript/job" as job
+import "kscript/queue" as queue
+import "kscript/worker" as worker
+
+queue Media(retries: 3) {}
+
+job Resize(queues: [Media]) {
+    id: int
+    fn handle(item: Resize): bool => item.id > 0
+}
+
+job Publish(queues: [Media]) {
+    id: int
+    fn handle(item: Publish): bool {
+        let now = job.current()
+        echo "try {now?.attempt} of {now?.attempts}"
+        return true
+    }
+}
+
+job.chain([Resize->prepare(id: 7), Publish->prepare(id: 7)])->send()
+for turn in 0..2 { let outcome = worker(queue: Media, jobs: [Resize, Publish], maxIdlePolls: 1) { } }
+```
+
+| About | Rule |
+| --- | --- |
+| Order | Each job is queued when the one before succeeded, on its own queue, with its own delay and attempts |
+| Failure | A job that fails for good stops the rest. The failed list shows it by name, `rerun` goes on from there, `forget` removes the rest too |
+| Look | `kscript queue show ID` names what comes after |
+| Size | One to 50 typed jobs, together at most 8,000 characters. Only the first may have a `key` |
+| A worker dies | ⚠️ A job can run twice, and so can the job that follows it. Make them safe to repeat |
+| A batch | A chain can be the `whenFinished` job or be sent alone, not one of the jobs of a batch |
+| Upgrade | ⚠️ Every worker of the queue needs `kscript/worker` 0.2.0-rc.8. Older ones refuse a chain |
+
+## The running job and giving up
+
+| Call, inside `handle` | Result |
+| --- | --- |
+| `job.current()` | `id`, `attempt`, `attempts` and `queue`, or null outside a worker. Needs `kscript-services` 0.1.0-rc.34. A test that calls `->handle` of such a job runs with `--service local`, else `KS_GRANT` |
+| `return job.giveUp("card declined")` | The job fails for good at once, with [this text](../kscript-queue/README.md#give-up-at-once). Needs `kscript-services` 0.1.0-rc.34 to keep its ID and key |
+
 ## See what the code queued
 
 Let the code return prepared jobs and send them in one place. A test then reads them and nothing runs.
@@ -123,7 +167,29 @@ echo seen.dispatched[1].delaySeconds
 | `->count(Greet)`, `->pushed(Greet)` | How many, and the fields of each |
 | `->collect(Mail)` | What a real `->dispatch` or `batch` queued in the test's own store. It puts the jobs back. That uses up one attempt of each, and a job on its last attempt starts afresh. Delayed jobs are not seen |
 
-A fake does not catch a real `->dispatch`. With `collect` the test needs a store: `kscript run x.test.kscript --service /path/to/kscript-services`.
+A fake does not catch a real `->dispatch`: `collect` reads it from the test's own store. Run no code of yours differently:
+
+```kscript fragment
+import "kscript/job" as job
+import "../jobs.kscript" as jobs
+
+fn testSignUpQueuesAGreeting() {
+    jobs.signUp("Ann")
+    let seen = job.fake()->collect(jobs.Mail())
+    assert(seen->count(jobs.Greet()) == 1)
+    assert(seen->pushed(jobs.Greet())[0].name == "Ann")
+}
+```
+
+```sh
+kscript test --service /path/to/kscript-services --temp-data
+```
+
+| | |
+| --- | --- |
+| `jobs.kscript` | Your own file with `export queue Mail {}`, `export job Greet` and the function that dispatches |
+| A queue or job of another file | Is called: `jobs.Mail()` |
+| A queue or job in the test file | Only the top level of the file sees its name, not a test function |
 
 ## Test a handler
 
@@ -152,7 +218,7 @@ In a test file it is `assert Shorten->handle({title: "Dune", length: 2})`.
 | --- | --- |
 | That a job is sent, with its fields | [`job.fake()`](#see-what-the-code-queued) |
 | What the handler does | `Shorten->handle({..})` |
-| Both together | `kscript test --jobs now`, which runs each job in the line that dispatches it. `->schedule`, `sendAll` and `batch` stop with an error |
+| Both together | `kscript test --jobs now`, which runs each job in the line that dispatches it. `->schedule`, a chain, `sendAll` and `batch` stop with an error |
 | The real queue | `kscript test --service local`, with a fresh one for each test file |
 
 ## Grants
@@ -174,6 +240,5 @@ Declare `kscript/job` with `"service": true` beside `kscript/queue`. A job reach
 
 | Wanted | Waits for |
 | --- | --- |
-| A fake that catches `->dispatch` in `kscript test` | A service stand-in in the test runner, which has no `--service` today |
 | A required field missing from `dispatch` as a compile error | Today it is `KS_THROW` before anything is queued |
 | `dispatch(item, on:)` with the payload as one value | Named fields are the typed form for now |

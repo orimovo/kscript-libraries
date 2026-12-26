@@ -31,16 +31,16 @@
         "sha256": "e5c0339bf4ff263e02b7b6b1849762703a95bbf9f0edc81f619956e16b8b4b10",
         "version": "0.3.0-rc.16"
       },
-      "sha256": "50f371840d6306c9421aff3e4ea6e743fa5098f9998e0681cf30237d6336f1a4"
+      "sha256": "c6a4b7df7f883f55c256762766751c9ecd37e89c9571b85b8ce6ddda58b92f6a"
     },
     "kscript-i18n/src/index.kscript": {
       "imports": {},
       "manifest": {
         "name": "kscript/i18n",
-        "sha256": "40d1b935a25c2f32cd41b08aeb35b552549afde822e76643d97c5f9650a22f9b",
-        "version": "0.3.0"
+        "sha256": "703bfd2922e61421e4a7cb6bd579368d14410d2a1d7960bf9480bc44e502a132",
+        "version": "0.4.0"
       },
-      "sha256": "3a626040dff62ece48fef69f337ea9c046de9a46d08219d4e4385fb81280454d"
+      "sha256": "7ff54ee8c631cc3e6d4652009fa64c64e699e22d20ee0ee15b34e1ae9dfebe4d"
     },
     "kscript-router/src/index.kscript": {
       "imports": {},

@@ -6,6 +6,7 @@ import json
 import re
 import sys
 from pathlib import Path
+import subprocess
 from zipfile import ZipFile, ZipInfo
 
 from compiler_range import satisfies
@@ -54,6 +55,52 @@ def source(name, libraries):
         raise ValueError(f"Symlink in library path: {name}")
     # Preserve line endings as well as Unicode. Locks hash the original bytes.
     return read(path, MAX_CATALOG).decode("utf-8")
+
+
+def released(root):
+    """One "name version digest" line for each package version that has a tag.
+
+    `kscript lib update` moves a copy without a pin, as `kscript make app`
+    leaves it, only while it holds exactly the bytes of one of these.
+    """
+    if not (root / ".git").exists():
+        return ""
+
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(root), *args])
+
+    tags = git("for-each-ref", "--format=%(refname:strip=2)", "refs/tags/*/v*").decode().split()
+    if not tags:
+        return ""
+    lines = set()
+    with subprocess.Popen(["git", "-C", str(root), "cat-file", "--batch"],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as objects:
+        def blob(name):
+            objects.stdin.write(name.encode() + b"\n")
+            objects.stdin.flush()
+            header = objects.stdout.readline().split()
+            if header[-1] == b"missing":
+                return None
+            return objects.stdout.read(int(header[2]) + 1)[:-1]
+
+        for tag in tags:
+            slug, _, version = tag.partition("/v")
+            for base in ("libraries", "providers"):
+                folder = f"{tag}:{base}/kscript-{slug}"
+                manifest = blob(f"{folder}/kscript.json")
+                if manifest is None:
+                    continue
+                code = [blob(f"{folder}/{name}") for name in
+                        ["src/index.kscript", *json.loads(manifest).get("parts", [])]]
+                if None in code:
+                    continue
+                # As `lib add` pins it: the manifest, then the source and its parts.
+                digests = "".join(sha256(text).hexdigest() for text in code)
+                source = digests if len(code) == 1 else sha256(digests.encode()).hexdigest()
+                both = sha256(manifest).hexdigest() + source
+                lines.add(f"kscript/{slug} {version} {sha256(both.encode()).hexdigest()}\n")
+                break
+    return "".join(sorted(lines))
 
 
 def package_build(folder):
@@ -117,6 +164,9 @@ def build(editor, output, libraries=LIBRARIES, builds=None, tag=None, compiler=N
         if data["schemaVersion"] != 1 or data["exports"] != {".": "src/index.kscript"}:
             raise ValueError(f"Unsupported manifest or entry point: {manifest}")
         files[entry] = source(entry, folder.parent)
+        if re.search(r'^import "\.', files[entry], re.M):
+            # The compiler allows it in a path dependency only.
+            raise ValueError(f"A catalogue package imports packages, not files: {entry}")
         parts = data.get("parts", [])
         if not isinstance(parts, list) or not (int("parts" in data) <= len(parts) <= 32):
             raise ValueError(f"Invalid parts in {manifest}")
@@ -151,6 +201,9 @@ def build(editor, output, libraries=LIBRARIES, builds=None, tag=None, compiler=N
             files |= sources
         else:
             print("Excluded the sign-in pages: a package is not in this catalogue", file=sys.stderr)
+
+    if history := released(root):
+        files["released.txt"] = history
 
     vsix = read(editor, MAX_EDITOR)
     with ZipFile(BytesIO(vsix)) as archive:

@@ -67,8 +67,14 @@ jobs:
           echo "version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])')" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          # The catalog/ tags, for the comparison of exported functions.
+          fetch-depth: 0
           persist-credentials: false
       - run: test -z "$(git ls-files '*.vsix')"
+      - run: python3 -B tests/api_check.py
+      # An old call must not build and do something else.
+      - if: github.event_name == 'pull_request'
+        run: python3 -B tools/api_check.py
       - run: python3 -B tests/builds.py
       - run: python3 -B tests/catalog.py
       - run: python3 -B tests/programs.py
@@ -105,6 +111,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          # The version tags: the catalogue lists what each release held.
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
