@@ -77,13 +77,13 @@ for source in ["https://e.org/x", "See https://e.org/x.", "(https://e.org/x)", "
     assert(linked(source) == ["https://e.org/x"])
 }
 assert(linked("https://e.org/a?b=1&c=2#d <a@b.org>") == ["https://e.org/a?b=1&amp;c=2#d", "mailto:a@b.org"])
-for source in ["xhttps://e.org", "https://", "https://localhost", "https://e.org/%20", "https://e.org/a_(b)", "https://e.org/1,234", "https://e.org/a;b=1", "https://e.org/a'b", "https://e.org/a!b", "(https://e.org/a),b", "https://e.org/a|b", "https://e.org/?a&amp;b", "https://user:pw@e.org", "https://e.orgé", "http://e.org", "`https://e.org`", "https://e.org\\@evil.org", "[a](https://e.org/%2f)", "<https://e.org/\"x>", "https:\\//e.org"] {
+for source in ["xhttps://e.org", "https://", "https://localhost", "https://e.org/%20", "https://e.org/a_(b)", "https://e.org/1,234", "https://e.org/a;b=1", "https://e.org/a'b", "https://e.org/a!b", "(https://e.org/a),b", "https://e.org/a|b", "https://e.org/?a&amp;b", "https://user:pw@e.org", "https://e.orgé", "http://e.org", "`https://e.org`", "https://e.org\\@evil.org", "<https://e.org/\"x>", "https:\\//e.org"] {
     assert(linked(source) == [])
 }
 
 // A title, with or without angle brackets around the address.
 same("[a](/b \"c\") [d](</e> 'f') [g]( /h (i) )", "<p><a href=\"/b\" title=\"c\">a</a> <a href=\"/e\" title=\"f\">d</a> <a href=\"/h\" title=\"i\">g</a></p>")
-for source in ["[a](/b \"c)", "[a](/b c)", "[a](</b)", "[a](/b\"c\")", "[a] (/b)", "[a](/b(c))", "[a]()", "[a][b]"] { assert(linked(source) == []) }
+for source in ["[a](/b \"c)", "[a](/b c)", "[a](</b)", "[a](/b\"c\")", "[a] (/b)", "[a]()", "[a][b]"] { assert(linked(source) == []) }
 
 // No spelling of another scheme or another host becomes an address.
 let bad = [

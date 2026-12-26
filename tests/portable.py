@@ -118,9 +118,51 @@ def exercise(kscript, root):
         ('markdown.pictured("https://example.org/a.png")', "KS_PRIVATE"),
     ])
     # The first two fill the step budget of a run.
-    for name in ("markdown-lines", "markdown-limits", "markdown-blocks"):
+    for name in ("markdown-lines", "markdown-limits", "markdown-blocks", "markdown-a25", "markdown-links"):
         load(name, ("markdown",))
         assert cli("run")["output"] == build(name)() == name
+    # Each mark at full length ends in a page or a MarkdownError, never in a
+    # limit of the run, which nothing can catch.
+    for mark in [*'!"#$%&\'()*+,-./:;<=>?@[\\]^_`{|}~a', "[a] ", "[a](/b) ", "<a@b.co> ", "a@b.co ", "https://e.org/x ", "$x$ ", "**a** ", "> " * 12, "- ", "|a", "if ",
+                 "[a](", "](", "[a](p.html) ", "<a ", "<a x='", "<!-- ", "<p>", "<div>\n", "<i>x</i> "]:
+        literal = json.dumps(mark).replace("{", "\\{")
+        for size in (65536, 262144):
+            fence = "```kscript\\n" if mark == "if " else "[a]: /b\\n\\n"
+            calls = [f"markdown.html(text, headingIds: true, math: true, most: {size}, anyLinks: true)->toString()"]
+            # Kept HTML takes another way through, and has its own run.
+            if "<" in mark:
+                calls.append(f"markdown.render(text, most: {size}, anyLinks: true, keepHtml: true)")
+            for call in calls:
+                entry.write_text(f'''import "kscript/markdown" as markdown
+
+let mark = {literal}
+let line = mark->repeat(9999->divFloor(mark.length)) + "\\n"
+let text = "{fence}" + line->repeat({size - 20}->divFloor(line.length))
+try {{ let _ = {call} }} catch MarkdownError {{ }}
+echo "ok"
+''', encoding="utf-8")
+                assert cli("run")["output"] == "ok", (mark, size, call)
+    # A page of headings with long addresses, deep in `%` codes, ends.
+    for url in ('"/%" + "25"->repeat(398)', '"/" + "a"->repeat(990)'):
+        entry.write_text(f'''import "kscript/markdown" as markdown
+
+let url = {url}
+let text = ("# [a](" + url + ") [a](" + url + ") [a](" + url + ")\\n")->repeat(80)
+let _ = markdown.render(text, headingIds: true, most: 262144)
+echo "ok"
+''', encoding="utf-8")
+        assert cli("run")["output"] == "ok", url
+    # A definition is checked once, however often it is used.
+    for url in ('"%25"->repeat(340)', '"/" + "%25"->repeat(340)'):
+        for more in ("", ", anyLinks: true"):
+            entry.write_text(f'''import "kscript/markdown" as markdown
+
+let u = {url}
+let text = "[a]: " + u + "\\n\\n" + ("# " + "[a]"->repeat(36) + "\\n")->repeat(8) + ("# [b](" + u + ") [b](" + u + ") [b](" + u + ")\\n")->repeat(20)
+let _ = markdown.render(text, headingIds: true{more})
+echo "ok"
+''', encoding="utf-8")
+            assert cli("run")["output"] == "ok", (url, more)
     validate("appdata", ("cache", "storage"), [
         'cache.memory()->put("key", "x", 0, 0s)',
         'cache.memory()->put("key", "x", 0, 1s, [""])',
