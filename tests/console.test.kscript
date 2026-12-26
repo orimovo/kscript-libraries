@@ -1,0 +1,56 @@
+import "kscript/console" as console
+import "kscript/terminal" as terminal
+
+struct Product { name: string, price: money, key: hidden string }
+
+fn testTableOfRecords() {
+    let rows = [Product(name: "Tea", price: GBP2.50, key: "k1"), Product(name: "Coffee", price: GBP12.00, key: "k2")]
+    let lines = console.table(rows).plain->split("\n")
+    // Names by the alphabet, a hidden field left out, money to the right.
+    assert(lines == [
+        "┌────────┬──────────┐",
+        "│ name   │    price │",
+        "├────────┼──────────┤",
+        "│ Tea    │  GBP2.50 │",
+        "│ Coffee │ GBP12.00 │",
+        "└────────┴──────────┘",
+    ])
+}
+
+fn testChosenColumnsTitlesAndSides() {
+    let rows = [{id: 7, name: "Tea", note: null}, {id: 12, name: "Sencha 緑茶", note: "a\nb\u{1b}[31m"}]
+    let text = console.table(rows, columns: ["name", "id", "note"], titles: {id: "No"}, align: {name: "center", id: "left"}, borders: false)
+    assert(text.plain->split("\n") == [
+        "   name      No  note",
+        "    Tea      7",
+        "Sencha 緑茶  12  a b[31m",
+    ])
+    // No character of a cell can move the cursor or change a colour.
+    assert(not text.shown->contains("\u{1b}[31m"))
+}
+
+fn testRowsAsLists() {
+    let text = console.table([["a", "b"], [1, true]], titles: ["x", "y"], borders: false).plain
+    assert(text == "x  y\na  b\n1  true")
+}
+
+fn testNoRows() {
+    assert(console.table([]).plain == "")
+    assert(console.table([], columns: ["a"], borders: false).plain == "a")
+}
+
+fn testRefused() {
+    let side = console.table([{a: 1}], align: {a: "middle"}) catch ConsoleError => null
+    assert(side == null)
+    let missing = console.table([1]) catch ConsoleError => null
+    assert(missing == null)
+    let many = console.table([{a: 1}], columns: (0..101)->map(->toString())) catch ConsoleError => null
+    assert(many == null)
+}
+
+fn testLargeTable() {
+    let rows = (0..5000)->map(fn(n) => {n: n})
+    assert(console.table(rows).plain->split("\n").length == 5004)
+    let over = console.table((0..5001)->map(fn(n) => [n])) catch ConsoleError => null
+    assert(over == null)
+}

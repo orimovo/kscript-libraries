@@ -1,0 +1,38 @@
+# Tables in a terminal
+
+`kscript/console` draws a list of records as a table.
+
+## Table
+
+```kscript
+import "kscript/console" as console
+import "kscript/terminal" as terminal
+
+let products = [{name: "Tea", price: GBP2.50, stock: 14}, {name: "Coffee", price: GBP12.00, stock: 3}]
+terminal.print(console.table(products, columns: ["name", "stock", "price"], titles: {name: "Product"}))
+```
+
+```text
+┌─────────┬───────┬──────────┐
+│ Product │ stock │    price │
+├─────────┼───────┼──────────┤
+│ Tea     │    14 │  GBP2.50 │
+│ Coffee  │     3 │ GBP12.00 │
+└─────────┴───────┴──────────┘
+```
+
+| Name | Does |
+| --- | --- |
+| `columns: ["name", "price"]` | These columns, in this order. Without it, every name by the alphabet |
+| `titles: {name: "Product"}` | Other headings. For rows that are lists, a list: `titles: ["x", "y"]` |
+| `align: {stock: "center"}` | `left`, `center` or `right`. Numbers and money stand to the right without it. A row that is a list has the columns `"0"`, `"1"` |
+| `borders: false` | Two spaces between columns, no lines |
+
+- A field that a record keeps `hidden` has no column.
+- A line end in a cell is a space, and no cell can move the cursor or change a colour.
+- Chinese, Japanese and emoji count as two places.
+- At most 5,000 rows and 100 columns. More is `ConsoleError`.
+
+Colours are left out for a file, a pipe and with `NO_COLOR`, as with [`kscript/terminal`](../kscript-terminal/README.md).
+
+Check: `python3 -B tests/console.py /path/to/kscript`.
