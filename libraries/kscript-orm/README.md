@@ -514,6 +514,20 @@ It prints `Dune: 1 note, 1 tag` and `Dune by Ada`.
 | Your own link table | `orm.ManyToMany<Tag>(through: PostTag)`, a model with one `Post.Id` and one `Tag.Id`. You create its rows |
 | ⚠️ Who may see it | A relation returns every linked row. Check access in the application |
 
+### Your own table of users
+
+The accounts stay with [kscript/auth](../kscript-auth/README.md). Give your records a user to join by keeping a model of your own, keyed on `user.subject`:
+
+```text
+orm Member { id: orm.Id, subject: string(unique), email: email, posts: orm.HasMany<Post> }
+orm Post { id: orm.Id, member_id: Member.Id, title: string, member: orm.BelongsTo<Member> }
+
+let me = Member->findBy(subject: user.subject) ?? Member->create(subject: user.subject, email: user.email)
+Post->with([.member])->latest()->rows(20)
+```
+
+⚠️ The address is a copy. Update it at sign-in when it changed.
+
 ## When the other row is deleted
 
 `database.tables` makes a foreign key, with an index, for each field that holds another model's ID.
