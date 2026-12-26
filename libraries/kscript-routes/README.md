@@ -146,7 +146,15 @@ A parameter typed by a [model](../kscript-orm/README.md#route-model-binding), su
 
 ## Resource routes
 
-`resource("/books", books, key: "book")` routes every standard action the module `books` exports. Missing actions are not routed. Modifiers such as `->can(canEdit)` apply to each route. `->name` is refused; name a route separately. Needs a compiler with resource children ([F15](https://github.com/orimovo/kscript-lang/blob/main/docs/elegant-blocks.md#f15--routes-after-f3f12)).
+`resource("/books", books, key: "book")` routes every standard action the module `books` exports. Missing actions are not routed. Modifiers such as `->can(canEdit)` apply to each route.
+
+| Write | Routes and names |
+| --- | --- |
+| `resource("/books", books, only: [index, show])` | Those two |
+| `resource("/books", books, except: [destroy])` | All but that one |
+| `resource("/books", books)->name(books)` | All, named `booksIndex`, `booksShow` and so on, for `routes.url(booksShow, id: 7)` |
+
+`only:`, `except:` and `->name` need the next compiler. Needs a compiler with resource children ([F15](https://github.com/orimovo/kscript-lang/blob/main/docs/elegant-blocks.md#f15--routes-after-f3f12)).
 
 | Export | Route |
 | --- | --- |

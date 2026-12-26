@@ -396,6 +396,12 @@ def exercise(command, cwd, fixture):
             check(b"GET /books/7/edit", 404)
             check(b"DELETE /books/7", 405, allow=b"GET, HEAD, PUT, PATCH")
             check(b"GET /admin/notes/3", 200, b"show 3")
+            check(b"GET /links", 200, b"/shelf /shelf/a%20b /list/7 /list")
+            check(b"GET /shelf/x", 200, b"show x")
+            check(b"POST /shelf", 405, allow=b"GET, HEAD")
+            check(b"PUT /shelf/x", 405, allow=b"GET, HEAD")
+            check(b"GET /shelf/create", 200, b"show create")
+            check(b"POST /list", 405, allow=b"GET, HEAD")
         elif fixture in ("can", "policy"):
             ann, bob, admin = (b"X-User: %s\r\n" % name for name in (b"ann", b"bob", b"admin"))
             check(b"GET /books/1", 200, b"book 1 by ann")
