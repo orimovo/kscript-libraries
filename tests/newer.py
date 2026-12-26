@@ -40,16 +40,6 @@ def understands(cli):
     return found
 
 
-def dates(cli):
-    """Whether this compiler has the `date` and `datetime` types."""
-    with tempfile.TemporaryDirectory() as tmp:
-        (Path(tmp) / "main.kscript").write_text('let day: date = "2026-01-01"\nlet at: datetime = "2026-01-01T00:00:00Z"\n', encoding="utf-8")
-        found = subprocess.run([str(Path(cli).resolve()), "check", "main.kscript"], cwd=tmp, capture_output=True).returncode == 0
-    if not found:
-        print("Skipped: date columns need a compiler with the date types")
-    return found
-
-
 def loosen(folder):
     """Let a copied package run on a branch compiler that still has the old number."""
     path = folder / "kscript.json"

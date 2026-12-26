@@ -1,4 +1,3 @@
-// Needs a compiler with the `date` and `datetime` types.
 import "kscript/sql" as sql
 import "kscript/orm" as orm
 import "kscript/migration" as migration
