@@ -119,6 +119,12 @@ fn sends()->undone() {
 fn longest()->undone(limit: 30s) {}
 fn endless()->undone(limit: 31s) {}
 fn instant()->undone(limit: 0ms) {}
+// Work that takes longer than the limit, with no call to the database.
+fn overruns()->undone(limit: 1ms) {
+    var seen = {}
+    for turn in 0..50000 { seen = seen->set("{turn}", turn) }
+    assert(seen->keys().length == 50000)
+}
 
 fn testRefusals() {
     var sent = "queued"
@@ -131,6 +137,9 @@ fn testRefusals() {
     var short = "ran"
     try { instant() } catch failure { short = failure.type }
     assert(short == "SqlError")
+    var late = "ran"
+    try { overruns() } catch failure { late = failure.code }
+    assert(late == "transaction_expired")
 }
 """
 

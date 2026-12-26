@@ -175,7 +175,7 @@ The rows that the case saves, changes or deletes are as before when it ends, als
 | | |
 | --- | --- |
 | Tables | Make them first, in `beforeEach()`. A migration inside an undone case is refused |
-| `undone(limit: 30s)` | How long the case may take, at most 30 seconds. More is `SqlError` |
+| `undone(limit: 30s)` | How long the case may take, at most 30 seconds. More is `SqlError`. A case that takes longer fails with `transaction_expired` |
 | A job, a mail, shared state, Redis, `sql.on(..)` | Throws `InTransaction`, also when the case catches it: nothing takes them back |
 | `->atomic()` inside | Works, and is undone with the case |
 | ⚠️ A case that calls `app.get` of kscript/test-app | Cannot be undone: `KS_GRANT`. Give it a file of its own and `--temp-data` |

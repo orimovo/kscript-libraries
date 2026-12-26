@@ -524,6 +524,8 @@ export modifier undone<T>(limit: duration = 30s) on fn(..): T {
         let done = step("sql.undo", level)
         // A call that no rollback takes back was refused, maybe caught by the test.
         if done[2] != "" => throw outside(done[2])
+        // It may have ended by itself, and then the case did not run as written.
+        if done[1] != "" => throw failed(done[1])
         return result
     } finally {
         if open { step("sql.undo", level) }
