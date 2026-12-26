@@ -802,9 +802,13 @@ fn render(op: map, dialect: Dialect, state: map, next: map, up: bool): list {
 fn inverse(ops: list, start: map, dialect: Dialect): list {
     var state = start
     var groups = []
+    var number = 0
     for op in ops {
-        groups = groups->push(undone(op, state))
-        state = applied(state, op, dialect)
+        number += 1
+        try {
+            groups = groups->push(undone(op, state))
+            state = applied(state, op, dialect)
+        } catch MigrationError as why { throw MigrationError "{placed(number, op)}: {why.message}" }
     }
     return groups->reverse()->flatten()
 }
@@ -861,11 +865,22 @@ fn undone(op: map, state: map): list {
 }
 
 // Both directions of one migration as steps, and what it leaves behind.
+// Which step of the list it was, for a message.
+fn placed(number: int, op: map): string {
+    let table = op->get("table", "")
+    let column = op->get("column", "")
+    return "step {number}, {op.kind}{table == "" ? "" : " " + table}{column == "" ? "" : " " + column}"
+}
+
 fn directions(step: Migration, state: map, dialect: Dialect): map {
     if step.group != "" or step.inside => throw MigrationError "Unfinished migration"
     if step.up.length == 0 => throw MigrationError "Expected at least one step"
     var after = state
-    for op in step.up { after = applied(after, op, dialect) }
+    var number = 0
+    for op in step.up {
+        number += 1
+        try { after = applied(after, op, dialect) } catch MigrationError as why { throw MigrationError "{placed(number, op)}: {why.message}" }
+    }
     let down = step.explicit ? step.down : inverse(step.up, state, dialect)
     if down.length == 0 => throw MigrationError "Expected at least one down step"
     return {down: down, after: after}
@@ -874,10 +889,14 @@ fn directions(step: Migration, state: map, dialect: Dialect): map {
 fn statements(ops: list, dialect: Dialect, start: map, up: bool): list<string> {
     var steps = []
     var state = start
+    var number = 0
     for op in ops {
-        let next = applied(state, op, dialect)
-        steps = append(steps, render(op, dialect, state, next, up))
-        state = next
+        number += 1
+        try {
+            let next = applied(state, op, dialect)
+            steps = append(steps, render(op, dialect, state, next, up))
+            state = next
+        } catch MigrationError as why { throw MigrationError "{up ? "" : "down "}{placed(number, op)}: {why.message}" }
     }
     var result: list<string> = []
     for step in joined(steps) {
@@ -952,9 +971,11 @@ export fn plan(migrations: list, dialect: Dialect): list {
     var state = {}
     for item in migrations {
         let step: Migration = item
-        let both = directions(step, state, dialect)
-        result = result->push({version: version, up: statements(step.up, dialect, state, true), down: statements(both.down, dialect, both.after, false)})
-        state = both.after
+        try {
+            let both = directions(step, state, dialect)
+            result = result->push({version: version, up: statements(step.up, dialect, state, true), down: statements(both.down, dialect, both.after, false)})
+            state = both.after
+        } catch MigrationError as why { throw MigrationError "Migration {step.name}, {why.message}" }
         version += 1
     }
     return result

@@ -150,7 +150,7 @@ In an application, import each file and call it, for example `import "./migratio
 
 ## Safety
 
-Table and column names must be lowercase words of at most 63 letters, digits or `_`. `_kscript_` and `sqlite_` prefixes are refused, and every name is quoted. Defaults take only numbers, booleans and text, which are escaped. A bad name or a misplaced step throws before any SQL is sent. A migration built by hand as a map is checked again when the plan renders: unknown types, lengths outside 1–65535, and defaults that are not short text, numbers or booleans throw. Text defaults cannot contain a backslash or NUL. The package needs no host access. Only `sql.dialect()` and the run functions reach the database, with the grants of `kscript/sql`.
+Table and column names must be lowercase words of at most 63 letters, digits or `_`. `_kscript_` and `sqlite_` prefixes are refused, and every name is quoted. Defaults take only numbers, booleans and text, which are escaped. A bad name or a misplaced step throws before any SQL is sent. A fault in a plan names the migration and the number of its step, such as `Migration addPages, step 2, dropColumn books missing`. A migration built by hand as a map is checked again when the plan renders: unknown types, lengths outside 1–65535, and defaults that are not short text, numbers or booleans throw. Text defaults cannot contain a backslash or NUL. The package needs no host access. Only `sql.dialect()` and the run functions reach the database, with the grants of `kscript/sql`.
 
 For a tool: `migration.replay(list)` gives the tables that a list makes, and `migration.losses(list, from, to)` what a run would delete, with a query for each that finds a row when there is something to lose.
 
