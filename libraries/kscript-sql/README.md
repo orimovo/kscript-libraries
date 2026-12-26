@@ -71,6 +71,14 @@ let rows = sql.query("SELECT title FROM books WHERE id=$1", params: [1])
 if not rows.ok or rows.rows[0].title != "O'Brien" => throw ExampleError "Book lookup failed"
 ```
 
+A list in `params` stands for its values, so no placeholder is numbered by hand: `sql.query("SELECT title FROM books WHERE id IN ($1)", params: [[3, 7, 9]])`.
+
+| With a list in `params` | |
+| --- | --- |
+| Most values | 256 together in one statement |
+| Refused with `sql_bind` | An empty list (check for it first), a list in a list, a `$n` without its param, and a text with `\`, `?`, `[` or `$$` |
+| Placeholders | Write `$1`, `$2`. One inside a text or a comment is left as it is |
+
 Use one statement per string. Bind consecutive `$1`, `$2` parameters. The provider supports integers, finite floats, booleans, text and null. KScript email, UUID, handle, IP and slug parameters become canonical text. SQLite returns booleans as integers. Use explicit casts for PostgreSQL parameters with no inferred type, and cast unsupported result types such as timestamps or numeric to text. Select distinct, nonempty column names. Each statement accepts at most 256 parameters and 64 KiB of SQL. A service frame fits 1 MiB and 8,192 fields, including headers. Limit and page larger queries.
 
 PostgreSQL `timestamptz` and `bytea` columns are read and written through casts. Times below are whole milliseconds since 1970. Declare such columns `timestamptz(3)`: a column with microseconds, such as one filled by `now()`, never equals the milliseconds read from it.

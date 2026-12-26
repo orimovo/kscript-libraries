@@ -56,6 +56,7 @@ INVENTORY = {
     "docs": 0,
     "docs-site": 1,
     "document": 8,
+    "event": 1,
     "fly": 1,
     "graph": 6,
     "html": 2,

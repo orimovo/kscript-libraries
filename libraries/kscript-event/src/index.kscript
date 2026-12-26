@@ -1,0 +1,67 @@
+import "kscript/job" as kjob
+import "kscript/queue" as store
+
+/// The compiler describes each field of an `event Name { … }` block.
+export interface FieldType { name: string, nullable: bool, refinement: string?, default: any }
+
+/// A declared event: its name, plus the declared field names. A listener is a job with `on:`.
+export interface Event { name: string, fields: map }
+/// Why an event could not reach its listeners. Nothing was queued then.
+export error EventError {}
+
+/// `event OrderPlaced { id: int }` declares something that can happen, and what is known of it.
+export fn block(name: string): Event => {name: name, fields: {}}
+
+/// Every field goes to the listeners that declare it.
+export fn field(self: Event, name: string, type: FieldType): Event {
+    if self.fields->has(name) or self.fields->keys().length >= 32 => throw EventError "Duplicate or too many event fields"
+    let kind = type.nullable ? type.name + "?" : type.name
+    return {name: self.name, fields: self.fields->set(name, kind)}
+}
+
+// The compiler fills this in with every job block of the project, also those of `listeners/`.
+fn jobs(): list<map> => projectBlocks("kscript/job")
+
+// The values that one listener declares.
+fn taken(self: Event, spec: kjob.Spec, data: map): map {
+    var found: map = {}
+    for name, kind in spec.fields {
+        let given = self.fields->get(name)
+        if given == null or kind != given and kind != "{given}?" => throw EventError "The job {spec.name} has a field that the event {self.name} does not give it: {name}"
+        found = found->set(name, data[name])
+    }
+    return found
+}
+
+/// One prepared job for each listener of the event, in the order of their files. Nothing is
+/// queued: send them with `job.sendAll`, or record them in a `job.fake()`.
+///
+/// ```kscript fragment
+/// let recorded = job.fake()->addAll(OrderPlaced->listeners(id: 1))
+/// ```
+export fn listeners(self: Event, payload: Self, key: string = ""): list<store.Prepared> {
+    var found: list<store.Prepared> = []
+    var names: list<string> = []
+    for item in jobs() {
+        let spec: kjob.Spec = item.block
+        let topic = spec.topic
+        if topic == null or topic.name != self.name => continue
+        if topic.fields != self.fields => throw EventError "Two events have the name {self.name}"
+        if names->contains(spec.name) => throw EventError "Two listeners have the name {spec.name}"
+        names = names->push(spec.name)
+        let once = key == "" ? "" : "ks-event-{self.name}-{spec.name}-{key}"
+        // Every key is checked before anything is queued. The store takes 256 bytes.
+        if once->toBytes().length > 256 => throw EventError "The key is too long"
+        found = found->push(kjob.ready(spec, taken(self, spec, payload), once))
+    }
+    return found
+}
+
+/// Say that it happened: queues every listener and returns the IDs of the queued jobs. A worker
+/// runs them, each alone, so one that fails is retried alone. Without a listener nothing is
+/// queued. `key` makes a repeat add nothing for a listener whose job is still in the store.
+///
+/// ```kscript fragment
+/// OrderPlaced->happened(id: 1)
+/// ```
+export fn happened(self: Event, payload: Self, key: string = ""): list<int> => kjob.sendAll(listeners(self, payload, key: key))
