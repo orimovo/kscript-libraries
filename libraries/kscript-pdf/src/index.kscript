@@ -884,6 +884,7 @@ fn widestWords(table: document.Table, columns: list<int>, kit: Kit): map {
         var size = 0.0
         var measured = 0
         for row in 0..table.cells.length->divFloor(table.columns) {
+            if document.spanAt(table, row * table.columns + c) != 1 { continue }
             let text = table.cells[row * table.columns + c]
             if text.length * 4 < letters * 3 or measured > 500 { continue }
             let look = lookOf(kit, style: row == 0 ? "b" : "")
@@ -916,13 +917,28 @@ fn columnWidths(table: document.Table, width: float, kit: Kit): list<float> {
     let marked = table.marked.length > 0
     for i in 0..table.cells.length {
         let c = i % columns
+        if document.spanAt(table, i) != 1 { continue }
         let text = table.cells[i]
         // No letter is wider than the size of the font.
         if i >= columns and text.length * kit.size + pad <= need[c] and not marked and not face.wide { continue }
         // A mark, a sign or a line end takes the longer way.
         var size = i < columns or marked and table.marked->has("{i}") ? -1 : text->contains("\n") ? -1 : wide(text, face)
-        let points = size >= 0 ? size * kit.size / 1000 : natural(document.cell(table, i->divFloor(columns), c), i < columns ? head : look, kit)
+        let points = size >= 0 ? size * kit.size / 1000 : natural(document.cellWords(table, i->divFloor(columns), c), i < columns ? head : look, kit)
         if points + pad > need[c] { need[c] = points + pad }
+    }
+    // A column can hold nothing of its own below wide cells, and a wide cell
+    // shares what it needs more than its columns have.
+    for place, across in table.spans {
+        let count: int = across
+        if count == 0 { continue }
+        let i = place->toInt()
+        let first = i % columns
+        for c in first..(first + count) { if need[c] < pad + kit.size { need[c] = pad + kit.size } }
+        let points: float = natural(document.cellWords(table, i->divFloor(columns), first), i < columns ? head : look, kit)
+        let room: float = need->skip(first)->take(count)->sum()
+        if points + pad > room {
+            for c in first..(first + count) { need[c] += (points + pad - room) / count }
+        }
     }
     let sum: float = need->sum()
     if sum <= width => return need->push(1)
@@ -982,8 +998,14 @@ fn caption(label: string, number: int, words: list<document.Span>, frame: Frame,
     return paragraph(spans, lookOf(kit, 0.92), align, frame, kit, before, keep: keep)
 }
 
-fn tableBlocks(table: document.Table, from: int, plan: list<float>, frame: Frame, kit: Kit): Chunk {
+// The text of a table can have a size of its own.
+fn sized(kit: Kit, size: float): Kit => size == 0 ? kit : kit->set("size", size)->set("lead", size * kit.lead / kit.size)
+
+fn tableBlocks(table: document.Table, from: int, plan: list<float>, frame: Frame, outer: Kit): Chunk {
+    let kit = sized(outer, table.size)
     let widths = from == 0 ? columnWidths(table, frame.width, kit) : plan
+    let grid = table.lines == document.TableLines.grid
+    let ruled = table.lines == document.TableLines.rules
     let rows = table.cells.length->divFloor(table.columns)
     let start = from == 0 ? 0 : from
     // Up to 40 rows, and fewer when their cells are long.
@@ -1006,7 +1028,7 @@ fn tableBlocks(table: document.Table, from: int, plan: list<float>, frame: Frame
     let marked = table.marked.length > 0
     var blocks: list<Block> = []
     if from == 0 {
-        blocks = caption(kit.settings.labels.table, table.number, table.caption, frame, kit, "left", gapOf(frame, kit), true)
+        blocks = caption(outer.settings.labels.table, table.number, table.caption, frame, outer, "left", gapOf(frame, outer), true)
         if table.id != "" {
             blocks = first(blocks, null, Art(kind: "spot", x: 0, y: 0, w: 0, h: 0, value: table.id, track: 0))
         }
@@ -1017,10 +1039,14 @@ fn tableBlocks(table: document.Table, from: int, plan: list<float>, frame: Frame
         var arts: list<Art> = []
         var height = kit.lead + rise * 2
         var work = 0
+        var edges: list<float> = []
         for column in 0..table.columns {
             let at = row * table.columns + column
+            let across = document.spanAt(table, at)
+            if across == 0 { continue }
             let text = table.cells[at]
-            let width = widths[column]
+            let width: float = across == 1 ? widths[column] : widths->skip(column)->take(across)->sum()
+            if grid { edges->push(x - pad) }
             // Most cells are a few words that fit, which needs no paragraph.
             var size = -1.0
             if row > 0 and not (marked and table.marked->has("{at}")) and not text->contains("\n") {
@@ -1031,7 +1057,7 @@ fn tableBlocks(table: document.Table, from: int, plan: list<float>, frame: Frame
                 let words = shown(text, face)
                 lines->push(Line(x: x + gap, y: base, first: op, body: look.color == "" ? words : painted(look.color, words), last: op, gap: 0, track: column, notes: ""))
             } else if text != "" {
-                let made = beside([paragraph(document.cell(table, row, column), row == 0 ? head : look, sides[column], Frame(x: x, width: width - pad * 2 < kit.size ? kit.size : width - pad * 2, depth: 1, color: ""), kit, 0)], rise, rise, 0, [])
+                let made = beside([paragraph(document.cellWords(table, row, column), row == 0 ? head : look, sides[column], Frame(x: x, width: width - pad * 2 < kit.size ? kit.size : width - pad * 2, depth: 1, color: ""), kit, 0)], rise, rise, 0, [])
                 if made.lines.length > 40 and "{lines}".length + "{made.lines}".length > 900000 { tooLarge("lines in one row of a table", lines.length + made.lines.length, lines.length, "Make several rows of it.") }
                 for line in made.lines { lines->push(moved(line, 0, 0, column)) }
                 for art in made.arts { arts->push(movedArt(art, 0, 0, column)) }
@@ -1040,12 +1066,18 @@ fn tableBlocks(table: document.Table, from: int, plan: list<float>, frame: Frame
             }
             x += width
         }
-        if row == 0 {
+        if ruled and row == 0 {
             arts->push(Art(kind: "fill", x: frame.x, y: 0, w: full, h: 0.8, value: "", track: -1))
             arts->push(Art(kind: "fill", x: frame.x, y: height - 0.5, w: full, h: 0.5, value: "", track: -1))
         }
-        if row > 0 and row - 1 == document.aboveFoot(table) { arts->push(Art(kind: "fill", x: frame.x, y: 0, w: full, h: 0.5, value: "", track: -1)) }
-        if row == rows - 1 { arts->push(Art(kind: "fill", x: frame.x, y: height - 0.8, w: full, h: 0.8, value: "", track: -2)) }
+        if ruled and row > 0 and row - 1 == document.aboveFoot(table) { arts->push(Art(kind: "fill", x: frame.x, y: 0, w: full, h: 0.5, value: "", track: -1)) }
+        if ruled and row == rows - 1 { arts->push(Art(kind: "fill", x: frame.x, y: height - 0.8, w: full, h: 0.8, value: "", track: -2)) }
+        if grid {
+            arts->push(Art(kind: "fill", x: frame.x, y: 0, w: full, h: 0.5, value: "", track: -1))
+            if row == rows - 1 { arts->push(Art(kind: "fill", x: frame.x, y: height - 0.5, w: full + 0.5, h: 0.5, value: "", track: -2)) }
+            edges->push(frame.x + full)
+            for edge in edges { arts->push(Art(kind: "fill", x: edge, y: 0, w: 0.5, h: height, value: "", track: -1)) }
+        }
         let above = row > 0 ? 0 : kit.lead * (blocks.length == 0 ? 0.6 : 0.3)
         blocks->push(Block(height: height, before: above, keep: row == 0 and rows > 1 or table.foot > 0 and table.foot < 20 and row < rows - 1 and row >= document.aboveFoot(table), lines: lines, arts: arts, kind: row == 0 ? "head" : "", work: work))
     }
