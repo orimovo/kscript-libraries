@@ -1,3 +1,4 @@
+import "kscript/calendar" as calendar
 import "kscript/convert" as convert
 import "kscript/json" as json
 import "kscript/queue" as store
@@ -85,35 +86,12 @@ fn encoded(value: any, depth: int): string {
 
 fn seconds(span: duration): int => (span / 1s)->floor()
 
-// What `at:` takes: a `calendar.DateTime` is one. The shape is written here and counted here, so
-// that a project with jobs and no dates does not need `kscript/calendar`.
-export interface Day { year: int, month: int, day: int }
-export interface Clock { hour: int, minute: int, second: int }
-export interface Moment { date: Day, time: Clock, offsetMinutes: int }
-
-// Seconds since 1970, as `calendar.toUnix` counts them. Null for a moment that does not exist.
-fn unix(at: Moment): int? {
-    let date = at.date
-    let time = at.time
-    let leap = date.year % 4 == 0 and (date.year % 100 != 0 or date.year % 400 == 0)
-    let lengths = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
-    if date.year < 1 or date.year > 9999 or date.month < 1 or date.month > 12 { return null }
-    if date.day < 1 or date.day > lengths[date.month - 1] { return null }
-    if time.hour < 0 or time.hour > 23 or time.minute < 0 or time.minute > 59 or time.second < 0 or time.second > 59 { return null }
-    if at.offsetMinutes < -840 or at.offsetMinutes > 840 { return null }
-    let years = date.year - 1
-    var days = years * 365 + years->divFloor(4) - years->divFloor(100) + years->divFloor(400) + date.day - 1
-    for month in 0..date.month - 1 { days += lengths[month] }
-    // 719162 days lie between 0001-01-01 and 1970-01-01.
-    return (days - 719162) * 86400 + time.hour * 3600 + time.minute * 60 + time.second - at.offsetMinutes * 60
-}
-
 // The wait before a job may run: `delay`, or up to the moment `at`, by the clock of the store that
 // gets the job.
-fn wait(delay: duration, at: Moment?, connection: string): int {
+fn wait(delay: duration, at: calendar.DateTime?, connection: string): int {
     if at == null => return seconds(delay)
     if delay != 0s => throw JobError "Give delay or at, not both"
-    let due = unix(at) ?? throw JobError "at is not a date and time that exists"
+    let due = calendar.toUnix(at) ?? throw JobError "at is not a date and time that exists"
     // Rounded up, so that a job never runs early. A moment that has passed waits for nothing.
     let ahead = ((due * 1000 - store.clock(connection))->max(0) + 999)->divFloor(1000)
     if ahead > 31622400 => throw JobError "at may be at most 366 days ahead"
@@ -181,7 +159,7 @@ fn chosen(self: Spec, on: string?): store.Queue {
 ///
 /// `delay: 5m` waits that long. `at:` takes a `calendar.DateTime`, at most 366 days ahead, and a
 /// moment that has passed runs at once. The store's clock counts, not the clock of the program.
-export fn dispatch(self: Spec, payload: Self, on: Self.queues? = null, delay: duration = 0s, key: string = "", at: Moment? = null): int {
+export fn dispatch(self: Spec, payload: Self, on: Self.queues? = null, delay: duration = 0s, key: string = "", at: calendar.DateTime? = null): int {
     let target = chosen(self, on)
     let text = stored(self, payload)
     return store.enqueue(target.name, text, wait(delay, at, target.connection ?? ""), target.retries, key, target.connection ?? "")
@@ -206,12 +184,12 @@ export fn ran(ok: bool): int => ok ? 0 : throw JobError "The handler of this job
     let recorded = job.fake()->addAll(ready)
     assert(recorded->count(Ping) == 2 and recorded->pushed(Ping)[1].to == "bo")
 }
-export fn prepare(self: Spec, payload: Self, on: Self.queues? = null, delay: duration = 0s, key: string = "", at: Moment? = null): store.Prepared {
+export fn prepare(self: Spec, payload: Self, on: Self.queues? = null, delay: duration = 0s, key: string = "", at: calendar.DateTime? = null): store.Prepared {
     let target = chosen(self, on)
     let text = stored(self, payload)
     // The moment is kept, so a job that is sent later does not run later.
     let seconds = wait(delay, at, target.connection ?? "")
-    let due = at == null ? null : (unix(at) ?? 0) * 1000
+    let due = at == null ? null : (calendar.toUnix(at) ?? 0) * 1000
     return {job: self.name, queue: target.name, payload: text, attempts: target.retries, delaySeconds: seconds, key: key, connection: target.connection, due: due}
 }
 
