@@ -39,9 +39,7 @@ list_packages "$cli" tests/static_files.py tests/io_files.py tests/app_folders.p
 "$runner" -B tests/file_answers.py "$cli"
 "$runner" -B tests/file_uploads.py "$cli"
 list_packages "$cli" tests/documents.py tests/live.py tests/providers.py tests/docker.py tests/latex.py
-"$runner" -B tests/office.py "$cli"
-"$runner" -B tests/debug.py "$cli"
-"$runner" -B tests/docs.py "$cli"
+list_packages "$cli" tests/docs.py tests/office.py tests/debug.py
 "$runner" -B tests/ide/grammar.py "$cli"
 "$runner" -B tests/ide/check.py "$cli" --editor
 "$runner" -B tests/test_list.py
