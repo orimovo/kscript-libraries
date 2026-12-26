@@ -198,6 +198,32 @@ impl Store for Sqlite {
         }
     }
 
+    fn free(&mut self, name: &str) -> Result<bool> {
+        let (tx, now) = write(&mut self.db).map_err(storage)?;
+        let changed = tx
+            .execute(
+                "DELETE FROM locks WHERE key=?1 AND expires_at>?2",
+                params![name, now],
+            )
+            .map_err(storage)?;
+        tx.commit().map_err(storage)?;
+        Ok(changed > 0)
+    }
+
+    fn left(&mut self, name: &str) -> Result<Option<i64>> {
+        let now = now(&self.db).map_err(storage)?;
+        let ends: Option<i64> = self
+            .db
+            .query_row(
+                "SELECT expires_at FROM entries WHERE key=?1 AND expires_at>?2",
+                params![name, now],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(storage)?;
+        Ok(ends.map(|ends| ends - now))
+    }
+
     fn unlock(&mut self, name: &str, lease: &str) -> Result<bool> {
         let (tx, now) = write(&mut self.db).map_err(storage)?;
         let changed = tx

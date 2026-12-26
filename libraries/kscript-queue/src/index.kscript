@@ -5,6 +5,7 @@ import "kscript/service" as service
 //   ks-dead-<queue>  jobs of a batch that failed and have no dead-letter queue
 //   ks-lane-<queue>  jobs of a batch, which only workers that know batches look at
 //   ks-why-<job>     why a job failed that stays in its own queue
+//   ks-since-<job>   when a job of a queue with `retryFor` first failed
 //   ks-move-<job>    who queues a dead letter again, one process at a time
 //   ks-clock         one short-lived job, to ask an older store for the time
 //   ks-schedule      no job. `kscript/schedule` stops its loops and keeps its functions here
@@ -31,11 +32,20 @@ export fn slugOf(name: string): slug {
 /// A job lists the queues it may run on, `job Digest(queues: [Reading, Mail])`, and a worker
 /// serves one of them. A queue named in `deadLetter` receives the payload with its failure
 /// details after the last attempt. `labels` is a small object copied into that record.
-export fn block(name: string, driver: Driver = service, retries: Attempts = 3, backoff: duration = 30s, lease: duration = 60s, deadLetter: Queue? = null, labels: map? = null): Queue {
+///
+/// `waits: [10s, 1m, 10m]` waits longer from try to try, and the last time repeats. Without it
+/// each wait is `backoff`. `retryFor: 1h` is the last moment: no try starts later than that
+/// after the first failure, also when `retries` are left.
+export fn block(name: string, driver: Driver = service, retries: Attempts = 3, backoff: duration = 30s, lease: duration = 60s, deadLetter: Queue? = null, labels: map? = null, waits: list<duration>? = null, retryFor: duration? = null): Queue {
     let slugged = slugOf(name)
     if name.length > 100 => throw QueueError "Queue name is too long"
     if labels != null and (labels->keys().length > 8) => throw QueueError "A queue has at most 8 labels"
-    return {name: slugged, driver: driver, retries: retries, backoff: backoff, lease: lease, deadLetter: deadLetter?.name, labels: labels}
+    if waits != null {
+        if waits.length == 0 or waits.length > 100 => throw QueueError "waits has one to 100 times"
+        if waits->count(fn(span) => span < 0s or span > 30d) > 0 => throw QueueError "Each of waits is from 0s to 30d"
+    }
+    if retryFor != null and (retryFor < 1s or retryFor > 365d) => throw QueueError "retryFor is from 1s to 365d"
+    return {name: slugged, driver: driver, retries: retries, backoff: backoff, lease: lease, deadLetter: deadLetter?.name, labels: labels, waits: waits, retryFor: retryFor}
 }
 
 // What to do about a code of the service.
@@ -279,8 +289,9 @@ fn whyName(id: JobId): slug => "ks-why-{id}"
 
 // Before the job itself goes, as nothing points to the reason afterwards. Also one whose worker
 // died before the store counted it: else it would stand for the job's next failure.
-fn dropReason(id: JobId): bool {
-    let name = whyName(id)
+fn dropReason(id: JobId): bool => dropRecords(whyName(id))
+
+fn dropRecords(name: slug): bool {
     settle(name)
     return idsIn(name, 0, 100)->map(fn(row) => changed(["queue.forgetFailed", "{name}", "{row}"])).length > 0
 }
@@ -318,30 +329,111 @@ fn written(self: Queue, held: Job, reason: Reason, key: string = ""): int? {
 /// Support for `kscript/worker`. Whether the lease of a reserved job is over, so that others can have it.
 export fn late(held: Job): bool => now() >= held.expiresAt
 
-/// Records a failed attempt of a job you reserved. The job is retried after the queue's
-/// `backoff`. After its last attempt it moves to the queue's dead-letter queue, or stays failed
-/// in its own queue when there is none, and the reason is kept with it.
-export fn fail(self: Queue, held: Job, reason: Reason): Ended {
-    if self.deadLetter != null and held.attempts >= self.retries {
-        // After the lease others can have moved the job and run it again. A letter would double it.
-        let over = late(held)
-        let desk = over ? ticket(held.id) : null
-        let lost = over and (desk == null or peek(self.name, held.id) == null)
-        let buried = not lost and bury(self, held, reason)
-        // With the lease gone the job may already count as failed. The letter replaces it.
-        let moved = buried and (ack(held) or changed(["queue.forgetFailed", "{self.name}", "{held.id}"]))
-        if desk != null { let free = ack(desk) }
-        if moved => return Ended.deadLettered
-        if lost or buried => return Ended.retried
+/// Seconds to wait before the next try of a job that had `attempts` tries.
+export fn pause(self: Queue, attempts: int): int {
+    let waits = self.waits
+    if waits == null => return seconds(self.backoff)
+    return seconds(waits[attempts->max(1)->min(waits.length) - 1])
+}
+
+/// What `giveUp` throws. The name is long so that no error of an application has it, as `catch`
+/// goes by the name.
+export error JobGivenUp {}
+
+/// `return queue.giveUp("card declined")` in a handler fails the job for good at once. It is not
+/// tried again, whatever `retries` are left.
+export fn giveUp(why: string): any {
+    throw JobGivenUp why
+}
+
+/// The failure code of a job that gave up.
+export const gaveUp: string = "gaveUp"
+
+fn sinceName(id: JobId): slug => "ks-since-{id}"
+
+// The first failure of the job writes the time down, and each later one reads it.
+fn firstFailure(id: JobId): int {
+    let at = now()
+    if keep(sinceName(id), "{at}", "since") != null => return at
+    let text = kept(sinceName(id))->first()?.payload ?? ""
+    return text.length in 1..19 and text->containsOnly("0123456789") ? text->toInt() : at
+}
+
+/// Support for `kscript/worker`. Whether this failure ends the job before its attempts are used
+/// up: it gave up, or the next try would start after the queue's `retryFor`.
+export fn over(self: Queue, held: Job, reason: Reason): bool {
+    if reason.code == gaveUp => return true
+    let span = self.retryFor
+    if span == null => return false
+    return now() + pause(self, held.attempts) * 1000 > firstFailure(held.id) + span.ms
+}
+
+/// Support for `kscript/worker`. Drops what was kept about the tries of a job that is done.
+export fn done(self: Queue, held: Job, failed: bool = false) {
+    if self.retryFor != null and (failed or held.attempts > 1) { let dropped = dropRecords(sinceName(held.id)) }
+}
+
+// Writes the letter and removes the job. Null when there is no room for the letter.
+fn moved(self: Queue, held: Job, reason: Reason): Ended? {
+    // After the lease others can have moved the job and run it again. A letter would double it.
+    let over = late(held)
+    let desk = over ? ticket(held.id) : null
+    let lost = over and (desk == null or peek(self.name, held.id) == null)
+    let buried = not lost and bury(self, held, reason)
+    // With the lease gone the job may already count as failed. The letter replaces it.
+    let gone = buried and (ack(held) or changed(["queue.forgetFailed", "{self.name}", "{held.id}"]))
+    if desk != null { let free = ack(desk) }
+    if gone {
+        let dropped = dropRecords(sinceName(held.id))
+        return Ended.deadLettered
     }
-    let delay = seconds(self.backoff)
-    let released = retry(held, delay)
+    return lost or buried ? Ended.retried : null
+}
+
+// Ends a reserved job where it is, with its ID and key. False when the lease is gone, and null
+// when kscript-services is older than 0.1.0-rc.34.
+fn stopHere(held: Job): bool? {
+    let reply = service.call(["queue.giveUp", "{held.id}", held.lease])
+    if not reply.ok and reply.code == "operation" => return null
+    need(reply)
+    return reply.values == ["1"]
+}
+
+// Keeps the reason beside a job that stays failed in its own queue.
+fn noted(self: Queue, held: Job, reason: Reason, delay: int) {
     // The job's own limit decides whether that was its last attempt, so ask the store.
     if idsIn(self.name, held.id - 1, 1) == [held.id] {
         let dropped = dropReason(held.id)
         // The same delay gives the reason the same age as its job.
         let id = keep(whyName(held.id), letter(self, held, reason, ""), "why", delay)
     }
+}
+
+/// Records a failed attempt of a job you reserved. The job is retried after the queue's
+/// `backoff`, or the next of its `waits`. After its last attempt, or when it is `over`, it moves
+/// to the queue's dead-letter queue, or stays failed when there is none, and the reason is kept
+/// with it.
+export fn fail(self: Queue, held: Job, reason: Reason): Ended {
+    let forGood = over(self, held, reason)
+    if self.deadLetter != null and (forGood or held.attempts >= self.retries) {
+        let sent = moved(self, held, reason)
+        if sent != null => return sent
+    }
+    if forGood {
+        let stopped = stopHere(held)
+        if stopped != null {
+            if not stopped => return Ended.retried
+            let dropped = dropRecords(sinceName(held.id))
+            noted(self, held, reason, 0)
+            return Ended.deadLettered
+        }
+        // An older service cannot end a job in place. A letter still keeps it from running again.
+        let sent = moved(self, held, reason)
+        if sent != null => return sent
+    }
+    let delay = pause(self, held.attempts)
+    let released = retry(held, delay)
+    noted(self, held, reason, delay)
     return Ended.retried
 }
 
@@ -383,7 +475,7 @@ export fn inspectFailed(name: slug, id: JobId): Failure? {
             if why == null => return row
             let inner = place != name and own != null
             return {
-                id: id, payload: inner ? why.payload : row.payload, attempts: inner ? why.attempts : row.attempts,
+                id: id, payload: inner ? why.payload : row.payload, attempts: inner or own == null ? why.attempts : row.attempts,
                 job: why.job, code: why.code, error: why.error, message: why.message, at: why.at
             }
         }
@@ -416,6 +508,7 @@ fn act(what: string, name: slug, place: slug, id: JobId): bool {
     let desk = internal(name) ? null : ticket(id)
     if desk == null and not internal(name) => return false
     let dropped = dropReason(id)
+    if not internal(name) { let gone = dropRecords(sinceName(id)) }
     let done = changed([what, "{place}", "{id}"])
     if desk != null { let free = ack(desk) }
     return done
@@ -467,6 +560,7 @@ fn pruned(name: slug, from: list<slug>, age: PruneSeconds): int {
         more = ids.length == 100
         for id in ids {
             let gone = counted(["queue.pruneFailed", "{whyName(id)}", "{age}"])
+            let since = counted(["queue.pruneFailed", "{sinceName(id)}", "{age}"])
             after = id
         }
     }
@@ -769,7 +863,9 @@ export fn waiting(self: Queue, after: Cursor = 0, limit: PageSize = 20): list<Wa
             cursor = id
             let row: Waiting? = found.length < limit ? inspectWaiting(self.name, id) : null
             if row != null {
-                let head = row.payload->startsWith("kjob1:") ? row.payload->slice(6, 107) : ""
+                let steps = links(row.payload)
+                let text = steps == null ? row.payload : steps[0].payload
+                let head = text->startsWith("kjob1:") ? text->slice(6, 107) : ""
                 found = found->push({id: id, job: head->contains(":") ? tidy(head->before(":"), 100) : "", attempts: row.attempts, dueIn: row.dueIn})
             }
         }
@@ -857,7 +953,13 @@ export fn next(self: Worker): Job? {
 fn seconds(span: duration): int => (span / 1s)->ceil()
 
 fn answered(run: fn(string): Answer, payload: string): Answer {
-    try { return run(payload) } catch err { return thrown(err) }
+    try { return run(payload) } catch JobGivenUp as why { return givenUp(why) } catch err { return thrown(err) }
+}
+
+/// Support for `kscript/job`. The failed answer of a handler that gave up.
+export fn givenUp(why: any): Answer {
+    let seen = thrown(why)
+    return {ok: false, code: gaveUp, error: seen.error, message: seen.message}
 }
 
 /// Takes one job of a queue block, runs `run` on its payload and settles it: done, tried again
@@ -869,6 +971,7 @@ export fn work(self: Queue, run: fn(string): Answer, pollMilliseconds: PollMilli
     if held == null => return {status: Ended.idle, id: 0, code: ""}
     let answer = answered(run, held.payload)
     if answer.ok {
+        done(self, held)
         // A lease that ran out means another worker may already have the job.
         return {status: ack(held) ? Ended.done : Ended.retried, id: held.id, code: ""}
     }
@@ -893,6 +996,50 @@ export fn runSchedule(name: slug, task: slug, payload: string, everySeconds: Int
         if scheduledId(reply) != null { added += 1 }
     }
     return added
+}
+
+// ---- The job that runs ----
+
+/// Support for `kscript/worker`. Tells the store which job this program runs now, for
+/// `job.current()`. An older kscript-services cannot keep it, and jobs run as before.
+export fn holding(self: Queue, held: Job) {
+    let reply = service.call(["queue.holding", "{held.id}", "{held.attempts}", "{self.retries}", "{self.name}"])
+    if reply.code != "operation" { need(reply) }
+}
+
+/// Support for `kscript/worker`. The job has ended.
+export fn released() {
+    let reply = service.call(["queue.holding"])
+    if reply.code != "operation" { need(reply) }
+}
+
+/// Support for `kscript/job`. The job that a worker of this program runs now, or null.
+export fn running(): Running? {
+    if atOnce() => return null
+    let reply = asked(["queue.held"], "0.1.0-rc.34")
+    need(reply)
+    if reply.values.length == 0 => return null
+    if reply.values.length != 4 => throw QueueError "Invalid running job"
+    return {
+        id: reply.values[0]->toInt(0), attempt: reply.values[1]->toInt(0),
+        attempts: reply.values[2]->toInt(0), queue: reply.values[3]
+    }
+}
+
+// ---- Chains ----
+
+// A job that has others behind it is `kchain1:<JSON>`, the list of prepared jobs, itself first.
+fn chainHead(): string => "kchain1:"
+
+/// Support for `kscript/job`. The stored form of jobs that run one after another.
+export fn linked(steps: list<Prepared>): string => chainHead() + steps->toJson()
+
+/// Support for `kscript/job` and `kscript/worker`. The jobs of a chain, or null for any other
+/// payload, also a damaged one.
+export fn links(payload: string): list<Prepared>? {
+    if not payload->startsWith(chainHead()) => return null
+    let steps: list<Prepared> = payload->slice(chainHead().length)->parseJson() catch => return null
+    return steps.length == 0 ? null : steps
 }
 
 // ---- kscript queue ----
@@ -1084,6 +1231,12 @@ fn failedPage(all: list<Queue>, after: Cursor): map {
 
 // The name and the fields of a payload, which is a typed job or anything else.
 fn read(payload: string): list<string> {
+    let steps = links(payload)
+    if steps != null and steps[0].payload->startsWith("kjob1:") {
+        let first = read(steps[0].payload)
+        let then = steps->skip(1)->map(fn(step) => tidy(step.job, 100))->join(", ")
+        return [first[0], "{first[1]}  then {then}"]
+    }
     if not payload->startsWith("kjob1:") => return ["", payload]
     let rest = payload->after(":")
     return [tidy(rest->before(":"), 100), rest->after(":")]
