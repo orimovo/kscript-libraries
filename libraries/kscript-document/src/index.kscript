@@ -348,23 +348,38 @@ export fn report(
     return contents == "" ? doc : put(doc, Part.contents(title: plain(contents)->replace("\n", " "), depth: 3), weight(contents) + 40)
 }
 
+// The date of a letter. A date of kscript/clock or kscript/calendar is
+// written out, as `3 May 2026` in English and `2026-05-03` in another language.
+fn dated(date: string|map, language: string): string {
+    if date->type() == "string" => return date
+    let year = date->get("year")
+    let month = date->get("month")
+    let day = date->get("day")
+    if year->type() != "int" or month->type() != "int" or day->type() != "int" or year < 1 or year > 9999 or month < 1 or month > 12 or day < 1 or day > 31 { wrong(0, "the date has to be a text, or a date such as clock.today()") }
+    if not language->lower()->startsWith("en") => return ("000{year}")->slice(-4) + "-" + ("0{month}")->slice(-2) + "-" + ("0{day}")->slice(-2)
+    let months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+    return "{day} {months[month - 1]} {year}"
+}
+
 /// A letter: the sender on the right, then the address, the date, the subject, the greeting, the text, and the name below some room to sign.
 /// - body: the text. A blank line starts a new paragraph. A list takes texts and parts: `["Thank you.", document.part()->list(items)]`
+/// - date: a text, or a date such as `clock.today()` of kscript/clock
 /// - signature: the bytes of a PNG or JPEG with the written name
 @example {
     let doc = document.letter(from: "Ann", to: "Joe", date: "3 May 2026", greeting: "Dear Joe,", body: "It is done.", closing: "Kind regards,")
     assert(doc->toText()->endsWith("Kind regards,\n\nAnn\n"))
 }
 export fn letter(
-    from: string, to: string, body: string|list, date: string = "", subject: string = "", greeting: string = "", closing: string = "", name: string = "", signature: bytes? = null,
+    from: string, to: string, body: string|list, date: string|map = "", subject: string = "", greeting: string = "", closing: string = "", name: string = "", signature: bytes? = null,
     language: string = "en", paper: Paper = a4, font: Font = serif, size: float = 11.0, accent: string = ""
 ): Document {
     let sender = from->before("\n")
-    var doc = new(title: subject == "" ? to->before("\n") : subject, titleBlock: false, author: name == "" ? sender : name, date: date, language: language, paper: paper, font: font, size: size, accent: accent)
+    let written = dated(date, language)
+    var doc = new(title: subject == "" ? to->before("\n") : subject, titleBlock: false, author: name == "" ? sender : name, date: written, language: language, paper: paper, font: font, size: size, accent: accent)
     doc = text(doc, from->contains("\n") ? [bold(sender), "\n" + from->after("\n")] : [bold(from)], align: right)
     doc = space(doc, mm(8))
     doc = text(doc, to)
-    if date != "" { doc = text(doc, date, align: right) }
+    if written != "" { doc = text(doc, written, align: right) }
     if subject != "" { doc = text(doc, bold(subject)) }
     if greeting != "" { doc = text(doc, greeting) }
     let parts: list = body->type() == "string" ? [body] : body
