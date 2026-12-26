@@ -249,6 +249,9 @@ fn ending(name: string, head: bytes, text: bool): string {
 // The parts that the host found. Null for a form that is not well made.
 fn parted(found: list): list<Part>? {
     var parts: list<Part> = []
+    // The texts of one form together stay below what one value holds, so a form
+    // over it is one that is too long.
+    var held = 0
     for index in 0..found.length {
         let item: map = found[index]
         let fields = disposition(item.head)
@@ -263,9 +266,10 @@ fn parted(found: list): list<Part>? {
             parts = parts->push({name: name, file: Upload(name: cleanName(given, kind), type: type, size: item.size, part: index)})
         } else if not item.text {
             return null
-        } else if item.size > limit("formLimit", 32768) {
+        } else if item.size > limit("formLimit", 32768) or held + item.size > usualBody() {
             parts = parts->push({name: name})
         } else {
+            held += item.size
             parts = parts->push({name: name, text: hostBodyBytes(index, 0, item.size)->utf8Text()})
         }
     }
@@ -615,7 +619,10 @@ fn decoded(value: string): string {
         let high = hex->indexOf(part[0]->upper())
         let low = hex->indexOf(part[1]->upper())
         if high < 0 or low < 0 => return value
-        pending = pending->push(high * 16 + low)
+        let byte = high * 16 + low
+        // `addCookie` writes no control character, so none comes out.
+        if byte < 32 or byte == 127 => return value
+        pending = pending->push(byte)
         let char = pending->utf8Text()
         if char == null {
             if pending.length == 4 or part.length > 2 => return value

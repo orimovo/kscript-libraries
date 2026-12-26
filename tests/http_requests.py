@@ -52,7 +52,9 @@ def cookies(address):
         "embed=1; Path=/widget; Secure; SameSite=None; HttpOnly",
     ], lines
     for sent, seen in (("visit=a%20b%3B%C3%A9%2520", "a b;é%20"), ("visit=100%", "100%"), ("visit=%zz", "%zz"),
-                       ("visit=%C3", "%C3"), ("visit=a; visit=b", "-"), ("other=1", "-")):
+                       ("visit=%C3", "%C3"), ("visit=a; visit=b", "-"), ("other=1", "-"),
+                       # A line break, NUL or escape never comes out of a cookie.
+                       ("visit=a%0D%0AX-Y%3A%201", "a%0D%0AX-Y%3A%201"), ("visit=a%00b", "a%00b"), ("visit=%1B%5B2J", "%1B%5B2J")):
         answer = ask(address, "/kept", headers={"Cookie": sent})
         assert answer.body.decode() == seen, (sent, answer)
 

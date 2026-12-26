@@ -38,7 +38,10 @@ fn named(link: string, name: string): bool => link->contains("?" + name + "=") o
 /// `signLink("/files/7", key, expires: 1h)` for a link in a mail. Whoever has
 /// it can use it, until `expires` is over or for as long as the key stays.
 export fn signLink(link: string, key: string, expires?: duration): string {
-    if not link->startsWith("/") or link->contains("#") => throw CryptoService "Sign a path of this site, such as /files/7"
+    // A browser reads `//host` and `/\\host` as another site, and drops a tab or
+    // a line break before it looks.
+    let elsewhere = link->startsWith("//") or link->startsWith("/\\") or link->contains("\t") or link->contains("\r") or link->contains("\n")
+    if not link->startsWith("/") or elsewhere or link->contains("#") => throw CryptoService "Sign a path of this site, such as /files/7"
     if named(link, "expires") or named(link, "signature") => throw CryptoService "A signed link adds expires and signature itself"
     var signed = link
     if expires != null {
@@ -57,8 +60,10 @@ export fn validLink(link: string, key: string): bool {
     let head = link->before("signature=", last)
     let mac = link->after("signature=", last)
     if mac.length != 64 or not mac->containsOnly("0123456789abcdef") => return false
-    if not head->endsWith("?") and not head->endsWith("&") => return false
+    // The separator is outside the signature, so only the one `signLink` writes
+    // counts.
     let signed = head->slice(0, head.length - 1)
+    if head != signed + (signed->contains("?") ? "&" : "?") => return false
     if not verifyHmacSha256(key, linkMac(key, signed), mac) => return false
     if not named(signed, "expires") => return true
     let until = signed->after("expires=", last)
