@@ -25,6 +25,17 @@ pub struct Settings {
     name: Option<String>,
 }
 
+impl Settings {
+    /// An address by itself, with no file of its own.
+    pub fn at(url: String) -> Self {
+        Self {
+            url,
+            ca: None,
+            name: None,
+        }
+    }
+}
+
 pub fn settings<'de, D: serde::Deserializer<'de>>(
     input: D,
 ) -> std::result::Result<Option<Settings>, D::Error> {

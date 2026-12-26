@@ -57,12 +57,35 @@ Create `kscript-services.json` alongside that executable. Use a private director
 | `jobsCa`, `jobsName` | Certificate authority for that server, and a name to keep several queues apart in one database |
 | `shared` | [Cache, locks and limits](#share-state-between-workers) shared by all workers, in its own SQLite file, in PostgreSQL or in Redis |
 | `redis` | [Values, counters and lists](../libraries/kscript-redis/README.md) in Redis or Valkey |
+| `databases`, `redisNamed`, `jobsNamed` | [Further connections by name](#further-connections) |
 | `privateNetwork` | Set to true to allow Redis and PostgreSQL without TLS on private addresses as well as this machine, such as on a container network |
 | `origins` | Array of exact [HTTP client origins](../libraries/kscript-client/README.md) |
 | `crypto` | Set to true for [password hashing, random tokens, HMAC-SHA256 and Ed25519](../libraries/kscript-crypto/README.md) |
 | `desktop` | Explicit local [Linux display](../libraries/kscript-desktop/README.md) for short, public dialogs |
 
 The service rejects unknown configuration fields, disabled operations and SQLite files with tables that it did not make, until [`kscript db adopt`](../libraries/kscript-database/README.md#start-with-a-database-that-has-tables) takes one over. Protect PostgreSQL with a dedicated least-privilege role.
+
+## Further connections
+
+A program reaches them by name only. Every address stands here, never in a program.
+
+```json
+{
+  "database": "/srv/shop/data/shop.sqlite",
+  "databases": { "reports": "postgresql://app@127.0.0.1:5432/reports" },
+  "redisNamed": { "stats": "redis://127.0.0.1:6379/1" },
+  "jobsNamed": { "slow": "/srv/shop/data/slow.sqlite" }
+}
+```
+
+| Rule | |
+| --- | --- |
+| Names | Small letters, digits, `_` and `-`, at most 64. At most 16 of each kind |
+| A password | In the address. The file is readable by its owner only |
+| TLS | The certificate authorities of the system. `databaseCa` and `jobsCa` are for the main ones |
+| Refused at the start | A file or a database that another setting has |
+| A name that is not here | The call fails, and nothing goes to the main connection |
+| ⚠️ Transactions | `->atomic()` and `parallel` do not work on a named database. Both are refused |
 
 ## A password in a file
 
