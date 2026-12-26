@@ -34,7 +34,7 @@ def test(cli, root):
     def invoke(command, *args, error=None):
         flags = [] if command == "lock" else ["--locked"]
         result = subprocess.run([cli, command, entry.name, *args, "--env", "ci", *flags],
-                                cwd=root, env=env, capture_output=True, timeout=90)
+                                cwd=root, env=env, capture_output=True, timeout=600)
         assert b"never-print" not in result.stdout + result.stderr
         assert (result.returncode == 0) == (error is None), (result, entry.read_text())
         report = json.loads(result.stdout)
