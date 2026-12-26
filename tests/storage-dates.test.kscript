@@ -9,8 +9,9 @@ orm Trip { id: orm.Id, city: string, day: date? = null, left: datetime? = null, 
 orm Person { id: orm.Id, name: string, visits: orm.HasMany<Visit>(by: .person_id) }
 orm Visit { id: orm.Id, person_id: Person.Id, day: date? = null }
 orm Note { id: orm.Id, owner: orm.Owner, day: date? = null }
+orm Sample { id: orm.Id, day: date, at: datetime }
 
-let plan = [database.tables([Book, Trip, Person, Visit, Note])]
+let plan = [database.tables([Book, Trip, Person, Visit, Note, Sample])]
 assert(database.migrate(plan) == 1)
 fn titles(rows: list<Book>): string => rows->sortBy(.published)->map(fn(book) => book.title)->join("")
 
@@ -114,6 +115,10 @@ assert(place(fn() => Note->ownedBy("bob")->find(2)) == "day 2")
 assert(place(fn() => Visit->where(person_id: bob.id)->pluck(.day)) == "day 2")
 assert(place(fn() => Visit->where(person_id: bob.id)->max(.day)) == "day 2")
 assert(place(fn() => Note->ownedBy("bob")->max(.day)) == "day 2")
+
+// fake() makes up a date and a time that the columns take.
+let samples = Sample->fake(20)
+assert(samples.length == 20 and samples[0].day->type() == "date" and samples[0].at->type() == "datetime")
 
 assert(sql.rollback(migration.plan(plan, sql.dialect())).ok)
 echo "storage passed"

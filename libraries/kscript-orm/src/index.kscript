@@ -1461,6 +1461,8 @@ fn linked(item: Model, name: string, depth: int): any {
 
 fn invention(name: string, kind: Field, rule: list?): any {
     if kind == Field.boolean { return below(2) == 1 }
+    if kind == Field.date { return madeDate() }
+    if kind == Field.datetime { return "{madeDate()}T1{below(10)}:{10 + below(50)}:00Z" }
     if kind == Field.real {
         let cents: float = below(100000)
         return cents / 100.0
@@ -1483,6 +1485,9 @@ fn invention(name: string, kind: Field, rule: list?): any {
     if high != null and text.length > high { text = text->slice(text.length - high, text.length) }
     return folding(rule ?? [null, null, false, 0, null], text)
 }
+
+// Months and days of two digits each, and no day that a month lacks.
+fn madeDate(): string => "20{20 + below(7)}-0{1 + below(9)}-{10 + below(19)}"
 
 fn madeUuid(): string {
     var out = ""
