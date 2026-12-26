@@ -479,6 +479,9 @@ impl Services {
                 self.identity.as_mut().ok_or("denied")?.connection_mut(),
             ),
             "crypto" if self.crypto => identity::crypto(args),
+            "queue" if matches!(args, [op] if op == "queue.held" || op == "queue.holding") => {
+                self.running(args)
+            }
             "queue" => self.jobs.as_mut().ok_or("denied")?.call(args),
             "shared" => self.shared.as_mut().ok_or("denied")?.call(args),
             "redis" => self.redis.as_mut().ok_or("denied")?.call(args),
