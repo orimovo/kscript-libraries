@@ -66,4 +66,14 @@ let request = crypto.certificateRequest(private, ["shop.example", "www.shop.exam
 assert(request->startsWith("-----BEGIN CERTIFICATE REQUEST-----"))
 let refused = crypto.certificateRequest(private, []) catch CryptoService => "refused"
 assert(refused == "refused")
+
+// One shared secret, such as a token for a cron call.
+let shared: hidden string = "fixture-cron-token-0123"
+assert(crypto.sameSecret("fixture-cron-token-0123", shared))
+for wrong in ["", "fixture-cron-token-012", "fixture-cron-token-01234", "Fixture-cron-token-0123", "x"->repeat(5000)] {
+    assert(not crypto.sameSecret(wrong, shared))
+}
+let tiny: hidden string = "short"
+let accepted = "{crypto.sameSecret("short", tiny)}" catch CryptoService => "refused"
+assert(accepted == "refused")
 echo "crypto passed"

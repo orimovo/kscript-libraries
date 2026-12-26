@@ -27,13 +27,7 @@ The [example site](../../examples/oidc-site/main.kscript) has every route.
 
 ## A handler that asks for the account
 
-`fn save(user: oidc.Account, input: Note)` answers 401 unless somebody is signed in. On anything but GET and HEAD the request also has to carry the token of `viewer(request)`, as one form field `csrf` or the header `X-CSRF-Token`, and come from your own origin. You write no check of your own.
-
-```html
-<form method="post" action="/notes">
-  <input type="hidden" name="csrf" value="{{@csrf}}">
-</form>
-```
+`fn save(user: oidc.Account, input: Note)` answers 401 unless somebody is signed in. On anything but GET and HEAD the request also has to carry the token of `viewer(request)`, as one form field `csrf` or the header `X-CSRF-Token`, and come from your own origin. You write no check of your own. A form holds it as `<input type="hidden" name="csrf" value="{{@csrf}}">`.
 
 ⚠️ Since 0.1.0-rc.5. Before, such a handler also ran for a form without the token. Add the field to each form that posts to one.
 

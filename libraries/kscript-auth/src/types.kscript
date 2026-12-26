@@ -61,3 +61,9 @@ export interface Identity { state: State, user?: User }
 export interface BrowserRequest { status: int, method: string, headers: map, site?: string, body?: string, parts?: list<http.Part> }
 /// Outcome of reading a browser request: the identity, a CSRF token and any Set-Cookie value to send.
 export interface Browser { identity: Identity, csrf: string, setCookie: string }
+/// Why a password is easy to guess. Show the person your own words for each.
+export enum PasswordProblem { short, long, common, repeated, sequence, personal }
+
+/// `score` goes from 0, guessed at once, to 4. `problems` says why, and is empty when
+/// none was found.
+export interface PasswordStrength { score: int, problems: list<PasswordProblem> }

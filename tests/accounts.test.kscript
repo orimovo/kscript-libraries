@@ -89,4 +89,25 @@ assert(gone?.subject == subject and accounts->find(id) == null and accounts->del
 assert(not auth.browser(visit(headers->set("cookie", cookie->before(";")))).identity->isSignedIn())
 let again = auth.register(jo, password, "Jo", {plan: "free"})
 assert(again?.subject != subject and again?.id != id and again?.facts?.plan == "free")
+
+// What makes a password easy to guess, without the provider.
+fn found(password: string, personal: list<string> = []): list<auth.PasswordProblem> {
+    return auth.passwordStrength(password, personal: personal).problems
+}
+assert(found("P@ssw0rdP@ssw0rd") == [auth.PasswordProblem.common, auth.PasswordProblem.repeated])
+assert(found("iloveyou123456!!")->contains(auth.PasswordProblem.common))
+assert(found("Sunshine!") == [auth.PasswordProblem.short, auth.PasswordProblem.common])
+assert(found("abcabcabcabcabcabc")->contains(auth.PasswordProblem.repeated))
+assert(found("zzzzzzzzzzzzzzzz")->contains(auth.PasswordProblem.repeated))
+assert(found("qwertyuiopasdfgh") == [auth.PasswordProblem.sequence])
+assert(found("123456789012345")->contains(auth.PasswordProblem.sequence))
+assert(found("harbour-violin-Sam Weaver-9", ["sam@example.test", "Sam Weaver"]) == [auth.PasswordProblem.personal])
+assert(found("kestrel umbrella quartz", ["sam@example.test", "Jo"])->isEmpty())
+assert(found("Tq7#mk2") == [auth.PasswordProblem.short])
+assert(found("x"->repeat(2000)) == [auth.PasswordProblem.long])
+assert(auth.passwordStrength("P@ssw0rd").score == 0)
+assert(auth.passwordStrength("passwordpassword").score == 1)
+assert(auth.passwordStrength("Tq7#mk2").score == 2)
+assert(auth.passwordStrength("kestrel umbrella").score == 3)
+assert(auth.passwordStrength("kestrel umbrella quartz").score == 4)
 echo "accounts passed"
