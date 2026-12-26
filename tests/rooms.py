@@ -215,6 +215,12 @@ def left(store, holding):
     return [int(row[0]) - now() for row in store.rows(f"SELECT expires_at FROM entries WHERE value LIKE '%{holding}%'")]
 
 
+def beats(store):
+    """How often each socket's record was renewed."""
+    rows = store.rows("""SELECT value FROM entries WHERE value LIKE '%"beats"%'""")
+    return [json.loads(row[0])["beats"] for row in rows]
+
+
 def exercise(cli, provider, root):
     env = dict(os.environ, KSCRIPT_HOME=str(root / "home"), KSCRIPT_ENV="prod")
     app = root / "app"
@@ -289,6 +295,10 @@ def scenario(store, config, command, built, app, env, logs, log):
             # Every tenth beat renews the room.
             store.rows("""UPDATE entries SET value = json_set(value, '$.beats', 9) WHERE value LIKE '%"beats"%'""")
             eventually(lambda: left(store, '"bob"]')[0] > 45000)
+            # One socket renewed the room, and the other may be at it still. A list
+            # that goes while a socket renews it can be written back, so wait until
+            # both are done and neither renews it for some seconds.
+            eventually(lambda: [1 <= count % 10 <= 8 for count in beats(store)] == [True, True])
             # A full store can drop a member list. Texts may have been missed, so
             # each member is told to connect again.
             store.rows("""DELETE FROM entries WHERE value LIKE '[[%'""")
