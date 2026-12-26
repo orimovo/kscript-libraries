@@ -379,3 +379,18 @@ fn fresh_on_postgres_drops_the_views_that_a_migration_makes() {
     assert_eq!(db.call(&steps).unwrap(), ["2"]);
     outside.batch_execute(empty).unwrap();
 }
+
+/// A file of another program can call any function in its tables, and can still
+/// be compared with the migrations.
+#[test]
+fn a_comparison_takes_every_function_of_a_table() {
+    let (scratch, mut db) = open("schema-functions");
+    let table = "CREATE TABLE notes (body TEXT CHECK (json_valid(body) AND instr(body, '{') = 1), \
+        title TEXT GENERATED ALWAYS AS (json_extract(body, '$.title')) VIRTUAL)";
+    let theirs = rusqlite::Connection::open(scratch.path()).unwrap();
+    theirs.execute_batch(table).unwrap();
+    let base = ["sql.change", "baseline", "0", "0", "0", "0"];
+    let list = ["1", "1", table, "1", "DROP TABLE notes"];
+    let fields = [&base[..], &list].concat();
+    assert_eq!(call(&mut db, &fields).unwrap(), ["done", "1"]);
+}

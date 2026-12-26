@@ -47,7 +47,7 @@ An address stays as it was typed, and every other letter case is the same addres
 | `unique`, `index:`, `unique:` | The index is over `lower(address)`, so two spellings are one value |
 | A table that holds both spellings | `db migrate` stops and names the two rows by their key |
 | ⚠️ An email that is the key | Compared exactly, as every key |
-| ⚠️ A database made before the field was an `email` | Run `kscript db make` and `kscript db migrate` before you serve it. Until then two spellings can be saved, and `findBy(address:)` takes the one that is written as asked |
+| ⚠️ A database made before the field was an `email`, or by an older `kscript/orm` | Run `kscript db make` and `kscript db migrate` before you serve it. Until then two spellings can be saved. `findBy(address:)` takes the one that is written as asked, but `where(address:)->updateAll` and `deleteAll` reach both |
 | `Model->schema(dialect)` | `unique` and `unique:` hold for every spelling. It makes no `index:`: make tables with `database.tables` |
 | ⚠️ A rule of the model | Compares exactly |
 | Order, `distinct`, `countBy` | As written: the two spellings stand apart |

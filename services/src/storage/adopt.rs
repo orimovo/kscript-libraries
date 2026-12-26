@@ -375,9 +375,10 @@ pub(super) fn differs(db: &Connection, statements: &[&str]) -> Result<Vec<String
     let made = Connection::open_in_memory().map_err(|_| ERROR)?;
     made.execute_batch("PRAGMA trusted_schema=OFF")
         .map_err(error)?;
-    // Each runs as a statement of a migration does: one, under the same rules.
-    // Nothing that is made here is kept.
-    let (_, migrating) = guard(&made)?;
+    // Each runs as a statement of a migration does: one, under the same rules,
+    // but a table of another program can call any function. Nothing that is
+    // made here is kept.
+    let (_, migrating) = guard(&made, true)?;
     migrating.store(true, Ordering::Relaxed);
     let until = Instant::now() + STATEMENT;
     made.progress_handler(10000, Some(move || Instant::now() >= until));

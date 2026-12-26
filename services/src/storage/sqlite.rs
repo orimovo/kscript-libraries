@@ -49,8 +49,12 @@ pub(super) const ID: i32 = 0x4b53514c;
 
 /// The settings, the limits and the authorizer of every connection that runs a
 /// statement of a program or of a migration. Gives the two switches that the
-/// authorizer reads: our own statement, and a migration.
-pub(super) fn guard(db: &Connection) -> Result<(Arc<AtomicBool>, Arc<AtomicBool>)> {
+/// authorizer reads: our own statement, and a migration. `any_function` is for
+/// a comparison, which makes the tables of another program again in memory.
+pub(super) fn guard(
+    db: &Connection,
+    any_function: bool,
+) -> Result<(Arc<AtomicBool>, Arc<AtomicBool>)> {
     // No statement writes the tables that a full-text table keeps for itself.
     db.set_db_config(SQLITE_DBCONFIG_DEFENSIVE, true)
         .map_err(error)?;
@@ -73,6 +77,9 @@ pub(super) fn guard(db: &Connection) -> Result<(Arc<AtomicBool>, Arc<AtomicBool>
     let migrating = Arc::new(AtomicBool::new(false));
     let migration = migrating.clone();
     db.authorizer(Some(move |ctx: AuthContext<'_>| {
+        if any_function && matches!(ctx.action, AuthAction::Function { .. }) {
+            return Authorization::Allow;
+        }
         authorize(
             ctx,
             guard.load(Ordering::Relaxed),
@@ -255,7 +262,7 @@ impl Sqlite {
             _ => return Err("invalid_database"),
         }
         tx.commit().map_err(error)?;
-        let (internal, migrating) = guard(&db)?;
+        let (internal, migrating) = guard(&db, false)?;
         db.set_prepared_statement_cache_capacity(CACHE_SIZE);
         Ok(Self {
             db,

@@ -11,7 +11,7 @@
 | `Model->schema(dialect)` holds `unique` and `unique:` for every spelling | same |
 | `findBy` takes the address written as asked while a database is not migrated | same |
 
-⚠️ Run `db make` and `db migrate` before serving a database made before the field was an `email`. `database.tables` writes a lower index for an email column in place of `UNIQUE`. Rules of a model still compare exactly.
+⚠️ Run `db make` and `db migrate` before serving a database made before the field was an `email`, or by an older `kscript/orm`. Known gap until then: two spellings can be saved, and `where(address:)->updateAll` and `deleteAll` reach both. `database.tables` writes a lower index for an email column in place of `UNIQUE`. Rules of a model still compare exactly.
 
 An email key is compared exactly. Under SQLite `lower` folds A to Z only.
 
@@ -25,7 +25,7 @@ The user's yes of 26 December, relayed by Robin: on SQLite, only in a migration 
 | A trigger body may have `;`; SQLite refuses a second statement | same |
 | Defensive mode: no statement writes the tables a search table keeps | same |
 | `db fresh` drops the views that any migration of the project makes, also one after a seeder; a table with a trigger is still not copied | same, `tests/database_command.py` `seeded_views` |
-| `db adopt` compares under the settings, limits and authorizer of the database, one statement at a time | same |
+| `db adopt` compares under the settings, limits and authorizer of the database, one statement at a time; a table may call any function there | same |
 | `sql.tables()` leaves out the tables a search table keeps | `tests/database_command.py` `searched` |
 
 One refusal test now uses `fts4` where it used `fts5`. PostgreSQL takes `CREATE VIEW` in a migration as before, and `db fresh` also drops such a view when it reads no table.
