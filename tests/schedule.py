@@ -24,7 +24,7 @@ from provider_store import Store, places
 
 ROOT = Path(__file__).resolve().parents[1]
 NAMES = ("calendar", "convert", "csv", "job", "json", "queue", "schedule", "service", "timezone")
-GRANTED = ("job", "queue", "schedule")
+GRANTED = ("job", "queue", "schedule", "service")
 HEAD = '''import "kscript/job" as job
 import "kscript/queue" as queue
 import "kscript/schedule" as schedule
@@ -60,6 +60,42 @@ WORDS = '''fn main(words?: list<string>): int => schedule.run(words, [
 '''
 SWITCH = '''if queue.stop(Digests.name) { echo "stopped" } else { echo queue.resume(Digests.name) }
 '''
+def listed(*tasks):
+    return f'''fn main(words?: list<string>): int => schedule.run(words, [
+    {", ".join(tasks)}
+])
+'''
+
+
+# Once an hour, at a minute that has just passed, so it is due once in the last 61 minutes.
+def function(name, body, more=""):
+    return f'fn {name}() {{\n{body}\n}}\n', f'schedule.call("{name}", {name}, cron: "HOURLY"{more})'
+
+
+def marked(name, before=""):
+    return f'{before}    let id = queue.enqueue("cleaned", "{name}")'
+
+
+# One function never ends, listed first.
+ENDLESS = function("stuck", "    var n = 0\n    while true { n = (n + 1) % 1000 }", ", lease: 20s")
+QUICK = [function(name, marked(name)) for name in ("first", "second")]
+# Each takes more than a third of the steps of a run, and less than half.
+BUSY = [function(name, marked(name, "    var n = 0\n    while n < 2000000 { n += 1 }\n")) for name in ("one", "two", "three")]
+
+
+# Only waits, so it uses no steps. Each turn leaves a mark. Then one that waits longer than that
+# one's lease, and has a lease long enough for it.
+PAUSE = 'let reply = service.call(["queue.wait", "1000"])'
+WAITS = [
+    function("stuck", f'    while true {{\n        let id = queue.enqueue("beats", "x")\n        {PAUSE}\n    }}', ", lease: 5s"),
+    function("patient", marked("patient", f"    for turn in 0..8 {{ {PAUSE} }}\n"), ", lease: 20s"),
+    *QUICK]
+
+
+def program_of(functions):
+    return "".join(text for text, _ in functions) + listed(*(task for _, task in functions))
+
+
 STOP = 'echo "{schedule.stop()} {schedule.stop()}"\n'
 RESUME = 'echo "{schedule.resume()} {schedule.resume()}"\n'
 CLEAR = 'echo Digests->clear()\n'
@@ -80,6 +116,12 @@ let held = queue.reserve(Solo.name) ?? throw Bad "A job"
 let ended = queue.fail(Solo, held, {job: "", code: "failed"})
 echo (Solo->failures()[0].at ?? 0) > 1700000000000
 '''
+# The store fails after the task's time began. What the program does next has no such limit.
+AFTER = '''let tasks = [schedule.call("clean", clean, cron: "HOURLY", lease: 1s)]
+try { let lines = schedule.runDue(tasks) } catch err { echo err.type }
+for _ in 0..3 { let reply = service.call(["queue.wait", "1000"]) }
+echo "went on"
+'''
 RELAY = '''#!PYTHON -IS
 import struct, subprocess, sys
 real = subprocess.Popen([SERVICE], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
@@ -87,7 +129,7 @@ def frame(source):
     size = source.read(4)
     return size + source.read(struct.unpack("<I", size)[0]) if size else b""
 while request := frame(sys.stdin.buffer):
-    for new in (b"queue.now", b"queue.waiting", b"queue.clear", b"queue.cron"):
+    for new in (WITHOUT):
         request = request.replace(new, new[:-1] + b"_")
     real.stdin.write(request)
     real.stdin.flush()
@@ -120,7 +162,7 @@ def exercise(cli, provider, root, address, native):
         (folder / "kscript.json").write_text(json.dumps({"schemaVersion": 1, "dependencies": {
             f"kscript/{lib}": {"path": f"kscript-{lib}", **({"service": True} if lib in GRANTED else {})} for lib in NAMES}}), encoding="utf-8")
         # A test takes no words.
-        source = folder / ("schedule.kscript" if name == "words" else "main.test.kscript")
+        source = folder / ("schedule.kscript" if name in ("words", "stuck", "busy", "waits") else "main.test.kscript")
         source.write_text(text, encoding="utf-8")
         binary = folder / ("run.exe" if os.name == "nt" else "run")
         run([cli, "lock", source])
@@ -143,6 +185,21 @@ def exercise(cli, provider, root, address, native):
         text = text if native else json.loads(text)["result"]["output"]
         return done.returncode, [name for name in ("digest", "hourly", "clean", "breaks") if re.search(rf"(^| ){name}[: ]", text, re.M)]
 
+    def once(name, native):
+        """One `once` of the system's timer: the built program, or `kscript schedule`, and both begin
+        the next round by themselves. The exit code, the tasks that the output has and what the log
+        lines say: each task, with the setting that gives it more."""
+        done = subprocess.run(timed(name, native), cwd=root / name, env=env, capture_output=True, timeout=300)
+        return ended(done.returncode, done.stdout, done.stderr)
+
+    def timed(name, native):
+        return [*([commands[name][native][0]] if native else [cli, "schedule"]), "once", "--service", service]
+
+    def ended(code, output, errors):
+        seen = set(re.findall(r" ([a-z]+): done", output.decode("utf-8")))
+        lines = [json.loads(line) for line in errors.decode("utf-8").splitlines() if line.startswith("{")]
+        return code, seen, [(line["task"], line["setting"]) for line in lines if line.get("logger") == "schedule"]
+
     def hourly(native):
         """When `list` says that the interval is over. Nothing when it is due now."""
         args = [*commands["words"][native], "list", "--service", service, *([] if native else ["--locked"])]
@@ -152,9 +209,14 @@ def exercise(cli, provider, root, address, native):
         return datetime.fromisoformat(found[0]).replace(tzinfo=timezone.utc) if found else None
 
     earlier = datetime.now(timezone.utc) - timedelta(hours=3)
+    hourly_cron = f"{(datetime.now(timezone.utc).minute - 2) % 60} * * * *"
     tasks = HEAD + TASKS.replace("EARLIER", f"{earlier.minute} {earlier.hour}")
     program("refusals", (ROOT / "tests/schedule.test.kscript").read_text(encoding="utf-8"))
     for name, text in (("due", tasks + DUE), ("loop", HEAD + LOOP), ("words", HEAD + WORDS.replace("minutely", '"* * * * *"')), ("stop", HEAD + STOP), ("resume", HEAD + RESUME),
+                       ("stuck", HEAD + program_of([ENDLESS, *QUICK]).replace("HOURLY", hourly_cron)),
+                       ("busy", HEAD + program_of(BUSY).replace("HOURLY", hourly_cron)),
+                       ("waits", 'import "kscript/service" as service\n' + HEAD + program_of(WAITS).replace("HOURLY", hourly_cron)),
+                       ("after", 'import "kscript/service" as service\n' + HEAD + AFTER.replace("HOURLY", hourly_cron)),
                        ("switch", HEAD + SWITCH), ("clear", HEAD + CLEAR), ("old", HEAD + OLD)):
         program(name, text)
     config.write_text("{}", encoding="utf-8")
@@ -240,11 +302,18 @@ def exercise(cli, provider, root, address, native):
         assert words(native, "once") == (0, ["hourly"])
         assert 3500 < (hourly(native) - datetime.now(timezone.utc)).total_seconds() <= 3601
         store.rewind(3)
-        assert words(native, "once") == (1, ["digest", "clean", "breaks"])
+        code, seen = words(native, "once")
+        # A function that ran ends the pass while another waits. A built program goes on by itself.
+        while not native and code in (75, 76):
+            code, more = words(native, "once")
+            seen += [name for name in more if name not in seen]
+            code = code or 1
+        assert code == 1 and {"digest", "clean", "breaks"} <= set(seen), (code, seen)
         time.sleep(1.1)
-        # The end of a round is no end: whoever started it starts the next.
-        code, seen = words(native)
-        assert code == 75 and "breaks" in seen, (code, seen)
+        # The end of a round is no end: whoever started it starts the next. A built program does
+        # that itself while there are tasks to run, so only `kscript run` shows the code.
+        if not native:
+            assert words(native)[0] == 75
         assert ask("stop", native) == ["true false"]
         assert words(native)[0] == 0
         assert ask("resume", native) == ["true false"]
@@ -265,14 +334,80 @@ def exercise(cli, provider, root, address, native):
         assert ask("resume", native, other) == ["true false"]
         looped.drop()
 
+    def cleaned():
+        return sorted(text for (text,) in store.rows("SELECT payload FROM jobs WHERE name='cleaned'"))
+
+    # A function that never ends takes no turn from the others.
+    store = Store(place).write(config)
+    # The first look records the present.
+    assert once("stuck", native)[0] == 0
+    store.rewind(61)
+    code, _, named = once("stuck", native)
+    assert code != 0 and named == [("stuck", "--steps")], (code, named)
+    # As a timer starts it, when the hold of the endless one is over.
+    time.sleep(21)
+    code, _, named = once("stuck", native)
+    assert code != 0 and named == [("stuck", "--steps")] and cleaned() == ["first", "second"], (code, named, cleaned())
+    store.drop()
+
+    # Each function starts with all the steps of a run.
+    store = Store(place).write(config)
+    assert once("busy", native)[0] == 0
+    store.rewind(61)
+    code, seen, named = once("busy", native)
+    assert code == 0 and named == [] and seen == {"one", "two", "three"}, (code, seen, named)
+    assert cleaned() == ["one", "three", "two"], cleaned()
+    store.drop()
+
+    # A task's lease is also its time, also for one that only waits.
+    store = Store(place).write(config)
+    assert once("waits", native)[0] == 0
+    store.rewind(61)
+
+    def beats():
+        return int(store.rows("SELECT count(*) FROM jobs WHERE name='beats'")[0][0])
+
+    with subprocess.Popen(timed("waits", native), cwd=root / "waits", env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as first:
+        try:
+            time.sleep(9)
+            # Its hold is over, so another scheduler may start it. The first one has stopped.
+            stopped = beats()
+            time.sleep(3)
+            assert stopped > 0 and beats() == stopped, (stopped, beats())
+            output, errors = first.communicate(timeout=120)
+        finally:
+            first.kill()
+    code, _, named = ended(first.returncode, output, errors)
+    assert code != 0 and named == [("stuck", "lease")], (code, named)
+    # The others run in the same `once`, also the one that needs longer than the stopped one had. A
+    # built program ends with the task that it stopped.
+    assert native or cleaned() == ["first", "patient", "second"], cleaned()
+    # `once` gives it one turn, though its hold ended with its time.
+    assert beats() == stopped, (stopped, beats())
+    # As the timer starts it again.
+    code, _, named = once("waits", native)
+    assert code != 0 and named == [("stuck", "lease")], (code, named)
+    assert cleaned() == ["first", "patient", "second"], cleaned()
+    store.drop()
+
     # An older provider needs no second round.
     if native and os.name != "nt" and not address:
         relay = private / "older"
-        relay.write_text(RELAY.replace("PYTHON", sys.executable).replace("SERVICE", repr(str(service))), encoding="utf-8")
+        relay.write_text(RELAY.replace("PYTHON", sys.executable).replace("SERVICE", repr(str(service))).replace(
+            "WITHOUT", 'b"queue.now", b"queue.waiting", b"queue.clear", b"queue.cron"'), encoding="utf-8")
         relay.chmod(0o700)
         subprocess.run([relay], stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
         store = Store(private).write(config)
         assert ask("old", True, relay) == ["ran", "ScheduleError 0.1.0-rc.17"] + ["QueueError 0.1.0-rc.17"] * 3 + ["true"]
+        store.drop()
+
+        # What fails before the function begins takes the time limit with it.
+        store = Store(private).write(config)
+        assert ask("after", True)[-1] == "went on"
+        store.rewind(61)
+        relay.write_text(RELAY.replace("PYTHON", sys.executable).replace("SERVICE", repr(str(service))).replace(
+            "WITHOUT", 'b"queue.clear",'), encoding="utf-8")
+        assert ask("after", True, relay) == ["ScheduleError", "went on"]
 
 
 if __name__ == "__main__":
