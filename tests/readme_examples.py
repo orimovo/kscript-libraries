@@ -99,6 +99,7 @@ INVENTORY = {
     "redis-provider": 1,
     "release": 2,
     "router": 1,
+    "rooms": 1,
     "routes": 12,
     "run": 1,
     "rustfs": 1,
@@ -166,6 +167,7 @@ NEEDS_HOST = {
     "redis:1": "Redis server",
     "redis:2": "Redis server",
     "release:2": "deployed health endpoint",
+    "rooms:1": "upgraded WebSocket connection",
     "search-server:1": "Meilisearch server",
     "search-server:2": "Meilisearch server",
     "socket:1": "upgraded WebSocket connection",
@@ -184,6 +186,7 @@ DELEGATED = {
     "orm",
     "queue",
     "redis",
+    "rooms",
     "schedule",
     "search-server",
     "session",
@@ -238,7 +241,7 @@ def project(app, sources, ahead):
         if ahead:
             newer.loosen(app / path.name)
         deps[name] = {"path": path.name}
-        if slug in ("routes", "session", "socket"):
+        if slug in ("rooms", "routes", "session", "socket"):
             deps[name]["listen"] = True
         if slug in DELEGATED:
             deps[name]["service"] = True
