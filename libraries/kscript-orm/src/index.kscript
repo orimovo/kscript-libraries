@@ -726,6 +726,361 @@ fn marked(item: Model, id: any, values: map): bool {
     return result.affected > 0
 }
 
+// Whether a condition can leave a row out. A search for no text, and a list
+// with no values to leave out, keep every row: often a value that was not there.
+fn narrows(node: map, flip: bool): bool {
+    if node->has("has") { return true }
+    if node->has("not") { return narrows(node["not"], not flip) }
+    if node->has("field") {
+        let value: any = node.value->isHidden() ? node.value->reveal() : node.value
+        if node.op in ["startsWith", "endsWith", "contains"] { return value != "" or flip }
+        if node.op == "in" and value == [] { return not flip }
+        return true
+    }
+    let parts = inner(node)
+    let kept = parts->count(fn(part) => narrows(part, flip))
+    // With `and` one part that narrows is enough, with `or` each must.
+    return node->has("all") != flip ? kept > 0 : kept == parts.length
+}
+
+// A verb that changes many rows needs a `where`, so a forgotten one can never
+// change every row. To mean every row, say so: `everyRow: true`.
+fn narrowed(item: Model, everyRow: bool): Model {
+    let all = (item.match ?? [])->count(fn(node) => narrows(node, false)) == 0
+    if all and not everyRow => throw ModelError "This verb needs a where. To mean every row, write everyRow: true"
+    if everyRow and not all => throw ModelError "Write where or everyRow: true, not both"
+    return item
+}
+
+/// Changes the named fields of every row that matches, in one statement, and says how many there were: `Book->where(shelf: "new")->updateAll(shelf: "old")`. It needs a `where`, or `everyRow: true`. A change that reads only part of a `rule` of the model is refused, so name every field of the rule. A value that another row must not repeat, or an ID that leads to no row or to a deleted one, throws Validation and changes nothing. The times are left out, as by [update].
+export fn updateAll(self: Model, changes: Self.Partial, everyRow: bool = false): int {
+    let item = narrowed(checked(self), everyRow)
+    for name in changes->keys() { if not item.fields->has(name) => throw ModelError "Not a stored field" }
+    var values = stored(item, untimed(item, changes))
+    if values->has(item.key) => throw ModelError "The key of a row cannot change"
+    if values->isEmpty() => throw ModelError "Name at least one field"
+    if not unchecked(item, values)->isEmpty() => throw ModelError "Name every field that a rule of the model reads"
+    values = timed(item, values, ["updated"], moment())
+    let row = cells(item, values)
+    var updates = []
+    for name in row->keys() { updates = updates->push(quoted(name) + " = $" + (updates.length + 1)->toString()) }
+    var clause = matching(item, "", row->values())
+    // No row is pointed at a deleted one.
+    var place = 0
+    for name, value in row {
+        place += 1
+        let test = value == null ? "" : live(item, name, "$" + place->toString())
+        if test != "" { clause = {text: clause.text + (clause.text == "" ? " WHERE " : " AND ") + test, params: clause.params} }
+    }
+    let result = sql.execute("UPDATE " + quoted(item.table) + " SET " + updates->join(", ") + clause.text, params: clause.params)
+    if not result.ok and result.code == "sql_constraint" => throw bulkRefused(item, values)
+    if not result.ok => throw unavailable(result.code)
+    if result.affected == 0 {
+        let gone = lost(item, values)
+        if gone != null => throw refusal(gone, "reference")
+    }
+    return result.affected
+}
+
+// Why the database refused a change of many rows. Nothing of its own message
+// is passed on.
+fn bulkRefused(item: Model, values: map): map {
+    for name in item.unique ?? [] { if values->get(name, null) != null => return refusal(name, "unique") }
+    for name, value in item.references ?? {} {
+        let to: map = value
+        if values->get(name, null) != null and not exists(to.table, to.key, values[name]) { return refusal(name, "reference") }
+    }
+    return {type: "Conflict", message: "A rule of the table refused this change", path: ""}
+}
+
+/// Deletes every row that matches, in one statement, and says how many there were: `Book->where(.pages < 10)->deleteAll()`. It needs a `where`, or `everyRow: true`. Rows that point to them are treated as by [delete]. A model with [orm.SoftDeletes] marks them.
+export fn deleteAll(self: Model, everyRow: bool = false): int {
+    let item = narrowed(checked(self), everyRow)
+    if not (item.stamps ?? {})->has("deleted") { return erasedAll(item) }
+    // After onlyDeleted() there is no live row to delete.
+    if item.trash == "only" { return 0 }
+    let values = timed(item, {}, ["deleted", "updated"], moment())
+    var updates = []
+    for name in values->keys() { updates = updates->push(quoted(name) + " = $" + (updates.length + 1)->toString()) }
+    let clause = matching(item->remove("trash"), "", values->values())
+    let result = sql.execute("UPDATE " + quoted(item.table) + " SET " + updates->join(", ") + clause.text, params: clause.params)
+    if not result.ok and result.code == "sql_constraint" => throw Conflict "A rule of the table refused this change"
+    if not result.ok => throw unavailable(result.code)
+    return result.affected
+}
+
+/// Removes every row that matches for good, deleted or not, and says how many there were: `Post->onlyDeleted()->where(.deleted_at < "2026-01-01")->forceDeleteAll()`. It needs a `where`, or `everyRow: true`.
+export fn forceDeleteAll(self: Model, everyRow: bool = false): int {
+    let item = narrowed(checked(self), everyRow)
+    let deleted = (item.stamps ?? {})->has("deleted") and item.trash == null
+    return erasedAll(deleted ? item->set("trash", "with") : item)
+}
+
+fn erasedAll(item: Model): int {
+    let clause = matching(item, "", [])
+    let result = sql.execute("DELETE FROM " + quoted(item.table) + clause.text, params: clause.params)
+    if not result.ok and result.code == "sql_constraint" => throw Conflict "Other rows still point to these"
+    if not result.ok => throw unavailable(result.code)
+    return result.affected
+}
+
+/// Every row that matches: `for book in Book->orderBy(.title)->all()`. It reads in parts. The program's memory budget is the limit, and until the language lifts its own, one list holds at most 10,000 items. To go through more, read piece by piece with [after]. Relations named by `with` are loaded.
+export fn all(self: Model): list<Self> {
+    let item = checked(self)
+    let order = terms(item)
+    var size = mostCells()->divFloor(columns(item).length + 1)
+    var found: list = []
+    var last: map? = null
+    while true {
+        let start = matching(item, "", [])
+        let more = last == null ? start : following(order, last, start.params)
+        let tail = start.text + (last == null ? "" : (start.text == "" ? " WHERE " : " AND ") + more.text) + ordering(order) + " LIMIT " + size->toString()
+        let result = sql.query(projection(item) + tail, params: more.params)
+        // Long texts can fill one answer early: read fewer at a time.
+        if not result.ok and result.code == "sql_limit" and size > 1 {
+            size = size->divFloor(2)
+            continue
+        }
+        let part = taken(item, answered(result))
+        found = [found, part]->flatten()
+        if part.length < size { break }
+        last = plain(item, part[part.length - 1])
+    }
+    return related(item, found)
+}
+
+/// The rows that come after this record in the order of `orderBy` and the key, so a table of any size is read piece by piece: `page = Book->after(page[page.length - 1])->rows(500)`. Unlike an offset it skips no row when rows change meanwhile.
+export fn after(self: Model, record: Self): Model {
+    let item = checked(self)
+    // A model can be printed, so no hidden value is kept.
+    var kept: map = {}
+    for name in item.fields->keys() {
+        if not (name in (item.hidden ?? [])) { kept = kept->set(name, record[name]) }
+    }
+    return item->set("after", kept)
+}
+
+// The values of a record that the order of rows reads, as the columns hold them.
+fn plain(item: Model, record: map): map {
+    var found = {}
+    for name, value in item.fields {
+        let held: any = record->get(name, null)
+        if isTarget(item, name) and held != null {
+            found = found->set(name + "_type", held["type"])->set(name + "_id", held["id"])
+        } else {
+            found = found->set(name, opened(held))
+        }
+    }
+    return found
+}
+
+// A column that a list of values may be read from.
+fn readable(item: Model, column: string): Field {
+    if not item.fields->has(column) or isTarget(item, column) => throw ModelError "Not a stored field"
+    return item.fields[column]
+}
+
+/// One column of the rows that match, without the rest: `Book->latest()->pluck(.title, limit: 20)`. A list page then does not read long texts it does not show. The order is that of `orderBy` and then the key.
+export fn pluck(self: Model, column: Self.Field, limit: PageSize = 100): list {
+    let item = checked(self)
+    let kind = readable(item, column)
+    let clause = matching(item, "", [])
+    let result = answered(sql.query("SELECT " + quoted(column) + " AS n FROM " + quoted(item.table) + clause.text + ordering(terms(item)) + " LIMIT " + limit->toString(), params: clause.params))
+    let secret = column in (item.hidden ?? [])
+    return result->map(fn(row) {
+        let value = hydrate(kind, row.n)
+        return secret and value != null ? value->hide() : value
+    })
+}
+
+/// The values of one column among the rows that match, each once and sorted: `Book->distinct(.shelf)`. It fails past 1,000 values.
+export fn distinct(self: Model, column: Self.Field): list {
+    let item = checked(self)
+    let kind = readable(item, column)
+    // A list of hidden values would tell how they differ.
+    if column in (item.hidden ?? []) => throw ModelError "A hidden field has no distinct values"
+    let clause = matching(item, "", [])
+    let name = quoted(column)
+    let tail = " GROUP BY " + name + " ORDER BY " + name + (column in item.nullable ? " NULLS LAST" : "") + " LIMIT " + (mostGroups() + 1)->toString()
+    let result = answered(sql.query("SELECT " + name + " AS n FROM " + quoted(item.table) + clause.text + tail, params: clause.params))
+    if result.length > mostGroups() => throw ModelError "More than 1000 values. Narrow them with where"
+    return result->map(fn(row) => hydrate(kind, row.n))
+}
+
+fn mostGroups(): int => 1000
+
+// One value for each value of `by`, worked out by the database.
+fn grouped(self: Model, by: string, what: string, of: string?): list<Group> {
+    let item = checked(self)
+    let kind = readable(item, by)
+    if by in (item.hidden ?? []) => throw ModelError "Rows cannot be grouped by a hidden field"
+    var expression = "COUNT(*)"
+    var result = Field.integer
+    var secret = false
+    if of != null {
+        let measured = readable(item, of)
+        let number = measured in [Field.integer, Field.real]
+        if what in ["SUM", "AVG"] and not number => throw ModelError "Only a number field has a total or an average"
+        if measured == Field.boolean => throw ModelError "A bool field has no smallest or largest value"
+        expression = what + "(" + quoted(of) + ")"
+        if what == "SUM" { expression = "COALESCE(" + expression + ", 0)" }
+        result = what == "AVG" ? Field.real : measured
+        if number { expression = "CAST(" + expression + " AS " + (result == Field.real ? "DOUBLE PRECISION" : "BIGINT") + ")" }
+        secret = of in (item.hidden ?? [])
+    }
+    let clause = matching(item, "", [])
+    let name = quoted(by)
+    let tail = " GROUP BY " + name + " ORDER BY " + name + (by in item.nullable ? " NULLS LAST" : "") + " LIMIT " + (mostGroups() + 1)->toString()
+    let found = answered(sql.query("SELECT " + name + " AS k, " + expression + " AS n FROM " + quoted(item.table) + clause.text + tail, params: clause.params))
+    if found.length > mostGroups() => throw ModelError "More than 1000 groups. Narrow them with where"
+    var groups: list<Group> = []
+    for row in found {
+        var value: any = hydrate(result, row.n)
+        if secret and value != null { value = value->hide() }
+        groups = groups->push(Group(key: hydrate(kind, row.k), value: value))
+    }
+    return groups
+}
+
+/// How many rows hold each value of a field: `for shelf in Book->countBy(.shelf) => echo "{shelf.key}: {shelf.value}"`. The groups are sorted by the value, `null` last, and at most 1,000.
+export fn countBy(self: Model, column: Self.Field): list<Group> => grouped(self, column, "COUNT", null)
+
+/// The total of a number field for each value of another: `Book->sumBy(.shelf, .pages)`.
+export fn sumBy(self: Model, column: Self.Field, of: Self.Field): list<Group> => grouped(self, column, "SUM", of)
+
+/// The average of a number field for each value of another, as a float.
+export fn averageBy(self: Model, column: Self.Field, of: Self.Field): list<Group> => grouped(self, column, "AVG", of)
+
+/// The smallest value of a field for each value of another.
+export fn minBy(self: Model, column: Self.Field, of: Self.Field): list<Group> => grouped(self, column, "MIN", of)
+
+/// The largest value of a field for each value of another.
+export fn maxBy(self: Model, column: Self.Field, of: Self.Field): list<Group> => grouped(self, column, "MAX", of)
+
+/// How many related rows each of these rows has, in their order: `let books = Author->counts(.books, authors)`, then `books[0]` belongs to `authors[0]`. It asks the database once for up to 150 rows and loads no related row. `from` counts only the rows it matches: `from: Book->where(.pages > 300)`. Deleted rows of a soft-delete model do not count.
+export fn counts(self: Model, relation: Self.Field, rows: list<Self>, from: Model? = null): list<int> {
+    let item = checked(self)
+    let link = related_by(item, relation, from)
+    if link.relation.kind == "BelongsTo" => throw ModelError "A row has at most one of these. Read it with with([..])"
+    var found = {}
+    for ids in rows->map(fn(row) => row[item.key])->unique()->chunk(150) {
+        for key, value in tally(item, link, ids) { found = found->set(key, value) }
+    }
+    return rows->map(fn(row) => found->get("{row[item.key]}", 0))
+}
+
+fn tally(item: Model, link: Link, ids: list): map {
+    let relation = link.relation
+    let target = link.target
+    var slots = []
+    for i in 0..ids.length { slots = slots->push("$" + (i + 1)->toString()) }
+    var params = ids
+    var parts = []
+    var source = quoted(target.table) + " AS t"
+    var owner = ""
+    if relation.kind == "ManyToMany" {
+        owner = "l." + quoted(relation.by)
+        source = quoted(linkTable(item, relation)) + " AS l JOIN " + source + " ON t." + quoted(target.key) + " = l." + quoted(relation.to ?? "")
+        let gone = relation.through == null ? "" : hiding(unfiltered(relation.through), "l.")
+        if gone != "" { parts = parts->push(gone) }
+    } else {
+        let model = relation.target
+        if isTarget(target, relation.by) != (model != null) or model != null and not (model in modelsOf(target, relation.by)) => throw ModelError "Invalid linking field"
+        owner = "t." + quoted(model == null ? relation.by : relation.by + "_id")
+        if model != null {
+            params = params->push(model)
+            parts = parts->push("t." + quoted(relation.by + "_type") + " = $" + params.length->toString())
+        }
+    }
+    parts = [[owner + " IN (" + slots->join(", ") + ")"], parts]->flatten()
+    let clause = matching(target, parts->join(" AND "), params, prefix: "t.")
+    let found = answered(sql.query("SELECT " + owner + " AS k, COUNT(DISTINCT t." + quoted(target.key) + ") AS n FROM " + source + clause.text + " GROUP BY " + owner, params: clause.params))
+    var counts = {}
+    for row in found { counts = counts->set("{row.k}", row.n) }
+    return counts
+}
+
+/// The SQL that `rows` would send for this query, with its values, without running it: `echo Book->where(.pages > 300)->latest()->toSql()`. A value compared with a hidden field reads `[hidden]`.
+export fn toSql(self: Model, limit: PageSize = 100): Query {
+    let item = checked(self)
+    let shown = item->set("match", (item.match ?? [])->map(fn(node) => masked(node)))
+    let clause = matching(shown, "", [])
+    let next = clause.params.length + 1
+    let text = projection(item) + clause.text + ordering(terms(item)) + " LIMIT $" + next->toString() + " OFFSET $" + (next + 1)->toString()
+    return Query(text: text, params: clause.params->push(limit, 0))
+}
+
+fn masked(node: map): map {
+    if node->has("field") {
+        let value: any = node.value
+        if not value->isHidden() { return node }
+        let open: any = value->reveal()
+        return node->set("value", open->type() == "list" ? open->map(fn(part) => "[hidden]") : "[hidden]")
+    }
+    if node->has("has") {
+        let link: Link = node["has"]
+        return node->set("has", {relation: link.relation, target: link.target->set("match", (link.target.match ?? [])->map(fn(part) => masked(part)))})
+    }
+    if node->has("not") { return {not: masked(node["not"])} }
+    var found = node
+    for word in ["all", "any"] { if node->has(word) { found = found->set(word, node[word]->map(fn(part) => masked(part))) } }
+    return found
+}
+
+/// One row that matches, picked at random, or null: `Book->where(shelf: "new")->random()`. It counts the rows and reads one, so it does not sort a large table.
+export fn random(self: Model): Self? {
+    let item = checked(self)
+    let total = count(item)
+    if total == 0 { return null }
+    return at(item, below(total))
+}
+
+/// Up to `limit` different rows that match, in random order: `Book->sample(3)`.
+export fn sample(self: Model, limit: PageSize): list<Self> {
+    let item = checked(self)
+    let total = count(item)
+    var seen = {}
+    var picked: list = []
+    while picked.length < limit->min(total) {
+        let place = below(total)
+        if seen->has("{place}") { continue }
+        seen = seen->set("{place}", true)
+        let row = at(item, place)
+        if row != null { picked = picked->push(row) }
+    }
+    return related(item, picked)
+}
+
+// The row at a place in the key order, without its relations.
+fn at(item: Model, place: int): map? {
+    let clause = matching(item, "", [])
+    let next = clause.params.length + 1
+    let tail = clause.text + " ORDER BY " + quoted(item.key) + " LIMIT 1 OFFSET $" + next->toString()
+    return taken(item, answered(sql.query(projection(item) + tail, params: clause.params->push(place))))->first()
+}
+
+// A number from 0 to below `count`. 7 bytes are under 2^56, far above any
+// table, so the small numbers are no likelier than the rest.
+fn below(count: int): int {
+    let bytes: hex = "0x" + hostRandom(7)
+    return bytes->toNumber() % count
+}
+
+/// The fields of this record that differ from the stored row: `Book->dirty(book->set("title", "Emma"))` is `[title]`. The times that the package writes do not count. No row with that key throws NotFound. Save them with [save].
+export fn dirty(self: Model, record: Self): list<string> {
+    let item = checked(self)
+    let every = (item.stamps ?? {})->has("deleted") ? item->set("trash", "with") : item
+    let kept = only(every, keyValue(item, record[item.key])) ?? throw NotFound "No row with this key"
+    let times = (item.stamps ?? {})->values()
+    return item.fields->keys()->filter(fn(name) => not (name in times) and opened(record[name]) != opened(kept[name]))
+}
+
+/// The stored row of this record again, or null when it is gone: `let now = Book->fresh(book)`.
+export fn fresh(self: Model, record: Self): Self? {
+    let item = checked(self)
+    return find(item, opened(record[item.key]))
+}
+
 // The conditions `where` added, after `text` and its `params`. Every verb that
 // reads, changes or deletes rows goes through here, so none forgets one.
 interface Clause { text: string, params: list }
@@ -737,6 +1092,12 @@ fn matching(item: Model, text: string, params: list, prefix: string = ""): Claus
     var bound = params
     let hidden = hiding(item, prefix)
     if hidden != "" { parts = parts->push(hidden) }
+    let last = item.after
+    if last != null {
+        let later = following(terms(item, prefix: prefix), plain(item, last), bound)
+        parts = parts->push(later.text)
+        bound = later.params
+    }
     for node in tests {
         let found = tested(item, node, false, bound, prefix, dialect)
         parts = parts->push(found.text)
@@ -764,7 +1125,7 @@ fn byKey(item: Model, id: any, params: list? = null): Clause {
 
 // A verb that makes a row, a link or a table has no row to compare.
 fn unfiltered(item: Model): Model {
-    if not (item.match ?? [])->isEmpty() => throw ModelError "This verb takes no where"
+    if not (item.match ?? [])->isEmpty() or item.after != null => throw ModelError "This verb takes no where"
     return checked(item)
 }
 
@@ -778,6 +1139,10 @@ fn inner(node: map): list {
 fn textual(item: Model, name: string): bool => not (item.fields[name] in [Field.integer, Field.real, Field.boolean])
 
 fn differs(item: Model, node: map): bool {
+    if node->has("has") {
+        let link: Link = node["has"]
+        return (link.target.match ?? [])->count(fn(part) => differs(link.target, part)) > 0
+    }
     if not node->has("field") { return inner(node)->count(fn(part) => differs(item, part)) > 0 }
     return node->get("fold", false) or node.op in ["lt", "le", "gt", "ge"] and textual(item, node.field)
 }
@@ -801,7 +1166,14 @@ fn sized(item: Model, node: map, depth: int): map {
     return name in (item.hidden ?? []) and value != null and not value->isHidden() ? node->set("value", value->hide()) : node
 }
 
-fn leaves(node: map): int => node->has("field") ? 1 : inner(node)->map(leaves)->sum()
+fn leaves(node: map): int {
+    if node->has("field") { return 1 }
+    if node->has("has") {
+        let link: Link = node["has"]
+        return 1 + (link.target.match ?? [])->map(leaves)->sum()
+    }
+    return inner(node)->map(leaves)->sum()
+}
 
 /// Keeps only the rows that match: `Book->where(author_id: ada.id, sold: false)`, or a condition over the fields, `Book->where(.pages > 300 and .title->contains("sea", ignoreCase))`. A condition knows `==`, `!=`, `<`, `<=`, `>`, `>=`, `in`, `not in`, `startsWith`, `endsWith`, `contains`, `and`, `or`, `not` and brackets. A second `where` narrows further, and `null` means the field is null. It holds for every verb that reads, counts, changes or deletes rows. The compiler checks each field and value, and every value is a bound parameter.
 export fn where(self: Model, values?: Self.Partial, test?: Self.Filter): Model {
@@ -820,15 +1192,85 @@ export fn where(self: Model, values?: Self.Partial, test?: Self.Filter): Model {
 /// Editor hint for the SQL shape of where. Not used at runtime.
 export const whereSql: string = 'WHERE {match}'
 
+// The other side of a relation condition: the relation and the model that
+// reads its rows, with its own conditions.
+interface Link { relation: Relation, target: Model }
+
+fn related_by(item: Model, relation: string, from: Model?): Link {
+    let found: Relation = (item.relations ?? {})->get(relation, null) catch Type => throw ModelError "Not a relation"
+    let plain = partner(found)
+    // A second model of the same table could show what this one hides.
+    if from != null and shape(from) != shape(plain) => throw ModelError "These rows are not the relation's model"
+    if from?.after != null => throw ModelError "A relation condition takes no after"
+    return {relation: found, target: checked(from ?? plain)}
+}
+
+// Adds a condition that reads through a relation. It counts as a `where`.
+fn linked_by(self: Model, relation: string, from: Model?, flip: bool): Model {
+    let item = checked(self)
+    let node = {has: related_by(item, relation, from)}
+    let tests = (item.match ?? [])->push(flip ? {not: node} : node)
+    if tests->map(leaves)->sum() > 64 => throw ModelError "One read takes at most 64 tests"
+    return item->set("match", tests)
+}
+
+/// Keeps the rows that have at least one related row: `Post->having(.tags, Tag->where(name: "maths"))`. Without a second argument any related row counts. It reads through every kind of relation and can nest, as `Author->having(.books, Book->having(.tags, Tag->where(name: "maths")))`, and the deleted rows of a soft-delete model never count. It holds for every verb that reads, counts, changes or deletes rows.
+export fn having(self: Model, relation: Self.Field, from: Model? = null): Model => linked_by(self, relation, from, false)
+
+/// Keeps the rows that have no such related row: `Author->notHaving(.books)`.
+export fn notHaving(self: Model, relation: Self.Field, from: Model? = null): Model => linked_by(self, relation, from, true)
+
+// `EXISTS` over the related rows. Each depth has its own name for the other
+// table, so a model can ask about rows of its own table.
+fn existing(item: Model, link: Link, flip: bool, params: list, prefix: string, dialect: string, depth: int): Clause {
+    if depth > 4 => throw ModelError "A relation condition can nest 4 levels"
+    let relation = link.relation
+    let target = link.target
+    // Reserved names, which no table of a model can have.
+    let alias = "_kscript_h" + depth->toString()
+    let own = prefix == "" ? quoted(item.table) + "." : prefix
+    let there = alias + "."
+    var parts = []
+    var bound = params
+    var source = quoted(target.table) + " AS " + alias
+    if relation.kind == "BelongsTo" {
+        parts = parts->push(there + quoted(target.key) + " = " + own + quoted(relation.by))
+    } else if relation.kind == "ManyToMany" {
+        let pairs = "_kscript_l" + depth->toString()
+        source = quoted(linkTable(item, relation)) + " AS " + pairs + " JOIN " + source + " ON " + there + quoted(target.key) + " = " + pairs + "." + quoted(relation.to ?? "")
+        parts = parts->push(pairs + "." + quoted(relation.by) + " = " + own + quoted(item.key))
+        let gone = relation.through == null ? "" : hiding(unfiltered(relation.through), pairs + ".")
+        if gone != "" { parts = parts->push(gone) }
+    } else {
+        let model = relation.target
+        if isTarget(target, relation.by) != (model != null) or model != null and not (model in modelsOf(target, relation.by)) => throw ModelError "Invalid linking field"
+        parts = parts->push(there + quoted(model == null ? relation.by : relation.by + "_id") + " = " + own + quoted(item.key))
+        if model != null {
+            bound = bound->push(model)
+            parts = parts->push(there + quoted(relation.by + "_type") + " = $" + bound.length->toString())
+        }
+    }
+    let gone = hiding(target, there)
+    if gone != "" { parts = parts->push(gone) }
+    for node in target.match ?? [] {
+        let found = tested(target, node, false, bound, there, dialect, depth: depth + 1)
+        parts = parts->push(found.text)
+        bound = found.params
+    }
+    let text = "EXISTS (SELECT 1 FROM " + source + " WHERE " + parts->join(" AND ") + ")"
+    return {text: flip ? "NOT " + text : text, params: bound}
+}
+
 // A condition as SQL. `flip` turns it around, so `not` reaches the tests
 // themselves and never a null, for which SQL has a third answer.
-fn tested(item: Model, node: map, flip: bool, params: list, prefix: string, dialect: string): Clause {
-    if node->has("not") { return tested(item, node["not"], not flip, params, prefix, dialect) }
+fn tested(item: Model, node: map, flip: bool, params: list, prefix: string, dialect: string, depth: int = 1): Clause {
+    if node->has("has") { return existing(item, node["has"], flip, params, prefix, dialect, depth) }
+    if node->has("not") { return tested(item, node["not"], not flip, params, prefix, dialect, depth: depth) }
     if node->has("field") { return compared(item, node, flip, params, prefix, dialect) }
     var texts = []
     var bound = params
     for part in inner(node) {
-        let found = tested(item, part, flip, bound, prefix, dialect)
+        let found = tested(item, part, flip, bound, prefix, dialect, depth: depth)
         texts = texts->push(found.text)
         bound = found.params
     }
@@ -1166,6 +1608,43 @@ export fn unlink(self: Model, id: any, relation: Self.Field, other: any): bool {
     let result = sql.execute(text, params: [keyValue(item, id), keyValue(target, other)])
     if not result.ok => throw unavailable(result.code)
     return result.affected > 0
+}
+
+/// Makes the links of one row exactly these: `Post->sync(1, .tags, [2, 3])`, and gives how many links there now are. All changes happen together. A missing row throws NotFound and changes nothing. No row is deleted.
+export fn sync(self: Model, id: any, relation: Self.Field, others: list): int {
+    let item = unfiltered(self)
+    let found = hiddenLink(item, relation)
+    let target = partner(found)
+    let owner = keyValue(item, id)
+    let wanted = others->map(fn(other) => keyValue(target, other))->unique()
+    if wanted.length > 200 => throw ModelError "One sync takes at most 200 links"
+    if not one(item, {text: " WHERE " + quoted(item.key) + " = $1", params: [owner]}) => throw NotFound "One of these rows does not exist"
+    if not wanted->isEmpty() and keyed(target, wanted).length != wanted.length => throw NotFound "One of these rows does not exist"
+    let table = quoted(linkTable(item, found))
+    let by = quoted(found.by)
+    let to = quoted(found.to ?? "")
+    var slots = []
+    for i in 0..wanted.length { slots = slots->push("$" + (i + 2)->toString()) }
+    let params = [[owner], wanted]->flatten()
+    let kept = wanted->isEmpty() ? "" : " AND " + to + " NOT IN (" + slots->join(", ") + ")"
+    var steps = [sql.statement("DELETE FROM " + table + " WHERE " + by + " = $1" + kept, params: params)]
+    if not wanted->isEmpty() {
+        // A new link never names a deleted row.
+        var live = ""
+        for test in [hiding(item, "a."), hiding(target, "b.")] { if test != "" { live += " AND " + test } }
+        steps = steps->push(sql.statement("INSERT INTO " + table + " (" + by + ", " + to + ") SELECT a." + quoted(item.key) + ", b." + quoted(target.key) + " FROM " + quoted(item.table) + " AS a CROSS JOIN " + quoted(target.table) + " AS b WHERE a." + quoted(item.key) + " = $1 AND b." + quoted(target.key) + " IN (" + slots->join(", ") + ") AND NOT EXISTS (SELECT 1 FROM " + table + " AS l WHERE l." + by + " = a." + quoted(item.key) + " AND l." + to + " = b." + quoted(target.key) + ")" + live, params: params))
+    }
+    let result = sql.transaction(steps)
+    if not result.ok and result.code == "sql_constraint" => throw Conflict "These links changed at the same time"
+    if not result.ok => throw unavailable(result.code)
+    return wanted.length
+}
+
+/// Links two rows when they are not linked, and unlinks them when they are: `Post->toggle(1, .tags, 7)`. True when they are linked now.
+export fn toggle(self: Model, id: any, relation: Self.Field, other: any): bool {
+    if unlink(self, id, relation, other) { return false }
+    let added = link(self, id, relation, other)
+    return true
 }
 
 // How to ask for the rows of some owners: the start of the statement, the test
