@@ -132,6 +132,10 @@ export fn field(self: Model, name: string, type: FieldType): Model {
         if type.unique == true or name == self.key => throw ModelError "A list or map field cannot be a key or unique"
         item = item->set("shapes", (item.shapes ?? {})->set(name, type.name))
     }
+    if type.fits != null {
+        let checks: map = item.fits->reveal() ?? {}
+        item = item->set("fits", checks->set(name, type.fits)->hide())
+    }
     // `create` leaves the field out: the database numbers the key, and the verbs write a time.
     if type.filled == true {
         if name == self.key {
@@ -314,6 +318,26 @@ fn shaped(shape: string, value: any): any {
     }
     let field = {email: Field.email, uuid: Field.uuid, slug: Field.slug}->get(shape, null)
     return field == null ? value : native(field, value)
+}
+
+// A stored value that the model does not take. The error names the field and the
+// row, and never the stored value, as the field may be hidden.
+fn mismatched(item: Model, column: string, key: any): map {
+    let id = hydrate(item.fields[item.key], key)
+    // A key that is wrong itself would be a stored value in the message.
+    let row = readBack(item, item.key, id) ? id : null
+    let place = "field " + column + " of table " + item.table + (row == null ? "" : ", row {row}")
+    return {type: "Unavailable", message: "A stored row does not fit the model: " + place, code: "schema_mismatch", path: column, row: row}
+}
+
+// Whether a value read from the database is one that the field takes. The
+// compiler's check knows what a list of records or enums holds.
+fn readBack(item: Model, name: string, value: any): bool {
+    if not valid(item, name, value) { return false }
+    let checks: map = item.fits->reveal() ?? {}
+    if value == null or not checks->has(name) { return true }
+    let check: fn(any): bool = checks[name]
+    return check(value)
 }
 
 // A stored column as the value of its field.
@@ -1102,10 +1126,11 @@ export fn pluck(self: Model, column: Self.Field, limit: PageSize = 100): list {
     let item = checked(self)
     let kind = readable(item, column)
     let clause = matching(item, "", [])
-    let result = answered(sql.query("SELECT " + quoted(column) + " AS n FROM " + quoted(item.table) + clause.text + ranked(item, clause.rank ?? "") + " LIMIT " + limit->toString(), params: clause.params))
+    let result = answered(sql.query("SELECT " + quoted(column) + " AS n, " + quoted(item.key) + " AS k FROM " + quoted(item.table) + clause.text + ranked(item, clause.rank ?? "") + " LIMIT " + limit->toString(), params: clause.params))
     let secret = column in (item.hidden ?? [])
     return result->map(fn(row) {
         let value = loaded(item, column, row.n)
+        if not readBack(item, column, value) => throw mismatched(item, column, row.k)
         return secret and value != null ? value->hide() : value
     })
 }
@@ -1799,7 +1824,7 @@ fn taken(item: Model, found: list, linked: bool = false): list {
         var record = empty
         for name, field in item.fields {
             let value: any = isTarget(item, name) ? {type: row[name + "_type"], id: hydrate(field, row[name + "_id"])} : loaded(item, name, row[name])
-            if not valid(item, name, value) => throw unavailable("schema_mismatch")
+            if not readBack(item, name, value) => throw mismatched(item, name, row[item.key])
             record = record->set(name, name in (item.hidden ?? []) ? value->hide() : value)
         }
         return linked ? record->set(ownerColumn(), row[ownerColumn()]) : record
