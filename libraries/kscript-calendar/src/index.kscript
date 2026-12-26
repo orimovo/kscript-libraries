@@ -9,6 +9,10 @@ export interface Week { year: int, week: int }
 /// A stretch of the calendar with a first and a last day.
 export enum Period { day, week, month, quarter, year }
 
+/// Years, months, weeks and days as text, such as `5y10mo`, `2w` or `-1y3d`, in that order. A
+/// duration cannot hold months or years, as their length depends on the date.
+export type Span with [string] { pattern: /-?(?:\d{1,4}y(?:\d{1,5}mo)?(?:\d{1,6}w)?(?:\d{1,7}d)?|\d{1,5}mo(?:\d{1,6}w)?(?:\d{1,7}d)?|\d{1,6}w(?:\d{1,7}d)?|\d{1,7}d)/ }
+
 /// A pattern that cannot be used. The message says what to change.
 export error PatternError { pattern: string }
 /// A cron schedule that cannot be read. The message says what to change.
@@ -148,6 +152,48 @@ export fn yearsBetween(start: Date?, end: Date?): int? {
     let months = monthsBetween(start, end)
     if months == null { return null }
     return (months - months % 12)->divFloor(12)
+}
+
+/// Moves a date by a span such as `5y10mo` or `-2w`. Years and months move first, clamping the day
+/// to the target month length, then weeks and days.
+/// Returns null for a null or invalid date or a result outside years 1 to 9999.
+export fn addSpan(date: Date?, span: Span): Date? {
+    var months = 0
+    var days = 0
+    var number = 0
+    for char in span->chars() {
+        if "0123456789"->contains(char) {
+            number = number * 10 + char->toInt()
+            continue
+        }
+        // `mo` adds at its `m`, and the `o` then has no number left to add.
+        if char == "y" { months += number * 12 }
+        if char == "m" { months += number }
+        if char == "w" { days += number * 7 }
+        if char == "d" { days += number }
+        number = 0
+    }
+    if span->startsWith("-") {
+        months = -months
+        days = -days
+    }
+    return addDays(addMonths(date, months), days)
+}
+
+/// The years, months and days from start to end, such as `5y10mo` or `-3d`, and `0d` for one day.
+/// `addSpan(start, …)` of it gives end. Returns null when either date is null or invalid.
+export fn spanBetween(start: Date?, end: Date?): Span? {
+    let months = monthsBetween(start, end)
+    if months == null { return null }
+    let days = daysBetween(addMonths(start, months), end) ?? 0
+    let back = months < 0 or days < 0
+    let whole = back ? -months : months
+    let rest = back ? -days : days
+    var text = back ? "-" : ""
+    if whole >= 12 { text = text + "{(whole - whole % 12)->divFloor(12)}y" }
+    if whole % 12 != 0 { text = text + "{whole % 12}mo" }
+    if rest != 0 or whole == 0 { text = text + "{rest}d" }
+    return text
 }
 
 /// Returns the ISO 8601 week a date is in, with its year: 1 January 2027 is in week 53 of 2026.
