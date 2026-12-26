@@ -72,9 +72,9 @@ jobs:
           echo "Tested with kscript-lang $(tr '\n' ' ' < "$RUNNER_TEMP/compiler")" | tee -a "$GITHUB_STEP_SUMMARY"
       - run: test -z "$(git ls-files '*.vsix')"
       - run: python3 -B tests/api_check.py
-      # An old call must not build and do something else.
-      - if: github.event_name == 'pull_request'
-        run: python3 -B tools/api_check.py
+      # An old call must not build and do something else. On main too: a tag
+      # waits for this run's tests, not for those of a pull request.
+      - run: python3 -B tools/api_check.py
       - run: python3 -B tests/builds.py
       - run: python3 -B tests/catalog.py
       - run: python3 -B tests/programs.py
@@ -491,7 +491,7 @@ jobs:
 
   tag:
     # A version tag is never moved, so it waits for every test.
-    needs: [libraries, services, relay, cost, desktop, versions]
+    needs: [libraries, services, relay, cost, desktop, programs, versions]
     if: (github.event_name == 'push' || inputs.stable_editor || inputs.release_sha == github.sha) && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
