@@ -10,6 +10,9 @@ export struct Info {
     size: int
     /// When it last changed, in milliseconds since 1970.
     changed: int
+    /// When it was made, the same way. Null where the system or the disk does
+    /// not keep that.
+    created?: int
 }
 
 /// What `list` found, sorted by name. A folder comes before what is in it.
@@ -197,6 +200,12 @@ export fn delete(name: string, all: bool = false): bool => hostDelete(name, all)
 /// Moves or renames a file or a folder. A name that is taken is refused. Needs
 /// `--edit`.
 export fn move(from: string, to: string) { hostMove(from, to) }
+
+/// Makes `name` a link to the file or folder `to`, which is below the folder of
+/// `name`, such as `link("current", to: "releases/v2")`. A link that is there
+/// turns to the new one in one step. It is for other programs: no call reads
+/// through a link. Needs `--edit`, and macOS or Linux.
+export fn link(name: string, to: string) { hostLink(to, name) }
 
 /// Copies a file, or a folder with everything in it. A name that is taken is
 /// refused.

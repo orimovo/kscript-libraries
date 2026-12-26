@@ -22,8 +22,8 @@ CASES = [
      "echo io.readTextOrNull('theme.txt') ?? 'light'\nio.appendText('app.log', \"one\\n\")\nio.appendText('app.log', \"two\\n\")\n"
      "echo io.readText('app.log')->trim()->lines()->join(' ')", EDIT, "light\ndark\none two", [*NAMES, "theme.txt", "app.log"]),
     ("echo io.exists('a.txt')\necho io.exists('old')\necho io.exists('none')", EDIT, "true\ntrue\nfalse", None),
-    ('let found = io.info("old/a.txt")\necho "{found?.name} {found?.folder} {found?.size} {(found?.changed ?? 0) > 1}"\necho io.info("none")',
-     EDIT, "old/a.txt false 9 true\nnull", None),
+    ('let found = io.info("old/a.txt")\necho "{found?.name} {found?.folder} {found?.size} {(found?.changed ?? 0) > 1} {(found?.created ?? 0) > 1}"\necho io.info("none")',
+     EDIT, "old/a.txt false 9 true true\nnull", None),
     ("echo io.readText('none')", EDIT, "KS_FILE_MISSING", None),
     # LINES also makes old/log, of 2.8 MB, and old/empty. LONG makes one with a long line.
     ("// LINES\nvar lines = 0\nvar found = 0\nfor line in io.lines('old/log') {\n    lines += 1\n    if line->endsWith('99') { found += 1 }\n}\n"
@@ -80,6 +80,10 @@ if os.name != "nt":
         ("// LINK\necho io.readTextOrNull('old/link')", EDIT, "KS_GRANT", None),
         ("// LINK\necho io.exists('old/link')", EDIT, "KS_GRANT", None),
         ("// LINK\nio.delete('old', all)", EDIT, "KS_GRANT", None),
+        # A link leads below its folder and turns in one step. No call reads through it.
+        ("io.link('now', to: 'old')\nio.link('now', to: 'old/deep')\necho io.list().skipped", EDIT, "1", None),
+        ("io.link('old/now', to: 'a.txt')", EDIT, "KS_DESTINATION", None),
+        ("io.link('now', to: 'old')\necho io.readText('now/a.txt')", EDIT, "KS_GRANT", None),
     ]
 if os.name != "nt" and os.geteuid() != 0:
     # SHUT also makes old/shut, a folder that the system does not let anyone list.

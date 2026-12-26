@@ -135,7 +135,8 @@ echo io.delete("old", all)
 | `readBytesOrNull(name)` | The bytes, or null when nothing has the name |
 | `writeBytes`, `replaceBytes`, `appendBytes` | As for text, with bytes |
 | `exists(name)` | Whether a file or a folder has the name |
-| `info(name)` | `Info` with `name`, `folder`, `size` in bytes and `changed` in milliseconds since 1970, or null |
+| `info(name)` | `Info` with `name`, `folder`, `size` in bytes, and `changed` and `created` in milliseconds since 1970, or null. `created` is null where the disk does not keep it |
+| `link(name, to:)` | Makes `name` a link to `to`, which is below the folder of `name`, or turns it in one step. For other programs, as no call reads through a link. Needs `--edit`, macOS or Linux |
 | `list(folder = "", pattern = "*", deep = false)` | `Listing` with `items` as `Info`, `more` and `skipped` |
 | `createFolder(name)` | Makes a folder and those it is in. `false` when it was there |
 | `copy(from, to)` | Copies a file or a whole folder |
