@@ -9,7 +9,7 @@ The library half of kscript-lang #414. It needs that compiler: `kscript/http` 0.
 | `web` rc.26 | Forms hold `formLimit` |
 | `query` rc.5 | A URL reads `?draft` and `a=1&` as browsers do. Forms stay strict |
 | `crypto` rc.8 | `signLink`, `validLink` |
-| `component` rc.16 | Keeps `formLimit` of a press |
+| `component` rc.17 | Keeps `formLimit` of a press. rc.16 was published by main in the meantime |
 
 ## For the reader
 

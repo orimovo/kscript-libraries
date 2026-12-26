@@ -14,8 +14,8 @@
           "client.kscript": "dfcc7ad42748c15537d052f31b9fa270315d66b58459d72ec941f2233ada9855",
           "types.kscript": "a9109f9b38f575f562f4fe9205a5aba616028480cfaa8482425b60419f3b043f"
         },
-        "sha256": "e41ed2d2f2dbf2b10e4546777b989b396f0fcade54eea1e05c0d940f113461dc",
-        "version": "0.1.0-rc.16"
+        "sha256": "61a1cfad04af8908bb6e27e45cc0faf19399f17a61ee75ee1268394b89738931",
+        "version": "0.1.0-rc.17"
       },
       "sha256": "644119450c3acd2aaf1bcdb6bf546f434113b03e101f437944228b80a02bbbaa"
     },
