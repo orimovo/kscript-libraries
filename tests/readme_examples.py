@@ -88,7 +88,7 @@ INVENTORY = {
     "nginx": 1,
     "oidc": 0,
     "openapi": 2,
-    "orm": 11,
+    "orm": 12,
     "pdf": 4,
     "policy": 1,
     "postgres": 1,
