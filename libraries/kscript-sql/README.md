@@ -162,6 +162,7 @@ let found = reports->query("SELECT name, total FROM sales WHERE total > $1", par
 | | |
 | --- | --- |
 | Calls | `->query`, `->execute`, `->executeReturning`, `->transaction([..])`, with written SQL only, like the others |
+| The name | Written in the program. A name from data fails to build with `KS_SQL` |
 | A name that is not in the settings | The reply has code `no_connection` |
 | ⚠️ `->atomic()` | Not yet. A call in an atomic function throws `InTransaction`, and nothing is saved |
 | ⚠️ `parallel` | Not yet. The compiler refuses `->query` in an entry |
