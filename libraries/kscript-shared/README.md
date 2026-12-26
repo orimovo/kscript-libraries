@@ -21,8 +21,9 @@ if held != null {
 | Call | Result |
 | --- | --- |
 | `get(key)` | The value, or null |
-| `put(key, value, ttl)` | Stores and returns the value |
-| `add(key, value, ttl)` | Stores only if absent; returns the value the key holds |
+| `put(key, value, ttl, group:)` | Stores and returns the value |
+| `add(key, value, ttl, group:)` | Stores only if absent; returns the value the key holds |
+| `keys(group, after:, limit:)` | The keys of that group whose values are live, 100 unless told otherwise, at most 1000 |
 | `forget(key)` | True if a value was removed |
 | `timeLeft(key)` | How long the value still lasts, or null |
 | `lock(key, ttl, wait)` | A lease, or null while busy. ttl up to 1d, wait up to 1h |
@@ -32,6 +33,25 @@ if held != null {
 | `take(key, limit, per, cost)` | Counts and answers in one step: `allowed`, `remaining`, `resetAfter` |
 | `peek(key, limit, per)` | The same without counting |
 | `reset(key)` | Clears a key's counts |
+
+## List keys
+
+Only a key written with a `group` can be listed.
+
+```text
+shared.put("book:12", title, ttl: 1h, group: "books")
+for key in shared.keys("books") { echo shared.get(key) ?? "" }
+```
+
+| | |
+| --- | --- |
+| ⚠️ Readable | The store keeps the key and the group of such a value as they are. Put no secret or personal data in them |
+| Other keys | Digests only, and no list shows that they are there |
+| A group goes | With its value: forgotten, evicted or ended. A later `put` without `group` ends it too |
+| `add` that finds a value | Changes nothing, the group neither |
+| `lease->save` | Takes no group, and ends the one the key had |
+| Order and pages | By the bytes of the key. Give the last one as `after` |
+| Needs | `kscript-services` 0.1.0-rc.35 |
 
 ## Run long work under a lock
 

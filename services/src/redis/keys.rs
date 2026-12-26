@@ -96,7 +96,11 @@ fn json(value: Value) -> Result<serde_json::Value> {
     Ok(match value {
         Value::Nothing => serde_json::Value::Null,
         Value::Number(number) => number.into(),
-        Value::List(items) => items.into_iter().map(json).collect::<Result<Vec<_>>>()?.into(),
+        Value::List(items) => items
+            .into_iter()
+            .map(json)
+            .collect::<Result<Vec<_>>>()?
+            .into(),
         Value::Fault(_) => return Err("script_failed"),
         value => text(value)?.into(),
     })
