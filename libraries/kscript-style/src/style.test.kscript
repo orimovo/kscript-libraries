@@ -18,3 +18,59 @@ fn testRem() {
     assert(style.rem(0) == "0rem" and style.rem(16) == "1rem" and style.rem(24) == "1.5rem")
     assert(style.rem(65535) == "4095.9375rem")
 }
+
+fn testRulesFromLoopsAndChoices() {
+    var css = ""
+    for step in [2, 1] {
+        css += style.rule(".gap-{step}", {gap: style.rem(step * 8), "z-index": step})
+    }
+    let dark = true
+    css += style.rule("body", {color: dark ? "#fff" : "#000", background: "#123456"})
+    assert(css == '.gap-2 { gap: 1rem; z-index: 2; }' + "\n" + '.gap-1 { gap: 0.5rem; z-index: 1; }' + "\n" + 'body { background: #123456; color: #fff; }' + "\n")
+}
+
+fn tooWide(pixels: int): bool {
+    let _: style.Width = pixels catch Type => return true
+    return false
+}
+
+fn testRuleInAScreenWidth() {
+    let css = style.rule("nav", {display: "flex"}, minWidth: 600)
+    assert(css == '@media (min-width: 600px) { nav { display: flex; } }' + "\n")
+    assert(style.rule("nav", {gap: 0}, minWidth: 65535)->startsWith("@media (min-width: 65535px)"))
+    assert(tooWide(0) and tooWide(65536))
+}
+
+fn testThemeData() {
+    let theme = '{"color": {"primary": "#35f", "accent": "#f00"}, "space": 8}'->parseJson()
+    let properties = style.properties(theme)
+    assert(properties == {"--color-accent": "#f00", "--color-primary": "#35f", "--space": 8})
+    let css = style.rule(":root", properties)
+    assert(css == ':root { --color-accent: #f00; --color-primary: #35f; --space: 8; }' + "\n")
+}
+
+fn refused(selector: string, declarations: map): style.Error? {
+    try {
+        let _ = style.rule(selector, declarations)
+    } catch StyleError as err {
+        return err.reason
+    }
+    return null
+}
+
+fn testRuleRefuses() {
+    for selector in ["", 'a { }', "a}", "a:root", ":roots", "@media screen", "a::before", "*", "a[href]", "a>b", 'a{', "a, , b"] {
+        assert(refused(selector, {color: "red"}) == style.Error.selector)
+    }
+    for name in ["", "a b", "a:b", "a;b", "-x", "--", "---x", "--a b", '--a{'] {
+        assert(refused("a", {}->set(name, "red")) == style.Error.property)
+    }
+    for value in [null, true, {}, [], "", "red; x: y", 'red}', "url(x)", "var(--a)", "$a", "a b c d e", 1000000.0 * 1000000.0 * 1000000.0] {
+        assert(refused("a", {color: value}) == style.Error.value)
+    }
+    assert(refused("a", {}) == style.Error.rule)
+    for theme in [{"a b": "red"}, {a: {"}": "red"}}] {
+        assert(refused(":root", style.properties(theme)) == style.Error.property)
+    }
+    assert(refused(":root", style.properties({a: ["red"]})) == style.Error.value)
+}
