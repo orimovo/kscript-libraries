@@ -266,5 +266,19 @@ assert(Box->where(not .name->startsWith(""))->updateAll(name: "x") == 0)
 assert(Box->where(.id in [])->updateAll(name: "x") == 0)
 assert(Box->where(.name->startsWith(""))->updateAll(name: "every", everyRow: true) == 2)
 
+// What was sent can be counted, so a test catches one query for each row: the authors are one
+// query and their books one more, however many there are.
+let beforeList = sql.sent().count
+let listed = Author->with([.books])->rows(20)
+assert(sql.sent().count - beforeList == 2)
+for author in listed {
+    let books = Book->where(author_id: author.id)->count()
+}
+assert(sql.sent().count - beforeList == 2 + listed.length)
+let secret = "sent-values-stay-out"
+let found = Book->where(title: secret)->count()
+assert(found == 0 and sql.sent().texts->count(fn(text) => text->contains(secret)) == 0)
+assert(sql.sent().texts.length <= 100)
+
 assert(sql.rollback(migration.plan(plan, sql.dialect())).ok)
 echo "storage passed"

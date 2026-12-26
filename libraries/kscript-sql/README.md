@@ -97,6 +97,27 @@ if not result.ok or result.affected != 2 => throw ExampleError "Unexpected numbe
 
 `transaction` takes a list that is ready and sends it once. It accepts 1–128 writes. The service commits all writes or rolls them back together on error. An update that matches zero rows succeeds. Inspect `ok` and `code` before using results. Codes include `sql_bind`, `sql_constraint`, `sql_columns`, `sql_limit`, `sql_busy`, `sql_type`, `invalid_sql`, `sql_no_table`, `sql_no_column`, `sql_syntax` and `sql_error`, which is any other refusal. A code never carries the database's own text. From `kscript-services` 0.1.0-rc.30 the last three say what is wrong. A transport failure after a commit can leave its outcome unknown. Use a unique operation identifier before retrying writes.
 
+## Count the queries in a test
+
+A page that reads one row at a time works, and is slow. `sql.sent()` lets a test catch it.
+
+```kscript fragment
+import "kscript/sql" as sql
+
+fn testListCostsTwoQueries() {
+    let before = sql.sent().count
+    showBooks()
+    assert(sql.sent().count - before <= 2)
+}
+```
+
+| `sql.sent()` | |
+| --- | --- |
+| `count` | Statements sent to the database so far, also through kscript/orm. Migrations are not counted |
+| `texts` | The last 100, oldest first, each cut to 300 characters. Never a value |
+| Server | Each worker counts its own, so compare two calls inside one request |
+| ⚠️ Written SQL | A text that you wrote yourself shows as you wrote it, so keep secrets in parameters |
+
 ## Read, decide and write as one change
 
 ```kscript
