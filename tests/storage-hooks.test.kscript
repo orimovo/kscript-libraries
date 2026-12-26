@@ -51,7 +51,15 @@ fn sealed(values: map): map {
 }
 orm Safe(saving: sealed) { id: orm.Id, secret: hidden string, note: string = "" }
 
-let plan = [database.tables([Log, Post, Ticket, Account, Login, Safe])]
+// A money field is two columns. What a hook sets must reach both.
+fn converted(values: map): map {
+    if values->get("price", null) == null { return values }
+    let price: money = values["price"]
+    return price == USD1.00 ? values->set("price", EUR2.50) : values
+}
+orm Fare(saving: converted) { id: orm.Id, price: money }
+
+let plan = [database.tables([Log, Post, Ticket, Account, Login, Safe, Fare])]
 assert(database.migrate(plan) == 1)
 fn lines(): list<string> => Log->orderBy(.id)->rows(100)->map(fn(row) => row.line)
 fn clear() { let _ = Log->deleteAll(everyRow: true) }
@@ -147,6 +155,16 @@ assert(opened(safe.id) == "sealed")
 Login->create(account_id: ann.id)
 let loaded = Account->with([.logins])->find(ann.id) ?? throw ModelError "gone"
 assert(Account->save(loaded->set("name", "ann")).name == "ann")
+
+fn charged(id: int): money {
+    let found = Fare->find(id) ?? throw ModelError "gone"
+    return found.price
+}
+let fare = Fare->create(price: USD1.00)
+assert(fare.price == EUR2.50 and charged(fare.id) == EUR2.50)
+assert(Fare->update(fare.id, price: GBP3).price == GBP3 and charged(fare.id) == GBP3)
+assert(Fare->update(fare.id, price: USD1.00).price == EUR2.50 and charged(fare.id) == EUR2.50)
+assert(Fare->save(fare->set("price", USD1.00)).price == EUR2.50 and charged(fare.id) == EUR2.50)
 
 // A hook takes a function only, so no text reaches a write through it.
 fn textHook(): string {
