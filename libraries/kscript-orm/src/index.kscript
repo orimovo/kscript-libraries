@@ -29,7 +29,11 @@ fn checked(item: Model): Model {
         if not identifier(name) => throw ModelError "Invalid field name"
         reserved(item, name)
         let kind: Field = value
-        if name == item.key { if not (kind in [Field.integer, Field.text, Field.uuid, Field.slug]) => throw ModelError "Invalid primary key type" }
+        if name == item.key { if not (kind in [Field.integer, Field.text, Field.uuid, Field.slug]) => throw refusing("model_key", "Invalid primary key type") }
+        if kind == Field.money {
+            let code = currencyOf(name)
+            if not identifier(code) or item.fields->has(code) => throw refusing("money_column", "A money field also has a column with _currency after its name")
+        }
     }
     for name in item.nullable { if not item.fields->has(name) => throw ModelError "Unknown nullable field" }
     for name, value in item.targets ?? {} {
@@ -49,7 +53,10 @@ fn modelsOf(item: Model, name: string): list<string> => (item.targets ?? {})->ge
 
 // The columns of a field. One that names one of several models has two: the
 // model and its ID.
-fn columnsOf(item: Model, name: string): list<string> => isTarget(item, name) ? [name + "_type", name + "_id"] : [name]
+fn columnsOf(item: Model, name: string): list<string> {
+    if isTarget(item, name) { return [name + "_type", name + "_id"] }
+    return item.fields->get(name, null) == Field.money ? [name, currencyOf(name)] : [name]
+}
 
 fn columns(item: Model): list<string> => item.fields->keys()->map(fn(name) => columnsOf(item, name))->flatten()
 
@@ -61,11 +68,104 @@ fn cells(item: Model, values: map): map {
             found = found->set(name + "_type", value["type"])->set(name + "_id", value["id"])
         } else if item.fields[name] == Field.json and value != null {
             found = found->set(name, value->toJson())
+        } else if item.fields[name] == Field.money {
+            found = found->set(name, value == null ? null : pennies(value))->set(currencyOf(name), value == null ? null : codeOf(value))
         } else {
-            found = found->set(name, value)
+            found = found->set(name, sent(item.fields[name], value))
         }
     }
     return found
+}
+
+// --- Money and the other native types ---
+
+// An error that a program can tell from the others by its code.
+fn refusing(code: string, message: string): map => {type: "ModelError", message: message, code: code}
+
+fn mixed(): map => refusing("currencies", "Money of two currencies has no order and no total. Narrow the rows with where")
+fn unordered(): map => refusing("no_order", "Addresses, networks and versions have no order in the database")
+fn whole(): map => refusing("money_field", "A money field cannot be used like this")
+
+// The field kinds of the language's own types, beyond what a column says.
+fn added(field: Field): bool => field in [Field.handle, Field.ip, Field.cidr, Field.mac, Field.semver, Field.hex, Field.port, Field.duration, Field.money]
+
+fn sortless(field: Field): bool => field in [Field.ip, Field.cidr, Field.semver]
+
+// The second column of a money field.
+fn currencyOf(name: string): string => name + "_currency"
+fn codeOf(value: money): string => value.currency
+
+// Money is kept as a number of the smallest unit of its currency, so the
+// database sorts and adds it.
+fn pennies(value: money): int => "{value}"->replace(value.currency, "")->replace(".", "")->toInt()
+
+// The money of a stored number and code, or null when they make none.
+fn coined(amount: int, code: string): money? {
+    // Zero of a currency shows its decimal places.
+    let zero: money = code + "0" catch Type => return null
+    if zero.currency != code { return null }
+    let shown = "{zero}"
+    let places = shown->contains(".") ? shown->after(".").length : 0
+    var digits = "{amount}"->replace("-", "")
+    while digits.length <= places { digits = "0" + digits }
+    let units = digits->slice(0, digits.length - places)
+    let rest = places == 0 ? "" : "." + digits->slice(digits.length - places)
+    let made: money = (amount < 0 ? "-" : "") + code + units + rest catch Type => return null
+    return made
+}
+
+// A value as its column holds it.
+fn sent(field: Field, value: any): any {
+    let kind = value->type()
+    if field == Field.duration and kind == "duration" {
+        let span: duration = value
+        return span.ms
+    }
+    if field == Field.port and kind == "port" { return "{value}"->toInt() }
+    if kind in ["handle", "ip", "cidr", "mac", "semver", "hex"] { return "{value}" }
+    return value
+}
+
+// The value of one field from the columns of a row.
+fn cell(item: Model, name: string, row: map, key: any): any {
+    if isTarget(item, name) { return {type: row[name + "_type"], id: hydrate(item.fields[name], row[name + "_id"])} }
+    if item.fields[name] != Field.money { return loaded(item, name, row[name], key) }
+    let amount: any = row[name]
+    let code: any = row[currencyOf(name)]
+    if amount == null and code == null { return null }
+    let made: money? = amount->type() == "int" and code->type() == "string" ? coined(amount, code) : null
+    // Half a value is no value: no field takes a map.
+    return made ?? {amount: amount != null, currency: code != null}
+}
+
+// Rows sorted by money have one currency among them, or there is no order.
+fn alike(item: Model) {
+    for pair in item.order ?? [] {
+        let name: string = pair[0]
+        if item.fields[name] != Field.money { continue }
+        let clause = matching(item->remove("after"), "", [])
+        let found = answered(sql.query("SELECT COUNT(DISTINCT " + quoted(currencyOf(name)) + ") AS n FROM " + quoted(item.table) + clause.text, params: clause.params))
+        if found[0].n > 1 => throw mixed()
+    }
+}
+
+// What a total of money reads: the figure, and whether it is one currency, in
+// one statement.
+fn amounts(column: string, what: string): string {
+    let amount = quoted(column)
+    let code = quoted(currencyOf(column))
+    let figure = (what == "AVG" ? "SUM" : what) + "(" + amount + ")"
+    return "CAST(" + figure + " AS BIGINT) AS _kscript_value, CAST(COUNT(" + amount + ") AS BIGINT) AS _kscript_count, MIN(" + code + ") AS _kscript_low, MAX(" + code + ") AS _kscript_high"
+}
+
+// Null when no row has a value: there is no currency to give.
+fn summed(what: string, column: string, row: map): money? {
+    if row["_kscript_low"] == null { return null }
+    if row["_kscript_low"] != row["_kscript_high"] => throw mixed()
+    let total: money = coined(row["_kscript_value"], row["_kscript_low"]) ?? throw {type: "Unavailable", message: "A stored row does not fit the model: field " + column, code: "schema_mismatch", path: column, row: null}
+    if what != "AVG" { return total }
+    let rows: int = row["_kscript_count"]
+    return total / rows
 }
 
 /// A model from a table name and a map of field names to Field kinds, for the `schema` of a migration that is already written that way. To read and save rows, declare the model with a block: `orm Book { … }`. Throws ModelError for an invalid identifier, missing or nullable key, unsupported key type or more than 64 fields.
@@ -188,6 +288,8 @@ fn kind(type: FieldType): Field {
     if type.name == "slug" { return Field.slug }
     if type.name == "date" { return Field.date }
     if type.name == "datetime" { return Field.datetime }
+    let own = {money: Field.money, handle: Field.handle, ip: Field.ip, cidr: Field.cidr, mac: Field.mac, semver: Field.semver, hex: Field.hex, port: Field.port, duration: Field.duration}->get(type.name, null)
+    if own != null { return own }
     // A list, a map or a record is kept as JSON text.
     if type.name == "map" or type.name->endsWith("[]") { return Field.json }
     throw ModelError "Unsupported field type"
@@ -211,6 +313,8 @@ export fn field(self: Model, name: string, type: FieldType): Model {
         return self->set("fields", self.fields->set(name, kind(type)))->set("targets", (self.targets ?? {})->set(name, type.targets))
     }
     var item: Model = self->set("fields", self.fields->set(name, kind(type)))
+    // Its two columns are unique only together, which `unique:` says.
+    if kind(type) == Field.money and type.unique == true => throw refusing("money_unique", "A money field is not unique on its own. Name it in unique:")
     if kind(type) == Field.json {
         if type.unique == true or name == self.key => throw ModelError "A list or map field cannot be a key or unique"
         item = item->set("shapes", (item.shapes ?? {})->set(name, type.name))
@@ -417,7 +521,7 @@ fn shaped(shape: string, value: any): any {
         let number: float = value
         return number
     }
-    let field = {email: Field.email, uuid: Field.uuid, slug: Field.slug, date: Field.date, datetime: Field.datetime}->get(shape, null)
+    let field = {email: Field.email, uuid: Field.uuid, slug: Field.slug, date: Field.date, datetime: Field.datetime, money: Field.money, handle: Field.handle, ip: Field.ip, cidr: Field.cidr, mac: Field.mac, semver: Field.semver, hex: Field.hex, port: Field.port, duration: Field.duration}->get(shape, null)
     return field == null ? value : native(field, value)
 }
 
@@ -480,7 +584,51 @@ fn undated(item: Model, column: string, stored: any, key: any): map {
 // Text for an email, UUID or slug column as that type. `valid` refuses what
 // is left.
 fn native(field: Field, value: any): any {
+    if field == Field.duration and value->type() == "int" {
+        let span: duration = "{value}ms" catch Type => return value
+        return span
+    }
+    if field == Field.port and value->type() == "int" {
+        let number: port = value catch Type => return value
+        return number
+    }
     if value->type() != "string" { return value }
+    if field == Field.money {
+        let found: money = value catch Type => return value
+        return found
+    }
+    if field == Field.handle {
+        let found: handle = value catch Type => return value
+        return found
+    }
+    if field == Field.ip {
+        let found: ip = value catch Type => return value
+        return found
+    }
+    if field == Field.cidr {
+        let found: cidr = value catch Type => return value
+        return found
+    }
+    if field == Field.mac {
+        let found: mac = value catch Type => return value
+        return found
+    }
+    if field == Field.semver {
+        let found: semver = value catch Type => return value
+        return found
+    }
+    if field == Field.hex {
+        let found: hex = value catch Type => return value
+        return found
+    }
+    if field == Field.duration {
+        let found: duration = value catch Type => return value
+        return found
+    }
+    if field == Field.port {
+        let found: port = value catch Type => return value
+        return found
+    }
     if field == Field.email {
         let address: email = value catch Type => return value
         return address
@@ -558,7 +706,7 @@ fn condition(column: string, kind: Field, rule: list, dialect: string): string {
 }
 
 fn columnType(kind: Field, dialect: string): string {
-    if kind == Field.integer { return dialect == "postgres" ? "BIGINT" : "INTEGER" }
+    if kind in [Field.integer, Field.port, Field.duration, Field.money] { return dialect == "postgres" ? "BIGINT" : "INTEGER" }
     if kind == Field.real { return "DOUBLE PRECISION" }
     if kind == Field.boolean { return "BOOLEAN" }
     return "TEXT"
@@ -581,6 +729,11 @@ export fn schema(self: Model, dialect: string): string {
             let models = modelsOf(item, name)
             let type = quoted(name + "_type")
             parts = parts->push(type + " TEXT NOT NULL CHECK (" + type + " IN (" + models->map(sqlText)->join(", ") + "))", quoted(name + "_id") + " " + columnType(kind, dialect) + " NOT NULL")
+            continue
+        }
+        if kind == Field.money {
+            let need = name in item.nullable ? "" : " NOT NULL"
+            parts = parts->push(column + " " + columnType(kind, dialect) + need, quoted(currencyOf(name)) + " TEXT" + need)
             continue
         }
         var text = column + " " + columnType(kind, dialect)
@@ -626,7 +779,7 @@ fn ruleText(item: Model, name: string): string {
 }
 
 fn columnKind(kind: Field): string {
-    if kind == Field.integer { return "int" }
+    if kind in [Field.integer, Field.port, Field.duration] { return "int" }
     if kind == Field.real { return "float" }
     return kind == Field.boolean ? "boolean" : "text"
 }
@@ -675,6 +828,18 @@ export fn layout(self: Model): list<Table> {
         // SQL text cannot say every default. The compiler fills it in anyway.
         var fallback: any = (item.defaults ?? {})->get(name, null)
         if kind == Field.json and fallback != null and not secret { fallback = fallback->toJson() }
+        // A default of these types may be written as text.
+        if added(kind) and fallback != null and not secret { fallback = native(kind, fallback) }
+        if kind == Field.money {
+            let start: any = secret ? null : fallback
+            let empty = name in item.nullable
+            columns = columns->push(
+                plainColumn(name, "int")->merge({nullable: empty, fallback: start != null, value: start == null ? null : pennies(start)}),
+                plainColumn(currencyOf(name), "text")->merge({nullable: empty, fallback: start != null, value: start == null ? null : codeOf(start)})
+            )
+            continue
+        }
+        if added(kind) and fallback != null and not secret { fallback = sent(kind, fallback) }
         let given = secret ? null : sayable(fallback)
         let to = (item.references ?? {})->get(name, null)
         let unique = name in (item.unique ?? []) or alone(sets, name)
@@ -845,7 +1010,7 @@ fn refused(item: Model, values: map, id: any): map {
         return {type: "Conflict", message: "Another row has this key", path: item.key}
     }
     for name in item.unique ?? [] {
-        if values->get(name, null) != null and exists(item.table, name, values[name], item.key, id, fold: folds(item, name)) { return refusal(name, "unique") }
+        if values->get(name, null) != null and exists(item.table, name, sent(item.fields[name], values[name]), item.key, id, fold: folds(item, name)) { return refusal(name, "unique") }
     }
     for name, value in item.references ?? {} {
         let to: map = value
@@ -866,7 +1031,7 @@ fn taken_together(item: Model, names: list, values: map, id: any): bool {
         let rows = answered(sql.query("SELECT " + setColumns(item, names)->map(quoted)->join(", ") + " FROM " + quoted(item.table) + " WHERE " + quoted(item.key) + " = $1", params: [id]))
         if rows->isEmpty() { return false }
         for name in names {
-            if not values->has(name) and not isTarget(item, name) { held = held->set(name, rows[0][name]) }
+            if not values->has(name) and not isTarget(item, name) { held = held->set(name, cell(item, name, rows[0], null)) }
         }
     }
     var wanted = {}
@@ -1028,7 +1193,7 @@ fn said(item: Model, terms: list<string>, values: map, params: list): Clause {
         if column != "" {
             var text = quoted(field ? rest : item.key)
             if not field or values->has(rest) {
-                bound = bound->push(field ? values[rest] : (mark == "#" ? rest->toInt() : (mark == "%" ? rest->parseJson() * 1.0 : rest)))
+                bound = bound->push(field ? sent(item.fields[rest], values[rest]) : (mark == "#" ? rest->toInt() : (mark == "%" ? rest->parseJson() * 1.0 : rest)))
                 text = "CAST($" + bound.length->toString() + " AS " + column + ")"
             }
             if mark == "*" {
@@ -1203,6 +1368,7 @@ fn changing(item: Model, changes: map): map {
 /// Takes rows for one worker: changes the named fields of up to `limit` matching rows and gives those rows back, in one statement, so two callers never get the same row: `Task->where(state: "new")->oldest()->claim(10, state: "taken")`. On PostgreSQL a row that another caller holds is skipped and not waited for. It needs a `where`, and the change should take the row out of it. The rows come in no fixed order.
 export fn claim(self: Model, limit: PageSize, changes: Self.Partial): list<Self> {
     let item = narrowed(checked(self), false)
+    alike(item)
     unhooked(item, ["saving", "saved"])
     let change = changing(item, changes)
     let clause = change.clause
@@ -1283,6 +1449,7 @@ fn read_written(item: Model, rows: list): list {
 /// Every row that matches: `for book in Book->orderBy(.title)->all()`. It reads in parts. The program's memory budget is the limit, and until the language lifts its own, one list holds at most 10,000 items. To go through more, read piece by piece with [after]. Relations named by `with` are loaded.
 export fn all(self: Model): list<Self> {
     let item = checked(self)
+    alike(item)
     let order = terms(item)
     var size = mostCells()->divFloor(columns(item).length + 1)
     var found: list = []
@@ -1325,8 +1492,11 @@ fn plain(item: Model, record: map): map {
         let held: any = record->get(name, null)
         if isTarget(item, name) and held != null {
             found = found->set(name + "_type", held["type"])->set(name + "_id", held["id"])
+        } else if item.fields[name] == Field.money {
+            let amount: any = opened(held)
+            found = found->set(name, amount == null ? null : pennies(amount))->set(currencyOf(name), amount == null ? null : codeOf(amount))
         } else {
-            found = found->set(name, opened(held))
+            found = found->set(name, sent(item.fields[name], opened(held)))
         }
     }
     return found
@@ -1341,12 +1511,14 @@ fn readable(item: Model, column: string): Field {
 /// One column of the rows that match, without the rest: `Book->latest()->pluck(.title, limit: 20)`. A list page then does not read long texts it does not show. The order is that of `orderBy` and then the key.
 export fn pluck(self: Model, column: Self.Field, limit: PageSize = 100): list {
     let item = checked(self)
-    let kind = readable(item, column)
+    let _ = readable(item, column)
+    alike(item)
     let clause = matching(item, "", [])
-    let result = answered(sql.query("SELECT " + quoted(column) + " AS _kscript_value, " + quoted(item.key) + " AS _kscript_key FROM " + quoted(item.table) + clause.text + ranked(item, clause.rank ?? "") + " LIMIT " + limit->toString(), params: clause.params))
+    let shown = columnsOf(item, column)->map(quoted)->join(", ")
+    let result = answered(sql.query("SELECT " + shown + ", " + quoted(item.key) + " AS _kscript_key FROM " + quoted(item.table) + clause.text + ranked(item, clause.rank ?? "") + " LIMIT " + limit->toString(), params: clause.params))
     let secret = column in (item.hidden ?? [])
     return result->map(fn(row) {
-        let value = loaded(item, column, row["_kscript_value"], row["_kscript_key"])
+        let value = cell(item, column, row, row["_kscript_key"])
         if not readBack(item, column, value) => throw mismatched(item, column, row["_kscript_key"])
         return secret and value != null ? value->hide() : value
     })
@@ -1357,6 +1529,7 @@ export fn distinct(self: Model, column: Self.Field): list {
     let item = checked(self)
     let kind = readable(item, column)
     if kind == Field.json => throw ModelError "A list or map field has no distinct values"
+    if kind == Field.money => throw whole()
     // A list of hidden values would tell how they differ.
     if column in (item.hidden ?? []) => throw ModelError "A hidden field has no distinct values"
     let clause = matching(item, "", [])
@@ -1385,9 +1558,11 @@ export fn pick(self: Model, fields: list<Self.Field>, limit: PageSize = 100, uni
         // Combinations of hidden values would tell how they differ.
         if unique and column in (item.hidden ?? []) => throw ModelError "A hidden field has no distinct values"
         if unique and kind == Field.json => throw ModelError "A list or map field has no distinct values"
+        if unique and kind == Field.money => throw whole()
         kinds = kinds->set(column, true)
-        named = named->push(quoted(column))
+        for part in columnsOf(item, column) { named = named->push(quoted(part)) }
     }
+    alike(item)
     let clause = matching(item, "", [])
     let list = named->join(", ")
     var tail = ranked(item, clause.rank ?? "")
@@ -1398,7 +1573,7 @@ export fn pick(self: Model, fields: list<Self.Field>, limit: PageSize = 100, uni
     return result->map(fn(row) {
         var found = {}
         for column in fields {
-            let value = loaded(item, column, row[column])
+            let value = cell(item, column, row, null)
             if not readBack(item, column, value) => throw mismatched(item, column, null)
             found = found->set(column, column in (item.hidden ?? []) and value != null ? value->hide() : value)
         }
@@ -1412,29 +1587,36 @@ fn grouped(self: Model, by: string, what: string, of: string?): list<Group> {
     let kind = readable(item, by)
     if by in (item.hidden ?? []) => throw ModelError "Rows cannot be grouped by a hidden field"
     if kind == Field.json => throw ModelError "Rows cannot be grouped by a list or map field"
+    if kind == Field.money => throw whole()
     var expression = "COUNT(*)"
     var result = Field.integer
     var secret = false
+    var priced = false
     if of != null {
         let measured = readable(item, of)
         let number = measured in [Field.integer, Field.real]
-        if what in ["SUM", "AVG"] and not number => throw ModelError "Only a number field has a total or an average"
+        priced = measured == Field.money
+        if what in ["SUM", "AVG"] and not (number or priced or measured == Field.duration) => throw ModelError "Only a number field has a total or an average"
+        if sortless(measured) => throw unordered()
         if measured == Field.boolean => throw ModelError "A bool field has no smallest or largest value"
         if measured == Field.json => throw ModelError "A list or map field has no smallest or largest value"
         expression = what + "(" + quoted(of) + ")"
         if what == "SUM" { expression = "COALESCE(" + expression + ", 0)" }
-        result = what == "AVG" ? Field.real : measured
+        result = what == "AVG" and measured != Field.duration ? Field.real : measured
         if number { expression = "CAST(" + expression + " AS " + (result == Field.real ? "DOUBLE PRECISION" : "BIGINT") + ")" }
+        if measured == Field.duration and what == "AVG" { expression = "CAST(ROUND(" + expression + ") AS BIGINT)" }
+        if measured == Field.duration and what == "SUM" { expression = "CAST(" + expression + " AS BIGINT)" }
         secret = of in (item.hidden ?? [])
     }
     let clause = matching(item, "", [])
     let name = quoted(by)
     let tail = " GROUP BY " + name + " ORDER BY " + name + (by in item.nullable ? " NULLS LAST" : "") + " LIMIT " + (mostGroups() + 1)->toString()
-    let found = answered(sql.query("SELECT " + name + " AS _kscript_key, " + expression + " AS _kscript_value FROM " + quoted(item.table) + clause.text + tail, params: clause.params))
+    let figures = priced ? amounts(of ?? by, what) : expression + " AS _kscript_value"
+    let found = answered(sql.query("SELECT " + name + " AS _kscript_key, " + figures + " FROM " + quoted(item.table) + clause.text + tail, params: clause.params))
     if found.length > mostGroups() => throw ModelError "More than 1000 groups. Narrow them with where"
     var groups: list<Group> = []
     for row in found {
-        var value: any = hydrate(result, row["_kscript_value"])
+        var value: any = priced ? summed(what, of ?? by, row) : hydrate(result, row["_kscript_value"])
         // The smallest or largest date is read as its column is.
         if result == Field.date or result == Field.datetime { value = loaded(item, of ?? by, row["_kscript_value"]) }
         if secret and value != null { value = value->hide() }
@@ -1638,7 +1820,25 @@ fn invention(name: string, kind: Field, rule: list?): any {
         let from = low ?? (high == null ? 1 : high - 1000)
         return from + below((high ?? from + 1000000) - from + 1)
     }
+    if kind == Field.money {
+        let price: money = "USD{1 + below(1000)}"
+        return price
+    }
+    if kind == Field.duration {
+        let span: duration = "{1 + below(3600)}s"
+        return span
+    }
+    if kind == Field.port {
+        let number: port = 1024 + below(60000)
+        return number
+    }
+    if kind == Field.ip { return native(kind, "10.{below(256)}.{below(256)}.{below(256)}") }
+    if kind == Field.cidr { return native(kind, "10.{below(256)}.{below(256)}.0/24") }
+    if kind == Field.mac { return native(kind, "02:00:00:{10 + below(90)}:{10 + below(90)}:{10 + below(90)}") }
+    if kind == Field.semver { return native(kind, "{1 + below(9)}.{below(20)}.{below(20)}") }
+    if kind == Field.hex { return native(kind, madeUuid()->replace("-", "")) }
     let number = below(1000000000)
+    if kind == Field.handle { return native(kind, "@person{number}") }
     if kind == Field.email { return "person-{number}@example.com" }
     if kind == Field.uuid { return madeUuid() }
     if kind == Field.slug { return "{name->lower()->replace("_", "-")}-{number}" }
@@ -1748,7 +1948,7 @@ fn folds(item: Model, name: string): bool => item.fields->get(name, null) == Fie
 
 fn lowered(text: string, fold: bool): string => fold ? "lower(" + text + ")" : text
 
-fn textual(item: Model, name: string): bool => not (item.fields[name] in [Field.integer, Field.real, Field.boolean])
+fn textual(item: Model, name: string): bool => not (item.fields[name] in [Field.integer, Field.real, Field.boolean, Field.port, Field.duration, Field.money])
 
 fn differs(item: Model, node: map): bool {
     if node->has("has") {
@@ -1901,9 +2101,18 @@ fn tested(item: Model, node: map, flip: bool, params: list, prefix: string, dial
 
 fn compared(item: Model, node: map, flip: bool, params: list, prefix: string, dialect: string): Clause {
     let name: string = node.field
-    let value: any = node.value->isHidden() ? node.value->reveal() : node.value
+    let given: any = node.value->isHidden() ? node.value->reveal() : node.value
     let turned = (node.op == "ne") != flip
     let op: string = node.op == "ne" ? "eq" : node.op
+    let field: Field = item.fields[name]
+    if field == Field.money { return priced(item, name, given, op, turned, params, prefix) }
+    var value: any = given
+    if op == "in" {
+        let parts: list = given
+        value = parts->map(fn(part) => sent(field, part))
+    } else if not isTarget(item, name) {
+        value = sent(field, given)
+    }
     let slot = "$" + (params.length + 1)->toString()
     if isTarget(item, name) {
         // An ID can repeat between models, so both columns count.
@@ -1922,6 +2131,31 @@ fn compared(item: Model, node: map, flip: bool, params: list, prefix: string, di
     // A row without a value does not pass a test, so it does pass its opposite.
     let text = turned ? (optional ? "(" + column + " IS NULL OR NOT (" + test + "))" : "NOT (" + test + ")") : test
     return {text: text, params: op != "eq" and value == "" and not (op in ["lt", "le", "gt", "ge"]) ? params : params->push(value)}
+}
+
+// Money is compared by both of its columns: GBP1 is not EUR1.
+fn priced(item: Model, name: string, value: any, op: string, turned: bool, params: list, prefix: string): Clause {
+    let amount = prefix + quoted(name)
+    let code = prefix + quoted(currencyOf(name))
+    if value == null {
+        if op != "eq" => throw ModelError "Only == and != compare with null"
+        return {text: amount + (turned ? " IS NOT NULL" : " IS NULL"), params: params}
+    }
+    if not (op in ["eq", "in"]) => throw refusing("money_field", "Money is compared with == and in only")
+    let wanted: list = op == "in" ? value : [value]
+    // An empty list holds no value, so no row matches it.
+    if wanted->isEmpty() { return {text: turned ? "1 = 1" : "1 = 0", params: params} }
+    var tests = []
+    var bound = params
+    for part in wanted {
+        // A query that is shown has a word in place of a hidden value.
+        bound = part->type() == "money" ? bound->push(pennies(part), codeOf(part)) : bound->push(part, part)
+        tests = tests->push("(" + amount + " = $" + (bound.length - 1)->toString() + " AND " + code + " = $" + bound.length->toString() + ")")
+    }
+    let test = "(" + tests->join(" OR ") + ")"
+    // A row without a value does not pass a test, so it does pass its opposite.
+    let text = turned ? (name in item.nullable ? "(" + amount + " IS NULL OR NOT " + test + ")" : "NOT " + test) : test
+    return {text: text, params: bound}
 }
 
 fn listed(column: string, values: list, turned: bool, optional: bool, params: list, fold: bool): Clause {
@@ -2067,6 +2301,8 @@ export fn orderBy(self: Model, column: Self.Field, desc: bool = false): Model {
     // The order of the rows would tell what the hidden values are.
     if column in (item.hidden ?? []) => throw ModelError "Rows cannot be sorted by a hidden field"
     if item.fields[column] == Field.json => throw ModelError "Rows cannot be sorted by a list or map field"
+    // Their text would sort 10.0.0.9 after 10.0.0.10.
+    if sortless(item.fields[column]) => throw unordered()
     for pair in item.order ?? [] { if pair[0] == column => throw ModelError "Already sorted by this field" }
     return item->set("order", (item.order ?? [])->push([column, desc]))
 }
@@ -2180,7 +2416,7 @@ fn taken(item: Model, found: list, linked: bool = false): list {
     return found->map(fn(row) {
         var record = empty
         for name, field in item.fields {
-            let value: any = isTarget(item, name) ? {type: row[name + "_type"], id: hydrate(field, row[name + "_id"])} : loaded(item, name, row[name], row[item.key])
+            let value: any = cell(item, name, row, row[item.key])
             if not readBack(item, name, value) => throw mismatched(item, name, row[item.key])
             record = record->set(name, name in (item.hidden ?? []) ? value->hide() : value)
         }
@@ -2443,6 +2679,15 @@ fn members(item: Model, relation: Relation, target: Model, owners: list): map {
     let by = linked ? ownerColumn() : relation.by
     for ids in owners->unique()->chunk((mostValues() - fixed)->min(200)) {
         let ask = asking(item, target, relation, ids)
+        // Each owner's rows are sorted by themselves.
+        for pair in target.order ?? [] {
+            let sortedBy: string = pair[0]
+            if target.fields[sortedBy] != Field.money { continue }
+            let start = matching(target, ask.test, ask.params, prefix: ask.prefix)
+            let owner = linked ? '"' + ownerColumn() + '"' : quoted(relation.target == null ? relation.by : relation.by + "_id")
+            let two = answered(sql.query("SELECT 1 AS n FROM (" + ask.head + start.text + ") AS _kscript_m GROUP BY " + owner + " HAVING COUNT(DISTINCT " + quoted(currencyOf(sortedBy)) + ") > 1 LIMIT 1", params: start.params))
+            if not two->isEmpty() => throw mixed()
+        }
         let size = mostCells()->divFloor(columns(target).length + 1)
         var last: map? = null
         while true {
@@ -2605,6 +2850,7 @@ export fn bind(self: Model, key: string): Self? {
 /// The rows that match, as a list of the model: `for post in Post->where(author_id: 1)->rows(20)`. They are sorted by `orderBy` and then by key. A failed read throws Unavailable.
 export fn rows(self: Model, limit: PageSize, offset: PageOffset = 0): list<Self> {
     let item = checked(self)
+    alike(item)
     let clause = matching(item, "", [])
     let next = clause.params.length + 1
     if next >= mostValues() => throw ModelError "One read takes at most 256 values"
@@ -2632,12 +2878,20 @@ fn measured(self: Model, column: string, name: string): any {
     if not item.fields->has(column) or isTarget(item, column) => throw ModelError "Not a stored field"
     let kind: Field = item.fields[column]
     let number = kind in [Field.integer, Field.real]
-    if name in ["SUM", "AVG"] and not number => throw ModelError "Only a number field has a total or an average"
+    if sortless(kind) => throw unordered()
+    if kind == Field.money {
+        let clause = matching(item, "", [])
+        let found = answered(sql.query("SELECT " + amounts(column, name) + " FROM " + quoted(item.table) + clause.text, params: clause.params))
+        let money = summed(name, column, found[0])
+        return money != null and column in (item.hidden ?? []) ? money->hide() : money
+    }
+    if name in ["SUM", "AVG"] and not (number or kind == Field.duration) => throw ModelError "Only a number field has a total or an average"
     if kind == Field.boolean => throw ModelError "A bool field has no smallest or largest value"
     if kind == Field.json => throw ModelError "A list or map field has no smallest or largest value"
     var what = name + "(" + quoted(column) + ")"
     if name == "SUM" { what = "COALESCE(" + what + ", 0)" }
     if number { what = "CAST(" + what + " AS " + (name == "AVG" or kind == Field.real ? "DOUBLE PRECISION" : "BIGINT") + ")" }
+    if kind == Field.duration { what = "CAST(" + (name == "AVG" ? "ROUND(" + what + ")" : what) + " AS BIGINT)" }
     let value = loaded(item, column, figure(item, what))
     return value != null and column in (item.hidden ?? []) ? value->hide() : value
 }
@@ -2646,6 +2900,7 @@ fn measured(self: Model, column: string, name: string): any {
 // the text a row would have. A value no row can hold is left out.
 fn askable(item: Model, column: string, values: list): list {
     if not item.fields->has(column) or isTarget(item, column) or column in (item.hidden ?? []) => throw ModelError "Not a field to ask about"
+    if item.fields[column] == Field.money => throw whole()
     let rules = item.rules ?? {}
     var found = []
     for given in values {
@@ -2661,7 +2916,7 @@ fn askable(item: Model, column: string, values: list): list {
         }
         value = native(item.fields[column], value)
         if value == null or value->isHidden() or not scalar(item, column, value) { continue }
-        found = found->push(value)
+        found = found->push(sent(item.fields[column], value))
     }
     return found
 }

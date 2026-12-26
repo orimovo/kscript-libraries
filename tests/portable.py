@@ -118,9 +118,15 @@ def exercise(kscript, root):
         ('markdown.pictured("https://example.org/a.png")', "KS_PRIVATE"),
     ])
     # The first two fill the step budget of a run.
-    for name in ("markdown-lines", "markdown-limits", "markdown-blocks", "markdown-a25", "markdown-links", "markdown-helpers"):
+    for name in ("markdown-lines", "markdown-limits", "markdown-blocks", "markdown-a25", "markdown-links", "markdown-helpers", "markdown-extras"):
         load(name, ("markdown",))
         assert cli("run")["output"] == build(name)() == name
+    # Each case has the steps of a run of its own.
+    load("markdown-extras-limits", ("markdown",))
+    # Tests are refused in the production environment that the rest runs in.
+    tested = subprocess.run([kscript, "test", entry.name], cwd=app, capture_output=True, timeout=300,
+                            env={name: value for name, value in env.items() if name != "KSCRIPT_ENV"})
+    assert not tested.returncode, (tested.stdout[-3000:], tested.stderr[-900:])
     # Each mark at full length ends in a page or a MarkdownError, never in a
     # limit of the run, which nothing can catch.
     for mark in [*'!"#$%&\'()*+,-./:;<=>?@[\\]^_`{|}~a', "[a] ", "[a](/b) ", "<a@b.co> ", "a@b.co ", "https://e.org/x ", "$x$ ", "**a** ", "> " * 12, "- ", "|a", "if ",
@@ -142,6 +148,20 @@ try {{ let _ = {call} }} catch MarkdownError {{ }}
 echo "ok"
 ''', encoding="utf-8")
                 assert cli("run")["output"] == "ok", (mark, size, call)
+    # The marks that `extras` reads end the same way.
+    for mark in ["-- ", "==a== ", "x^2^ ", "H~2~", "[^a] ", "AB ", "::: a\n", "a. b\n", "t\n: d\n\n", "w {.a}\n\n", "![a](/b.png)\n\n"]:
+        literal = json.dumps(mark).replace("{", "\\{")
+        for size in (65536, 262144):
+            entry.write_text(f'''import "kscript/markdown" as markdown
+
+let mark = {literal}
+let block = mark->contains("\\n")
+let line = mark->repeat(block ? 1 : 9999->divFloor(mark.length)) + (block ? "" : "\\n")
+let text = "[^a]: n\\n*[AB]: words\\n\\n" + line->repeat({size - 40}->divFloor(line.length))
+try {{ let _ = markdown.html(text, headingIds: true, extras: true, most: {size})->toString() }} catch MarkdownError {{ }}
+echo "ok"
+''', encoding="utf-8")
+            assert cli("run")["output"] == "ok", (mark, size)
     # A page of headings with long addresses, deep in `%` codes, ends.
     for url in ('"/%" + "25"->repeat(398)', '"/" + "a"->repeat(990)'):
         entry.write_text(f'''import "kscript/markdown" as markdown

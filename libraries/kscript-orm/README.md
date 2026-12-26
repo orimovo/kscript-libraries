@@ -30,6 +30,7 @@ Follow the [SQL setup](../kscript-sql/README.md) first, and give the program ser
 | --- | --- |
 | `id: orm.Id` | The database numbers the row. `create` takes no ID and gives the row back with it |
 | `int`, `float`, `bool`, `string`, `email`, `uuid`, `slug` | A column. A type of your own, or an enum of text, works too |
+| `money`, `handle`, `ip`, `cidr`, `mac`, `semver`, `hex`, `port`, `duration` | See [money and other types](#money-and-other-types) |
 | `price: float?` | May be null |
 | `pages: int = 100` | Used when you leave the field out |
 | `name: string(unique)` | No two rows with the same value |
@@ -53,6 +54,47 @@ An address stays as it was typed, and every other letter case is the same addres
 | Order, `distinct`, `countBy` | As written: the two spellings stand apart |
 
 The table name is the model name in snake case and plural: `BlogPost` is `blog_posts`, `Category` is `categories`. Write `orm Shelf(table: "shelves")` for another one. A key of your own is `key: "code"` in the header, and then `create` takes it.
+
+## Money and other types
+
+```kscript
+import "kscript/orm" as orm
+import "kscript/database" as database
+
+orm Item { id: orm.Id, price: money, server: ip, at: port = 443, wait: duration = "30s" }
+database.migrate([database.tables([Item])])
+
+Item->create(price: GBP12.50, server: "10.0.0.2")
+Item->create(price: GBP3, server: "10.0.0.9", wait: 5m)
+
+echo Item->orderBy(.price)->rows(10)->map(fn(item) => item.price)
+echo Item->sum(.price)
+echo Item->where(price: GBP3)->findBy(server: "10.0.0.9")?.wait
+```
+
+It prints `[GBP3.00, GBP12.50]`, `GBP15.50` and `5m`.
+
+| Type | Columns |
+| --- | --- |
+| `money` | `price`, a whole number of the smallest unit (pence), and `price_currency`, such as `GBP` |
+| `duration` | A whole number of milliseconds |
+| `port` | A whole number |
+| `handle`, `ip`, `cidr`, `mac`, `semver`, `hex` | Text in its standard form, so `==` finds every spelling |
+
+| Money | |
+| --- | --- |
+| `==`, `!=`, `in` | Amount and currency together: `GBP1` is not `EUR1` |
+| `sum`, `average`, `min`, `max`, `sumBy` | Money, or null when no row has a value. `average` rounds as money division does |
+| `orderBy` | By amount |
+| ⚠️ Two currencies | An order or a total over rows of two currencies throws `ModelError` with code `currencies`. Narrow them with `where` |
+| ⚠️ Not for money | `unique` on the field alone (use `unique:`), `distinct`, `countBy`, `ask`, `.price > …`, `rule` |
+
+| Limit | |
+| --- | --- |
+| ⚠️ `ip`, `cidr`, `semver` | No `orderBy`, `min` or `max`: their text would sort `10.0.0.9` after `10.0.0.10`. `distinct` and `countBy` sort them as text |
+| ⚠️ Conditions | `.field == value` works for `handle`, `ip`, `money` and `duration`. For `cidr`, `mac`, `semver`, `hex` and `port` write `where(at: 443)` |
+| ⚠️ Defaults | Write money and durations as text: `wait: duration = "30s"` |
+| `list<money>`, `list<ip>`, … | Kept as JSON text, like other lists |
 
 ## Lists, unique sets and indexes
 
