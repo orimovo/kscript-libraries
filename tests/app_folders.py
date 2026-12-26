@@ -146,6 +146,34 @@ def rights(test):
     expect(test.run(app, test.kscript, "main.kscript", FLAG), "KS_CALL")
 
 
+# A folder of one run, as the README of kscript/io shows it.
+SCRATCH = """import "kscript/random" as random
+let cache = io.app("cache")
+let scratch = "scratch/{random.uuid()}"
+cache->createFolder(scratch)
+try {
+    cache->write("{scratch}/part.txt", "tea")
+    echo cache->read("{scratch}/part.txt")
+    if END == "throw" { throw Type "stopped" }
+} finally {
+    cache->delete(scratch, all)
+}
+"""
+
+
+def scratch(test):
+    """A folder of one run is gone when the run ends, also after a failure."""
+    for end, expected in (("end", "tea"), ("throw", "KS_ERROR")):
+        manifest = project("acme/notes")
+        manifest["dependencies"]["kscript/random"] = {"path": "kscript-random"}
+        app = test.app(SCRATCH.replace("END", f'"{end}"'), manifest)
+        shutil.copytree(PACKAGE.parent / "kscript-random", app / "kscript-random")
+        done = test.run(app, test.kscript, "main.kscript", FLAG)
+        assert done.stdout.startswith("tea\n") if expected == "tea" else done.returncode != 0, done
+        assert not [path for path in (test.data / "acme/notes/cache").rglob("*") if path.is_file() and path.name != ".kscript-app"], done
+        assert list((test.data / "acme/notes/cache/scratch").iterdir()) == [], done
+
+
 def kinds(test):
     """One of the five. Another one is found before the program runs."""
     def go(source):
@@ -267,7 +295,7 @@ def main():
     kscript = str(Path(sys.argv[1]).resolve())
     with tempfile.TemporaryDirectory() as folder:
         test = Test(kscript, Path(folder).resolve())
-        for part in (calls, rights, kinds, together, names, places, tests):
+        for part in (calls, rights, scratch, kinds, together, names, places, tests):
             part(test)
     print("app folders ok")
 
