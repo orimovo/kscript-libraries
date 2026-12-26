@@ -8,6 +8,8 @@ import subprocess
 import sys
 import tempfile
 
+from local_packages import application
+
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "libraries" / "kscript-settings"
 # Made up. No output may ever repeat it.
@@ -132,6 +134,23 @@ def deployed(kscript, app):
         assert plan(config=config, find=problem)["code"] == "KS_SETTING", config
 
 
+# Exchange rates of kscript/money, kept in kscript.json.
+RATES = """import "kscript/money" as money
+import "kscript/settings" as settings
+settings Shop { rates: map = {} }
+echo money.total([EUR10, GBP1], money.rates("GBP", Shop.rates))
+"""
+
+
+def exchange_rates(kscript, app):
+    application(app, ["money", "settings"], {"main.kscript": RATES})
+    spec = json.loads((app / "kscript.json").read_text(encoding="utf-8"))
+    spec["settings"] = {"rates": {"EUR": 0.85}}
+    (app / "kscript.json").write_text(json.dumps(spec), encoding="utf-8")
+    lines([kscript, "lock", "main.kscript"], app)
+    assert lines([kscript, "main.kscript"], app) == ["GBP9.50"]
+
+
 def check(kscript, app):
     write(app, main=SOURCE)
     manifest(app)
@@ -196,4 +215,5 @@ if __name__ == "__main__":
         shutil.copy2(ROOT / "tests/settings.test.kscript", work / "tested")
         lines([cli, "test", "settings.test.kscript"], work / "tested")
         deployed(cli, work / "deployed")
+        exchange_rates(cli, work / "rates")
     print("Checked the settings of an application: order, problems, tests, a program of its own, a deployment")
