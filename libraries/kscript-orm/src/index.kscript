@@ -81,12 +81,93 @@ export const modelSql: string = 'FROM {table}'
 /// compiler, the record type `Book`. Without `table:` the compiler names the
 /// table (`books`) and refuses two models that would share one. A route handler
 /// may return a `Book` only when the header says `exposed`.
-export fn block(name: string, table: string? = null, key: string = "id", exposed: bool = false, unique: list? = null, index: list? = null): Model {
+export fn block(name: string, table: string? = null, key: string = "id", exposed: bool = false, unique: list? = null, index: list? = null, creating: any = null, saving: any = null, created: any = null, saved: any = null, deleting: any = null, deleted: any = null): Model {
     if table == null => throw ModelError "This compiler does not name tables. Write table:"
     var item: Model = {table: table, key: key, fields: {}, nullable: [], unique: []}
     if unique != null { item = item->set("sets", unique->map(fn(entry) => fieldSet(entry))) }
     if index != null { item = item->set("indexes", index->map(fn(entry) => fieldSet(entry))) }
-    return item
+    var hooks = {}
+    for moment, run in {creating: creating, saving: saving, created: created, saved: saved, deleting: deleting, deleted: deleted} {
+        if run == null { continue }
+        if run->type() != "function" => throw ModelError "A hook is a function: {moment}"
+        hooks = hooks->set(moment, run)
+    }
+    // Hidden, so that a model with hooks still writes as JSON.
+    return hooks->isEmpty() ? item : item->set("hooks", hooks->hide())
+}
+
+// The hook of this name, or null.
+fn hook(item: Model, name: string): any => (item.hooks->reveal() ?? {})->get(name, null)
+
+fn hooked(item: Model, names: list<string>): bool => names->count(fn(name) => hook(item, name) != null) > 0
+
+// A verb that would write rows without running their hooks is refused.
+fn unhooked(item: Model, names: list<string>) {
+    if hooked(item, names) => throw {type: "ModelError", code: "hooked", message: "This verb would skip a hook of the model. Write one row at a time"}
+}
+
+fn run_hook(item: Model, name: string, row: map) {
+    let run = hook(item, name)
+    if run == null { return }
+    let _ = run(row)
+}
+
+// The values as a `creating` or `saving` hook leaves them. What it changes is
+// checked as what the caller gave.
+fn before(item: Model, name: string, values: map): map {
+    let run = hook(item, name)
+    if run == null { return values }
+    let answer = run(values)
+    if answer == null { return values }
+    if answer->type() != "map" => throw {type: "ModelError", code: "hook_answer", message: "A creating or saving hook gives a map of values, or nothing"}
+    let changes: map = answer
+    // A value left out would be written all the same, so a guard that removes one
+    // must not pass.
+    for field in values->keys() {
+        if not changes->has(field) => throw {type: "ModelError", code: "hook_field", message: "A creating or saving hook gives back every value it got", path: field}
+    }
+    var found = values
+    for field, value in changes {
+        // A relation of a saved record is no column and is not written.
+        if values->has(field) and (not item.fields->has(field) or unchanged(values[field], value)) { continue }
+        found = found->set(field, fitted(item, field, value))
+    }
+    return found
+}
+
+// A hidden value is refused by `==`, so two of them are compared revealed.
+fn unchanged(old: any, new: any): bool {
+    if old->isHidden() != new->isHidden() { return false }
+    return old->isHidden() ? old->reveal() == new->reveal() : old == new
+}
+
+// A value that a hook set, as the column takes it. The compiler checked the
+// caller's values before the call, so the same is asked of these here.
+fn fitted(item: Model, name: string, given: any): any {
+    if not item.fields->has(name) or name == item.key or isTarget(item, name) => throw {type: "ModelError", code: "hook_field", message: "A hook sets stored fields only, and never the key", path: name}
+    for rule in splitAt(item.checks ?? [], ";") {
+        if name in fieldsOf(rule) => throw {type: "ModelError", code: "hook_field", message: "A hook cannot set a field that a rule of the model reads", path: name}
+    }
+    let hidden = given->isHidden()
+    if hidden and not (name in (item.hidden ?? [])) => throw ModelError "A hidden value needs a hidden field"
+    var value: any = hidden ? given->reveal() : given
+    let dated: list = [Field.date, Field.datetime]
+    let wrong = item.fields[name] in dated and value != null and value->type() != "{item.fields[name]}"
+    if wrong or not valid(item, name, value) => throw refusal(name, "type")
+    let rules = item.rules ?? {}
+    if value != null and rules->has(name) {
+        let rule = ruled(rules[name])
+        // A pattern cannot be checked here, so it is not guessed.
+        if rule[4] != null and rule[4] != "" => throw {type: "ModelError", code: "hook_field", message: "A hook cannot set a field with a pattern", path: name}
+        value = folding(rule, value)
+        if outside(rule, value) => throw refusal(name, "rule")
+    }
+    let checks: map = item.fits->reveal() ?? {}
+    if value != null and checks->has(name) {
+        let check: fn(any): bool = checks[name]
+        if not check(value) => throw refusal(name, "type")
+    }
+    return hidden ? value->hide() : value
 }
 
 // One entry of `unique:` or `index:`: a field name or a list of them.
@@ -715,7 +796,8 @@ fn refusal(path: string, code: string): map {
 /// Saves one new row and gives it back with its ID: `let book = Book->create(title: "Dune")`, or a whole record as `Book->create(book)`. A field left out takes its default. The values are checked by the rules of the model before anything is saved. A value another row has, or an ID that leads to no row or to a deleted one, throws Validation with `errors`. A primary key you chose yourself that is taken throws Conflict.
 export fn create(self: Model, values: Self.New): Self {
     let item = unfiltered(self)
-    let given = timed(item, owned(item, stored(item, values)), ["created", "updated"], moment())
+    let asked = before(item, "saving", before(item, "creating", values))
+    let given = timed(item, owned(item, stored(item, asked)), ["created", "updated"], moment())
     let row = cells(item, given)
     let names = row->keys()->map(quoted)->join(", ")
     var slots = []
@@ -735,6 +817,8 @@ export fn create(self: Model, values: Self.New): Self {
     let saved = written(item, "INSERT INTO " + quoted(item.table) + tail, bound)
     if saved == null => throw refused(item, given, null)
     if saved.rows.length == 0 => throw refusal(lost(item, given) ?? item.key, "reference")
+    run_hook(item, "created", saved.rows[0])
+    run_hook(item, "saved", saved.rows[0])
     return saved.rows[0]
 }
 
@@ -816,7 +900,15 @@ export fn update(self: Model, id: any, changes: Self.Partial): Self {
     let item = checked(self)
     let key = keyValue(item, id)
     for name in changes->keys() { if not item.fields->has(name) => throw ModelError "Not a stored field" }
-    return changed(item, key, disowned(item, stored(item, untimed(item, changes))))
+    return edited(item, key, changes)
+}
+
+// `update` and `save`, with the hooks around the write.
+fn edited(item: Model, key: any, changes: map): map {
+    let asked = before(item, "saving", changes)
+    let row = changed(item, key, disowned(item, stored(item, untimed(item, asked))))
+    run_hook(item, "saved", row)
+    return row
 }
 
 /// Saves every field of a record under its key and gives the row back: `Book->save(book->set("title", "Emma"))`. The whole record is checked, also the rules between its fields. No row with that key throws NotFound. The other failures are those of `update`.
@@ -826,7 +918,7 @@ export fn save(self: Model, values: Self): Self {
     var given: map = untimed(item, values)
     let owner = ownerField(item)
     if owner != null { given = given->remove(owner) }
-    return changed(item, keyValue(item, values[item.key]), stored(item, given))
+    return edited(item, keyValue(item, values[item.key]), given)
 }
 
 fn changed(item: Model, key: any, given: map): map {
@@ -971,11 +1063,20 @@ fn said(item: Model, terms: list<string>, values: map, params: list): Clause {
 /// Deletes one row and says whether there was one: `Book->delete(book.id)`. Rows that point to it go with it when their field says `cascade`, and stay without it when it says `setNull`. Otherwise they stop the delete, which throws Conflict. A model with [orm.SoftDeletes] only marks the row, so rows that point to it stay as they are and its unique values stay taken.
 export fn delete(self: Model, id: any): bool {
     let item = checked(self)
-    if not (item.stamps ?? {})->has("deleted") { return erased(item, id) }
+    if not (item.stamps ?? {})->has("deleted") { return removed(item, id, true) }
     // After onlyDeleted() there is no live row to delete.
     if item.trash == "only" { return false }
-    let now = moment()
-    return marked(item->remove("trash"), id, timed(item, {}, ["deleted", "updated"], now))
+    return removed(item->remove("trash"), id, false)
+}
+
+// Removes or marks the row, with the delete hooks around it.
+fn removed(item: Model, id: any, erase: bool): bool {
+    let row: map? = hooked(item, ["deleting", "deleted"]) ? only(item, keyValue(item, id)) : null
+    if row == null and hooked(item, ["deleting", "deleted"]) { return false }
+    if row != null { run_hook(item, "deleting", row) }
+    let done = erase ? erased(item, id) : marked(item, id, timed(item, {}, ["deleted", "updated"], moment()))
+    if done and row != null { run_hook(item, "deleted", row) }
+    return done
 }
 
 /// Takes back a soft delete: `Book->restore(book.id)`. False when there is no deleted row with this key.
@@ -989,7 +1090,7 @@ export fn restore(self: Model, id: any): bool {
 export fn forceDelete(self: Model, id: any): bool {
     let item = checked(self)
     let narrowed = not (item.stamps ?? {})->has("deleted") or item.trash == "only"
-    return erased(narrowed ? item : item->set("trash", "with"), id)
+    return removed(narrowed ? item : item->set("trash", "with"), id, true)
 }
 
 /// Sets `updated_at` of one row to now and gives the row back. No row with that key throws NotFound.
@@ -1064,6 +1165,7 @@ fn narrowed(item: Model, everyRow: bool): Model {
 /// Changes the named fields of every row that matches, in one statement, and says how many there were: `Book->where(shelf: "new")->updateAll(shelf: "old")`. It needs a `where`, or `everyRow: true`. A change that reads only part of a `rule` of the model is refused, so name every field of the rule. A value that another row must not repeat, or an ID that leads to no row or to a deleted one, throws Validation and changes nothing. The times are left out, as by [update].
 export fn updateAll(self: Model, changes: Self.Partial, everyRow: bool = false): int {
     let item = narrowed(checked(self), everyRow)
+    unhooked(item, ["saving", "saved"])
     let change = changing(item, changes)
     let clause = change.clause
     let result = sql.execute("UPDATE " + quoted(item.table) + " SET " + change.updates + clause.text, params: clause.params)
@@ -1101,6 +1203,7 @@ fn changing(item: Model, changes: map): map {
 /// Takes rows for one worker: changes the named fields of up to `limit` matching rows and gives those rows back, in one statement, so two callers never get the same row: `Task->where(state: "new")->oldest()->claim(10, state: "taken")`. On PostgreSQL a row that another caller holds is skipped and not waited for. It needs a `where`, and the change should take the row out of it. The rows come in no fixed order.
 export fn claim(self: Model, limit: PageSize, changes: Self.Partial): list<Self> {
     let item = narrowed(checked(self), false)
+    unhooked(item, ["saving", "saved"])
     let change = changing(item, changes)
     let clause = change.clause
     // SQLite writes one at a time, so only PostgreSQL has rows to skip.
@@ -1133,6 +1236,7 @@ fn bulkRefused(item: Model, values: map): map {
 /// Deletes every row that matches, in one statement, and says how many there were: `Book->where(.pages < 10)->deleteAll()`. It needs a `where`, or `everyRow: true`. Rows that point to them are treated as by [delete]. A model with [orm.SoftDeletes] marks them.
 export fn deleteAll(self: Model, everyRow: bool = false): int {
     let item = narrowed(checked(self), everyRow)
+    unhooked(item, ["deleting", "deleted"])
     if not (item.stamps ?? {})->has("deleted") { return erasedAll(item) }
     // After onlyDeleted() there is no live row to delete.
     if item.trash == "only" { return 0 }
@@ -1149,6 +1253,7 @@ export fn deleteAll(self: Model, everyRow: bool = false): int {
 /// Removes every row that matches for good, deleted or not, and says how many there were: `Post->onlyDeleted()->where(.deleted_at < "2026-01-01")->forceDeleteAll()`. It needs a `where`, or `everyRow: true`.
 export fn forceDeleteAll(self: Model, everyRow: bool = false): int {
     let item = narrowed(checked(self), everyRow)
+    unhooked(item, ["deleting", "deleted"])
     let deleted = (item.stamps ?? {})->has("deleted") and item.trash == null
     return erasedAll(deleted ? item->set("trash", "with") : item)
 }

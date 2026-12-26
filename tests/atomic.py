@@ -1,4 +1,4 @@
-"""Programs that change the same rows at once, and one that is stopped halfway.
+"""Programs that change the same rows at once, one that is stopped halfway, and tests that save nothing.
 
     python3 -B tests/atomic.py KSCRIPT SERVICES
 
@@ -87,6 +87,70 @@ for name in ["redis", "queue", "shared"] { echo "{name} {send(name)}" }
 """
 
 
+# `->undone()` on a test: what it saves is gone for the next one, and the row
+# that was there before stays as it was.
+UNDONE = """import "kscript/sql" as sql { undone }
+import "kscript/orm" as orm
+import "kscript/queue" as queue
+import "../shared.kscript" as own
+
+fn testSaves()->undone() {
+    own.Tally->create(count: 1)
+    assert(own.Tally->count() == 2)
+}
+
+fn testFailsHalfway()->undone() {
+    own.Tally->delete(1)
+    throw TestFailure "halfway"
+}
+
+fn testStartsAsBefore()->undone() {
+    assert(own.Tally->count() == 1)
+    own.Tally->update(1, count: 0)
+    // An atomic function inside is a part of the same change.
+    own.add()
+    assert(own.show() == 1)
+}
+
+fn sends()->undone() {
+    try { queue.enqueue("undone", "x") } catch failure {}
+}
+
+fn longest()->undone(limit: 30s) {}
+fn endless()->undone(limit: 31s) {}
+fn instant()->undone(limit: 0ms) {}
+
+fn testRefusals() {
+    var sent = "queued"
+    try { sends() } catch failure { sent = failure.type }
+    assert(sent == "InTransaction")
+    longest()
+    var long = "ran"
+    try { endless() } catch failure { long = failure.type }
+    assert(long == "SqlError")
+    var short = "ran"
+    try { instant() } catch failure { short = failure.type }
+    assert(short == "SqlError")
+}
+"""
+
+
+def undone(cli, service, config, work, database, env, dependencies, run):
+    shutil.copytree(ROOT / "libraries/kscript-queue", work / "kscript-queue", dirs_exist_ok=True)
+    newer.loosen(work / "kscript-queue")
+    dependencies = {**dependencies, "kscript/queue": {"path": "kscript-queue", "service": True}}
+    (work / "kscript.json").write_text(json.dumps({"schemaVersion": 1, "dependencies": dependencies}))
+    config.write_text(json.dumps({"database": database or str(work / "app.db"), "jobs": str(work / "jobs.db")}))
+    (work / "tests").mkdir()
+    (work / "tests/undone.test.kscript").write_text(UNDONE)
+    before = run("show")
+    for words in (["lock", "--tests"], ["test", "--service", str(service), "--json"]):
+        done = subprocess.run([cli, *words], cwd=work, env=env, capture_output=True, text=True, timeout=120)
+    cases = {case["name"]: case["passed"] for case in json.loads(done.stdout)["result"]["cases"]}
+    assert cases == {"testSaves": True, "testFailsHalfway": False, "testStartsAsBefore": True, "testRefusals": True}, done.stdout
+    assert run("show") == before
+
+
 def check(cli, provider, work, database, redis=None):
     dependencies = {}
     stores = ("redis", "queue", "shared") if redis else ()
@@ -144,6 +208,10 @@ def check(cli, provider, work, database, redis=None):
     together.communicate(timeout=60)
     assert together.returncode == 0 and run("show") == str(4 * 40)
     assert run("undo") == "true"
+    run("setup")
+    undone(cli, service, config, work, database, env, dependencies, run)
+    # The next suite on this PostgreSQL database expects no migration.
+    assert run("undo") == "true"
 
 
 if __name__ == "__main__":
@@ -156,4 +224,4 @@ if __name__ == "__main__":
         if kind == "SQLite" or url:
             with tempfile.TemporaryDirectory() as folder:
                 check(binary, services, Path(folder).resolve(), url, os.environ.get("KSCRIPT_TEST_REDIS_ADMIN"))
-            print(f"{kind}: no change was lost and none of a stopped program stayed")
+            print(f"{kind}: no change was lost, none of a stopped program stayed and none of an undone test")

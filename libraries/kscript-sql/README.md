@@ -71,6 +71,15 @@ let rows = sql.query("SELECT title FROM books WHERE id=$1", params: [1])
 if not rows.ok or rows.rows[0].title != "O'Brien" => throw ExampleError "Book lookup failed"
 ```
 
+A list in `params` stands for its values, so no placeholder is numbered by hand: `sql.query("SELECT title FROM books WHERE id IN ($1)", params: [[3, 7, 9]])`.
+
+| With a list in `params` | |
+| --- | --- |
+| Most values | 256 together in one statement |
+| Where a list goes | Only as the whole of `IN ($n)` or `NOT IN ($n)`. A list at `= $1` or `LIMIT $1` is refused, so a request cannot send a list where one value belongs |
+| Refused with `sql_bind` | An empty list (check for it first), a list in a list, a `$n` without its param, and a text with `\`, `?`, `[`, `$$` or a bare CR in a comment |
+| Placeholders | Write `$1`, `$2`. One inside a text or a comment is left as it is |
+
 Use one statement per string. Bind consecutive `$1`, `$2` parameters. The provider supports integers, finite floats, booleans, text and null. KScript email, UUID, handle, IP and slug parameters become canonical text. SQLite returns booleans as integers. Use explicit casts for PostgreSQL parameters with no inferred type, and cast unsupported result types such as timestamps or numeric to text. Select distinct, nonempty column names. Each statement accepts at most 256 parameters and 64 KiB of SQL. A service frame fits 1 MiB and 8,192 fields, including headers. Limit and page larger queries.
 
 PostgreSQL `timestamptz` and `bytea` columns are read and written through casts. Times below are whole milliseconds since 1970. Declare such columns `timestamptz(3)`: a column with microseconds, such as one filled by `now()`, never equals the milliseconds read from it.
@@ -149,6 +158,29 @@ Everything the function reads and writes is one change, models included. It is s
 | `Unavailable` with a code | `transaction_expired`: over its limit. `transaction_lost`: no connection. `unknown_outcome`: the connection broke while it was saving, so look before you do it again |
 
 SQLite lets one writer in at a time. PostgreSQL uses `SERIALIZABLE`. Needs KScript 0.17.0 and `kscript-services` 0.1.0-rc.20.
+
+## A test that saves nothing
+
+```kscript
+import "kscript/sql" as sql { undone }
+
+fn testRenames()->undone() {
+    sql.execute("UPDATE books SET title = $1", params: ["Dune"])
+    assert(sql.query("SELECT title FROM books").rows->filter(fn(row) => row.title != "Dune")->isEmpty())
+}
+```
+
+The rows that the case saves, changes or deletes are as before when it ends, also when it fails. The next case starts where this one did.
+
+| | |
+| --- | --- |
+| Tables | Make them first, in `beforeEach()`. A migration inside an undone case is refused |
+| `undone(limit: 30s)` | How long the case may take, at most 30 seconds. More is `SqlError` |
+| A job, a mail, shared state, Redis, `sql.on(..)` | Throws `InTransaction`, also when the case catches it: nothing takes them back |
+| `->atomic()` inside | Works, and is undone with the case |
+| ⚠️ A case that calls `app.get` of kscript/test-app | Cannot be undone: `KS_GRANT`. Give it a file of its own and `--temp-data` |
+
+Run it with `kscript test --service FILE`. Needs KScript 0.17.0 and `kscript-services` 0.1.0-rc.20. Tested with [atomic.py](../../tests/atomic.py) on SQLite and PostgreSQL.
 
 ## Another database
 

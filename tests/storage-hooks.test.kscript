@@ -1,0 +1,158 @@
+import "kscript/sql" as sql { atomic }
+import "kscript/orm" as orm
+import "kscript/migration" as migration
+import "kscript/database" as database
+
+// Functions of the header run around every write of one row (09-030).
+orm Log { id: orm.Id, line: string }
+fn slugged(values: map): map {
+    if values->get("title", null) == null { return values }
+    let title: string = values["title"]
+    return values->set("slug", title->lower()->replace(" ", "-"))
+}
+fn starts(values: map) {
+    if values->get("title", "") == "draft" => throw Forbidden "No drafts"
+}
+fn born(post: map) { Log->create(line: "created {post.title}") }
+fn wrote(post: map) {
+    Log->create(line: "saved {post.title}")
+    if post.title == "Boom" => throw Failed "The hook failed"
+}
+fn going(post: map) {
+    if post.title == "Kept" => throw Forbidden "This one stays"
+}
+fn gone(post: map) { Log->create(line: "deleted {post.title}") }
+orm Post(creating: starts, saving: slugged, created: born, saved: wrote, deleting: going, deleted: gone) { id: orm.Id, title: string, slug: string = "" }
+
+type Code with [string] { trim, min: 2, max: 4 }
+type Shaped with [string] { pattern: "[a-z]+" }
+fn coded(values: map): map {
+    let title: string = values->get("title", "")
+    if title == "long" { return values->set("code", "toolong") }
+    if title == "number" { return values->set("code", 7) }
+    if title == "key" { return values->set("id", 9) }
+    if title == "unknown" { return values->set("owner", "me") }
+    if title == "shape" { return values->set("word", "123") }
+    if title == "starts" { return values->set("starts", 9) }
+    if title == "secret" { return values->set("code", "ab"->hide()) }
+    return values->set("code", "  ok  ")
+}
+orm Ticket(saving: coded) { id: orm.Id, title: string, code: Code? = null, word: Shaped? = null, starts: int = 1, ends: int = 2, rule starts < ends }
+// A guard that takes a value out again, and one that changes a hidden value.
+fn demoted(values: map): map {
+    if values->get("role", "") == "admin" { return values->remove("role") }
+    return values
+}
+orm Login { id: orm.Id, account_id: Account.Id }
+orm Account(saving: demoted) { id: orm.Id, name: string, role: string = "user", logins: orm.HasMany<Login> }
+fn sealed(values: map): map {
+    if values->get("secret", null) == null { return values }
+    return values->set("secret", "sealed"->hide())
+}
+orm Safe(saving: sealed) { id: orm.Id, secret: hidden string, note: string = "" }
+
+let plan = [database.tables([Log, Post, Ticket, Account, Login, Safe])]
+assert(database.migrate(plan) == 1)
+fn lines(): list<string> => Log->orderBy(.id)->rows(100)->map(fn(row) => row.line)
+fn clear() { let _ = Log->deleteAll(everyRow: true) }
+
+let dune = Post->create(title: "Dune Part Two")
+assert(dune.slug == "dune-part-two" and lines() == ["created Dune Part Two", "saved Dune Part Two"])
+clear()
+assert(Post->update(dune.id, title: "Emma Two").slug == "emma-two")
+assert(Post->save(dune->set("title", "Sea Mist")).slug == "sea-mist")
+assert(lines() == ["saved Emma Two", "saved Sea Mist"])
+clear()
+
+fn refused(): string {
+    let made = Post->create(title: "draft") catch Forbidden => return err.type
+    return "written"
+}
+assert(refused() == "Forbidden" and Post->count() == 1 and lines() == [])
+
+// The write and what a hook writes are one change inside `->atomic()`.
+fn publish(title: string): int->atomic() {
+    return Post->create(title: title).id
+}
+fn published(title: string): string {
+    let id = publish(title) catch Failed => return err.type
+    return "written"
+}
+assert(published("Boom") == "Failed" and Post->count() == 1 and lines() == [])
+
+let kept = Post->create(title: "Kept")
+clear()
+fn dropped(id: int): string {
+    let done = Post->delete(id) catch Forbidden => return err.type
+    return done ? "deleted" : "none"
+}
+assert(dropped(kept.id) == "Forbidden" and Post->count() == 2 and lines() == [])
+assert(dropped(999) == "none" and lines() == [])
+assert(dropped(dune.id) == "deleted" and lines() == ["deleted Sea Mist"])
+clear()
+
+// No verb writes rows of this model without running its hooks.
+fn bulk(what: string): string {
+    if what == "update" { let n = Post->where(id: 1)->updateAll(title: "x") catch ModelError => return err.code }
+    if what == "claim" { let n = Post->where(title: "Kept")->claim(1, title: "x") catch ModelError => return err.code }
+    if what == "delete" { let n = Post->where(id: 1)->deleteAll() catch ModelError => return err.code }
+    if what == "forceDelete" { let n = Post->where(id: 1)->forceDeleteAll() catch ModelError => return err.code }
+    return "written"
+}
+for what in ["update", "claim", "delete", "forceDelete"] => assert(bulk(what) == "hooked")
+assert(Post->count() == 1 and lines() == [])
+
+// What a hook sets is checked as what the caller gave.
+assert(Ticket->create(title: "trimmed").code == "ok")
+fn ticket(title: string): string {
+    let made = Ticket->create(title: title) catch Validation => return "{err.errors[0].path} {err.errors[0].code}"
+    return "written"
+}
+fn misused(title: string): string {
+    let made = Ticket->create(title: title) catch ModelError => return "{err.path} {err.code}"
+    return "written"
+}
+assert(ticket("long") == "code rule")
+assert(ticket("number") == "code type")
+assert(misused("key") == "id hook_field")
+assert(misused("unknown") == "owner hook_field")
+assert(misused("shape") == "word hook_field")
+assert(misused("starts") == "starts hook_field")
+assert(Ticket->count() == 1)
+
+// A value that a hook leaves out is refused, never written all the same.
+let ann = Account->create(name: "ann")
+assert(Account->save(ann->set("name", "anne")).name == "anne")
+fn guarded(what: string, id: int): string {
+    if what == "create" { let made = Account->create(name: "eve", role: "admin") catch ModelError => return "{err.path} {err.code}" }
+    if what == "update" { let made = Account->update(id, role: "admin") catch ModelError => return "{err.path} {err.code}" }
+    if what == "both" { let made = Account->update(id, name: "eve", role: "admin") catch ModelError => return "{err.path} {err.code}" }
+    if what == "save" { let made = Account->save((Account->find(id) ?? throw ModelError "gone")->set("role", "admin")) catch ModelError => return "{err.path} {err.code}" }
+    return "written"
+}
+for what in ["create", "update", "both", "save"] => assert(guarded(what, ann.id) == "role hook_field")
+assert(Account->count() == 1 and Account->find(ann.id)?.role == "user" and Account->find(ann.id)?.name == "anne")
+
+fn opened(id: int): string {
+    let found = Safe->find(id) ?? throw ModelError "gone"
+    return found.secret->reveal()
+}
+let safe = Safe->create(secret: "plain")
+assert(opened(safe.id) == "sealed")
+Safe->update(safe.id, secret: "other")
+assert(opened(safe.id) == "sealed")
+assert(Safe->update(safe.id, note: "kept").note == "kept" and Safe->save(safe->set("note", "saved")).note == "saved")
+assert(opened(safe.id) == "sealed")
+// A record that carries its relations and a hidden value is saved as any other.
+Login->create(account_id: ann.id)
+let loaded = Account->with([.logins])->find(ann.id) ?? throw ModelError "gone"
+assert(Account->save(loaded->set("name", "ann")).name == "ann")
+
+// A hook takes a function only, so no text reaches a write through it.
+fn textHook(): string {
+    let taken = orm.block("Bad", table: "bad", saving: "DROP TABLE posts") catch ModelError => return "refused"
+    return "taken"
+}
+assert(textHook() == "refused")
+assert(sql.rollback(migration.plan(plan, sql.dialect())).ok)
+echo "storage passed"

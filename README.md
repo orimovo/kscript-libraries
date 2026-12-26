@@ -57,6 +57,7 @@ The [notebook walkthrough](examples/notebook/README.md) builds an API with a pri
 | Jobs and functions at calendar times in a time zone | [schedule](libraries/kscript-schedule/README.md) |
 | Log lines with fields, as text or JSON, for the KScript after 0.18.0 | [log](libraries/kscript-log/README.md) |
 | Typed jobs, queue blocks, workers and batches, `job Name(queues: [Q]) { fields }` | [job](libraries/kscript-job/README.md), [worker](libraries/kscript-worker/README.md) |
+| Something that happened, and the jobs that react to it, `event OrderPlaced { id: int }` | [event](libraries/kscript-event/README.md) |
 | Typed HTML views, `view Name(book: Book) { … }`, and the document around a page | [view](libraries/kscript-view/README.md) |
 | Live parts of a page: a component keeps its own values, runs actions, searches while you type and takes files, with no JavaScript to write | [component](libraries/kscript-component/README.md) |
 | Routing, forms, validation and server-rendered actions | [text routes](libraries/kscript-routes/README.md), [http](libraries/kscript-http/README.md), [web](libraries/kscript-web/README.md), [middleware and guards](libraries/kscript-middleware/README.md) |
