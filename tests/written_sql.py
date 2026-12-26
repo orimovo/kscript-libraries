@@ -66,6 +66,7 @@ BOUND = set("""
     orm.askExists.values orm.askFree.except orm.askFree.values orm.delete.id orm.find.id
     orm.link.id orm.link.other orm.model.fields orm.paginate.page orm.unlink.id
     orm.unlink.other orm.update.id orm.restore.id orm.forceDelete.id orm.touch.id sql.execute.params sql.executeReturning.params
+    orm.sync.id orm.sync.others orm.toggle.id orm.toggle.other
     sql.query.params sql.statement.params
 """.split())
 
