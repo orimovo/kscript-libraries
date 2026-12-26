@@ -553,3 +553,35 @@ fn show() {
 Passwords and tokens are ordinary KScript strings. Keep them out of logs, source, debug sessions and URLs. Use TLS and apply rate limits. Check `verifiedAt` where it matters who owns the address, and check application permissions separately. See [OWASP session guidance](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html) and the [locked integration test](../../tests/identity.test.kscript).
 
 Use the stable `User.subject` for resource ownership across stores. The provider generates a random 256-bit value for each registration. The numeric `id` is local to a single identity database, and a deleted one is not used again. Back up and restore the stores together. A replacement identity database cannot recover links to the old subjects.
+
+## Easy passwords
+
+The provider asks for 15 characters and nothing else. `passwordStrength` says what else makes one easy to guess, so your form can tell the person before it registers or changes a password.
+
+```kscript
+import "kscript/auth" as auth
+
+fn advice(password: string, address: string): list<string> {
+    var lines: list<string> = []
+    for problem in auth.passwordStrength(password, personal: [address]).problems {
+        lines = lines->push(match problem {
+            auth.PasswordProblem.short => "Use 15 characters or more."
+            auth.PasswordProblem.long => "Use fewer characters."
+            auth.PasswordProblem.common => "These are words that attackers try first."
+            auth.PasswordProblem.repeated => "Do not repeat one piece."
+            auth.PasswordProblem.sequence => "Do not use a row of the keyboard or the alphabet."
+            auth.PasswordProblem.personal => "Leave your name and address out."
+        })
+    }
+    return lines
+}
+
+echo advice("passwordpassword", "sam@example.test")
+```
+
+| Field | Meaning |
+| --- | --- |
+| `score` | 0, guessed at once, to 4 |
+| `problems` | Empty when nothing was found |
+
+⚠️ It knows common words, keyboard rows and repeats, not every leaked password. A score of 4 is no proof. It does not change what the provider accepts.

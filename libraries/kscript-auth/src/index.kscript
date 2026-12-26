@@ -658,6 +658,135 @@ fn shown(request: BrowserRequest): string {
     return sameOrigin(request) or opened(request) ? browserSecret(request.headers) ?? "" : ""
 }
 
+// What makes a password easy to guess. The provider asks for the length only.
+
+/// How hard a password is to guess, for your own form. `personal` is what an
+/// attacker knows about the person, such as the address, the name and your site.
+///
+/// It knows the common words, with digits for letters and signs around them, runs
+/// of the keyboard and the alphabet, and repeats. It does not know every leaked
+/// password, so a score of 4 is no proof.
+export fn passwordStrength(password: string, personal: list<string> = []): PasswordStrength {
+    var problems: list<PasswordProblem> = []
+    // Longer than the provider takes. Looking closer would only cost time.
+    if password->toBytes().length > 1024 { return {score: 0, problems: [PasswordProblem.long]} }
+    let short = password.length < minimumPasswordLength
+    if short { problems = problems->push(PasswordProblem.short) }
+    let lower = password->lower()
+    let common = madeOfWords(lower)
+    if common { problems = problems->push(PasswordProblem.common) }
+    let repeats = repeated(lower)
+    if repeats { problems = problems->push(PasswordProblem.repeated) }
+    let runs = inRuns(lower)
+    if runs { problems = problems->push(PasswordProblem.sequence) }
+    for word in personal {
+        let known = word->lower()->trim()->before("@")
+        if known.length >= 4 and lower->contains(known) {
+            problems = problems->push(PasswordProblem.personal)
+            break
+        }
+    }
+    let weak = common or repeats or runs
+    var score = password.length >= 20 ? 4 : 3
+    if not problems->isEmpty() { score = weak ? (short ? 0 : 1) : 2 }
+    return {score: score, problems: problems}
+}
+
+// `P@ssw0rd123!` is "password": the signs around go, and a digit inside stands for a letter.
+fn madeOfWords(lower: string): bool {
+    // More than 128 characters is a passphrase, whatever its words.
+    if lower.length > 128 { return false }
+    let letters = "abcdefghijklmnopqrstuvwxyz"
+    let signs = lower->chars()
+    var from = 0
+    var to = signs.length
+    while from < to and not letters->contains(signs[from]) { from += 1 }
+    while to > from and not letters->contains(signs[to - 1]) { to -= 1 }
+    var core = lower->slice(from, to)
+    for sign, letter in {"0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t", "@": "a", "$": "s", "!": "i"} {
+        core = core->replace(sign, letter)
+    }
+    // The words that most passwords are made of, longest first.
+    let common: list<string> = [
+        "administrator", "basketball", "contrasena", "motdepasse", "chocolate", "liverpool", "baseball",
+        "business", "changeme", "computer", "football", "iloveyou", "internet", "jennifer", "password",
+        "passwort", "princess", "security", "starwars", "sunshine", "superman", "whatever", "account",
+        "anthony", "arsenal", "charlie", "chelsea", "company", "default", "diamond", "forever", "freedom",
+        "friends", "jessica", "letmein", "manager", "matthew", "michael", "pokemon", "service", "testing",
+        "trustno", "welcome", "access", "andrew", "ashley", "autumn", "azerty", "bailey", "banana", "batman",
+        "buster", "cheese", "coffee", "cookie", "daniel", "dragon", "family", "father", "flower", "friend",
+        "george", "ginger", "golden", "hannah", "hockey", "hunter", "jordan", "joshua", "killer", "lovely",
+        "maggie", "master", "monkey", "mother", "naruto", "nicole", "office", "orange", "passwd", "pepper",
+        "purple", "qwerty", "qwertz", "robert", "secret", "secure", "server", "shadow", "silver", "soccer",
+        "sophie", "spring", "summer", "system", "thomas", "tigger", "winter", "yellow", "admin", "angel",
+        "apple", "guest", "happy", "hello", "login", "lucky", "magic", "money", "sweet", "baby", "love",
+        "root", "test", "user"
+    ]
+    var text = ""
+    for one in core->chars() {
+        if letters->contains(one) { text += one }
+    }
+    if text.length < 4 { return false }
+    var at = 0
+    while at < text.length {
+        var next = at
+        for word in common {
+            if text->slice(at, at + word.length) == word {
+                next = at + word.length
+                break
+            }
+        }
+        if next == at { return false }
+        at = next
+    }
+    return true
+}
+
+// Fewer than five signs, or one piece again and again.
+fn repeated(lower: string): bool {
+    var seen: list<string> = []
+    for one in lower->chars() {
+        if not seen->contains(one) { seen = seen->push(one) }
+        if seen.length >= 5 { break }
+    }
+    if lower.length > 0 and seen.length < 5 { return true }
+    var size = 1
+    while size * 2 <= lower.length and size <= 64 {
+        if lower->slice(size) == lower->slice(0, lower.length - size) { return true }
+        size += 1
+    }
+    return false
+}
+
+// Runs of the alphabet, the digits and the keyboard, both ways.
+fn run(text: string): bool {
+    let rows: list<string> = [
+        "abcdefghijklmnopqrstuvwxyz", "zyxwvutsrqponmlkjihgfedcba", "01234567890", "09876543210",
+        "qwertyuiop", "poiuytrewq", "asdfghjkl", "lkjhgfdsa", "zxcvbnm", "mnbvcxz", "1qaz2wsx3edc4rfv"
+    ]
+    for keys in rows {
+        if keys->contains(text) { return true }
+    }
+    return false
+}
+
+// All but three signs or fewer lie in runs of four and more.
+fn inRuns(lower: string): bool {
+    var at = 0
+    var covered = 0
+    while at + 4 <= lower.length {
+        var size = 3
+        while at + size < lower.length and run(lower->slice(at, at + size + 1)) { size += 1 }
+        if size >= 4 {
+            covered += size
+            at += size
+        } else {
+            at += 1
+        }
+    }
+    return covered > 0 and lower.length - covered <= 3
+}
+
 /// The values kept with this browser's session: a theme, a basket, a form in steps. A guest's values come along when the person signs in. They end with the session.
 /// `setCookie` is for a cookie that you only just got, on a visitor's first page or right after a sign-in: pass the one that you send.
 /// Behind a link on another site a signed-in person's values can be read and not changed. A flashed one waits for the next page.
