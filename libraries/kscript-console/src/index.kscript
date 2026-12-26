@@ -1,4 +1,5 @@
 import "kscript/terminal" as terminal
+import "kscript/markdown" as md
 
 /// Rows that are not rows, more than a table can hold, or a side that is not
 /// `left`, `center` or `right`.
@@ -201,4 +202,123 @@ export fn table(rows: list<any>, columns?: list<string>, titles?: any, align?: m
         sides->push(side)
     }
     return drawTable(head, cells, sides, borders)
+}
+
+// ---- Markdown ----
+
+// The words of one paragraph, split at its line ends.
+fn styled(spans: list<md.Span>, heading: int): list<terminal.Text> {
+    var lines: list<terminal.Text> = []
+    var parts: list<terminal.Text> = []
+    for at in 0..spans.length {
+        let span = spans[at]
+        if span.text == "\n" and span.style == "" {
+            lines->push(terminal.row(parts, gap: ""))
+            parts = []
+            continue
+        }
+        let picture = span.style->contains("p")
+        let text = picture ? "[{span.text}]" : span.text
+        parts->push(terminal.style(
+            text,
+            colour: span.style->contains("c") ? terminal.Colour.cyan : null,
+            bold: heading > 0 or span.style->contains("b"),
+            italic: span.style->contains("i"),
+            dim: span.style->contains("s"),
+            underline: heading == 1,
+        ))
+        // The address after the last word of a link, unless the words are it.
+        let ends = at + 1 == spans.length or spans[at + 1].url != span.url
+        if ends and span.url != "" and not span.url->startsWith("#") and span.url != span.text and span.url != "mailto:{span.text}" {
+            parts->push(terminal.style(" ({span.url})", dim))
+        }
+    }
+    lines->push(terminal.row(parts, gap: ""))
+    return lines
+}
+
+// A list, a list item or a quote around the blocks that follow it.
+struct Open { kind: string, depth: int, next: int = 0, marker: string = "" }
+
+fn textTable(block: md.Block): terminal.Text {
+    var cells: list<Row> = []
+    var sides: list<string> = []
+    for row in block.rows {
+        var found: list<Cell> = []
+        for one in row.cells { found->push(cell(styled(one.spans, 0)->first())) }
+        cells->push(Row(cells: found))
+    }
+    for side in block.label->chars() { sides->push(side == "r" ? "right" : side == "c" ? "center" : "left") }
+    return drawTable(cells[0].cells, cells->skip(1), sides, true)
+}
+
+/// Markdown text for a terminal: headings, bold and italic words, lists, tasks,
+/// quotes, code, rules and tables. The address of a link stands after it. Print
+/// it with `terminal.print`, which leaves the colours out for a file or a pipe.
+/// Throws MarkdownError as `kscript/markdown` does.
+export fn markdown(source: string): terminal.Text {
+    var open: list<Open> = []
+    var chunks: list<terminal.Text> = []
+    var held: list<terminal.Text> = []
+    var marker: string? = null
+    // Whether a blank line comes before the next block.
+    var apart = false
+    for block in md.blocks(source, anyAddress: true) {
+        while open.length > 0 and open->last().depth >= block.depth { open->pop() }
+        var indent = ""
+        for around in open {
+            if around.kind == "quote" { indent += "│ " }
+            if around.kind == "item" { indent += " "->repeat(width(around.marker)) }
+        }
+        if block.kind == md.Kind.bullets or block.kind == md.Kind.numbers {
+            // A list inside an item follows it at once.
+            if open.length > 0 and open->last().kind == "item" { apart = false }
+            open->push(Open(kind: block.kind == md.Kind.bullets ? "bullets" : "numbers", depth: block.depth, next: 0))
+            continue
+        }
+        if block.kind == md.Kind.quote {
+            if apart { held->push(terminal.text(indent)) }
+            apart = false
+            open->push(Open(kind: "quote", depth: block.depth))
+            continue
+        }
+        if block.kind == md.Kind.item {
+            let around = open->last()
+            let number = around.next == 0 ? (block.level == 0 ? 1 : block.level) : around.next
+            let mark = around.kind == "numbers" ? "{number}. " : "• "
+            open->pop()
+            open->push(Open(kind: around.kind, depth: around.depth, next: number + 1), Open(kind: "item", depth: block.depth, marker: mark))
+            if apart and around.next == 0 { held->push(terminal.text(indent)) }
+            apart = false
+            marker = mark
+            continue
+        }
+        if apart { held->push(terminal.text(indent->endsWith(" ") ? "" : indent->slice(0, -1))) }
+        var lines: list<terminal.Text> = []
+        if block.kind == md.Kind.code {
+            let code = block.text->endsWith("\n") ? block.text->slice(0, -1) : block.text
+            lines = code->split("\n")->map(fn(row) => terminal.style("    " + row, dim))
+        } else if block.kind == md.Kind.rule {
+            lines = [terminal.style("─"->repeat(terminal.width()->min(80)), dim)]
+        } else if block.kind == md.Kind.table {
+            lines = [textTable(block)]
+        } else {
+            lines = styled(block.spans, block.kind == md.Kind.heading ? block.level : 0)
+            if block.label == "done" or block.label == "open" {
+                lines = lines->replaceAt(0, terminal.row([terminal.text(block.label == "done" ? "[x]" : "[ ]"), lines[0]]))
+            }
+        }
+        for at in 0..lines.length {
+            var start = indent
+            if marker != null and at == 0 { start = indent->slice(0, indent.length - marker.length) + marker }
+            held->push(start == "" ? lines[at] : terminal.row([terminal.text(start), lines[at]], gap: ""))
+            if held.length >= 1000 {
+                chunks->push(terminal.lines(held))
+                held = []
+            }
+        }
+        marker = null
+        apart = true
+    }
+    return gathered(chunks, held)
 }

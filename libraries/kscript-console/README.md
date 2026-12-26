@@ -1,6 +1,6 @@
-# Tables in a terminal
+# Tables and Markdown in a terminal
 
-`kscript/console` draws a list of records as a table.
+`kscript/console` draws a list of records as a table and shows Markdown with styles.
 
 ## Table
 
@@ -32,6 +32,17 @@ terminal.print(console.table(products, columns: ["name", "stock", "price"], titl
 - A line end in a cell is a space, and no cell can move the cursor or change a colour.
 - Chinese, Japanese and emoji count as two places.
 - At most 5,000 rows and 100 columns. More is `ConsoleError`.
+
+## Markdown
+
+```kscript
+import "kscript/console" as console
+import "kscript/terminal" as terminal
+
+terminal.print(console.markdown("## Release\n\n- **Fixed** the login\n- [ ] Tell [the team](https://example.com/team)"))
+```
+
+Headings, bold and italic words, `code`, lists, tasks, quotes, code blocks, rules and tables. The address of a link stands after its words. Long lines are wrapped by the terminal.
 
 Colours are left out for a file, a pipe and with `NO_COLOR`, as with [`kscript/terminal`](../kscript-terminal/README.md).
 

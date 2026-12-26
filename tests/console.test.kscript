@@ -48,6 +48,32 @@ fn testRefused() {
     assert(many == null)
 }
 
+fn testMarkdown() {
+    let source = "# Title\n\nSome **bold** and `code`, a [link](https://x.org/a) and <https://y.org>.\n\n- [x] done\n- two\n  1. nested\n\n3. three\n4. four\n\n> quoted\n\n```sh\nls -l\n\npwd\n```\n\n---\n\n| a | b |\n|:--|--:|\n| one | **2** |\n\n![pic](https://x.org/p.png)\n\n\u{1b}]0;title\u{7}"
+    let text = console.markdown(source)
+    let lines = text.plain->split("\n")
+    assert(lines->take(14) == [
+        "Title",
+        "",
+        "Some bold and code, a link (https://x.org/a) and https://y.org.",
+        "",
+        "• [x] done",
+        "• two",
+        "  1. nested",
+        "",
+        "3. three",
+        "4. four",
+        "",
+        "│ quoted",
+        "",
+        "    ls -l",
+    ])
+    assert(lines->contains("    pwd") and lines->contains("│ one │ 2 │"))
+    assert(lines->contains("[pic] (https://x.org/p.png)"))
+    assert(text.shown->contains("\u{1b}[1m"))
+    assert(not text.shown->contains("\u{7}") and not text.shown->contains("\u{1b}]"))
+}
+
 fn testLargeTable() {
     let rows = (0..5000)->map(fn(n) => {n: n})
     assert(console.table(rows).plain->split("\n").length == 5004)

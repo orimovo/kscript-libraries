@@ -4,6 +4,6 @@
   "kind": "library",
   "version": "0.1.0",
   "exports": { ".": "src/index.kscript" },
-  "dependencies": {"kscript/terminal": {"shared": true}},
+  "dependencies": {"kscript/markdown": {"shared": true}, "kscript/terminal": {"shared": true}},
   "capabilities": []
 }
