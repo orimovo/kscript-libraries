@@ -29,7 +29,8 @@ POLICY = {
 BAD_HEADERS = ("cors", "server", "refresh", "sniff", "letters", "empty", "cookie", "length", "encoding", "connection", "type", "frame", "location", "crlf", "lf",
                "nul", "name", "oversize", "csp", "cache", "referrer", "opener", "permissions", "wrong-key",
                "challenge-status", "challenge", "duplicate")
-BAD_COOKIES = ("name", "reserved", "reserved-case", "value", "crlf", "domain", "subdomain", "host-domain", "twice", "many")
+BAD_COOKIES = ("name", "reserved", "reserved-case", "value", "crlf", "domain", "subdomain", "host-domain", "twice", "many",
+               "none-sign-in", "path", "path-attribute", "path-host")
 BAD_SESSIONS = ("none", "lower", "upper", "missing", "twice", "crlf", "space")
 BAD_REDIRECTS = ("host", "suffix", "userinfo", "port", "query", "crlf", "http", "relative")
 
@@ -128,6 +129,8 @@ def exercise(command, cwd):
             rejected(address, "/header/" + kind)
         for kind in BAD_COOKIES:
             rejected(address, "/cookie/" + kind)
+        status, fields, _ = get(address, "/cookie-text")
+        assert status == 200 and one(fields, "set-cookie").startswith("a=1%3B%20Domain=evil.test%2C%20%C3%A9; Path=/;")
         rejected(address, "/age")
         rejected(address, "/cached-cookie")
         rejected(address, "/cached-session")
