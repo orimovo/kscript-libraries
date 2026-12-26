@@ -14,8 +14,6 @@ export enum Align { left, center, right, justify }
 export enum Paper { a3, a4, a5, b5, letter, legal }
 export enum Font { serif, sans, mono }
 export enum ListStyle { bullets, numbers, letters, roman }
-/// The lines of a table: one above and below it and under its head, around every cell, or none.
-export enum TableLines { rules, grid, none }
 
 /// Points, as `document.mm(25)` gives them.
 export struct Margins { top: float, right: float, bottom: float, left: float }
@@ -45,11 +43,9 @@ export struct Settings {
 export struct Item { spans: list<Span>, parts: list<Part> }
 /// A column of `columns`. `share` is its part of the text width, up to 1.
 export struct Column { share: float, parts: list<Part> }
-/// A cell over more than one column, as `document.cell` makes it.
-export struct Cell { words: list<Span>, across: int }
-/// The cells row by row, with the head first. `spans` has, by its place, the columns that a wide cell takes, and 0 for each place that it covers. `size` is in points, or 0 for that of the document. `marked` has the words of a cell with a look or link, by its place in `cells`.
+/// The cells row by row, with the head first. `marked` has the words of a cell with a look or link, by its place in `cells`.
 /// `align` has `l`, `c` or `r` for each column. `widths` are shares of the text width, or nothing when the cells decide. The last `foot` rows stand below a line.
-export struct Table { columns: int, cells: list<string>, marked: map, align: string, widths: list<float>, caption: list<Span>, id: string, number: int, foot: int = 0, spans: map, lines: TableLines, size: float }
+export struct Table { columns: int, cells: list<string>, marked: map, align: string, widths: list<float>, caption: list<Span>, id: string, number: int, foot: int = 0 }
 /// `kind` is `png` or `jpeg`, `width` and `height` are in pixels. `share` is a part of the text width, or 0 for the size of the picture.
 export struct Picture { data: bytes, kind: string, width: int, height: int, alt: string, caption: list<Span>, share: float, path: string, align: Align, id: string, number: int }
 

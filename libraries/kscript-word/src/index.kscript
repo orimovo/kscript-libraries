@@ -33,7 +33,7 @@ fn tooLarge(unit: string, found: int, limit: int, fix: string): TooLarge {
 }
 
 // What stays the same over the document. Lengths are in twentieths of a point.
-struct Look { settings: document.Settings, size: float, mono: string, headings: list<document.Heading>, numbers: map, pictures: list<document.Picture>, width: int, cell: float = 0 }
+struct Look { settings: document.Settings, size: float, mono: string, headings: list<document.Heading>, numbers: map, pictures: list<document.Picture>, width: int }
 // Where a part stands: the room left and right of it, and the lists around it.
 struct Frame { left: int, right: int, width: int, depth: int, quoted: bool }
 
@@ -82,8 +82,7 @@ fn field(what: string, shown: string, look: string = ""): string {
 fn styled(style: string, look: Look, link: bool): string {
     // The format wants these in this order.
     return (link ? val("rStyle", "Hyperlink") : "") + (style->contains("m") ? fonts(look.mono) : "") + (style->contains("b") ? "<w:b/>" : "") + (style->contains("i") ? "<w:i/>" : "") + (style->contains("s") ? "<w:strike/>" : "") +
-        // `cell` is the size of the text of one table, or 0.
-        (style->contains("m") ? sizes((look.cell > 0 ? look.cell : look.size) * 0.9) : look.cell > 0 ? sizes(look.cell) : "") + (style->contains("^") ? val("vertAlign", "superscript") : style->contains("_") ? val("vertAlign", "subscript") : "")
+        (style->contains("m") ? sizes(look.size * 0.9) : "") + (style->contains("^") ? val("vertAlign", "superscript") : style->contains("_") ? val("vertAlign", "subscript") : "")
 }
 
 fn fonts(name: string): string => '<w:rFonts w:ascii="' + escaped(name) + '" w:hAnsi="' + escaped(name) + '" w:cs="' + escaped(name) + '"/>'
@@ -208,31 +207,13 @@ fn tableXml(table: document.Table, frame: Frame, look: Look): string {
     let caption = captionXml(look.settings.labels.table, table.number, table.caption, table.id, "Table", frame, look, "<w:keepNext/>" + placeIn(frame, look))
     let fixed = table.widths.length > 0
     let sum: int = widths->sum()
-    var start = tableStart("ReportTable", '<w:tblW w:w="' + (fixed ? "{sum}" : "0") + '" w:type="' + (fixed ? "dxa" : "auto") + '"/>' , frame, true)
-    let ruled = table.lines == document.TableLines.rules
-    if not ruled {
-        let boxed = table.lines == document.TableLines.grid
-        let every = ["top", "left", "bottom", "right", "insideH", "insideV"]->map(fn(side) => boxed ? border(side, 4) : "<w:" + side + ' w:val="nil"/>')->join("")
-        start = start->replace(border("top", 8) + border("bottom", 8), every)
-    }
-    var out = [caption, start + grid(widths)]
-    let inside: Look = look->set("cell", table.size)
+    var out = [caption, tableStart("ReportTable", '<w:tblW w:w="' + (fixed ? "{sum}" : "0") + '" w:type="' + (fixed ? "dxa" : "auto") + '"/>' , frame, true) + grid(widths)]
     let columns = table.columns
     var bytes = 0
     for row in 0..table.cells.length->divFloor(columns) {
         var line = row == 0 ? "<w:tr><w:trPr><w:cantSplit/><w:tblHeader/></w:trPr>" : "<w:tr>"
-        let edge = not ruled ? "" : row == 0 ? "bottom" : row - 1 == document.aboveFoot(table) ? "top" : ""
-        for c in 0..columns {
-            let across = document.spanAt(table, row * columns + c)
-            if across == 0 { continue }
-            let width: int = across == 1 ? widths[c] : widths->skip(c)->take(across)->sum()
-            var cell = fixed or edge != "" or across > 1 ? cellStart(width) : "<w:tc>"
-            if across > 1 { cell = cell->replace("</w:tcPr>", val("gridSpan", "{across}") + "</w:tcPr>") }
-            // The style draws a line under the head, which a table without lines takes back.
-            let under = table.lines == document.TableLines.none and row == 0 ? '<w:bottom w:val="nil"/>' : edge == "" ? "" : border(edge, 4)
-            if under != "" { cell = cell->replace("</w:tcPr>", "<w:tcBorders>" + under + "</w:tcBorders></w:tcPr>") }
-            line += cell + paragraph(row == 0 ? "TableHead" : "TableText", abouts[c], spansXml(document.cell(table, row, c), inside)) + "</w:tc>"
-        }
+        let edge = row == 0 ? "bottom" : row - 1 == document.aboveFoot(table) ? "top" : ""
+        for c in 0..columns { line += (edge != "" ? cellStart(widths[c])->replace("</w:tcPr>", "<w:tcBorders>" + border(edge, 4) + "</w:tcBorders></w:tcPr>") : fixed ? cellStart(widths[c]) : "<w:tc>") + paragraph(row == 0 ? "TableHead" : "TableText", abouts[c], spansXml(document.cell(table, row, c), look)) + "</w:tc>" }
         line += "</w:tr>"
         bytes = fits(bytes, line)
         out->push(line)

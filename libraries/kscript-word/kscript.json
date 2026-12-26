@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "name": "kscript/word",
   "kind": "library",
-  "version": "0.2.0",
+  "version": "0.1.1",
   "exports": { ".": "src/index.kscript" },
   "dependencies": {
     "kscript/document": {"shared": true},

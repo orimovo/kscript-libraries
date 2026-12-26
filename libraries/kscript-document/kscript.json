@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "name": "kscript/document",
   "kind": "library",
-  "version": "0.4.0",
+  "version": "0.3.0",
   "exports": { ".": "src/index.kscript" },
   "parts": ["src/types.kscript"],
   "dependencies": {
