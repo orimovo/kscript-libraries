@@ -8,9 +8,6 @@ import "kscript/socket" as socket
 fn beatKey(): string => "kscript.rooms"
 fn beatEvery(): int => 2000
 fn lasts(): duration => 60s
-// A member list outlives the records of its members, so that a later call finds
-// a member that stopped renewing and can say so.
-fn roomLasts(): duration => 1h
 fn mostMembers(): int => 10000
 fn mostBytes(): int => 1000000
 // A full store drops what ends first, so waiting texts last a shorter time than
@@ -23,6 +20,7 @@ fn mostWaiting(): int => 4096
 fn recordKey(id: int): string => "kscript.rooms.socket:{id}"
 fn keptKey(id: int): string => "kscript.rooms.kept:{id}"
 fn mailKey(id: int): string => "kscript.rooms.mail:{id}"
+fn joinKey(id: int): string => "kscript.rooms.joined:{id}"
 fn roomKey(room: string): string => "kscript.rooms.room:{room}"
 
 fn named(what: string, text: string, most: int) {
@@ -43,10 +41,11 @@ fn read(key: string, empty: any): any {
 fn record(id: int): map? => read(recordKey(id), null)
 
 // A save that the store does not take is an error, never a silent loss.
-fn stored(held: shared.Lease, key: string, text: string, ttl: duration) {
+// Nothing is kept longer than 60 seconds: a full store drops what ends first.
+fn stored(held: shared.Lease, key: string, text: string) {
     var saved = false
     try {
-        saved = held->save(key, text, ttl: ttl)
+        saved = held->save(key, text, ttl: lasts())
     } catch SharedError {
         saved = false
     }
@@ -58,7 +57,7 @@ fn changeRecord(id: int, change: fn(map): map) {
     let held = turn(recordKey(id))
     if held == null => throw RoomsError "The socket is busy"
     try {
-        stored(held, recordKey(id), change(record(id) ?? {rooms: {}, kept: false, beats: 0})->toJson(), lasts())
+        stored(held, recordKey(id), change(record(id) ?? {rooms: {}, kept: false, beats: 0})->toJson())
     } finally {
         held->unlock()
     }
@@ -78,7 +77,7 @@ fn changeRoom(room: string, change: fn(list): list, wait: duration = 2s) {
         } else {
             let text = found->toJson()
             if text->toBytes().length > mostBytes() => throw RoomsError "The room is full: its member list is at most 1,000,000 bytes"
-            stored(held, roomKey(room), text, roomLasts())
+            stored(held, roomKey(room), text)
         }
     } finally {
         held->unlock()
@@ -99,8 +98,15 @@ fn entered(list: list, id: int, name: string): list {
 
 fn beating(id: int): bool => socket.repeat(id, beatKey(), beatEvery())
 
-// A member without a record stopped renewing: its server died, or its program
-// waits with `socket.receive()`. Said once a minute for each room.
+// Nothing renews this member: it has no record, or no beat has come and the
+// mark of its join, which lasts 10 seconds, is gone.
+fn dormant(id: int, found: map?): bool {
+    if found == null => return true
+    return found.beats == 0 and shared.get(joinKey(id)) == null
+}
+
+// Its server died, or its program waits with `socket.receive()`. Said once a
+// minute for each room.
 fn unrenewed(room: string, name: string) {
     if shared.take("kscript.rooms.warned:{room}", limit: 1, per: 1m).allowed {
         let about = {room: room, name: name}
@@ -113,8 +119,9 @@ fn unrenewed(room: string, name: string) {
 /// that this visitor may join it first.
 ///
 /// ⚠️ A program that joins rooms must wait with `rooms.receive()`. With
-/// `socket.receive()` nothing renews the socket: after a minute `members` no
-/// longer names it, and later it leaves its rooms. The log says so.
+/// `socket.receive()` nothing renews the socket, and after a minute it is in no
+/// room. A `send` or `members` between then and 10 seconds after it joined says
+/// so in the log.
 ///
 /// ```kscript fragment
 /// let event = rooms.receive()
@@ -125,6 +132,7 @@ export fn join(room: string, id: int, name: string): bool {
     named("member name", name, 128)
     if not beating(id) => return false
     let held = record(id)
+    if held == null or held.beats == 0 => shared.put(joinKey(id), "joined", ttl: 10s)
     changeRecord(id, fn(mine) => mine->set("rooms", mine.rooms->set(room, name)))
     try {
         changeRoom(room, fn(list) => entered(list, id, name))
@@ -193,13 +201,15 @@ export fn send(room: string, text: string): int {
     if text.length > 65536 => throw RoomsError "A text for a room is at most 65,536 characters"
     var reached = 0
     var gone = []
-    // Once a minute the members of this server are looked up too, for the log.
-    let audit = shared.take("kscript.rooms.checked:{room}", limit: 1, per: 1m).allowed
-    for entry in entries(room) {
+    let list = entries(room)
+    if list.length == 0 => return 0
+    // Once in 10 seconds the members of this server are looked up too, for the log.
+    let audit = shared.take("kscript.rooms.checked:{room}", limit: 1, per: 10s).allowed
+    for entry in list {
         let id = entry[0]->toInt()
         if socket.send(id, text) {
             reached += 1
-            if audit and shared.get(recordKey(id)) == null => unrenewed(room, entry[1])
+            if audit and dormant(id, record(id)) => unrenewed(room, entry[1])
         } else if shared.get(recordKey(id)) == null {
             unrenewed(room, entry[1])
             gone = gone->push(entry[0])
@@ -216,11 +226,10 @@ export fn members(room: string): list<string> {
     named("room name", room, 200)
     var names: list<string> = []
     for entry in entries(room) {
-        if shared.get(recordKey(entry[0]->toInt())) != null {
-            names->push(entry[1])
-        } else {
-            unrenewed(room, entry[1])
-        }
+        let id = entry[0]->toInt()
+        let found = record(id)
+        if found != null => names->push(entry[1])
+        if dormant(id, found) => unrenewed(room, entry[1])
     }
     return names->unique()
 }
@@ -255,7 +264,7 @@ fn renewed(id: int) {
         let found = record(id)
         if found == null => return
         let beats: int = found.beats + 1
-        stored(held, recordKey(id), found->set("beats", beats)->toJson(), lasts())
+        stored(held, recordKey(id), found->set("beats", beats)->toJson())
         if found.kept => renew(keptKey(id), lasts())
         for room, name in found.rooms {
             if beats % 10 == 0 or not holds(entries(room), id) {

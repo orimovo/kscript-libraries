@@ -239,8 +239,8 @@ def exercise(cli, provider, root):
             assert ask(ann, "kept") == "is seven"
             assert ask(bob, "kept") == "is nothing"
             # Nothing lasts over a minute, and a beat renews a socket's record and value.
-            assert all(0 < each <= 60000 for each in left(store, '"beats"') + left(store, "seven"))
-            assert all(0 < each <= 3600000 for each in left(store, ""))
+            # Nothing outlives a record: a full store drops what ends first.
+            assert all(0 < each <= 60000 for each in left(store, ""))
             store.rows("UPDATE entries SET expires_at = expires_at - 30000")
             eventually(lambda: all(each > 45000 for each in left(store, '"beats"') + left(store, "seven")))
             # Every tenth beat renews the room.
@@ -315,14 +315,21 @@ def exercise(cli, provider, root):
         gus = connect(("127.0.0.1", one), "gus")
         assert ask(gus, "in quiet") == "joined true"
         assert ask(gus, "still") == "true"
-        store.rows("""UPDATE entries SET expires_at = 0 WHERE value LIKE '%"quiet":"eve"%'""")
         assert all(each["room"] != "quiet" for each in warnings(log))
-        # A send still reaches it here, and says that it is no longer renewed.
+        # Ten seconds pass, and no beat has written its record.
+        store.rows("""UPDATE entries SET expires_at = 0 WHERE value = 'joined'""")
+        # A send still reaches it here, and says that nothing renews it.
         assert ask(ann, "to quiet") == "reached 1"
         assert text(gus) == "m"
         eventually(lambda: {"name": "eve", "room": "quiet"} in warnings(log))
+        store.rows("""UPDATE entries SET expires_at = 0 WHERE value LIKE '%"quiet":"eve"%'""")
         assert ask(ann, "in-room quiet") == "[]"
         assert warnings(log).count({"name": "eve", "room": "quiet"}) == 1
+
+        # A text to a room that nobody is in writes nothing.
+        rows = store.rows("SELECT count(*) FROM limits")
+        assert ask(ann, "to nowhere") == "reached 0"
+        assert store.rows("SELECT count(*) FROM limits") == rows
         gus.close()
 
         # A mailbox is full at 1,000,000 bytes as written, never past it.
