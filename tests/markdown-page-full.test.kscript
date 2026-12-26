@@ -1,0 +1,12 @@
+import "kscript/markdown" as markdown
+
+// `page` filled up to each limit of its values.
+
+// 10,000 lines.
+let tall = markdown.page("```kscript\n\{\{a}}\n```", values: {a: "\n"->repeat(9997)})
+assert(tall.html->toString()->startsWith("<pre><code class=\"language-kscript\">"))
+// 9,999 uses.
+let many = markdown.page("\{\{a}}\n"->repeat(9999), values: {a: "x"})
+assert(many.html->toString() == "<p>" + "x\n"->repeat(9998) + "x</p>")
+
+echo "markdown-page-full"

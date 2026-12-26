@@ -216,7 +216,8 @@ fn destination(url: string): bool {
     let names = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-"
     // A fragment names a heading in any script.
     if url->startsWith("#") {
-        for char in [" ", "\t", "\u000c", '"', "'", "<", ">", "\\", "`", "%"] {
+        // The last two stand for a value of `page`, which is never part of an address.
+        for char in [" ", "\t", "\u000c", '"', "'", "<", ">", "\\", "`", "%", "\u{E000}", "\u{E001}"] {
             if url->contains(char) { return false }
         }
         return true
@@ -1311,10 +1312,14 @@ fn weigh(text: string): int {
     if marks > 20000 or text->countOf("(") + text->countOf("%") > 20000 => return 800001
     var size = escapedSize(text) + 40 * marks + 20 * text->countOf("\n")
     for mark in ["*", "_", "~"] { size += 10 * text->countOf(mark) }
-    // Each keyword of KScript code sits in a `span`.
-    if text->contains("kscript") {
-        for word in ["export", "import", "fn", "let", "var", "if", "else", "for", "in", "while", "return", "echo"] { size += 30 * text->countOf(word) }
-    }
+    if text->contains("kscript") { size += keywordSize(text) }
+    return size
+}
+
+// Each keyword of KScript code sits in a `span`.
+fn keywordSize(text: string): int {
+    var size = 0
+    for word in ["export", "import", "fn", "let", "var", "if", "else", "for", "in", "while", "return", "echo"] { size += 30 * text->countOf(word) }
     return size
 }
 
@@ -1835,12 +1840,14 @@ export struct MarkdownPage { meta: map, title: string, html: view.Html }
 
 /// Reads a Markdown file that may start with front matter: YAML between two lines of `---`. `meta` is empty without it.
 /// `values` fills `{{name}}` in the text and in code. A value is always shown as text: it is no Markdown and never part of an address.
+/// Values count at each use: at most 9,999 uses and 300,000 bytes of them, and the limits of lines hold for the text with its values.
 /// The other options are those of `html`. Throws MarkdownError as `html` does, also for front matter that is no list of `key: value` lines, and Yaml for front matter that cannot be read.
 export fn page(source: string, values: map = {}, headingIds: bool = false, ownHosts: list<string>? = null, tableClass: string? = null, math: bool = false, most: int = 65536, anyLinks: bool = false): MarkdownPage {
     if source.length > most + 8192 => throw MarkdownError "Expected at most {most} characters after 8192 of front matter"
     let parts = parted(source->replace("\r\n", "\n"))
     let meta = frontMatter(parts[0])
     let marked = holes(parts[1], values)
+    bounded(marked.text, marked.values)
     let options = Options(headingIds: headingIds, ownHosts: ownHosts, tableClass: tableClass, math: math, anyLinks: anyLinks, values: marked.values)
     let body = drawn(marked.text, options, most)
     let given: any = meta->get("title", null)
@@ -1857,21 +1864,19 @@ fn parted(source: string): list<string> {
     let text = source->startsWith("\ufeff") ? source->slice(1) : source
     if not text->startsWith("---\n") => return ["", text]
     let rest = text->slice(4)
-    var at = 0
-    while at < rest.length {
-        let line = rest->slice(at)->before("\n")
-        if line->trim() in ["---", "..."] and (line->startsWith("-") or line->startsWith(".")) {
-            return [rest->slice(0, at), rest->slice((at + line.length + 1)->min(rest.length))]
-        }
-        at += line.length + 1
-        if at > 8192 { break }
+    // Found in one pass: a copy for each line costs more with every line.
+    let close = rest->find(/(^|\n)(---|\.\.\.)[^\S\n]*(\n|$)/)
+    if close != null {
+        let at = close.text->startsWith("\n") ? close.start + 1 : close.start
+        if at <= 8192 => return [rest->slice(0, at), rest->slice(close.end)]
     }
     return ["", text]
 }
 
 fn frontMatter(block: string): map {
     if block->trim() == "" => return {}
-    let meta: any = block->convert(from: yaml)
+    // The block starts on the second line of the file, which an error names.
+    let meta: any = ("\n" + block)->convert(from: yaml)
     if meta->type() != "map" => throw MarkdownError "Expected front matter of key and value lines"
     return meta
 }
@@ -1893,6 +1898,26 @@ fn holes(source: string, values: map): Holes {
         found->push("{value}"->replace(open, "")->replace(close, ""))
     }
     return {text: text, values: found}
+}
+
+// The limits of a text hold for it with its values written out. A view that
+// grows past what a run holds ends the run, and that cannot be caught.
+fn bounded(text: string, values: list<string>) {
+    var uses = 0
+    var added = 0
+    let code = text->contains("kscript")
+    for at in 0..values.length {
+        let count = text->countOf("\u{E000}{at}\u{E001}")
+        uses += count
+        added += count * (escapedSize(values[at]) + 20 * values[at]->countOf("\n") + (code ? keywordSize(values[at]) : 0))
+    }
+    if uses > 9999 => throw MarkdownError "Expected at most 9999 uses of values"
+    if added > 300000 or added > 0 and text.length > 65536 and weigh(text) + added > 800000 => throw MarkdownError "Expected at most 300000 bytes of values, counted at each use"
+    let written = fill(text, values)
+    if written->countOf("\n") >= 10000 => throw MarkdownError "Expected at most 10000 lines with the values"
+    for line in written->split("\n") {
+        if line.length > 9999 => throw MarkdownError "Expected at most 9999 characters in a line with its values"
+    }
 }
 
 fn fill(text: string, values: list<string>): string {

@@ -76,6 +76,7 @@ echo page.html
 
 * `values` fills `{{name}}` in the text and in code. A name without a value stays as typed.
 * A value is shown as text. It is no Markdown and never part of an address, so a link with `{{name}}` in it is shown as typed.
+* Values count at each use: at most 9,999 uses and 300,000 bytes, and the limits of lines hold for the text with its values. Past that, `MarkdownError`.
 * A layout is your own view: pick it with `match page.meta.layout`.
 
 ## Maths

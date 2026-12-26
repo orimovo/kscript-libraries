@@ -118,7 +118,7 @@ def exercise(kscript, root):
         ('markdown.pictured("https://example.org/a.png")', "KS_PRIVATE"),
     ])
     # The first two fill the step budget of a run.
-    for name in ("markdown-lines", "markdown-limits", "markdown-blocks", "markdown-a25", "markdown-links", "markdown-helpers", "markdown-page"):
+    for name in ("markdown-lines", "markdown-limits", "markdown-blocks", "markdown-a25", "markdown-links", "markdown-helpers", "markdown-page", "markdown-page-limits", "markdown-page-full", "markdown-page-wide"):
         load(name, ("markdown",))
         assert cli("run")["output"] == build(name)() == name
     # Each mark at full length ends in a page or a MarkdownError, never in a

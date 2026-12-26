@@ -1,0 +1,20 @@
+import "kscript/markdown" as markdown
+
+// `page`: values count at each use, so they cannot grow a page past what a run can hold.
+
+fn refused(text: string, values: map): string => markdown.page(text, values: values).title catch => err.type
+
+let fenced = "```kscript\n\{\{a}}\n```"
+assert(refused(fenced, {a: "\n"->repeat(10000)}) == "MarkdownError")
+assert(refused("\{\{a}}\n"->repeat(9000), {a: "x"->repeat(500)}) == "MarkdownError")
+// Uses are counted even when a value is empty.
+assert(refused("\{\{a}}\{\{a}}\n"->repeat(5000), {a: ""}) == "MarkdownError")
+// A line of code is no longer with its values than one written out.
+assert(refused(fenced, {a: " "->repeat(20000)}) == "MarkdownError")
+assert(refused("\{\{a}}\{\{a}}", {a: "x"->repeat(5000)}) == "MarkdownError")
+
+// The closing line is found in one pass, so blank lines before it are cheap.
+let blank = "---\n" + "\n"->repeat(8000) + "---\nx"
+for n in 1..=200 { assert(markdown.page(blank).meta == {}) }
+
+echo "markdown-page-limits"
