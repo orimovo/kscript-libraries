@@ -105,6 +105,22 @@ It prints `[milk]` and `ann null 2`.
 | ⚠️ Written SQL | `sql.query` knows no owner. `fromSql` needs `anyOwner()` alone |
 | Unique values | Unique among all owners. `unique: [["owner", "slug"]]` makes them unique for each owner |
 
+A guest needs no table of its own: keep `guestId` of [kscript/auth](../kscript-auth/README.md) as the owner, and move the rows at sign-up.
+
+```kscript fragment
+let guest = auth.guestId(request)
+let cart = Note->ownedBy(guest.id)
+// after the person signed up
+cart->handOver(user.subject)
+```
+
+| `handOver(to)` | |
+| --- | --- |
+| What moves | Every row of the owner, or those that `where` keeps. Deleted rows too after `withDeleted()` |
+| Refused | Without `ownedBy`, after `anyOwner()`, or to the same owner |
+| Clash | A second row of a `unique:` set of the new owner throws `Conflict`, and nothing moves |
+| ⚠️ Several models | Hand each one over, in one `->atomic()` change |
+
 ## Save
 
 | Call | Result |

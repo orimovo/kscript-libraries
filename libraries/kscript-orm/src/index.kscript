@@ -199,6 +199,22 @@ export fn anyOwner(self: Model): Model {
     return item->remove("acting")->set("everyone", true)
 }
 
+/// Moves this owner's rows to another one, in one statement, and says how many there were: what a guest made goes to the account at sign-up, `Note->ownedBy(guest.id)->handOver(user.subject)`. `where` narrows it, and deleted rows stay unless you say `withDeleted()`. A row that would be the second of a `unique:` set of the new owner throws Conflict and changes nothing.
+export fn handOver(self: Model, owner: string): int {
+    let item = checked(self)
+    let name: string = ownerField(item) ?? throw ModelError "This model has no owner. Add with [orm.Owned]"
+    if item.acting == null => throw ModelError "Say whose rows move: ownedBy(who)->handOver(to)"
+    if owner == "" or owner == item.acting => throw ModelError "Name the new owner"
+    let row = cells(item, timed(item, {}->set(name, owner), ["updated"], moment()))
+    var updates = []
+    for column in row->keys() { updates = updates->push(quoted(column) + " = $" + (updates.length + 1)->toString()) }
+    let clause = matching(item, "", row->values())
+    let result = sql.execute("UPDATE " + quoted(item.table) + " SET " + updates->join(", ") + clause.text, params: clause.params)
+    if not result.ok and result.code == "sql_constraint" => throw bulkRefused(item, row)
+    if not result.ok => throw unavailable(result.code)
+    return result.affected
+}
+
 // The test that keeps to the owner's rows, after `params`. A model that is
 // owned and was told neither an owner nor anyOwner() is refused.
 fn kept_to(item: Model, prefix: string, params: list): Clause {
