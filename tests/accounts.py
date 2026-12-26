@@ -172,6 +172,11 @@ def password_minimum(provider, root):
                                 text=True, timeout=60)
         if code:
             assert result.returncode == 1 and f"({code})" in result.stderr, (result.returncode, result.stderr)
+            # Settings that are refused are announced nowhere.
+            assert "passwordMinimum" not in result.stderr, result.stderr
+            asked = subprocess.run([exe], input=struct.pack("<II", 12, 8) + b"features",
+                                   capture_output=True, timeout=60)
+            assert asked.returncode == 1 and b"passwordMinimum" not in asked.stdout + asked.stderr, asked
         else:
             assert result.returncode == 0 and f"passwordMinimum is {minimum}" in result.stderr, result.stderr
     # A host does not show what the provider prints, so its features say it.

@@ -112,6 +112,11 @@ fn proof(secret: &str, submitted: &str) -> Result<(), &'static str> {
     }
 }
 
+/// Whether a project may set this as its shortest password.
+pub fn allows_minimum(minimum: usize) -> bool {
+    (LOWEST_PASSWORD_MINIMUM..=MINIMUM_PASSWORD).contains(&minimum)
+}
+
 fn validate_new_password(password: &str, minimum: usize) -> Result<(), &'static str> {
     if password.len() > 1024 || password.chars().count() < minimum {
         return Err("input");
@@ -701,7 +706,7 @@ impl Identity {
     /// below 8, for imported accounts too.
     pub fn with_password_minimum(mut self, minimum: Option<usize>) -> Result<Self, &'static str> {
         if let Some(minimum) = minimum {
-            if !(LOWEST_PASSWORD_MINIMUM..=MINIMUM_PASSWORD).contains(&minimum) {
+            if !allows_minimum(minimum) {
                 return Err("configuration");
             }
             self.password_minimum = minimum;

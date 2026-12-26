@@ -209,7 +209,14 @@ fn config(path: &Path) -> Result<Config, &'static str> {
     if bytes.len() > 65536 {
         return Err("configuration");
     }
-    serde_json::from_slice(&bytes).map_err(|_| "configuration")
+    let settings: Config = serde_json::from_slice(&bytes).map_err(|_| "configuration")?;
+    // Refused here, so that a minimum that is refused is never announced.
+    if let Some(minimum) = settings.password_minimum
+        && (settings.identity.is_none() || !identity::allows_minimum(minimum))
+    {
+        return Err("configuration");
+    }
+    Ok(settings)
 }
 
 impl Services {
@@ -307,9 +314,6 @@ impl Services {
             if !paths.insert(file) {
                 return Err("configuration");
             }
-        }
-        if c.password_minimum.is_some() && c.identity.is_none() {
-            return Err("configuration");
         }
         if c.oidc.is_some() && c.identity.is_none() {
             return Err("configuration");
