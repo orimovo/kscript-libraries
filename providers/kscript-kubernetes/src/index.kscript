@@ -498,7 +498,7 @@ export fn deploy(name: string, target: Environment): map => planned(name, target
 export interface Source { name: string, kind: string, port: int, required?: list, variables?: map, services?: map, images?: map, runtime?: string }
 
 export fn destination(
-    setup: Source, image: string, context: string, namespace: string? = null,
+    setup: Source, image: string, context: string, namespace: string = "default",
     app: string? = null, replicas: ReplicaCount = 2, port: ServicePort? = null,
     host: string = "", ingressClass: string = "", tlsSecret: string = "",
     pullSecret: string = "", secrets: list<string>? = null, health: string = "",
@@ -512,7 +512,7 @@ export fn destination(
         if not (name in (setup.images ?? {})) => throw Deployment "{name} does not run beside the application here. Run it elsewhere and write provide({name}, external: true)"
         if action != Action.deploy => continue
         if setup.runtime != "docker" => throw Deployment "Write run(in: environment.docker), so that the application finds {name} by its name"
-        if namespace == null => throw Deployment "Give the namespace of the application. Its services are called {name} and the like, and two applications cannot share them"
+        if namespace == "default" => throw Deployment "Give the application a namespace of its own. Its services are called {name} and the like, and two applications cannot share them"
         provided = provided->set(name, spec)
     }
     let variables = setup.variables ?? {}
@@ -523,7 +523,7 @@ export fn destination(
     }
     let listen: ServicePort = port ?? (setup.kind == "site" ? setup.port : 8080)
     return planned(setup.name, block(
-        name: setup.name, image: image, context: context, namespace: namespace ?? "default",
+        name: setup.name, image: image, context: context, namespace: namespace,
         app: app, replicas: replicas, port: listen, host: host, ingressClass: ingressClass,
         tlsSecret: tlsSecret, pullSecret: pullSecret, secrets: secrets, health: health,
         every: every, timeout: timeout, tries: tries, memory: memory, cpu: cpu,

@@ -56,7 +56,7 @@ The plan then has two steps, or three with `pullSecret`. The first ones only rea
 | A Service with the name of the service | The application finds it |
 | A 1 GiB claim for its data | No plan deletes or replaces it. Delete it yourself when the data is no longer wanted |
 
-- ⚠️ The names are those of the services, such as `postgres`. Give each application that provides services a namespace of its own. `namespace` has to be written.
+- ⚠️ The names are those of the services, such as `postgres`. Give each application that provides services a namespace of its own. `namespace: "default"`, also when nothing is written, stops the plan.
 - A service with data that never became ready can stay as it is after a corrected deploy. Delete its pod, such as `postgres-0`.
 - A companion of `services:` with data is a Deployment. Delete it before you `provide` a service of the same name, or both open the claim.
 - The data folder of MySQL and MariaDB is a folder `data` on the claim, and PostgreSQL keeps its files in `pgdata`.

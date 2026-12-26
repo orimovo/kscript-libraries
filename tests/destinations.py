@@ -309,9 +309,10 @@ def beside_kubernetes(root, env, run, project):
             ("twice", "provide(environment.mailpit)",
              ', services: {mailpit: {image: "docker.io/acme/mail@sha256:" + "e"->repeat(64), port: 1025}}', ", in: environment.docker", "mailpit")):
         listed(f"kubernetes-{name}", declared, settings, runtime, error="KS_THROW", names=named)
-    # Services have the names of providers, so the namespace is chosen and never "default" by itself.
-    listed("kubernetes-anywhere", provided, secrets, target=f'context: "test-cluster", image: {pin}',
-           error="KS_THROW", names="namespace")
+    # Services have the names of providers, so they never go to the namespace that everybody uses.
+    for name, where in (("anywhere", ""), ("default", ', namespace: "default"')):
+        listed(f"kubernetes-{name}", provided, secrets, target=f'context: "test-cluster", image: {pin}{where}',
+               error="KS_THROW", names="namespace")
 
 
 def check(cli, root):
