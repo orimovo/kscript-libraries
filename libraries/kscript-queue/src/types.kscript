@@ -63,9 +63,10 @@ export enum Ended { idle, done, retried, deadLettered }
 /// The outcome of one `work` call, with the job's ID and its failure code.
 export interface Result { status: Ended, id: int, code: string }
 /// A job that is ready to send, as plain data. `send` queues it. A test can look at it instead.
+/// `due` is the moment of `at:`, in milliseconds of the store's clock. `delaySeconds` was the wait when it was prepared.
 export interface Prepared {
     job: string, queue: slug, payload: string, attempts: Attempts,
-    delaySeconds: EnqueueSeconds, key: string, connection?: string
+    delaySeconds: EnqueueSeconds, key: string, connection?: string, due?: int
 }
 /// Where a queue keeps its jobs. `service` is the store of the provider. Whoever runs the program
 /// chooses it in the provider's configuration: a file, or a PostgreSQL database for many servers.

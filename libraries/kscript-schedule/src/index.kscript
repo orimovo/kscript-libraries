@@ -98,7 +98,7 @@ fn planned(cron: string, zone: string): string {
 /// ```
 @throws(calendar.CronError, timezone.ZoneError)
 export fn job(item: queues.Prepared, (cron: string | every: duration), zone: string = "UTC", late: duration = 1h, overlap: bool = false, name: slug? = null): Task {
-    if item.key != "" or item.delaySeconds != 0 => throw ScheduleError "A scheduled job cannot have a key or a delay"
+    if item.key != "" or item.delaySeconds != 0 or item.due != null => throw ScheduleError "A scheduled job cannot have a key or a delay"
     return {
         name: name ?? item.job->lower(), queue: item.queue, payload: item.payload, attempts: item.attempts, connection: item.connection,
         everySeconds: every == null ? 0 : whole(every, 1, 2592000), cron: cron == null ? "" : planned(cron, zone), zone: zone,
