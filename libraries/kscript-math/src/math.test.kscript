@@ -138,3 +138,81 @@ fn testRefused() {
     assert(refused(fn() => math.hypot(1.7e308, 1.7e308)) == "x" and refused(fn() => math.degrees(1e307)) == "x")
     assert(refused(fn() => math.hypot(1e308, 1e308)) == null)
 }
+
+fn testBigSums() {
+    let id = math.big("12345678901234567890")
+    assert(id->plus(math.big(1))->text() == "12345678901234567891")
+    assert(id->minus(id)->text() == "0")
+    assert(math.big(3)->minus(id)->text() == "-12345678901234567887")
+    assert(id->times(id)->text() == "152415787532388367501905199875019052100")
+    assert(id->times(math.big(-1))->text() == "-12345678901234567890")
+    assert(id->times(math.big(0)) == math.big(0))
+    assert(math.big(2)->power(100)->text() == "1267650600228229401496703205376")
+    assert(math.big(-3)->power(3)->text() == "-27" and math.big(0)->power(0)->text() == "1")
+    assert(math.big(9223372036854775807)->plus(math.big(1))->text() == "9223372036854775808")
+}
+
+fn testBigDivision() {
+    let square = math.big("152415787532388367501905199875019052100")
+    assert(square->dividedBy(math.big("12345678901234567890"))->text() == "12345678901234567890")
+    assert(square->remainder(math.big("12345678901234567890"))->text() == "0")
+    assert(square->minus(math.big(1))->dividedBy(math.big("12345678901234567890"))->text() == "12345678901234567889")
+    // As / towards zero and % do for an int.
+    assert(math.big(-7)->dividedBy(math.big(2))->text() == "-3")
+    assert(math.big(-7)->remainder(math.big(2))->text() == "-1")
+    assert(math.big(7)->dividedBy(math.big(-2))->text() == "-3")
+    assert(math.big(7)->remainder(math.big(-2))->text() == "1")
+    assert(math.big(1)->dividedBy(square)->text() == "0")
+    assert(refused(fn() => square->dividedBy(math.big(0))) == "other")
+    assert(refused(fn() => square->remainder(math.big(0))) == "other")
+}
+
+fn testBigTextAndOrder() {
+    assert(math.big("-0007") == math.big(-7))
+    assert(math.big("-0") == math.big(0))
+    assert(math.big("10000000000000000000")->compare(math.big("9999999999999999999")) == 1)
+    assert(math.big("-10000000000000000000")->compare(math.big("-9999999999999999999")) == -1)
+    assert(math.big(-1)->compare(math.big(0)) == -1 and math.big(5)->compare(math.big(5)) == 0)
+    for text in ["", "-", "+1", "1.5", "1e9", " 1", "1 ", "--1", "0x10", "١"] {
+        assert(refused(fn() => math.big(text)) == "value")
+    }
+    assert(refused(fn() => math.big(2)->power(-1)) == "exponent")
+}
+
+struct Order { id: math.Big }
+
+fn readCodes(digits: string): string {
+    let body = '{"id":{"digits":"' + digits + '"}}'
+    let order: Order = body->parseJson() catch Type => return err.errors->map(fn(e) => e.code)->join(",")
+    return order.id->text() == digits ? "read" : "changed"
+}
+
+fn testBigFromData() {
+    let order = Order(id: math.big("-12345678901234567890"))
+    let back: Order = order->toJson()->parseJson()
+    assert(back.id == order.id)
+    assert(readCodes("12345678901234567890") == "read")
+    for digits in ["007", "-0", "1.5", ""] { assert(readCodes(digits) == "KS_REFINEMENT") }
+}
+
+// Up to 1,000 characters, the minus included, wherever a number comes from.
+fn testBigLimit() {
+    let nines = "9999999999"->repeat(100)
+    let most = math.big(nines)
+    assert(most->text().length == 1000)
+    assert(readCodes(nines) == "read")
+    assert(readCodes(nines + "9") == "KS_REFINEMENT")
+    assert(math.big("-" + nines->slice(1))->text().length == 1000)
+    assert(refused(fn() => math.big(nines + "9")) == "value")
+    assert(refused(fn() => math.big("-" + nines)) == "value")
+    assert(refused(fn() => math.big("0" + nines)) == "value")
+    assert(refused(fn() => most->plus(math.big(1))) == "result")
+    assert(refused(fn() => most->times(most)) == "result")
+    assert(refused(fn() => most->times(math.big(2))) == "result")
+    assert(refused(fn() => math.big(0)->minus(most)) == "result")
+    assert(refused(fn() => math.big(2)->power(100000000)) == "result")
+    assert(most->dividedBy(most) == math.big(1))
+    assert(math.big(1)->power(100000000) == math.big(1))
+    assert(math.big(10)->power(999)->text().length == 1000)
+    assert(refused(fn() => math.big(10)->power(1000)) == "result")
+}

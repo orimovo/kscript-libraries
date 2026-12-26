@@ -75,7 +75,7 @@ INVENTORY = {
     "mariadb": 1,
     "markdown": 3,
     "mask": 1,
-    "math": 2,
+    "math": 4,
     "mcp": 0,
     "meilisearch": 1,
     "middleware": 1,
