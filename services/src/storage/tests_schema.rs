@@ -195,18 +195,23 @@ fn a_migration_that_a_program_runs_makes_none_of_them() {
 /// A change that copies a table would drop its triggers, so it stops.
 #[test]
 fn a_table_with_a_trigger_is_not_copied() {
+    // A name is the same in any case.
+    for on in ["books", "Books"] {
+        copy_with_a_trigger_on(on);
+    }
+}
+
+fn copy_with_a_trigger_on(on: &str) {
     let (_scratch, mut db) = open("schema-rebuild");
-    let up = [
-        BOOKS,
-        LOG,
-        "CREATE TRIGGER r AFTER INSERT ON books BEGIN INSERT INTO added VALUES (1); END",
-    ];
+    let trigger =
+        format!("CREATE TRIGGER r AFTER INSERT ON {on} BEGIN INSERT INTO added VALUES (1); END");
+    let up = [BOOKS, LOG, trigger.as_str()];
     let copy = [
         "REBUILD",
-        "CREATE TABLE copy (id INTEGER PRIMARY KEY, title TEXT)",
-        "INSERT INTO copy (id, title) SELECT id, title FROM books",
+        "CREATE TABLE \"_kscript_new\" (id INTEGER PRIMARY KEY, title TEXT)",
+        "INSERT INTO \"_kscript_new\" (id, title) SELECT id, title FROM books",
         "DROP TABLE books",
-        "ALTER TABLE \"copy\" RENAME TO \"books\"",
+        "ALTER TABLE \"_kscript_new\" RENAME TO \"books\"",
     ];
     let mut fields = plan(
         "sql.migrate",
@@ -266,4 +271,111 @@ fn fresh_keeps_a_view_of_somebody_else() {
     fields.extend(steps[1..].iter().map(String::as_str));
     assert_eq!(call(&mut db, &fields).unwrap(), ["done", "1"]);
     assert_eq!(rows(&mut db, "SELECT one FROM theirs"), ["1", "one", "i1"]);
+}
+
+/// `from` is one more than the migrations a fresh start runs, and 0 is all of
+/// them. The views of all of them go, so that the later ones can make theirs.
+#[test]
+fn fresh_up_to_a_migration_drops_the_views_of_all() {
+    for view in [
+        VIEW,
+        "CREATE VIEW main.titles AS SELECT title FROM books",
+        "CREATE VIEW 'titles' AS SELECT title FROM books",
+        "CREATE /* all */ VIEW IF NOT EXISTS \"main\" . [Titles](name) AS SELECT title FROM books",
+        "CREATE VIEW -- all\n`titles` AS SELECT title FROM books",
+    ] {
+        // Run one of the two, and then none.
+        for (from, ran) in [("2", "1"), ("1", "0")] {
+            let (_scratch, mut db) = open("schema-fresh-part");
+            let mut steps = plan("sql.migrate", &[BOOKS], &["DROP TABLE books"]);
+            steps.extend(["2", "1", view, "1", "DROP VIEW titles"].map(str::to_owned));
+            assert_eq!(db.call(&steps).unwrap(), ["2"], "{view}");
+            let mut fields = vec!["sql.apply", "fresh", "0", from, "1", "0"];
+            fields.extend(steps[1..].iter().map(String::as_str));
+            assert_eq!(call(&mut db, &fields).unwrap(), ["done", ran], "{view}");
+            assert_eq!(
+                rows(
+                    &mut db,
+                    "SELECT name FROM sqlite_schema WHERE type = 'view'"
+                ),
+                ["1", "name"],
+                "{view}"
+            );
+            // The next run makes it again.
+            assert_eq!(db.call(&steps).unwrap(), ["2"], "{view}");
+        }
+    }
+}
+
+/// Comparing a file with the migrations runs one statement of each, under the
+/// same rules as the file itself.
+#[test]
+fn a_comparison_keeps_the_rules_of_the_database() {
+    let (scratch, mut db) = open("schema-compared");
+    let other = format!("{}-other", scratch.path());
+    let two = format!(
+        "CREATE TRIGGER more AFTER INSERT ON books BEGIN SELECT 1; END; ATTACH '{other}' AS more"
+    );
+    let module = "CREATE VIRTUAL TABLE more USING fts4(a)";
+    for text in [two.as_str(), module] {
+        for dry in ["0", "1"] {
+            let base = ["sql.change", "baseline", dry, "0", "0", "0"];
+            let list = ["1", "2", BOOKS, text, "1", "DROP TABLE books"];
+            call(&mut db, &[&base[..], &list].concat()).unwrap_err();
+            assert!(!std::path::Path::new(&other).exists(), "{text}");
+        }
+    }
+    // What a migration makes can still be compared.
+    let base = ["sql.change", "baseline", "1", "0", "0", "0", "1", "5"];
+    let fields = [&base[..], &UP, &["1", "DROP TABLE books"]].concat();
+    assert_eq!(call(&mut db, &fields).unwrap()[0], "refused");
+}
+
+/// Nothing is made in the database that goes with the connection.
+#[test]
+fn a_migration_makes_nothing_temporary() {
+    for text in [
+        "CREATE VIEW temp.more AS SELECT 1 AS one",
+        "CREATE VIEW \"TEMP\".more AS SELECT 1 AS one",
+        "CREATE TRIGGER temp.more AFTER INSERT ON books BEGIN SELECT 1; END",
+        "CREATE TABLE temp.more (id INTEGER)",
+        "CREATE VIRTUAL TABLE temp.more USING fts5(a)",
+    ] {
+        let (_scratch, mut db) = open("schema-temporary");
+        let steps = plan("sql.migrate", &[BOOKS, text], &["DROP TABLE books"]);
+        assert!(db.call(&steps).is_err(), "{text}");
+    }
+}
+
+/// PostgreSQL drops a view with the table that it reads. One that reads none is
+/// dropped by its name, and one that no migration makes stays.
+#[test]
+#[ignore = "needs KSCRIPT_TEST_POSTGRES"]
+fn fresh_on_postgres_drops_the_views_that_a_migration_makes() {
+    let url = std::env::var("KSCRIPT_TEST_POSTGRES").unwrap();
+    let mut outside = postgres::Client::connect(&url, postgres::NoTls).unwrap();
+    let empty = "DROP SCHEMA public CASCADE; CREATE SCHEMA public";
+    outside.batch_execute(empty).unwrap();
+    let mut db = Storage::open(&url).unwrap();
+    db.by_operator();
+    let one = "CREATE VIEW \"One\" AS SELECT 1 AS n";
+    let mut steps = plan("sql.migrate", &[BOOKS], &["DROP TABLE books"]);
+    steps.extend(["2", "1", one, "1", "DROP VIEW \"One\""].map(str::to_owned));
+    assert_eq!(db.call(&steps).unwrap(), ["2"]);
+    outside
+        .batch_execute("CREATE VIEW theirs AS SELECT 1 AS n")
+        .unwrap();
+    let mut fields = vec!["sql.apply", "fresh", "0", "2", "1", "0"];
+    fields.extend(steps[1..].iter().map(String::as_str));
+    assert_eq!(call(&mut db, &fields).unwrap(), ["done", "1"]);
+    let left = outside
+        .query(
+            "SELECT viewname::text FROM pg_views WHERE schemaname = 'public'",
+            &[],
+        )
+        .unwrap();
+    let left: Vec<String> = left.iter().map(|row| row.get(0)).collect();
+    assert_eq!(left, ["theirs"]);
+    assert_eq!(db.call(&steps).unwrap(), ["2"]);
+    outside.batch_execute(empty).unwrap();
 }

@@ -343,18 +343,26 @@ impl<'a> Plan<'a> {
                     record(db, 0, "")?;
                 }
                 let from = current.unwrap_or(0);
-                // Somebody undid one that this person thinks is there.
-                if from < change.from {
+                // A fresh start may stop early, at a seeder. It still knows the
+                // views that the later migrations make.
+                let mut upto = self.steps.len();
+                if change.action == Action::Fresh {
+                    // `from` is one more than the number to run, and 0 is all.
+                    if change.from > 0 {
+                        upto = (change.from - 1).min(upto);
+                    }
+                } else if from < change.from {
+                    // Somebody undid one that this person thinks is there.
                     return Err(STALE);
                 }
-                for (index, step) in self.steps.iter().enumerate().skip(from) {
+                for (index, step) in self.steps.iter().enumerate().take(upto).skip(from) {
                     lose(db, index + 1)?;
                     if let Err(stopped) = run(db, &step.up) {
                         return change.stopped(index + 1, stopped);
                     }
                     record(db, index + 1, &step.checksum())?;
                 }
-                current = Some(self.steps.len());
+                current = Some(upto);
             }
             Action::Down => {
                 let from = current.unwrap_or(0);

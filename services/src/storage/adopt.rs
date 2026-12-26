@@ -1,12 +1,13 @@
 //! A SQLite file that something else made, such as the C# KScript. Nothing
 //! reads or writes it until a person asks for `kscript db adopt`. That keeps a
 //! copy, and changes no table and no row.
-use super::sqlite::{ID, error};
-use super::{ERROR, INVALID, Result, Rows, UNAVAILABLE};
+use super::sqlite::{ID, STATEMENT, error, guard};
+use super::{Driver, ERROR, INVALID, Result, Rows, UNAVAILABLE};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, backup::Backup};
 use std::collections::BTreeSet;
 use std::path::Path;
-use std::time::Duration;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 
 /// It has tables, and no KScript marked it.
 pub(super) const FOREIGN: &str = "not_adopted";
@@ -372,8 +373,16 @@ fn shape(parts: Vec<Part>) -> BTreeSet<(String, String)> {
 
 pub(super) fn differs(db: &Connection, statements: &[&str]) -> Result<Vec<String>> {
     let made = Connection::open_in_memory().map_err(|_| ERROR)?;
+    made.execute_batch("PRAGMA trusted_schema=OFF")
+        .map_err(error)?;
+    // Each runs as a statement of a migration does: one, under the same rules.
+    // Nothing that is made here is kept.
+    let (_, migrating) = guard(&made)?;
+    migrating.store(true, Ordering::Relaxed);
+    let until = Instant::now() + STATEMENT;
+    made.progress_handler(10000, Some(move || Instant::now() >= until));
     for text in statements {
-        made.execute_batch(text).map_err(error)?;
+        Driver::execute(&mut &made, text, &[])?;
     }
     let (now, then) = (shape(parts(db)?), shape(parts(&made)?));
     let tables: BTreeSet<_> = now

@@ -1,7 +1,7 @@
 use super::open::{Levels, UNKNOWN};
 use super::{
     BIND, CACHE_SIZE, Driver, ERROR, INVALID, LIMIT, LONG, Request, Result, Rows, UNAVAILABLE, UNDONE,
-    Value,
+    Value, makes_view,
 };
 use crate::flight::Flight;
 use postgres::{
@@ -713,8 +713,21 @@ impl<C: GenericClient> Driver for Session<'_, C> {
         Err(INVALID)
     }
 
-    // A view goes with the table that it reads: see `drop_table`.
-    fn drop_views(&mut self, _: &[&str]) -> Result<()> {
+    // A view goes with the table that it reads: see `drop_table`. One that
+    // reads no table stays, so each that a migration makes is dropped by name.
+    fn drop_views(&mut self, statements: &[&str]) -> Result<()> {
+        let views = self.query(
+            "SELECT viewname::text AS name FROM pg_views WHERE schemaname = 'public'",
+            &[],
+        )?;
+        for cell in views.cells() {
+            let name = &cell[1..];
+            if statements.iter().any(|text| makes_view(text, name)) {
+                let quoted = name.replace('"', "\"\"");
+                // Another view that reads it can have taken it along.
+                self.execute(&format!("DROP VIEW IF EXISTS \"{quoted}\" CASCADE"), &[])?;
+            }
+        }
         Ok(())
     }
 
