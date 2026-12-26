@@ -4,10 +4,12 @@ Two server processes share one store. Sockets of both are in one room, keep a
 value, leave, close and die. Loopback only.
 """
 
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -19,6 +21,25 @@ from socket_server import closed, handshake, text, write
 
 LIBRARIES = Path(__file__).resolve().parents[1] / "libraries"
 SUFFIX = ".exe" if os.name == "nt" else ""
+@contextmanager
+def logging(command, cwd, env, log):
+    """A server whose output stays readable."""
+    with open(log, "wb") as out, subprocess.Popen(command, cwd=cwd, env=env, stdout=out, stderr=subprocess.PIPE) as server:
+        try:
+            line = server.stderr.readline().strip()
+            assert line.startswith(b"LISTENING 127.0.0.1:"), line
+            yield int(line.rsplit(b":", 1)[1])
+        finally:
+            server.kill()
+            server.communicate(timeout=8)
+
+
+def warnings(log):
+    """The context of each line that the package wrote."""
+    lines = log.read_text(encoding="utf-8").splitlines()
+    return [json.loads(line[line.index("{"):]) for line in lines if line.startswith("kscript/rooms:")]
+
+
 # Where a member list is exactly full: 7,299 entries of 137 bytes and one more.
 FULL = 7299
 
@@ -83,8 +104,33 @@ if event.kind == "close" {
         rooms.leave("big", id)
     } else if data->startsWith("name ") {
         socket.send(id, joined("big", id, "y"->repeat(data->slice(5)->toInt())))
-    } else if data == "hold" {
-        socket.send(id, "{shared.lock("kscript.rooms.room:lobby", ttl: 8s) != null}")
+    } else if data->startsWith("hold ") {
+        socket.send(id, "{shared.lock("kscript.rooms.room:" + data->slice(5), ttl: 8s, wait: 1s) != null}")
+    } else if data == "still" {
+        // What a program that waits with socket.receive() does: no beat runs.
+        socket.send(id, "{socket.cancelTimer(id, "kscript.rooms")}")
+    } else if data == "me" {
+        socket.send(id, "{id}")
+    } else if data->startsWith("in ") {
+        socket.send(id, joined(data->slice(3), id, "eve"))
+    } else if data->startsWith("out ") {
+        // out ROOM SOCKET: a handler puts another socket out of a room.
+        let parts = data->split(" ")
+        socket.send(id, "{rooms.leave(parts[1], parts[2]->toInt())}")
+    } else if data->startsWith("to ") {
+        socket.send(id, "reached {rooms.send(data->slice(3), "m")}")
+    } else if data->startsWith("in-room ") {
+        socket.send(id, rooms.members(data->slice(8))->toJson())
+    } else if data->startsWith("mail ") {
+        // mail NUMBER CHARACTER TIMES: long texts to one member of another server.
+        let parts = data->split(" ")
+        let room = "one{parts[1]}"
+        shared.put("kscript.rooms.room:" + room, [[parts[1], "far"]]->toJson(), ttl: 1m)
+        shared.put("kscript.rooms.socket:" + parts[1], "\\{}", ttl: 1m)
+        var reached = 0
+        let text = (parts[2] == "plain" ? "z" : "\\u0001")->repeat(65536)
+        for i in 0..parts[3]->toInt() { reached += rooms.send(room, text) }
+        socket.send(id, "reached {reached}")
     } else if data == "saw" {
         socket.send(id, shared.get("saw.close") ?? "no")
     } else if data == "crowd" {
@@ -174,12 +220,15 @@ def exercise(cli, provider, root):
     store = Store(private, "shared").write(config)
     flags = ["--serve", "--workers", "4", "--listen", "127.0.0.1:0", "--service", str(service)]
     command = [cli, "run", source, *flags, "--locked"]
-    # The second server is the built program.
+    # One server is the built program, whose output is read for its warnings.
     binary = root / ("server" + SUFFIX)
     run([cli, "build", source, "--out", binary, "--locked"], app, env)
-    with listening(command, app, env) as one:
+    log = root / "server.log"
+    with logging([str(binary), *flags], app, env, log) as one:
         ann = connect(("127.0.0.1", one), "ann")
-        with listening([str(binary), *flags], app, env) as two:
+        # Its answer comes after it joined, so it stands first in the room.
+        ask(ann, "me")
+        with listening(command, app, env) as two:
             bob = connect(("127.0.0.1", two), "bob")
             eventually(lambda: ask(ann, "who") == '["ann","bob"]')
             # This server's member has it at once, the other's with its next beat.
@@ -190,7 +239,8 @@ def exercise(cli, provider, root):
             assert ask(ann, "kept") == "is seven"
             assert ask(bob, "kept") == "is nothing"
             # Nothing lasts over a minute, and a beat renews a socket's record and value.
-            assert all(0 < each <= 60000 for each in left(store, ""))
+            assert all(0 < each <= 60000 for each in left(store, '"beats"') + left(store, "seven"))
+            assert all(0 < each <= 3600000 for each in left(store, ""))
             store.rows("UPDATE entries SET expires_at = expires_at - 30000")
             eventually(lambda: all(each > 45000 for each in left(store, '"beats"') + left(store, "seven")))
             # Every tenth beat renews the room.
@@ -227,11 +277,57 @@ def exercise(cli, provider, root):
 
         # A close while another server holds the room still reaches the application.
         dot = connect(("127.0.0.1", one), "dot")
+        # Its answer comes after it joined, so the hold below cannot refuse that.
+        ask(dot, "me")
         store.rows("""DELETE FROM entries WHERE value = 'yes'""")
-        assert ask(ann, "hold") == "true"
+        assert ask(ann, "hold lobby") == "true"
         dot.close()
         eventually(lambda: ask(ann, "saw") == "yes")
         time.sleep(6)
+
+        # A socket that is put out of a room while its join of another is refused
+        # stays out.
+        eve = connect(("127.0.0.1", one), "eve")
+        me = ask(eve, "me")
+        assert ask(eve, "in secret") == "joined true"
+        assert ask(ann, "hold other") == "true"
+        write(eve, "in other")
+        time.sleep(0.7)
+        assert ask(ann, f"out secret {me}") == "true"
+        eve.settimeout(20)
+        assert text(eve) == "refused RoomsError"
+        time.sleep(3)
+        assert ask(ann, "in-room secret") == "[]"
+
+        # A close with three busy rooms still reaches the application, and soon.
+        for room in "abc":
+            assert ask(eve, f"in {room}") == "joined true"
+        store.rows("""DELETE FROM entries WHERE value = 'yes'""")
+        for room in "abc":
+            assert ask(ann, f"hold {room}") == "true"
+        eve.close()
+        started = time.monotonic()
+        eventually(lambda: ask(ann, "saw") == "yes")
+        assert time.monotonic() - started < 4
+        time.sleep(8)
+
+        # A socket whose program never beats is not dropped in silence.
+        gus = connect(("127.0.0.1", one), "gus")
+        assert ask(gus, "in quiet") == "joined true"
+        assert ask(gus, "still") == "true"
+        store.rows("""UPDATE entries SET expires_at = 0 WHERE value LIKE '%"quiet":"eve"%'""")
+        assert all(each["room"] != "quiet" for each in warnings(log))
+        # A send still reaches it here, and says that it is no longer renewed.
+        assert ask(ann, "to quiet") == "reached 1"
+        assert text(gus) == "m"
+        eventually(lambda: {"name": "eve", "room": "quiet"} in warnings(log))
+        assert ask(ann, "in-room quiet") == "[]"
+        assert warnings(log).count({"name": "eve", "room": "quiet"}) == 1
+        gus.close()
+
+        # A mailbox is full at 1,000,000 bytes as written, never past it.
+        assert ask(ann, "mail 7 plain 18") == "reached 15"
+        assert ask(ann, "mail 8 control 4") == "reached 2"
 
         # Each limit, filled up to it.
         assert ask(ann, "long") == "reached 0"
