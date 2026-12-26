@@ -7,9 +7,6 @@
     ".": "src/index.kscript"
   },
   "dependencies": {
-    "kscript/calendar": {
-      "shared": true
-    },
     "kscript/convert": {
       "shared": true
     },

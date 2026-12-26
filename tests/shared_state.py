@@ -252,9 +252,14 @@ echo shared.timeLeft("nothing") == null
 shared.put("seen", "yes", ttl: 1h)
 let left = shared.timeLeft("seen") ?? 0s
 echo left > 59m and left <= 1h
+shared.put("book:2", "two", ttl: 1h, group: "books")
+let first = shared.add("book:1", "one", ttl: 1h, group: "books")
+echo shared.keys("books") == ["book:1", "book:2"] and shared.keys("books", after: "book:1", limit: 1) == ["book:2"]
+shared.put("book:1", "one", ttl: 1h)
+echo shared.keys("books") == ["book:2"] and shared.keys("seen") == []
 ''', encoding="utf-8")
     result = run([cli, "run", probe, "--service", str(service)], probes, env)
-    assert json.loads(result.stdout)["result"]["output"].split() == ["true", "true", "false", "false", "true", "true", "true"]
+    assert json.loads(result.stdout)["result"]["output"].split() == ["true", "true", "false", "false", "true", "true", "true", "true", "true"]
     probe.write_bytes(before)
 
 

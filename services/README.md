@@ -56,7 +56,7 @@ Create `kscript-services.json` alongside that executable. Use a private director
 | `jobs` | [Persistent job queue](../libraries/kscript-queue/README.md) in its own SQLite file, in [PostgreSQL](#where-jobs-are-kept) or in [Redis](#redis-or-valkey) |
 | `jobsCa`, `jobsName` | Certificate authority for that server, and a name to keep several queues apart in one database |
 | `shared` | [Cache, locks and limits](#share-state-between-workers) shared by all workers, in its own SQLite file, in PostgreSQL or in Redis |
-| `redis` | [Values, counters and lists](../libraries/kscript-redis/README.md) in Redis or Valkey |
+| `redis` | [Values, counters and lists](../libraries/kscript-redis/README.md) in Redis or Valkey. With `"scripts": true` also [scripts of your own](../libraries/kscript-redis/README.md#scripts-of-your-own), which reach every key. Then every script the program or any package with a service grant sends runs, also one built at run time |
 | `databases`, `redisNamed`, `jobsNamed` | [Further connections by name](#further-connections) |
 | `privateNetwork` | Set to true to allow Redis and PostgreSQL without TLS on private addresses as well as this machine, such as on a container network |
 | `origins` | Array of exact [HTTP client origins](../libraries/kscript-client/README.md) |
@@ -672,6 +672,7 @@ The same program runs with either. Workers and servers that name the same place 
 - Locks and limit counters each hold at most `maxKeys` keys. A full table refuses new locks and hits, and a new limit key stays refused until a window ends, up to its `per`. Live leases and counts are never evicted.
 - A lease lasts at most a day and one call waits at most 2 seconds. `kscript/shared` asks again for up to an hour. Waiting polls without holding a database lock and is not first come, first served. `shared.free` ends a lease by its key, so any library with the grant can end any lock. Before 0.1.0-rc.34 a lease lasts at most 60 seconds, and there is no `free` or `timeLeft`.
 - Keys and lease tokens are stored as SHA-256 digests. Key digests are unsalted, so addresses and other guessable keys can be recovered. Protect the store. **Values are stored as plain text.** Keep secrets out.
+- ⚠️ A value written with a `group` is the exception: its key and group are stored as they are, so that [`keys(group)`](../libraries/kscript-shared/README.md#list-keys) can list them. They count toward `maxBytes` and go with the value. An ended one is listed no more, and leaves the store with its value at a later write.
 - Expiry follows the clock of the host, or of the PostgreSQL or Redis server. Stepping it back keeps leases, values and windows alive longer. Stepping it forward ends them early.
 - Every service-enabled library in the application can read and change every key. Key prefixes are not a boundary.
 - Recent writes to a file can be lost on power failure. The request deadline still applies: a timed-out call may already have counted or taken a lease.

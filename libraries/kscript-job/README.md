@@ -50,6 +50,7 @@ Report->dispatch(month: "July", at: calendar.parseDateTime("2027-01-01T09:00:00Z
 | `at:` | |
 | --- | --- |
 | Value | A `calendar.DateTime`, with its offset. Also on `->prepare` |
+| Library | To build one, `kscript lib add kscript/calendar`. Jobs without `at:` do not need it |
 | Sent later | A prepared job keeps the moment, so `->send()` does not run it later |
 | Chain and batch | Only the first job of a chain takes `at:`. The last job of a batch takes none |
 | Past | Runs at once |

@@ -26,7 +26,8 @@ queue Mail(retries: 2, backoff: 0s, deadLetter: Lost, connection: "slow") {}
 queue Later(retries: 3, backoff: 0s, connection: "slow") {}
 queue Reading(retries: 1__DEFAULT__) {}
 '''
-MAIN = '''import "kscript/job" as job
+MAIN = '''import "kscript/calendar" as calendar
+import "kscript/job" as job
 import "kscript/queue" as queue
 import "kscript/schedule" as schedule
 __QUEUES__
@@ -53,6 +54,15 @@ fn main(what: string, number?: int) {
     if what == "mail" { echo Send->dispatch(to: "ann") }
     if what == "send" { echo Resize->prepare(n: n, on: Later)->send() }
     if what == "chain" { echo job.chain([Resize->prepare(n: 1), Resize->prepare(n: n, on: Later)])->send() }
+    if what == "twin" {
+        echo job.chain([Resize->prepare(n: 1), Resize->prepare(n: 2, on: Later)])->send()
+        echo job.chain([Resize->prepare(n: 1, on: Later), Resize->prepare(n: n, on: Later)])->send()
+    }
+    if what == "at" {
+        let moment = calendar.fromUnix(queue.clock("slow")->divFloor(1000) + 3600)
+        echo Resize->dispatch(n: n, on: Later, at: moment)
+        echo Resize->prepare(n: n, on: Later, at: moment)->send()
+    }
     if what == "batch" { echo job.batch("many", [Resize->prepare(n: 1, on: Later), Resize->prepare(n: 0, on: Later)], whenFinished: Resize->prepare(n: 5, on: Later)).total }
     if what == "tick" { echo schedule.runDue([schedule.job(Resize->prepare(n: 1, on: Later), every: 1h)])[0].fired }
 }
@@ -192,6 +202,9 @@ def named_only(app):
     assert app.counts()["later"][:3] == (0, 0, 0)
     app.run("send", 2)
     assert [line[3] for line in app.work_once()] == ["done"]
+    # The moment of `at:` is read by the clock of the store that gets the job.
+    assert len(app.run("at", 4)) == 2
+    assert app.counts()["later"][:3] == (0, 2, 0)
 
 
 def methods(app):
@@ -222,6 +235,19 @@ def both_stores(app):
     assert [line[3] for line in app.work_once()] == ["done"]
 
 
+def twin_chains(app):
+    """Two stores give their jobs the same numbers. A chain from each keeps its own next step."""
+    for name, number in (("five", 2), ("six", 3)):
+        app.project(True, name)
+        first, second = app.run("twin", number)
+        assert first == second == "1", (first, second)
+        done = []
+        for _ in range(6):
+            done += [line[3] for line in app.work_once()]
+        assert done == ["done"] * 4, (number, done)
+        assert app.counts()["later"] == (0, 0, 0, 0)
+
+
 def refused(app):
     app.project(False, "three")
     source = (app.app / "main.kscript").read_text(encoding="utf-8")
@@ -242,6 +268,7 @@ def main():
         named_only(app)
         methods(app)
         both_stores(app)
+        twin_chains(app)
         refused(app)
     print("queue connection checks passed")
 
