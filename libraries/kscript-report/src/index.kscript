@@ -54,20 +54,23 @@ export fn entry(message: string, level: Level = "error", where: string = "", fie
 /// A caught error to send: its type, code and message, and nothing else of it.
 /// ⚠️ A message that your code put a revealed secret into goes out as it is.
 export fn failure(err: any, where: string = "", fields: map = {}): Entry {
-    let code = err->has("code") and not err.code->isHidden() ? "{err.code}" : ""
+    // Only a text or a number: a map or a list could hold anything.
+    var code = ""
+    if err->has("code") and err.code->type() in ["string", "int", "float"] { code = "{err.code}" }
     return made("error", "{err.message}", where, "{err.type}", code, fields)
 }
 
-/// What became of a report. It never throws, so it cannot hide the failure that
-/// you report. `code` is "" or the one of `kscript/client`, and `sent` says how
-/// many entries the other server took.
+/// What became of a report. A delivery that fails is an answer and no error, so
+/// it cannot hide the failure that you report. `code` is "" or the one of
+/// `kscript/client`, `input` for fields that JSON cannot hold, and `sent` says
+/// how many entries the other server took.
 export struct Delivery { ok: bool, code: string, status: int?, sent: int }
 
 /// Where reports go. Make one with `sentry` or `webhook`.
 export struct Target {
     sentry: private set bool
-    url: private set string
-    headers: private set list<list<string>>
+    url: private string
+    headers: private list<list<string>>
     environment: private set string
     release: private set string
 
@@ -83,9 +86,11 @@ export struct Target {
     /// script that ends right after may not send it: use `send` there.
     fn start(entry: Entry): bool {
         try {
-            let task = client.start(http.Method.POST, this.url, body: body(this, [entry]), headers: this.headers, timeout: 10s)
+            // Nobody reads the answer, so little of it is kept: what waits
+            // there takes room from the requests of your own.
+            let task = client.start(http.Method.POST, this.url->reveal(), body: body(this, [entry]), headers: this.headers->reveal(), timeout: 3.5s, maxBytes: 4096)
             return true
-        } catch client.ClientError {
+        } catch failure {
             return false
         }
     }
@@ -120,7 +125,7 @@ fn envelope(target: Target, entry: Entry): string {
 }
 
 fn posted(target: Target, entries: list<Entry>, timeout: duration): client.Response {
-    return client.request(http.Method.POST, target.url, body: body(target, entries), headers: target.headers, timeout: timeout)
+    return client.request(http.Method.POST, target.url->reveal(), body: body(target, entries), headers: target.headers->reveal(), timeout: timeout)
 }
 
 fn sendAll(target: Target, entries: list<Entry>, timeout: duration): Delivery {
@@ -129,9 +134,15 @@ fn sendAll(target: Target, entries: list<Entry>, timeout: duration): Delivery {
     var status: int? = null
     let size = target.sentry ? 1 : entries.length->max(1)
     for group in entries->chunk(size) {
-        let reply = posted(target, group, timeout)
-        status = reply.status
-        if not reply.ok => return {ok: false, code: reply.code, status: status, sent: sent}
+        try {
+            let reply = posted(target, group, timeout)
+            status = reply.status
+            if not reply.ok => return {ok: false, code: reply.code, status: status, sent: sent}
+        } catch client.ClientError as failure {
+            return {ok: false, code: failure.code, status: null, sent: sent}
+        } catch failure {
+            return {ok: false, code: "input", status: null, sent: sent}
+        }
         sent += group.length
     }
     return {ok: true, code: "", status: status, sent: sent}
@@ -163,6 +174,9 @@ export fn sentry(dsn: string, environment: string = "", release: string = ""): T
 /// An address that takes `{"entries": [..]}` as JSON. `headers` can hold what
 /// signs you in, such as `[["Authorization", "Bearer {key}"]]`.
 export fn webhook(url: string, headers: list<list<string>> = []): Target {
-    return Target(sentry: false, url: url, headers: headers->push(["Content-Type", "application/json"]),
-        environment: "", release: "")
+    var sent = headers
+    if headers->filter(fn(pair) => pair.length > 0 and pair[0]->lower() == "content-type").length == 0 {
+        sent = headers->push(["Content-Type", "application/json"])
+    }
+    return Target(sentry: false, url: url, headers: sent, environment: "", release: "")
 }

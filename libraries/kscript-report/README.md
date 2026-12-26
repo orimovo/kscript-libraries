@@ -25,12 +25,12 @@ try {
 | Call | Does |
 | --- | --- |
 | `report.sentry(dsn, environment:, release:)` | Sentry, or a server that speaks its protocol |
-| `report.webhook(url, headers:)` | Gets `{"entries": [..]}` as JSON |
+| `report.webhook(url, headers:)` | Gets `{"entries": [..]}` as JSON, with `Content-Type: application/json` unless you give one |
 | `report.failure(err, where:, fields:)` | An entry of a caught error: its type, code and message, nothing else of it |
 | `report.entry(message, level:, where:, fields:)` | A line to send: `debug`, `info`, `warn` or `error` |
 | `target->send(entry)` | Waits for the answer. `ok`, `code`, `status`, `sent` |
 | `target->sendAll(entries)` | At most 100. One request to a web address, one for each entry to Sentry |
-| `target->start(entry)` | Does not wait, so a page answers at once. False when it was not sent |
+| `target->start(entry)` | Does not wait, so a page answers at once. It is given up after 3.5 s. False when it was not sent |
 | `entry->line()` | The entry as one line of JSON, with its time |
 
 ## A file for each day
@@ -67,12 +67,13 @@ The operator lists the host in `kscript-services.json`, as for any call of `kscr
 
 | About | Rule |
 | --- | --- |
-| Delivery | Never thrown, so a report cannot hide the failure it is about |
-| Hidden values | Left out of `fields`. Other fields of an error are never sent |
+| Delivery | `send`, `sendAll` and `start` answer and do not throw when an entry cannot be delivered or its fields cannot be JSON (`input`). More than 100 entries is `ReportError`, and `line()` fails for such fields |
+| Hidden values | Left out of `fields`. Other fields of an error are never sent. A code that is no text or number is left out |
+| The target | Its address and headers cannot be read or printed, so a key stays in it |
 | ⚠️ Secrets | A message that your code put a revealed secret into goes out as it is |
 | A DSN | Anything else is `ReportError` with `code` `dsn`. The old secret part of a DSN is not sent |
-| `start` | It is sent once. A script that ends right after may not send it: use `send` there |
-| Sizes | A message is cut at 8,000 characters. A body over 1 MiB is `limit` |
+| `start` | It is sent once, waits at most 3.5 s and keeps at most 4 KiB of the answer, which nobody reads. A script that ends right after may not send it: use `send` there |
+| Sizes | A message is cut at 8,000 characters. ⚠️ Entries whose JSON is over 1 MiB stop the program with `KS_VALUE_LIMIT`: send fewer at once |
 | Uncaught failures | Only what you catch is sent. Wrap the call that can fail |
 
 Check: `python3 -B tests/report.py /path/to/kscript /path/to/kscript-services`.
