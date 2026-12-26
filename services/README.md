@@ -694,7 +694,9 @@ Listed `origins` keep their own rules, so list a private API there. The check kn
 | Who | `kscript/client` only, from `kscript-services` 0.1.0-rc.35. Mail, models, sign-in and buckets connect directly |
 | What | HTTPS through a `CONNECT` tunnel, so TLS stays end to end and `origins` are checked as before. Plain HTTP to this machine, `localhost`, `127.0.0.1` and `::1` go directly |
 | Address | `http://host:port`, with no name, password or path |
-| Sign-in | `proxyAuthFile` or `proxyAuthEnv` holds `name:password`. A file is read when the connection is set up. ⚠️ An HTTP proxy gets it without encryption |
+| Sign-in | `proxyAuthFile` or `proxyAuthEnv` holds `name:password`. A file is read when the connection is set up |
+
+⚠️ The sign-in reaches an `http://` proxy unencrypted.
 
 ⚠️ `proxyAuthEnv` does not work yet with `kscript --service`, as for other variables.
 
