@@ -63,6 +63,24 @@ assert(code(fn() => redis.get("\{kscript_jobs}:payloads")) == "none")
 for key in ["greeting", "lock:report", "visits", "recent", "large"] { assert(redis.delete(key)) }
 echo "passed"
 '''
+# A further server of `redisNamed` is reached by name, and only by name.
+NAMED = HEAD + r'''
+let stats = redis.on("stats")
+assert(stats->set("greeting", "named", ttl: 1m))
+assert(stats->get("greeting") == "named" and redis.get("greeting") == null)
+assert(stats->getMany(["greeting"])->get("greeting", "") == "named")
+assert(stats->increment("visits") == 1 and stats->append("recent", "a") == 1 and stats->items("recent") == ["a"])
+assert(not redis.exists("visits") and not redis.exists("recent"))
+assert(stats->delete("greeting") and stats->delete("visits") and stats->delete("recent"))
+assert(stats->set("lock", "x") and stats->exists("lock") and stats->timeLeft("lock") == null)
+assert(not stats->set("lock", "y", ifAbsent: true) and stats->expire("lock", 1m))
+assert((stats->timeLeft("lock") ?? 0s) > 50s and stats->delete("lock") and not stats->exists("lock"))
+assert(stats->append("turns", "a") == 1 and stats->takeFirst("turns") == "a" and stats->takeFirst("turns") == null)
+var code = ""
+try { let answered = redis.on("other")->ping() } catch redis.RedisError as err { code = err.code }
+assert(code == "no_connection")
+echo "passed"
+'''
 KEEP = HEAD + 'echo redis.set("kept", "still here")\n'
 ASK = HEAD + 'echo redis.get("kept") catch redis.RedisError => "{err.code}"\n'
 LOUD = HEAD + 'echo redis.get("kept")\n'
@@ -182,7 +200,7 @@ def exercise(cli, provider, root, server):
             assert not done.returncode, (args, done)
         return done.stdout.decode("utf-8")
 
-    for name, text in {"everyday": EVERYDAY, "keep": KEEP, "ask": ASK, "loud": LOUD, "own": OWN, "count": COUNT, "race": RACE, "script": SCRIPT, "inside": INSIDE,
+    for name, text in {"everyday": EVERYDAY, "named": NAMED, "keep": KEEP, "ask": ASK, "loud": LOUD, "own": OWN, "count": COUNT, "race": RACE, "script": SCRIPT, "inside": INSIDE,
                        "steady": STEADY, "queued": QUEUED, "drain": DRAIN, "shared": SHARED}.items():
         folder = root / name
         folder.mkdir()
@@ -196,6 +214,16 @@ def exercise(cli, provider, root, server):
         run([cli, "lock", source])
         run([cli, "build", source, "--out", binary, "--locked"])
         commands[name] = ([cli, "run", source], [binary])
+
+    # A further server is reached with the same right: without it the program does not lock.
+    manifest = root / "named" / "kscript.json"
+    granted = manifest.read_text(encoding="utf-8")
+    spec = json.loads(granted)
+    del spec["dependencies"]["kscript/redis"]["service"]
+    manifest.write_text(json.dumps(spec), encoding="utf-8")
+    run([cli, "lock", root / "named" / "main.test.kscript"], error="KS_GRANT")
+    manifest.write_text(granted, encoding="utf-8")
+    run([cli, "lock", root / "named" / "main.test.kscript"])
 
     # A script is written in the program, so data never becomes part of one.
     built = root / "script" / "built.test.kscript"
@@ -237,6 +265,8 @@ def exercise(cli, provider, root, server):
             config(redis=chosen)
             assert ask("everyday", native) == "passed"
             assert look() == {"redis": "ok"}
+        config(redis=server.url(), redisNamed={"stats": server.url("test", 3)})
+        assert ask("named", native) == "passed"
         with_password = server.url("", 0)
         config(redis=with_password)
         assert ask("own", native) == "denied"
