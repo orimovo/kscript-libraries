@@ -107,8 +107,6 @@ fn kind(type: FieldType): Field {
     if type.name == "slug" { return Field.slug }
     // A list, a map or a record is kept as JSON text.
     if type.name == "map" or type.name->endsWith("[]") { return Field.json }
-    if type.name == "date" { return Field.date }
-    if type.name == "datetime" { return Field.datetime }
     throw ModelError "Unsupported field type"
 }
 
@@ -284,8 +282,6 @@ fn scalar(item: Model, name: string, value: any): bool {
     if field == Field.real { return kind == "float" }
     if field == Field.boolean { return kind == "bool" }
     if field == Field.text { return kind == "string" }
-    // A stored date is text until the record type reads it, which checks it.
-    if (field == Field.date or field == Field.datetime) and kind == "string" { return true }
     return kind == field
 }
 
@@ -301,8 +297,6 @@ fn fits(shape: string, value: any): bool {
         return parts->count(fn(part) => not fits(inner, part)) == 0
     }
     if shape->startsWith("#") { return true }
-    // A date in a list is text until the record type reads it, as a column is.
-    if shape in ["date", "datetime"] and kind == "string" { return true }
     return kind == shape
 }
 
