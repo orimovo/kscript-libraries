@@ -2,6 +2,7 @@
 //! per worker. No listener, environment credentials or script-selected paths.
 #![forbid(unsafe_code)]
 mod ai;
+mod bucket;
 mod client;
 mod desktop;
 mod flight;
@@ -67,6 +68,9 @@ struct Config {
     mail: Option<mail::Settings>,
     #[serde(deserialize_with = "object")]
     ai: Option<ai::Settings>,
+    /// Buckets of S3-compatible servers, by name.
+    #[serde(deserialize_with = "object")]
+    buckets: Option<std::collections::BTreeMap<String, bucket::Settings>>,
     /// Without it `kscript-services-state.sqlite` beside the program.
     state: Option<String>,
     /// Without it `kscript-services-visits.sqlite` beside the program.
@@ -135,6 +139,7 @@ struct Services {
     crypto: bool,
     desktop: Option<desktop::Desktop>,
     client: Option<client::Client>,
+    buckets: Option<bucket::Buckets>,
     later: client::Later,
     oidc: Option<oidc::Oidc>,
     mail: mail::Mail,
@@ -275,6 +280,7 @@ impl Services {
             _ => None,
         };
         Ok(Self {
+            buckets: c.buckets.map(bucket::Buckets::open).transpose()?,
             identity,
             oidc,
             mail,
@@ -354,6 +360,34 @@ impl Services {
                 self.outside("http.wait")?;
                 self.client.as_ref().ok_or("denied")?;
                 return self.later.wait(named, flight);
+            }
+            Some(op @ ("http.add" | "http.drop")) => {
+                self.outside(op)?;
+                let client = self.client.as_mut().ok_or("denied")?;
+                let values = client.hold(op, data.unwrap_or_default())?;
+                return Ok((values, None));
+            }
+            Some("http.startHeld") if data.is_none() => {
+                self.outside("http.startHeld")?;
+                let client = self.client.as_mut().ok_or("denied")?;
+                let body = client.take_held();
+                return self.later.start(client, named, body);
+            }
+            Some("http.pause") if data.is_none() => {
+                self.outside("http.pause")?;
+                self.client.as_ref().ok_or("denied")?;
+                let [_, millis] = named else {
+                    return Err("input");
+                };
+                return client::pause(millis).map(|()| (vec![], None));
+            }
+            Some(op) if op.starts_with("bucket.") => {
+                self.outside(op)?;
+                return self
+                    .buckets
+                    .as_mut()
+                    .ok_or("denied")?
+                    .call(named, data, flight);
             }
             _ => {}
         }
