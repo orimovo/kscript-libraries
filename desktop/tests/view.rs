@@ -1243,6 +1243,41 @@ fn text_of_any_language_has_letters() {
 
 #[cfg(any(target_os = "macos", windows))]
 #[test]
+fn emoji_are_drawn() {
+    let mut app = harness(System::Macos, false, FORM);
+    app.run();
+    // Faces, a flag, a skin tone and a family are each one picture or more.
+    let words = ["😀", "🚀", "🌳", "❤️", "👍🏽", "🇳🇴", "👩\u{200d}👩\u{200d}👧"];
+    let font = egui::FontId::new(40.0, kscript_desktop::style::Weight::ALL[1].family());
+    for word in words {
+        app.ctx.fonts_mut(|fonts| {
+            fonts.layout_no_wrap(word.into(), font.clone(), egui::Color32::BLACK)
+        });
+        app.run();
+        let known = app.ctx.fonts_mut(|fonts| fonts.has_glyphs(&font, word));
+        assert!(known, "{word}");
+        let drawn = app.ctx.fonts_mut(|fonts| {
+            fonts.layout_no_wrap(word.into(), font.clone(), egui::Color32::BLACK)
+        });
+        assert!(
+            drawn.num_vertices > 0 && drawn.size().x > 0.0,
+            "{word} has no picture"
+        );
+    }
+    // The system has them in colour, and the text colour does not paint over that.
+    let colours = app.ctx.fonts(|fonts| {
+        let atlas = fonts.image();
+        atlas
+            .pixels()
+            .iter()
+            .filter(|pixel| pixel.a() > 200 && pixel.r().abs_diff(pixel.b()) > 60)
+            .count()
+    });
+    assert!(colours > 100, "{colours} coloured points");
+}
+
+#[cfg(any(target_os = "macos", windows))]
+#[test]
 fn every_weight_is_drawn_in_its_own_way() {
     let mut app = harness(System::Macos, false, FORM);
     app.run();
