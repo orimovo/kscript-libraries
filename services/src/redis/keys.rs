@@ -1,6 +1,8 @@
 //! What an application may do with Redis: text values with an end, counters
-//! and lists. No raw command and no script, so that a name keeps applications
-//! apart, and one server can hold the queue and the shared state as well.
+//! and lists. No raw command, so that a name keeps applications apart, and one
+//! server can hold the queue and the shared state as well. A script of the
+//! application's own gets past all of that, so it is off unless the settings
+//! file turns it on.
 use super::{BAD, Place, Redis, Result, Value};
 use crate::{identity::bound, jobs::slug};
 use serde::Deserialize;
@@ -13,6 +15,7 @@ const MAX_VALUE: usize = 1_000_000;
 const MAX_TTL_MS: i64 = 315_360_000_000;
 const MAX_KEYS: usize = 1_000;
 const PAGE: i64 = 1_000;
+const MAX_SCRIPT: usize = 64 << 10;
 /// Of the queue and the shared state.
 const OWN: &str = "{kscript_";
 
@@ -23,6 +26,8 @@ pub struct Settings {
     pub url: String,
     ca: Option<String>,
     name: Option<String>,
+    #[serde(default)]
+    scripts: bool,
 }
 
 impl Settings {
@@ -32,6 +37,7 @@ impl Settings {
             url,
             ca: None,
             name: None,
+            scripts: false,
         }
     }
 }
@@ -44,6 +50,7 @@ pub fn settings<'de, D: serde::Deserializer<'de>>(
             url,
             ca: None,
             name: None,
+            scripts: false,
         },
         value @ serde_json::Value::Object(_) => {
             serde_json::from_value(value).map_err(serde::de::Error::custom)?
@@ -56,6 +63,7 @@ pub fn settings<'de, D: serde::Deserializer<'de>>(
 pub struct Keys {
     redis: Redis,
     prefix: String,
+    scripts: bool,
 }
 
 fn flag(changed: bool) -> Reply {
@@ -83,6 +91,21 @@ fn number(value: Value) -> Result<i64> {
     }
 }
 
+/// What a script gave back, which can hold lists in lists.
+fn json(value: Value) -> Result<serde_json::Value> {
+    Ok(match value {
+        Value::Nothing => serde_json::Value::Null,
+        Value::Number(number) => number.into(),
+        Value::List(items) => items
+            .into_iter()
+            .map(json)
+            .collect::<Result<Vec<_>>>()?
+            .into(),
+        Value::Fault(_) => return Err("script_failed"),
+        value => text(value)?.into(),
+    })
+}
+
 fn data(value: &str) -> Result<&[u8]> {
     if value.len() > MAX_VALUE {
         return Err("limit");
@@ -102,7 +125,11 @@ impl Keys {
             Some(name) => format!("{name}:"),
             None => String::new(),
         };
-        Ok(Self { redis, prefix })
+        Ok(Self {
+            redis,
+            prefix,
+            scripts: settings.scripts,
+        })
     }
 
     fn key(&self, name: &str) -> Result<Vec<u8>> {
@@ -121,6 +148,9 @@ impl Keys {
         self.redis.begin();
         if op == "getMany" {
             return self.many(rest);
+        }
+        if op == "run" {
+            return self.script(rest);
         }
         let (name, rest) = match rest {
             [] if op == "ping" => {
@@ -181,6 +211,44 @@ impl Keys {
             }
             _ => Err("operation"),
         }
+    }
+
+    /// A script of the application's own: the text, how many keys follow, the
+    /// keys and then its arguments. The keys are checked like every other, but
+    /// the script itself reaches every key that the user of the address may.
+    fn script(&mut self, fields: &[String]) -> Reply {
+        if !self.scripts {
+            return Err("scripts_off");
+        }
+        let [script, count, rest @ ..] = fields else {
+            return Err("operation");
+        };
+        let count = bound(count, 0, MAX_KEYS as i64)? as usize;
+        if count > rest.len() {
+            return Err("input");
+        }
+        let (names, args) = rest.split_at(count);
+        if script.is_empty()
+            || script.len() > MAX_SCRIPT
+            || args.len() > MAX_KEYS
+            || args.iter().map(String::len).sum::<usize>() > MAX_VALUE
+        {
+            return Err("limit");
+        }
+        let keys = names
+            .iter()
+            .map(|name| self.key(name))
+            .collect::<Result<Vec<_>>>()?;
+        let count = count.to_string();
+        let mut parts: Vec<&[u8]> = vec![b"EVAL", script.as_bytes(), count.as_bytes()];
+        parts.extend(keys.iter().map(Vec::as_slice));
+        parts.extend(args.iter().map(String::as_bytes));
+        // What the server says about a script stays here, as for every command.
+        let answer = self.redis.ask(&parts).map_err(|code| match code {
+            "refused" => "script_failed",
+            code => code,
+        })?;
+        Ok(vec![json(answer)?.to_string()])
     }
 
     /// For each key whether it is there, and its value.
