@@ -1235,6 +1235,9 @@ fn listStyle(parts: list<Part>): int {
     return 0
 }
 
+// A label stands at every citation, so a long one is cut.
+fn short(text: string): string => text.length > 60 ? text->slice(0, 59)->trim() + "…" : text
+
 // `Miller, Ann` and `Ann Miller` are both Miller. A name that ends in a comma
 // stands for itself, such as `World Health Organization,`.
 fn surname(name: string): string => name->contains(",") ? name->before(",")->trim() : name->trim()->split(" ")->last()
@@ -1265,7 +1268,7 @@ fn sentence(text: string): string => text->endsWith(".") or text->endsWith("?") 
 // One entry of the list. `year` has the letter that tells two of one year apart.
 fn entry(source: Source, year: string, byAuthor: bool): Item {
     var spans: list<Span> = []
-    let authors = authorsOf(source)
+    let authors = plain(authorsOf(source))->replace("\n", " ")
     if byAuthor {
         spans->push(spanFrom(authors == "" ? "" : authors + " ", "", ""))
         spans->push(spanFrom("({year}). ", "", ""))
@@ -1333,7 +1336,7 @@ fn citedPages(doc: Document): list<Page> {
             if at >= 26 { wrong(0, "more than 26 sources of {byWhom(source)} have the year {year}") }
             year += "abcdefghijklmnopqrstuvwxyz"->slice(at, at + 1)
         }
-        words[source.key] = byAuthor ? "{plain(byWhom(source))} {year}" : "{number}"
+        words[source.key] = byAuthor ? "{short(plain(byWhom(source))->replace("\n", " "))} {short(year)}" : "{number}"
         items->push(entry(source, year, byAuthor))
     }
     let list: list<Part> = items.length == 0 ? [] : [Part.items(items: items, style: byAuthor ? ListStyle.bullets : ListStyle.numbers, start: 1)]
@@ -1444,6 +1447,7 @@ export fn bibtex(source: string): list<Source> {
     var found: list<Source> = []
     var keys: map = {}
     var strings: map = {}
+    var expanded = 0
     // Where the reader stands: out, type, open, key, name, equals, value, braced, quoted, word, after, skip.
     var state = "out"
     var held = ""
@@ -1499,7 +1503,10 @@ export fn bibtex(source: string): list<Source> {
                     held += char
                     continue
                 }
-                value += strings->get(held->lower(), held)
+                let word: string = strings->get(held->lower(), held)
+                expanded += word.length
+                if expanded > MOST_BIBTEX { tooLarge("characters of BibTeX", expanded, MOST_BIBTEX, "Use each string of the file less often.") }
+                value += word
                 held = ""
                 state = "after"
             }

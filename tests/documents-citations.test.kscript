@@ -116,6 +116,25 @@ let names = "a and "->repeat(1333)
 assert(document.bibtex('@book{a, title = {t}, author = {' + names + 'bb}}')[0].authors.length == 1334)
 assert(problem(fn() => "{document.bibtex('@book{a, title = {t}, author = {' + names + 'bbb}}').length}") != "")
 
+// A name is data: a control character in it reaches no format.
+let odd = [document.Source(key: "o", title: "Owls", authors: ["A\u0001nn Miller"], year: "20\u000120")]
+for style in [document.ReferenceStyle.numbered, document.ReferenceStyle.authorYear] {
+    let made = document.new()->markdown("See [@o].", sources: odd)->references(style: style)
+    has(made->toText(width: 200), "Miller")
+    assert(not made->toText()->contains("\u0001") and not made->toLatex()->contains("\u0001") and not made->toHtml()->contains("\u0001"))
+}
+
+// The strings that a file defines count where they are used.
+let defined = '@string{big = "' + "x"->repeat(1000) + '"}' + "\n"
+fn used(times: int): string => '@book{a, title = big' + " # big"->repeat(times - 1) + '}'
+assert(document.bibtex(defined + used(200))[0].title.length == 200000)
+assert(over(fn() => "{document.bibtex(defined + used(201)).length}") != "")
+
+// A long name or title is cut where it stands in the text.
+let tall = [document.Source(key: "l", title: "y"->repeat(5000))]
+let cut = document.new()->markdown("[@l]", sources: tall)->references(style: document.ReferenceStyle.authorYear)->toText(width: 200)
+assert(cut->startsWith("(y") and not cut->split("\n")[0]->contains("y"->repeat(81)))
+
 // Each limit, filled up to it.
 assert(document.bibtex("x"->repeat(200000)).length == 0)
 assert(over(fn() => "{document.bibtex("x"->repeat(200001)).length}") != "")
