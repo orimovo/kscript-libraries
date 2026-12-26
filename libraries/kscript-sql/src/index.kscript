@@ -183,6 +183,17 @@ export fn change(action: Action, migrations: list, from: int = 0, take: int = 0,
     }
 }
 
+/// What the program has sent to the database, so that a test can count the queries of a page:
+/// `let before = sql.sent().count`. `texts` holds the last 100 statements, oldest first, each cut to
+/// 300 characters. Values are never in them. Each worker of a server counts its own. Needs
+/// kscript-services 0.1.0-rc.35 or later.
+export fn sent(): Sent {
+    let reply = service.call(["sql.sent"])
+    if reply.code == "denied" => throw SqlError "This program may not use the database. Name the service with --service"
+    if not reply.ok => throw SqlError "sql.sent() needs kscript-services 0.1.0-rc.35 or later"
+    return {count: reply.values[0]->toInt(), texts: reply.values->skip(1)}
+}
+
 export interface Column { name: string, type: string, nullable: bool, default: string?, key: bool }
 export interface Index { name: string, columns: list<string>, unique: bool }
 export interface Reference { columns: list<string>, table: string, keys: list<string> }
@@ -243,6 +254,7 @@ fn parts(table: string, kind: string): list {
     return found.rows->filter(fn(row) => row.table == table and row.part == kind)
 }
 fn said(value: any): string? => value == null ? null : "{value}"
+
 
 /// Every table of a SQLite database in detail: one row for each table, column, index and reference.
 export fn describe(): Rows => decodeRows(service.call(["sql.describe"]))
