@@ -6,8 +6,11 @@ import "kscript/calendar" as calendar
 
 orm Book { id: orm.Id, title: string, published: date, sold: datetime? = null }
 orm Trip { id: orm.Id, city: string, day: date? = null, left: datetime? = null, days: list<date>? = null, seen: list<datetime>? = null }
+orm Person { id: orm.Id, name: string, visits: orm.HasMany<Visit>(by: .person_id) }
+orm Visit { id: orm.Id, person_id: Person.Id, day: date? = null }
+orm Note { id: orm.Id, owner: orm.Owner, day: date? = null }
 
-let plan = [database.tables([Book, Trip])]
+let plan = [database.tables([Book, Trip, Person, Visit, Note])]
 assert(database.migrate(plan) == 1)
 fn titles(rows: list<Book>): string => rows->sortBy(.published)->map(fn(book) => book.title)->join("")
 
@@ -88,6 +91,29 @@ assert(sql.execute("UPDATE trips SET \"left\" = '2026-03-01 12:00' WHERE id = 2"
 assert(place(fn() => Trip->find(2)) == "left 2")
 assert(sql.execute("UPDATE trips SET days = '[\"2026-02-31\"]' WHERE id = 4").ok)
 assert(place(fn() => Trip->find(listed.id)) == "days 4")
+// A list of dates whose text is no JSON at all is refused in the same way.
+assert(sql.execute("UPDATE trips SET days = 'soon' WHERE id = 4").ok)
+assert(place(fn() => Trip->find(listed.id)) == "days 4")
+
+// Two rows hold the same bad text. The error names the row that was read, never
+// another one, also where the read itself chose the row.
+let ann = Person->create(name: "ann")
+let bob = Person->create(name: "bob")
+Visit->create(person_id: ann.id, day: "2026-01-01")
+Visit->create(person_id: bob.id, day: "2026-01-01")
+Note->ownedBy("ann")->create(day: "2026-01-01")
+Note->ownedBy("bob")->create(day: "2026-01-01")
+assert(sql.execute("UPDATE visits SET day = '2026-02-31'").ok)
+assert(sql.execute("UPDATE notes SET day = '2026-02-31'").ok)
+assert(place(fn() => Visit->find(2)) == "day 2")
+assert(place(fn() => Person->where(name: "bob")->with([.visits])->rows(5)) == "day 2")
+assert(place(fn() => Visit->fromSql("SELECT * FROM visits WHERE person_id = $1", params: [bob.id])) == "day 2")
+assert(place(fn() => Note->anyOwner()->fromSql("SELECT * FROM notes WHERE owner = $1", params: ["bob"])) == "day 2")
+assert(place(fn() => Note->ownedBy("bob")->find(2)) == "day 2")
+// A read of one column has no row of its own, and names one that it may read.
+assert(place(fn() => Visit->where(person_id: bob.id)->pluck(.day)) == "day 2")
+assert(place(fn() => Visit->where(person_id: bob.id)->max(.day)) == "day 2")
+assert(place(fn() => Note->ownedBy("bob")->max(.day)) == "day 2")
 
 assert(sql.rollback(migration.plan(plan, sql.dialect())).ok)
 echo "storage passed"
