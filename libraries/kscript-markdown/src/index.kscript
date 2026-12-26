@@ -42,7 +42,7 @@ struct Raw { kind: string, depth: int = 0, text: string = "", label: string = ""
 // with its texts in paragraphs, and `ids` the anchor of each heading.
 // `classes` has the class of a heading or paragraph written as `\{.name\}`,
 // and `added` how much `extras` add.
-struct Page { kinds: list<string>, depths: list<int>, texts: list<string>, labels: list<string>, loose: map, ids: map, options: Options, classes: map = {}, added: int = 0 }
+struct Page { kinds: list<string>, depths: list<int>, texts: list<string>, labels: list<string>, loose: map, ids: map, options: Options, classes: map = {} }
 
 view Blocks(page: Page, parent: int, tight: bool) {
     ```html
@@ -2078,7 +2078,7 @@ fn parse(source: string, options: Options, most: int = 65536): Page {
         // What the definitions add stands on the same page.
         if long and weight + added > 800000 => throw MarkdownError "Expected a shorter text: with its link definitions this one is too much for one page"
     }
-    let extra = options.more ? extended(text, page, options.headingIds) : 0
+    if options.more { extended(text, page, options.headingIds) }
     // Emphasis takes the most steps to read. Headings full of it, read once for
     // the anchor and once for the page, would go beyond the steps of a run, and
     // that cannot be caught.
@@ -2090,12 +2090,12 @@ fn parse(source: string, options: Options, most: int = 65536): Page {
         for name, note in page.options.notes { marks += emphasis(note[1], options.more) }
         if marks > 10000 => throw MarkdownError "Expected at most 10000 marks of emphasis outside code"
     }
-    return page->set("added", extra)
+    return page
 }
 
 // What `extras` add to a page: what they write again or longer than the source.
 // Only that is limited here, so a long text alone is never refused.
-fn extended(text: string, page: Page, headingIds: bool): int {
+fn extended(text: string, page: Page, headingIds: bool) {
     var added = 10 * (text->countOf("==") + text->countOf("^"))
     var drawn = ""
     if page.options.notes.length > 0 or page.options.short.length > 0 {
@@ -2133,7 +2133,6 @@ fn extended(text: string, page: Page, headingIds: bool): int {
         }
     }
     if added > 300000 => throw MarkdownError "Expected at most 300000 bytes that `extras` adds: footnotes and abbreviations written again, captions and anchors"
-    return added
 }
 
 // The text of a part as it is read: a cell of a table without the `\` of a
@@ -2167,9 +2166,9 @@ fn drawn(source: string, options: Options, most: int): view.Html {
     let headingIds = options.headingIds
     let ids = headingIds ? contents(page).ids : {}
     let made: view.Html = Whole(Page(kinds: page.kinds, depths: page.depths, texts: page.texts, labels: page.labels, loose: page.loose, ids: ids, options: page.options, classes: page.classes), footnotes(page.options), unnoted(page.options))
-    // A reply holds 1 MiB, and nothing can catch a longer one. The page is
-    // measured, not estimated, when `extras` added to it.
-    if page.added > 0 and made->toString()->toBytes().length > 1000000 => throw MarkdownError "Expected a page of at most 1000000 bytes with what `extras` adds"
+    // A reply holds 1 MiB, and nothing can catch a longer one. With `extras`
+    // the page is measured, not estimated: they also change what is code.
+    if options.more and made->toString()->toBytes().length > 1000000 => throw MarkdownError "Expected a page of at most 1000000 bytes with `extras`"
     return made
 }
 

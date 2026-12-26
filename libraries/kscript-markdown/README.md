@@ -176,7 +176,7 @@ let block: view.Html = view.unsafeRaw(about)
 | The values of `blocks` | 1,040,000 bytes. A block takes about 90 on top of its words, and a change of the look or address about 30 |
 | Marks of emphasis | 10,000 outside code blocks. `*`, `**`, `_`, `__`, `~` and `~~` are one each, and with `extras` `==` and `^`, also in footnotes |
 | Footnotes and abbreviations | 1,000 and 100. The names of the abbreviations make one pattern: about 800 characters together always fit |
-| What `extras` add | 300,000 bytes: footnotes and abbreviations written again, link definitions used in footnotes, picture captions and heading anchors. Also refused when the extras add something and the page would pass 1,000,000 bytes, as a reply holds 1 MiB |
+| What `extras` add | 300,000 bytes: footnotes and abbreviations written again, link definitions used in footnotes, picture captions and heading anchors. Any page with `extras` over 1,000,000 bytes is refused too, also when they add nothing, as a reply holds 1 MiB |
 
 A text without `extras` has no limit from them. A long article with all of them is drawn: 251 kB of headings, a list of contents, footnotes, abbreviations and pictures gave a 296 kB page. Give `most: 262144` for an article over 65,536 characters.
 
