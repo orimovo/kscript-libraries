@@ -122,6 +122,13 @@ class Workflow(unittest.TestCase):
         # Its upload and the two jobs that take it. Never `native-`, which a release collects.
         self.assertEqual(names, ["host-linux-x64-${{ needs.discover.outputs.compiler }}"] * 3)
 
+    def test_companions_cache_each_cargo_target_separately(self):
+        # rust-cache prunes a target to the dependencies of one workspace at a time.
+        for workflow, expected in (("branch", 1), ("libraries", 2)):
+            source = (ROOT / f".github/workflows/{workflow}.yml").read_text()
+            pairs = re.findall(r"(?m)^ +services -> (\S+)\n +registry -> (\S+)$", source)
+            self.assertEqual(pairs, [("../target/services", "../target/registry")] * expected, workflow)
+
     def test_branch_service_jobs_share_one_build(self):
         workflow = (ROOT / ".github/workflows/branch.yml").read_text()
         build, jobs = workflow.split("\n  service-build:\n")[1].split("\n  services:\n")

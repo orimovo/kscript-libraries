@@ -133,6 +133,8 @@ Push the branch and read its run:
 
 `gh run list --branch BRANCH` finds a run and `gh run view RUN_ID --log-failed` shows what failed. An older branch needs these files first, so merge main into it. Both runs use the lists in [tools/test_packages.sh](tools/test_packages.sh) and [tools/test_services.sh](tools/test_services.sh). Add a new check there. The service list runs in three jobs, the parts of [tools/test_list.sh](tools/test_list.sh); a new check is in `rest` unless that file names it. Each run names every test with its time and ends with the ten slowest. Use those times to balance all three parts. Branch tests and Other KScript build the host, catalogue and native service once for the three service jobs. Each job still starts its own stores.
 
+The live tests run Chromium, Firefox and WebKit concurrently. Each browser gets its own server and upload directory for each of the VM and standalone runs. The native companion jobs cache services and registry in separate Cargo targets because the cache action removes dependencies outside each workspace before saving. Linux release binaries still come from a separate Debian build.
+
 The [workflow](.github/workflows/libraries.yml) builds the language host from one commit, checks the candidate MCP and LSP packages with real client transcripts, then runs the package tests on both the VM and standalone programs. The native tests require a Rust toolchain on the test machine. For the web tests use a KScript CLI with host support and allow a temporary loopback listener.
 
 ```sh

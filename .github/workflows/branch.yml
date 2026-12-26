@@ -261,7 +261,6 @@ jobs:
     env:
       PLATFORM: linux-x64
       RUSTUP_TOOLCHAIN: 1.91.1
-      CARGO_TARGET_DIR: ${{ github.workspace }}/target/native
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -271,8 +270,8 @@ jobs:
         with:
           key: linux-x64
           workspaces: |
-            services -> ../target/native
-            registry -> ../target/native
+            services -> ../target/services
+            registry -> ../target/registry
           save-if: false
       - name: Compile and test the optional tools
         run: bash tools/companions.sh
