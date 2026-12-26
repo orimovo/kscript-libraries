@@ -170,13 +170,15 @@ let block: view.Html = view.unsafeRaw(about)
 | --- | --- |
 | Whole text | 65,536 characters and 10,000 lines. `most` raises the characters to at most 262,144 |
 | A text over 65,536 characters | Also 20,000 marks of links, code, cells, formulas and backslashes together, 20,000 `(` and `%` together, and about 800,000 bytes of page. Ordinary guides are far below both |
-| A page with `extras` | About 800,000 bytes, also for a short text. A figure counts its description twice, and an anchor the words of its heading |
 | Link definitions | 1,000, with 200,000 characters of addresses and titles. Their uses add at most 300,000 characters to a page |
 | One line | 9,999 characters |
 | Blocks | 10,000. Each list, item, quote and paragraph is one, so the longest list has 4,999 items |
 | The values of `blocks` | 1,040,000 bytes. A block takes about 90 on top of its words, and a change of the look or address about 30 |
 | Marks of emphasis | 10,000 outside code blocks. `*`, `**`, `_`, `__`, `~` and `~~` are one each, and with `extras` `==` and `^`, also in footnotes |
-| Footnotes and abbreviations | 1,000 and 100. Their words, counted at each use, add at most 300,000 characters to a page. The names of the abbreviations make one pattern: about 800 characters together always fit |
+| Footnotes and abbreviations | 1,000 and 100. The names of the abbreviations make one pattern: about 800 characters together always fit |
+| What `extras` add | 300,000 bytes: footnotes and abbreviations written again, link definitions used in footnotes, picture captions and heading anchors. Also refused when the extras add something and the page would pass 1,000,000 bytes, as a reply holds 1 MiB |
+
+A text without `extras` has no limit from them. A long article with all of them is drawn: 251 kB of headings, a list of contents, footnotes, abbreviations and pictures gave a 296 kB page. Give `most: 262144` for an article over 65,536 characters.
 
 Marks take time. The hardest text of full size takes about 35 million of the 50 million steps that one run has, which took 0.7 seconds in a request on a Mac. One of 8,000 characters takes at most 7 million steps. Set such a limit for text from strangers, above all where a page shows several.
 

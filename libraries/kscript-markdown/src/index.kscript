@@ -1518,7 +1518,7 @@ fn heft(found: list<Definition>): int {
 
 // The characters that definitions add to the page: an address written once
 // can be used on every line, so the uses are counted before anything is drawn.
-fn repeated(page: Page, refs: map, noted: string): int {
+fn repeated(page: Page, refs: map): int {
     var texts: list<string> = []
     var rows: list<string> = []
     for at in 0..page.kinds.length {
@@ -1528,11 +1528,36 @@ fn repeated(page: Page, refs: map, noted: string): int {
             texts->push(page.texts[at])
         }
     }
-    var same = (texts->join("\u0000") + "\u0000" + rows->join("\u0000") + "\u0000" + noted)->lower()->replace("\t", " ")->replace("\n", " ")
+    return addressed(texts->join("\u0000") + "\u0000" + rows->join("\u0000"), refs, false)
+}
+
+// The same for the uses in `text`. `encoded` counts an address as the page
+// writes it.
+fn addressed(text: string, refs: map, encoded: bool): int {
+    var same = text->lower()->replace("\t", " ")->replace("\n", " ")
     while same->contains("  ") { same = same->replace("  ", " ") }
     same = same->replace("[ ", "[")->replace(" ]", "]")
     var size = 0
-    for name, known in refs { size += same->countOf("[" + name + "]") * (escapedSize(known[0]) + escapedSize(known[1])) }
+    for name, known in refs {
+        let url: string = known[0]
+        let wide = encoded and url->startsWith("#") and url->toBytes().length > url.length
+        size += same->countOf("[" + name + "]") * ((wide ? 3 * url->toBytes().length : escapedSize(url)) + escapedSize(known[1]))
+    }
+    return size
+}
+
+// What `%` codes add to the links of a text: the page writes a `#` address with
+// letters beyond ASCII as three bytes for each byte.
+fn encodedExtra(text: string): int {
+    var size = 0
+    for line in text->split("\n") {
+        if not line->contains("](#") and not line->contains("](<#") { continue }
+        for part in line->split("](")->skip(1) {
+            if not part->startsWith("#") and not part->startsWith("<#") { continue }
+            let url = part->split(")")[0]
+            if url->toBytes().length > url.length { size += 2 * url->toBytes().length }
+        }
+    }
     return size
 }
 
@@ -1541,7 +1566,7 @@ fn repeated(page: Page, refs: map, noted: string): int {
 fn noteSize(words: string): int {
     var marks = 0
     for mark in ["[", "`", "<", "|", "$", "\\", "*", "_", "~", "=", "^", "@", "://", "\n"] { marks += words->countOf(mark) }
-    return escapedSize(words) + 40 * marks + 40
+    return escapedSize(words) + encodedExtra(words) + 40 * marks + 40
 }
 
 // The bytes of a text at most once the page has escaped it. A view writes `"`
@@ -1563,8 +1588,6 @@ fn weigh(text: string): int {
     if marks > 20000 or text->countOf("(") + text->countOf("%") > 20000 => return 800001
     var size = escapedSize(text) + 40 * marks + 20 * text->countOf("\n")
     for mark in ["*", "_", "~"] { size += 10 * text->countOf(mark) }
-    // An address that is a link stands twice, in `href` and as its text.
-    if text->contains("://") or text->contains("@") { size += 4 * text->countOf("&") }
     // Each keyword of KScript code sits in a `span`.
     if text->contains("kscript") {
         for word in ["export", "import", "fn", "let", "var", "if", "else", "for", "in", "while", "return", "echo"] { size += 30 * text->countOf(word) }
@@ -2063,54 +2086,19 @@ fn parse(source: string, options: Options, most: int = 65536): Page {
     for line in lines {
         if line.length > 9999 => throw MarkdownError "Expected at most 9999 characters in a line"
     }
-    // One bound for the whole page: what the source takes, and all that is
-    // written again. Ordinary text is far below it. A short text is weighed only
-    // with `extras`, which writes more of it twice.
+    // Ordinary text is far below this.
     let long = source.length > 65536
-    let weight = long or options.more ? weigh(text) : 0
+    let weight = long ? weigh(text) : 0
     if weight > 800000 => throw MarkdownError "Expected a shorter text: this long one has too many marks, quotes or keywords for one page"
     let page = blocksOf(lines, options)
-    // What is written once and shown often is counted before anything is drawn.
-    // The words of a footnote stand at each use of it in `blocks`, so they are
-    // counted so often, with the addresses and abbreviations inside them.
-    var added = 0
-    var said: list<string> = []
-    var drawn = ""
-    if page.options.notes.length > 0 or page.options.short.length > 0 {
-        drawn = (0..page.kinds.length)->map(fn(at) => asDrawn(page.kinds[at], page.texts[at]))->join("\u0000")
-    }
-    if page.options.notes.length > 0 {
-        let shown = drawn->lower()
-        for name, note in page.options.notes {
-            let uses = shown->countOf("[^" + name + "]")
-            added += uses * noteSize(note[1])
-            if added > 300000 or weight > 0 and weight + added > 800000 => throw MarkdownError "Expected at most 300000 characters of footnotes on the page"
-            said->push((note[1] + "\u0000")->repeat(uses))
-        }
-    }
-    let noted = said->join("")
+    var links = 0
     if page.options.refs.length > 0 {
-        let links = repeated(page, page.options.refs, noted)
+        links = repeated(page, page.options.refs)
         if links > 300000 => throw MarkdownError "Expected at most 300000 characters of addresses from link definitions"
-        added += links
+        // What the definitions add stands on the same page.
+        if long and weight + links > 800000 => throw MarkdownError "Expected a shorter text: with its link definitions this one is too much for one page"
     }
-    if page.options.short.length > 0 {
-        let shown = drawn + "\u0000" + noted
-        for name, words in page.options.short { added += shown->countOf(name) * (escapedSize(words) + 30) }
-    }
-    if added > 300000 => throw MarkdownError "Expected at most 300000 characters of footnotes, abbreviations and addresses on the page"
-    // It all stands on the same page. A figure writes its description twice,
-    // and an anchor the words of its heading.
-    if weight > 0 {
-        for at in 0..page.kinds.length {
-            if page.kinds[at] == "figure" { added += escapedSize(page.texts[at]) + 60 }
-            if options.headingIds and page.kinds[at] == "heading" {
-                let title = page.texts[at]
-                added += escapedSize(title.length > 200 ? title->slice(0, 200) : title) + 10
-            }
-        }
-        if weight + added > 800000 => throw MarkdownError "Expected a shorter text: with what is written twice this one is too much for one page"
-    }
+    if options.more { bounded(text, page, options.headingIds, links) }
     // Emphasis takes the most steps to read. Headings full of it, read once for
     // the anchor and once for the page, would go beyond the steps of a run, and
     // that cannot be caught.
@@ -2123,6 +2111,60 @@ fn parse(source: string, options: Options, most: int = 65536): Page {
         if marks > 10000 => throw MarkdownError "Expected at most 10000 marks of emphasis outside code"
     }
     return page
+}
+
+// Refuses a page that `extras` makes too much of. Only what they write again or
+// longer than the source is limited, so a long text alone is never refused
+// here. `links` is what the link definitions add.
+fn bounded(text: string, page: Page, headingIds: bool, links: int) {
+    var added = 10 * (text->countOf("==") + text->countOf("^"))
+    var drawn = ""
+    if page.options.notes.length > 0 or page.options.short.length > 0 or page.options.refs.length > 0 {
+        drawn = (0..page.kinds.length)->map(fn(at) => asDrawn(page.kinds[at], page.texts[at]))->join("\u0000")
+    }
+    // The words of a footnote stand at each use of it in `blocks`, with the
+    // addresses and abbreviations inside them.
+    var said: list<string> = []
+    if page.options.notes.length > 0 {
+        let shown = drawn->lower()
+        for name, note in page.options.notes {
+            let uses = shown->countOf("[^" + name + "]")
+            added += uses * 50 + (uses > 1 ? uses - 1 : 0) * noteSize(note[1])
+            // Before the words are copied to be counted.
+            if added > 300000 => throw MarkdownError "Expected at most 300000 bytes of footnotes that `extras` writes again"
+            said->push((note[1] + "\u0000")->repeat(uses))
+        }
+    }
+    let noted = said->join("")
+    if page.options.refs.length > 0 and noted != "" { added += addressed(noted, page.options.refs, true) }
+    if page.options.short.length > 0 {
+        let shown = drawn + "\u0000" + noted
+        for name, words in page.options.short { added += shown->countOf(name) * (escapedSize(words) + 30) }
+    }
+    // A figure writes its description again, and an anchor the words of its
+    // heading: at most 200 characters of the words that show.
+    for at in 0..page.kinds.length {
+        if page.kinds[at] == "figure" { added += escapedSize(page.texts[at]) + 60 }
+        if headingIds and page.kinds[at] == "heading" {
+            let size = 2 * escapedSize(page.texts[at])
+            added += (size > 800 ? 800 : size) + 12
+        }
+    }
+    if added > 300000 => throw MarkdownError "Expected at most 300000 bytes that `extras` adds: footnotes and abbreviations written again, captions and anchors"
+    // A reply holds 1 MiB, and nothing can catch a page beyond it. A table of
+    // any length is drawn, as long as `extras` adds nothing to it.
+    if added == 0 => return
+    var size = added + escapedSize(text) + encodedExtra(text) + 45 * page.kinds.length
+    if links > 0 { size += addressed(drawn, page.options.refs, true) }
+    var marks = 0
+    for mark in ["[", "]", "`", "@", "<", "$", "\\", "https://"] { marks += text->countOf(mark) }
+    size += 40 * marks + 24 * text->countOf("|") + 25 * text->countOf(">") + 20 * text->countOf("\n")
+    for mark in ["*", "_", "~"] { size += 10 * text->countOf(mark) }
+    if text->contains("://") or text->contains("@") { size += 4 * text->countOf("&") }
+    if text->contains("kscript") {
+        for word in ["export", "import", "fn", "let", "var", "if", "else", "for", "in", "while", "return", "echo"] { size += 30 * text->countOf(word) }
+    }
+    if size > 1000000 => throw MarkdownError "Expected a page of at most 1000000 bytes with what `extras` adds"
 }
 
 // The text of a part as it is read: a cell of a table without the `\` of a

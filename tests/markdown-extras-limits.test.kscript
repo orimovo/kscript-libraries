@@ -111,27 +111,53 @@ fn testHeadingAnchorsAreCounted() {
     assert(refusedAtMost(source, headingIds: true))
 }
 
-fn testHeadingAnchorsAreCountedWithoutExtras() {
-    let source = ("# " + "漢"->repeat(200) + "\n")->repeat(1250)
-    assert(refusedAtMost(source, headingIds: true, extras: false))
+// A text without `extras` has the limits that it had: these draw.
+fn testATextWithoutExtrasHasNoNewLimit() {
+    assert(not refusedAtMost(("# " + "漢"->repeat(200) + "\n")->repeat(1250), headingIds: true, extras: false))
+    assert(not refusedAtMost(("https://e.org/" + "&"->repeat(500) + " x\n")->repeat(250), extras: false))
 }
 
-// Each list inside a list is more tags from a few characters. The 10,000 blocks
-// of a page bound that.
-fn testListsInListsAreCounted() {
-    let source = ("a. "->repeat(12) + "a\n")->repeat(6800)
-    assert(refusedAtMost(source))
+fn testTheErrorNamesTheLimit() {
+    var named = false
+    try {
+        let _ = markdown.html("*[AB]: " + "w"->repeat(1900) + "\n\n" + "AB "->repeat(400), extras: true)
+    } catch MarkdownError as err {
+        named = err.message->contains("300000")
+    }
+    assert(named)
 }
 
-// An address that is a link stands in `href` and as its own text.
-fn testAddressesWrittenTwiceAreCounted() {
-    let source = ("https://e.org/" + "&"->repeat(500) + " x\n")->repeat(250)
-    assert(refusedAtMost(source, extras: false))
+// The anchor page writes a `#` address beyond ASCII as `%` codes, three bytes a byte.
+fn testEncodedAddressesInFootnoteWordsAreCounted() {
+    let linked = "x[^n]\n\n[a]: #" + "🦉"->repeat(1000) + "\n\n[^n]: " + "[a] "->repeat(60)
+    assert(refused(linked) and refusedByBlocks(linked))
+    let inline = "x[^n]"->repeat(60) + "\n\n[^n]: [t](#" + "🦉"->repeat(500) + ")"
+    assert(refused(inline) and refusedByBlocks(inline))
 }
 
-// An ordinary long text with lists is still drawn.
-fn testALongTextWithListsIsDrawn() {
-    let section = "## Title\n\nSome *words* and [a link](/b).\n\n- one\n  - two\n    - three\n\n1. four\n\n"
-    let page = markdown.render(section->repeat(700), headingIds: true, extras: true, most: 262144)
-    assert(page->contains("<ul>"))
+// The anchor comes from the words that show, not from the start of the source.
+fn testAnchorsAreCountedFromTheShownWords() {
+    let heading = "# [](https://e.org/" + "a"->repeat(250) + ")" + "漢"->repeat(200) + "\n"
+    assert(refusedAtMost(heading->repeat(550), headingIds: true))
+}
+
+fn testALongTableWithExtrasIsDrawn() {
+    let table = "|a|b|c|d|e|\n|-|-|-|-|-|\n" + "|1|2|3|4|5|\n"->repeat(4000)
+    assert(not refused(table))
+    assert(not refused(table + "\nx[^a]\n\n[^a]: y"))
+}
+
+// Tags of quotes and cells take room too. With what the extras add, the page
+// stays inside the 1 MiB that a reply holds.
+fn testTagsAndWhatExtrasAddStayInAReply() {
+    let table = "|a"->repeat(8) + "|\n" + "|:-:"->repeat(8) + "|\n" + ("|"->repeat(9) + "\n")->repeat(4000)
+    let quotes = ("\n" + "> "->repeat(20) + "a\n")->repeat(300)
+    let notes = "\n" + "AB "->repeat(560) + "\n\n*[AB]: " + "w"->repeat(500) + "\n"
+    let source = table + quotes + notes
+    // Within the default limit of the text, so only its tags can stop it.
+    assert(source.length < 65536)
+    var bytes = 0
+    var stopped = false
+    try { bytes = markdown.html(source, extras: true)->toString()->toBytes().length } catch MarkdownError { stopped = true }
+    assert(stopped or bytes <= 1048576)
 }

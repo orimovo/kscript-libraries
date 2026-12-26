@@ -20,8 +20,10 @@
 | A text could take any class of the site | `md-` before every class from the text | `testClasses…` |
 | A `\|` in a table cell was counted as written and drawn as `|` | The counts read a table as it is drawn | `testAn…BehindAnEscapedBar…`, `testAFootnoteBehind…` |
 | Long abbreviation names gave the engine's own error | `MarkdownError` | `testAbbreviationsTooMany…` |
-| Figures, heading anchors and linked addresses are written twice and were not counted | One bound for the page: the source weighed once, plus every repetition; also for a short text with `extras` | `testFigureDescriptions…`, `testHeadingAnchors…`, `testAddresses…` |
+| Figures and heading anchors were not counted; `#` addresses with letters beyond ASCII were counted once | One limit on what `extras` add, and a check that the page with them fits a reply. A text without `extras` has the limits it had | `testFigureDescriptions…`, `testHeadingAnchors…`, `testAnchors…`, `testEncodedAddresses…`, `testALongTable…`, `testTags…`, `testATextWithoutExtras…` |
 
 The footnote line of `tests/documents-limits.test.kscript` went past the step limit on this branch (`tests/documents.py` failed, as did `documents-extras`, which ran no test). The marks of `more` are now looked up once, and both pass.
 
-Checked on macOS with KScript 0.17.1 of main 6acc4068: `tests/portable.py`, `tests/documents.py`, the new test files.
+A 251 kB article with every extra is drawn (296 kB page), within the steps of a request. The limit tests need KScript 0.18.0.
+
+Checked on macOS with KScript of main 16fc5a46: `tests/portable.py`, `tests/documents.py`, the new test files.
