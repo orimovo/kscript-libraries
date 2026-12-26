@@ -125,3 +125,31 @@ fn testLimits() {
     let marks = csv.decode('"'->repeat(100000))
     assert(marks.rows[0][0].length == 49999)
 }
+
+fn testSpaces() {
+    let text = "1  2 3\n  4 5    6  \n"
+    assert(csv.separatorOf(text) == csv.Separator.space)
+    assert(csv.decode(text, separator: space).rows == [["1", "2", "3"], ["4", "5", "6"]])
+    assert(csv.decode("x y\r\n-1.5 2e3\r\n", separator: space).rows == [["x", "y"], ["-1.5", "2e3"]])
+    // A header of names over rows of numbers is found too.
+    assert(csv.separatorOf("width height\n1 2\n") == csv.Separator.space)
+    // Words with spaces are one cell, not numbers.
+    assert(csv.separatorOf("first name\nAda Lovelace\n") == csv.Separator.comma)
+    assert(csv.separatorOf("12\n34\n") == csv.Separator.comma)
+    assert(csv.separatorOf("a, b\n1, 2\n") == csv.Separator.comma)
+    // Spaces inside quotes stay.
+    assert(csv.decode("\"a  b\"   2\n", separator: space).rows == [["a  b", "2"]])
+    let written = csv.encode([["a b", "2"], ["", "4"]], separator: space)
+    assert(written.text == "\"a b\" 2\r\n\"\" 4")
+    assert(csv.decode(written.text, separator: space).rows == [["a b", "2"], ["", "4"]])
+}
+
+fn testHeader() {
+    assert(csv.hasHeader([["name", "age"], ["Ada", "36"]]))
+    assert(not csv.hasHeader([["Ada", "36"], ["Alan", "41"]]))
+    assert(not csv.hasHeader([["1.5", "-2"], ["3", "4"]]))
+    assert(not csv.hasHeader([["a", "a"], ["b", "c"]]))
+    assert(csv.hasHeader([["q1 2026", "v2"]]))
+    assert(csv.hasHeader([["name", ""], ["Ada", "36"]]))
+    assert(not csv.hasHeader([]))
+}

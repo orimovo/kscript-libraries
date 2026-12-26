@@ -16,19 +16,26 @@ echo file.text
 let broken = csv.decode("item,id\ntea,\"007\nmilk,8")
 echo broken.error
 echo broken.message
+
+// A file with numbers and spaces, and no header: both are found.
+let sizes = "12  40\n 8 25\n"
+let rows = csv.decode(sizes, separator: csv.separatorOf(sizes)).rows
+echo rows                  // [[12, 40], [8, 25]]
+echo csv.hasHeader(rows)   // false
 ```
 
 | Call | Gives |
 | --- | --- |
 | `decode(text, separator: comma, not uneven)` | `rows: list<list<string>>`, or no rows with `error`, `line` and `message` |
 | `encode(rows, separator: comma)` | `text: string`, or no text with `error`, `row` and `message` |
-| `separatorOf(text)` | The separator that the first line uses most, or `comma`. Pass it to `decode` when a file can hold either |
+| `separatorOf(text)` | The separator that the first line uses most, else `space` for numbers with spaces between them, else `comma`. Pass it to `decode` when a file can hold either |
+| `hasHeader(rows)` | `false` when the first row holds a number or the same name twice, and for no rows. Use it for a file that may come without a header |
 
 Check `error` before you use the data. It is null on success. `line` counts lines of the text from 1, so a row whose cells hold line breaks takes several.
 
 | Rule | Detail |
 | --- | --- |
-| Separators | `comma`, `semicolon`, `tab` and `pipe`. Only the one you name splits cells |
+| Separators | `comma`, `semicolon`, `tab`, `pipe` and `space`. Only the one you name splits cells. With `space`, a run of spaces counts as one and spaces at the ends of a line are dropped; an empty cell is written `""` |
 | Cells | Always text, headings included. Spaces, leading zeroes and Unicode stay. `"007"` stays `"007"` |
 | Quotes | A quoted cell can hold separators and line breaks. Double a quote inside it. Quotes stand around a whole cell |
 | Rows | End with LF or CRLF. Output uses CRLF between rows |
