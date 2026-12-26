@@ -20,6 +20,8 @@ type Reply = Result<Vec<String>, &'static str>;
 type Identified = (String, String, String, Option<i64>, String);
 /// The most bytes of the claims that a session keeps.
 const MAX_CLAIMS: usize = 4096;
+/// Lists and objects inside one another in a claim. `parseJson` stops at 48.
+const MAX_NESTING: usize = 32;
 
 const LOGIN_SECONDS: i64 = 600;
 const MAX_LOGINS: i64 = 16_384;
@@ -181,6 +183,17 @@ fn clean(value: Option<&Value>, max: usize) -> String {
 
 fn text<'a>(claims: &'a Map<String, Value>, name: &str) -> Option<&'a str> {
     claims.get(name).and_then(Value::as_str)
+}
+
+// Whether `parseJson` takes the value: it keeps every digit of a whole number
+// or fails, and it stops at a depth. One claim must not break every sign-in.
+fn readable(value: &Value, depth: usize) -> bool {
+    match value {
+        Value::Number(number) => number.is_i64() || number.is_f64(),
+        Value::Array(items) => depth < MAX_NESTING && items.iter().all(|v| readable(v, depth + 1)),
+        Value::Object(map) => depth < MAX_NESTING && map.values().all(|v| readable(v, depth + 1)),
+        _ => true,
+    }
 }
 
 fn subject_ok(subject: &str) -> bool {
@@ -940,7 +953,7 @@ impl Oidc {
     fn named_claims(&self, claims: &Map<String, Value>) -> String {
         let (mut kept, mut size) = (Map::new(), 0);
         for name in &self.settings.claims {
-            let Some(value) = claims.get(name) else {
+            let Some(value) = claims.get(name).filter(|value| readable(value, 1)) else {
                 continue;
             };
             let more = name.len() + value.to_string().len();

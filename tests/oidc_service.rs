@@ -1046,3 +1046,33 @@ fn a_sign_in_carries_the_named_claims_the_hints_and_why_it_failed() {
         assert_eq!(call(&mut client, &mut db, &fields).unwrap(), ["failed", "/", reason]);
     }
 }
+
+#[test]
+fn a_claim_that_the_application_cannot_read_is_left_out() {
+    let provider = Provider::start();
+    let mut db = Connection::open_in_memory().unwrap();
+    let settings: Settings = serde_json::from_value(json!({
+        "issuer": provider.issuer,
+        "clientId": "site",
+        "clientSecret": "fixture secret:+",
+        "redirectUri": "https://site.test/auth/callback",
+        "claims": ["huge", "deep", "within", "picture", "level"],
+    }))
+    .unwrap();
+    let mut client = Oidc::open(settings, &db).unwrap();
+    let started = start(&mut client, &mut db, "/");
+    let mut claims = provider.id_claims(&started.nonce);
+    // Past the numbers and the depth that `parseJson` takes.
+    claims["huge"] = json!({"id": u64::MAX});
+    claims["deep"] = (0..60).fold(json!(1), |inner, _| json!([inner]));
+    claims["within"] = (0..8).fold(json!(1), |inner, _| json!([inner]));
+    claims["picture"] = json!("ada.png");
+    claims["level"] = json!([i64::MIN, i64::MAX, 1.5, null, true]);
+    provider.answer(200, &provider.signer.token("JWT", &claims));
+    let reply = finish(&mut client, &mut db, &started);
+    assert_eq!(reply[0], "signed_in");
+    let kept: Value = serde_json::from_str(&reply[8]).unwrap();
+    let names: Vec<&String> = kept.as_object().unwrap().keys().collect();
+    assert_eq!(names, ["level", "picture", "within"]);
+}
+
