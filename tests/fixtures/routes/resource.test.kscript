@@ -1,7 +1,13 @@
 import "kscript/routes" as routes
 import "./books.kscript" as books
 
+// The names of a resource's routes are those of its actions.
+fn links(): string => [routes.url(shelfIndex), routes.url(shelfShow, book: "a b"), routes.url(listShow, book: "7"), routes.url(listIndex)]->join(" ")
+
 routes {
+    get("/links", links)
+    resource("/shelf", books, key: "book", only: [index, show])->name(shelf)
+    resource("/list", books, except: [create, store, update])->name(list)
     resource("/books", books, key: "book")
     group("/admin") {
         resource("/notes", books)
