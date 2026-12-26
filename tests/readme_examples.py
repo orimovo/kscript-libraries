@@ -44,8 +44,8 @@ INVENTORY = {
     5: "ai calendar migration server",
     6: "io mail",
     7: "document queue",
-    8: "client orm",
-    9: "component",
+    8: "client",
+    9: "component orm",
     10: "auth",
     12: "routes",
 }
