@@ -1,0 +1,213 @@
+import "kscript/sql" as sql
+import "kscript/orm" as orm
+import "kscript/database" as database
+import "kscript/migration" as migration
+
+// Money, handles, addresses, versions, ports and durations as fields.
+orm Host(unique: [["shop", "fee"]], index: ["fee"]) {
+    id: orm.Id,
+    shop: int = 1,
+    price: money,
+    fee: money? = null,
+    who: handle,
+    address: ip(unique),
+    net: cidr,
+    card: mac,
+    version: semver,
+    digest: hex,
+    at: port,
+    wait: duration = "30s",
+    pause: duration? = null
+}
+orm Till { id: orm.Id, name: string, takings: orm.HasMany<Taking> }
+orm Taking { id: orm.Id, till_id: Till.Id, sum: money, till: orm.BelongsTo<Till> }
+orm Kept { id: orm.Id, secret: hidden money, prices: list<money>, hosts: list<ip>, ports: list<port>, waits: list<duration> }
+
+let plan = [database.tables([Host, Till, Taking, Kept])]
+assert(database.migrate(plan) == 1)
+
+let one = Host->create(price: GBP19.99, fee: GBP1, who: "@ann", address: "2001:DB8::1", net: "10.0.0.0/8", card: "00-1A-2B-3C-4D-5E", version: "1.2.3", digest: "FF0A", at: 8080, wait: 5m, pause: -1500ms)
+assert(one.price == GBP19.99 and one.price->type() == "money" and one.fee == GBP1)
+assert("{one.who}" == "@ann" and one.who->type() == "handle")
+assert("{one.address}" == "2001:db8::1" and one.address->type() == "ip")
+assert("{one.net}" == "10.0.0.0/8" and one.net->type() == "cidr")
+assert("{one.card}" == "00:1a:2b:3c:4d:5e" and one.card->type() == "mac")
+assert("{one.version}" == "1.2.3" and one.version->type() == "semver")
+assert("{one.digest}" == "ff0a" and one.digest->type() == "hex")
+assert(one.at == 8080 and one.at->type() == "port")
+assert(one.wait == 5m and one.pause == -1500ms)
+
+// The columns are numbers where a number is meant, and money is two of them.
+let raw = sql.query("SELECT price, price_currency, at, wait, pause FROM hosts").rows[0]
+assert(raw.price == 1999 and raw.price_currency == "GBP" and raw.at == 8080 and raw.wait == 300000 and raw.pause == -1500)
+
+// A default and no value.
+let two = Host->create(price: -GBP5, who: "@bob", address: "10.0.0.9", net: "192.168.0.0/24", card: "00:00:00:00:00:01", version: "1.10.0", digest: "00", at: 80)
+assert(two.price == -GBP5 and two.fee == null and two.wait == 30s and two.pause == null)
+assert(Host->find(two.id)?.price == -GBP5)
+assert(sql.query("SELECT price, fee, fee_currency FROM hosts WHERE id = $1", params: [two.id]).rows[0] == {price: -500, fee: null, fee_currency: null})
+
+assert(Host->where(price: GBP19.99)->count() == 1 and Host->where(price: EUR19.99)->count() == 0)
+assert(Host->where(.price == -GBP5)->count() == 1 and Host->where(.price != -GBP5)->count() == 1)
+assert(Host->where(.price in [-GBP5, GBP19.99])->count() == 2 and Host->where(.price not in [-GBP5])->count() == 1)
+assert(Host->where(.fee == null)->count() == 1 and Host->where(.fee != GBP1)->count() == 1)
+assert(Host->where(who: "@ann")->count() == 1 and Host->where(.address == "10.0.0.9")->count() == 1)
+assert(Host->where(net: "10.0.0.0/8")->count() == 1 and Host->where(card: "00:1a:2b:3c:4d:5e")->count() == 1)
+assert(Host->where(version: "1.10.0")->count() == 1 and Host->where(digest: "ff0a")->count() == 1)
+assert(Host->where(at: 80)->count() == 1 and Host->where(wait: 30s)->count() == 1 and Host->where(.wait in [5m, 30s])->count() == 2)
+assert(Host->findBy(address: "10.0.0.9")?.id == two.id)
+
+fn again(): string {
+    let made = Host->create(price: GBP1, who: "@c", address: "10.0.0.9", net: "10.0.0.0/8", card: "00:00:00:00:00:02", version: "1.0.0", digest: "01", at: 1) catch Validation => return "{err.errors[0].code} {err.path}"
+    return "saved"
+}
+assert(again() == "unique address")
+fn same(): string {
+    let made = Host->create(price: GBP1, fee: GBP1, who: "@c", address: "10.0.0.7", net: "10.0.0.0/8", card: "00:00:00:00:00:02", version: "1.0.0", digest: "01", at: 1) catch Validation => return "{err.errors[0].code} {err.path}"
+    return "saved"
+}
+assert(same() == "unique shop")
+assert(not Host->askFree(.address, ["10.0.0.9"], null) and Host->askFree(.address, ["10.0.0.9"], two.id))
+assert(Host->askExists(.address, ["10.0.0.9"], null) and not Host->askExists(.at, [81], null) and Host->askExists(.at, [80], null))
+
+// One currency has an order and a total.
+assert(Host->orderBy(.price)->rows(10)->map(fn(row) => row.id) == [two.id, one.id])
+assert(Host->orderBy(.price, desc)->all()->map(fn(row) => row.id) == [one.id, two.id])
+assert(Host->orderBy(.price)->after(two)->rows(10)->map(fn(row) => row.id) == [one.id])
+assert(Host->orderBy(.price)->paginate(1, page: 2).items[0].id == one.id)
+assert(Host->sum(.price) == GBP14.99 and Host->min(.price) == -GBP5 and Host->max(.price) == GBP19.99)
+assert(Host->average(.price) == GBP14.99 / 2)
+assert(Host->sum(.fee) == GBP1 and Host->where(who: "@nobody")->sum(.price) == null)
+assert(Host->pluck(.price) == [GBP19.99, -GBP5])
+assert(Host->pick([.price, .at]) == [{price: GBP19.99, at: one.at}, {price: -GBP5, at: two.at}])
+assert(Host->sum(.wait) == 330s and Host->min(.wait) == 30s and Host->max(.pause) == -1500ms)
+assert(Host->average(.wait) == 165s and Host->max(.at) == one.at)
+assert(Host->orderBy(.wait)->rows(10)->map(fn(row) => row.id) == [two.id, one.id])
+assert(Host->orderBy(.at)->rows(10)->map(fn(row) => row.id) == [two.id, one.id])
+assert(Host->distinct(.wait) == [30s, 5m])
+assert(Host->countBy(.at)->map(fn(group) => group.key) == [two.at, one.at])
+assert(Host->sumBy(.shop, .price)[0].value == GBP14.99 and Host->maxBy(.shop, .wait)[0].value == 5m)
+
+// A second currency: no order and no total, until the rows are narrowed to one.
+let euro = Host->create(shop: 2, price: EUR3, who: "@eve", address: "10.0.0.3", net: "10.0.0.0/8", card: "00:00:00:00:00:03", version: "2.0.0", digest: "02", at: 443)
+fn ordered(): string {
+    let rows = Host->orderBy(.price)->rows(10) catch ModelError => return err.code
+    return "ordered"
+}
+fn every(): string {
+    let rows = Host->orderBy(.price)->all() catch ModelError => return err.code
+    return "ordered"
+}
+fn picked(): string {
+    let rows = Host->orderBy(.price)->pick([.at]) catch ModelError => return err.code
+    return "ordered"
+}
+fn plucked(): string {
+    let rows = Host->orderBy(.price)->pluck(.at) catch ModelError => return err.code
+    return "ordered"
+}
+fn total(): string {
+    let sum = Host->sum(.price) catch ModelError => return err.code
+    return "added"
+}
+fn largest(): string {
+    let found = Host->max(.price) catch ModelError => return err.code
+    return "found"
+}
+fn grouped(): string {
+    let groups = Host->sumBy(.who, .price)
+    let mixed = Host->sumBy(.net, .price) catch ModelError => return "{groups.length} {err.code}"
+    return "added"
+}
+assert(ordered() == "currencies" and every() == "currencies" and picked() == "currencies" and plucked() == "currencies")
+assert(total() == "currencies" and largest() == "currencies" and grouped() == "3 currencies")
+assert(Host->where(shop: 2)->orderBy(.price)->rows(10).length == 1 and Host->where(shop: 1)->sum(.price) == GBP14.99)
+assert(Host->sumBy(.shop, .price)->map(fn(group) => group.value) == [GBP14.99, EUR3])
+
+// Changes. Money keeps the decimal places of its currency.
+assert(Host->update(one.id, price: KWD2, wait: 1s, address: "10.0.0.1").price == KWD2)
+assert(sql.query("SELECT price, price_currency FROM hosts WHERE id = $1", params: [one.id]).rows[0] == {price: 2000, price_currency: "KWD"})
+assert(Host->save(two->set("price", JPY7)).price == JPY7)
+assert(sql.query("SELECT price FROM hosts WHERE id = $1", params: [two.id]).rows[0].price == 7)
+assert(Host->where(who: "@eve")->updateAll(price: -EUR0.05, pause: 2s) == 1)
+assert(Host->find(euro.id)?.price == -EUR0.05 and Host->find(euro.id)?.pause == 2s)
+assert(Host->dirty(Host->find(euro.id) ?? euro).length == 0)
+assert(Host->update(one.id, fee: null).fee == null)
+
+// An order by the text of these would be wrong: 10.0.0.9 sorts after 10.0.0.10.
+fn sorted(what: int): string {
+    if what == 0 { let q = Host->orderBy(.address) catch ModelError => return err.code }
+    if what == 1 { let q = Host->orderBy(.net) catch ModelError => return err.code }
+    if what == 2 { let q = Host->orderBy(.version) catch ModelError => return err.code }
+    if what == 3 { let q = Host->max(.version) catch ModelError => return err.code }
+    if what == 4 { let q = Host->minBy(.shop, .address) catch ModelError => return err.code }
+    return "sorted"
+}
+assert(sorted(0) == "no_order" and sorted(1) == "no_order" and sorted(2) == "no_order" and sorted(3) == "no_order" and sorted(4) == "no_order")
+
+fn money_only(what: int): string {
+    if what == 0 { let q = Host->distinct(.price) catch ModelError => return err.code }
+    if what == 1 { let q = Host->countBy(.price) catch ModelError => return err.code }
+    if what == 2 { let q = Host->askExists(.price, [GBP1], null) catch ModelError => return err.code }
+    if what == 3 { let q = Host->pick([.price], unique: true) catch ModelError => return err.code }
+    return "done"
+}
+assert(money_only(0) == "money_field" and money_only(1) == "money_field" and money_only(2) == "money_field" and money_only(3) == "money_field")
+
+// A relation sorts the rows of each owner by themselves.
+let front = Till->create(name: "front")
+let back = Till->create(name: "back")
+Taking->create(till_id: front.id, sum: GBP2)
+Taking->create(till_id: front.id, sum: GBP1)
+Taking->create(till_id: back.id, sum: EUR3)
+var tills = []
+for till in Till->orderBy(.id)->with([.takings], from: Taking->orderBy(.sum))->rows(10) {
+    tills->push(till.takings->all()->map(fn(row) => row.sum))
+}
+assert(tills == [[GBP1, GBP2], [EUR3]])
+Taking->create(till_id: back.id, sum: GBP3)
+fn loaded(): string {
+    let found = Till->with([.takings], from: Taking->orderBy(.sum))->rows(10) catch ModelError => return err.code
+    return "loaded"
+}
+assert(loaded() == "currencies")
+assert(Till->with([.takings])->rows(10).length == 2)
+
+// Hidden money, and lists kept as JSON.
+let secret: hidden money = GBP9
+let kept = Kept->create(secret: secret, prices: [GBP1, KWD2], hosts: ["10.0.0.1", "::1"], ports: [80, 443], waits: [1s, 2m])
+let read = Kept->find(kept.id) ?? kept
+assert(read.secret->isHidden() and read.secret->reveal() == GBP9)
+assert(read.prices == [GBP1, KWD2] and read.hosts->map(fn(host) => host->type()) == ["ip", "ip"])
+assert(read.ports->map(fn(item) => item->type()) == ["port", "port"] and read.waits == [1s, 2m])
+
+// Made-up records fit their fields.
+let made = Host->fake(3, values: {shop: 3})
+assert(made.length == 3 and made[0].price->type() == "money" and made[0].address->type() == "ip" and made[0].at->type() == "port")
+assert(Host->where(shop: 3)->orderBy(.price)->rows(10).length == 3)
+
+// A stored value that is no value of the field names the field, not the value.
+fn broken(): string {
+    let found = Host->findBy(shop: 2) catch Unavailable => return "{err.code} {err.path}"
+    return "read"
+}
+assert(sql.execute("UPDATE hosts SET price_currency = 'ZZZ' WHERE shop = 2").ok and broken() == "schema_mismatch price")
+assert(sql.execute("UPDATE hosts SET price_currency = 'GBP1' WHERE shop = 2").ok and broken() == "schema_mismatch price")
+assert(sql.execute("UPDATE hosts SET price_currency = 'GBP', fee = 1 WHERE shop = 2").ok and broken() == "schema_mismatch fee")
+assert(sql.execute("UPDATE hosts SET fee = NULL, at = 70000 WHERE shop = 2").ok and broken() == "schema_mismatch at")
+assert(sql.execute("UPDATE hosts SET at = 1, address = 'no' WHERE shop = 2").ok and broken() == "schema_mismatch address")
+
+// The statement of `schema` has the two columns of money, both required or both not.
+let made_by_hand = Host->schema("postgres")
+assert(made_by_hand->contains('"price" BIGINT NOT NULL, "price_currency" TEXT NOT NULL') and made_by_hand->contains('"fee" BIGINT, "fee_currency" TEXT,'))
+assert(made_by_hand->contains('"at" BIGINT NOT NULL') and made_by_hand->contains('"wait" BIGINT NOT NULL') and made_by_hand->contains('"address" TEXT NOT NULL'))
+
+// No key for money, and its second column is its own.
+fn declared(what: int): string {
+    if what == 0 { let q = orm.schema({table: "a", key: "id", fields: {id: orm.Field.integer, price: orm.Field.money, price_currency: orm.Field.text}, nullable: []}, "sqlite") catch ModelError => return err.code }
+    if what == 1 { let q = orm.model("a", {price: orm.Field.money}, key: "price") catch ModelError => return err.code }
+    return "declared"
+}
+assert(declared(0) == "money_column" and declared(1) == "model_key")
+assert(sql.rollback(migration.plan(plan, sql.dialect())).ok)
+echo "storage passed"
