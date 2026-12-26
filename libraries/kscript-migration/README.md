@@ -104,9 +104,11 @@ On SQLite a `statement()` can make a view, a trigger and an `fts5` table. Postgr
 
 ```kscript
 migration addSearch {
-    statement("CREATE VIRTUAL TABLE books_search USING fts5(title, content='books', content_rowid='id')")
-    statement("CREATE TRIGGER books_added AFTER INSERT ON books BEGIN INSERT INTO books_search (rowid, title) VALUES (new.id, new.title); END")
-    down {
+    up() {
+        statement("CREATE VIRTUAL TABLE books_search USING fts5(title, content='books', content_rowid='id')")
+        statement("CREATE TRIGGER books_added AFTER INSERT ON books BEGIN INSERT INTO books_search (rowid, title) VALUES (new.id, new.title); END")
+    }
+    down() {
         statement("DROP TRIGGER books_added")
         statement("DROP TABLE books_search")
     }

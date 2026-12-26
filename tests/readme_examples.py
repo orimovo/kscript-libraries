@@ -78,7 +78,7 @@ INVENTORY = {
     "mcp": 0,
     "meilisearch": 1,
     "middleware": 1,
-    "migration": 5,
+    "migration": 6,
     "money": 2,
     "mysql": 1,
     "net": 1,
