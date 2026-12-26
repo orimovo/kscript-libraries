@@ -210,6 +210,8 @@ def check(cli, provider, work, database, redis=None):
     assert run("undo") == "true"
     run("setup")
     undone(cli, service, config, work, database, env, dependencies, run)
+    # The next suite on this PostgreSQL database expects no migration.
+    assert run("undo") == "true"
 
 
 if __name__ == "__main__":
