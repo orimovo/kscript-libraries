@@ -1,0 +1,181 @@
+/// A colour of red, green and blue from 0 to 255, with `alpha` from 0.0 (clear)
+/// to 1.0 (solid). `hex` is `#rrggbb`, or `#rrggbbaa` when it is not solid.
+export struct Color { r: int, g: int, b: int, alpha: float, hex: string }
+
+/// A part outside 0 to 255, or a share or `alpha` outside 0.0 to 1.0.
+export error ColorRange { value: float }
+
+fn hexByte(value: int): string => "0123456789abcdef"->slice(value->divFloor(16), value->divFloor(16) + 1) + "0123456789abcdef"->slice(value % 16, value % 16 + 1)
+
+fn made(r: int, g: int, b: int, alpha: float): Color {
+    var hex = "#" + hexByte(r) + hexByte(g) + hexByte(b)
+    let solid = (alpha * 255)->round()
+    if solid < 255 { hex += hexByte(solid) }
+    return Color(r: r, g: g, b: b, alpha: alpha, hex: hex)
+}
+
+/// A colour from its parts.
+export fn rgb(r: int, g: int, b: int, alpha: float = 1.0): Color {
+    for part in [r, g, b] {
+        if part < 0 or part > 255 => throw ColorRange(message: "A part of a colour is from 0 to 255", value: part * 1.0)
+    }
+    if not (alpha >= 0.0 and alpha <= 1.0) => throw ColorRange(message: "Alpha is from 0.0 to 1.0", value: alpha)
+    return made(r, g, b, alpha)
+}
+
+fn hexDigits(text: string): Color? {
+    var digits = text
+    if digits.length == 3 or digits.length == 4 {
+        var long = ""
+        for letter in digits->chars() { long += letter + letter }
+        digits = long
+    }
+    if digits.length != 6 and digits.length != 8 => return null
+    var parts: list<int> = []
+    var at = 0
+    while at < digits.length {
+        let high = "0123456789abcdef"->indexOf(digits->slice(at, at + 1))
+        let low = "0123456789abcdef"->indexOf(digits->slice(at + 1, at + 2))
+        if high < 0 or low < 0 => return null
+        parts->push(high * 16 + low)
+        at += 2
+    }
+    return made(parts[0], parts[1], parts[2], parts.length == 4 ? parts[3] / 255 : 1.0)
+}
+
+// One value of `rgb()`: a number up to 255, or a percentage.
+fn part(text: string): int? {
+    let found = text->find(/^(\d{1,3}(?:\.\d{1,6})?)(%?)$/)
+    if found == null => return null
+    let number = found.captures[1]->toNumber()
+    let percent = found.captures[2] == "%"
+    if number > (percent ? 100 : 255) => return null
+    return (percent ? number * 255 / 100 : number * 1.0)->round()
+}
+
+fn share(text: string): float? {
+    let found = text->find(/^(\d{0,3}(?:\.\d{1,6})?)(%?)$/)
+    if found == null or found.captures[1] == "" => return null
+    let number = found.captures[1]->toNumber()
+    let value = found.captures[2] == "%" ? number / 100 : number * 1.0
+    return value > 1.0 ? null : value
+}
+
+fn functional(inside: string): Color? {
+    let pieces = inside->split(/\s*[,\/]\s*|\s+/)
+    if pieces.length != 3 and pieces.length != 4 => return null
+    let r = part(pieces[0])
+    let g = part(pieces[1])
+    let b = part(pieces[2])
+    let alpha = pieces.length == 4 ? share(pieces[3]) : 1.0
+    if r == null or g == null or b == null or alpha == null => return null
+    return made(r, g, b, alpha)
+}
+
+/// Reads `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`, `rgb(..)`, `rgba(..)` and
+/// the colour names of CSS, in any case of letters. Null for anything else.
+export fn read(text: string): Color? {
+    if text.length > 64 => return null
+    let written = text->trim()->lower()
+    if written->startsWith("#") => return hexDigits(written->slice(1))
+    let call = written->find(/^rgba?\(\s*(.*?)\s*\)$/)
+    if call != null => return functional(call.captures[1])
+    if written == "transparent" => return made(0, 0, 0, 0.0)
+    let named: string? = names()->get(written)
+    return named == null ? null : hexDigits(named)
+}
+
+/// The text for a stylesheet: `#rrggbb`, or `rgb(r g b / alpha)` when the
+/// colour is not solid.
+export fn css(self: Color): string {
+    if self.alpha >= 1.0 => return self.hex
+    let shown = (self.alpha * 1000)->round() / 1000
+    return "rgb({self.r} {self.g} {self.b} / {shown})"
+}
+
+/// The same colour with another `alpha`.
+export fn fade(self: Color, alpha: float): Color => rgb(self.r, self.g, self.b, alpha)
+
+fn blended(from: float, to: float, share: float): float => from + (to - from) * share
+
+/// This colour with a share of another: 0.0 stays, 1.0 becomes the other.
+export fn mix(self: Color, other: Color, share: float = 0.5): Color {
+    if not (share >= 0.0 and share <= 1.0) => throw ColorRange(message: "A share is from 0.0 to 1.0", value: share)
+    return made(blended(self.r, other.r, share)->round(), blended(self.g, other.g, share)->round(),
+                blended(self.b, other.b, share)->round(), blended(self.alpha, other.alpha, share))
+}
+
+/// A lighter shade: this colour with a share of white.
+export fn lighten(self: Color, share: float): Color => mix(self, made(255, 255, 255, self.alpha), share)
+
+/// A darker shade: this colour with a share of black.
+export fn darken(self: Color, share: float): Color => mix(self, made(0, 0, 0, self.alpha), share)
+
+// The fifth root of a number from 0 to 1, for the power 2.4 of sRGB.
+fn fifthRoot(value: float): float {
+    var root = 1.0
+    for _ in 0..40 { root = (4.0 * root + value / (root * root * root * root)) / 5.0 }
+    return root
+}
+
+fn linear(part: int): float {
+    let value = part / 255
+    if value <= 0.04045 => return value / 12.92
+    let base = (value + 0.055) / 1.055
+    let fifth = fifthRoot(base * base)
+    return base * base * fifth
+}
+
+/// The relative luminance of WCAG: 0.0 for black, 1.0 for white.
+export fn luminance(self: Color): float => 0.2126 * linear(self.r) + 0.7152 * linear(self.g) + 0.0722 * linear(self.b)
+
+/// The contrast ratio of WCAG between two solid colours, from 1.0 to 21.0.
+/// Normal text needs 4.5, large text 3.0.
+export fn contrast(self: Color, other: Color): float {
+    let one = luminance(self)
+    let two = luminance(other)
+    return one > two ? (one + 0.05) / (two + 0.05) : (two + 0.05) / (one + 0.05)
+}
+
+/// Black or white, whichever is easier to read on this colour.
+export fn ink(self: Color): Color {
+    let black = made(0, 0, 0, 1.0)
+    let white = made(255, 255, 255, 1.0)
+    return contrast(self, black) >= contrast(self, white) ? black : white
+}
+
+// The named colours of CSS Color 4.
+fn names(): map => {
+    aliceblue: "f0f8ff", antiquewhite: "faebd7", aqua: "00ffff", aquamarine: "7fffd4", azure: "f0ffff",
+    beige: "f5f5dc", bisque: "ffe4c4", black: "000000", blanchedalmond: "ffebcd", blue: "0000ff",
+    blueviolet: "8a2be2", brown: "a52a2a", burlywood: "deb887", cadetblue: "5f9ea0", chartreuse: "7fff00",
+    chocolate: "d2691e", coral: "ff7f50", cornflowerblue: "6495ed", cornsilk: "fff8dc", crimson: "dc143c",
+    cyan: "00ffff", darkblue: "00008b", darkcyan: "008b8b", darkgoldenrod: "b8860b", darkgray: "a9a9a9",
+    darkgreen: "006400", darkgrey: "a9a9a9", darkkhaki: "bdb76b", darkmagenta: "8b008b",
+    darkolivegreen: "556b2f", darkorange: "ff8c00", darkorchid: "9932cc", darkred: "8b0000",
+    darksalmon: "e9967a", darkseagreen: "8fbc8f", darkslateblue: "483d8b", darkslategray: "2f4f4f",
+    darkslategrey: "2f4f4f", darkturquoise: "00ced1", darkviolet: "9400d3", deeppink: "ff1493",
+    deepskyblue: "00bfff", dimgray: "696969", dimgrey: "696969", dodgerblue: "1e90ff", firebrick: "b22222",
+    floralwhite: "fffaf0", forestgreen: "228b22", fuchsia: "ff00ff", gainsboro: "dcdcdc",
+    ghostwhite: "f8f8ff", gold: "ffd700", goldenrod: "daa520", gray: "808080", green: "008000",
+    greenyellow: "adff2f", grey: "808080", honeydew: "f0fff0", hotpink: "ff69b4", indianred: "cd5c5c",
+    indigo: "4b0082", ivory: "fffff0", khaki: "f0e68c", lavender: "e6e6fa", lavenderblush: "fff0f5",
+    lawngreen: "7cfc00", lemonchiffon: "fffacd", lightblue: "add8e6", lightcoral: "f08080",
+    lightcyan: "e0ffff", lightgoldenrodyellow: "fafad2", lightgray: "d3d3d3", lightgreen: "90ee90",
+    lightgrey: "d3d3d3", lightpink: "ffb6c1", lightsalmon: "ffa07a", lightseagreen: "20b2aa",
+    lightskyblue: "87cefa", lightslategray: "778899", lightslategrey: "778899", lightsteelblue: "b0c4de",
+    lightyellow: "ffffe0", lime: "00ff00", limegreen: "32cd32", linen: "faf0e6", magenta: "ff00ff",
+    maroon: "800000", mediumaquamarine: "66cdaa", mediumblue: "0000cd", mediumorchid: "ba55d3",
+    mediumpurple: "9370db", mediumseagreen: "3cb371", mediumslateblue: "7b68ee", mediumspringgreen: "00fa9a",
+    mediumturquoise: "48d1cc", mediumvioletred: "c71585", midnightblue: "191970", mintcream: "f5fffa",
+    mistyrose: "ffe4e1", moccasin: "ffe4b5", navajowhite: "ffdead", navy: "000080", oldlace: "fdf5e6",
+    olive: "808000", olivedrab: "6b8e23", orange: "ffa500", orangered: "ff4500", orchid: "da70d6",
+    palegoldenrod: "eee8aa", palegreen: "98fb98", paleturquoise: "afeeee", palevioletred: "db7093",
+    papayawhip: "ffefd5", peachpuff: "ffdab9", peru: "cd853f", pink: "ffc0cb", plum: "dda0dd",
+    powderblue: "b0e0e6", purple: "800080", rebeccapurple: "663399", red: "ff0000", rosybrown: "bc8f8f",
+    royalblue: "4169e1", saddlebrown: "8b4513", salmon: "fa8072", sandybrown: "f4a460", seagreen: "2e8b57",
+    seashell: "fff5ee", sienna: "a0522d", silver: "c0c0c0", skyblue: "87ceeb", slateblue: "6a5acd",
+    slategray: "708090", slategrey: "708090", snow: "fffafa", springgreen: "00ff7f", steelblue: "4682b4",
+    tan: "d2b48c", teal: "008080", thistle: "d8bfd8", tomato: "ff6347", turquoise: "40e0d0", violet: "ee82ee",
+    wheat: "f5deb3", white: "ffffff", whitesmoke: "f5f5f5", yellow: "ffff00", yellowgreen: "9acd32"
+}

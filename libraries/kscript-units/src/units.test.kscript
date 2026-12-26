@@ -1,0 +1,42 @@
+import "./index.kscript" as units
+
+fn testConvert() {
+    assert(units.convert(12, "in", "cm") == 30.48)
+    assert(units.convert(1, "mi", "km") == 1.609344)
+    assert(units.convert(5, "km", "mi") == 3.10685596119)
+    assert(units.convert(1, "lb", "g") == 453.59237)
+    assert(units.convert(1, "ukpt", "ml") == 568.26125)
+    assert(units.convert(1, "pt", "ml") == 473.176473)
+    assert(units.convert(36, "km/h", "m/s") == 10.0)
+    assert(units.convert(1, "GiB", "MB") == 1073.741824)
+    assert(units.convert(2, "h", "min") == 120.0)
+    assert(units.convert(0, "m", "ft") == 0.0)
+    assert(units.convert(-2.5, "m", "cm") == -250.0)
+    assert(units.convert(1, "mm", "km") == 0.000001)
+    assert(units.convert(1, "mi2", "ac") == 640.0)
+    assert(units.convert(1e300, "km", "m") == 1e300 * 1000)
+    assert(units.convert(1e-300, "km", "m") == 1e-297)
+}
+
+fn testTemperatures() {
+    assert(units.convert(100, "C", "F") == 212.0)
+    assert(units.convert(32, "F", "C") == 0.0)
+    assert(units.convert(-40, "C", "F") == -40.0)
+    assert(units.convert(0, "K", "C") == -273.15)
+    assert(units.convert(273.15, "K", "C") == 0.0)
+}
+
+fn testRefuses() {
+    var unknown: list<string> = []
+    for pair in [["inch", "cm"], ["cm", "Cm"], ["", "m"]] {
+        try { echo units.convert(1, pair[0], pair[1]) } catch units.UnknownUnit as problem { unknown->push(problem.unit) }
+    }
+    assert(unknown == ["inch", "Cm", ""])
+    var mixed = 0
+    try { echo units.convert(1, "m", "kg") } catch units.UnitKind { mixed += 1 }
+    try { echo units.convert(1, "C", "m") } catch units.UnitKind { mixed += 1 }
+    assert(mixed == 2)
+    assert(units.names("temperature") == ["C", "F", "K"])
+    assert(units.names("length").length == 9)
+    assert(units.names("colour") == [])
+}
