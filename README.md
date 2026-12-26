@@ -183,9 +183,9 @@ Add [kscript/test](libraries/kscript-test/README.md) to an application with `ksc
 
 ## Versioned packages
 
-A pull request is red when an exported function changes so that an old call still builds and does something else, compared with the last `catalog/` tag. Give the function a new name or the argument a new type: `python3 -B tools/api_check.py`.
+A pull request is red when an exported function changes so that an old call still builds and does something else, compared with the last `catalog/` tag. Give the function a new name or the argument a new type: `python3 -B tools/api_check.py`. A run on `main` compares again before it tags.
 
-After the Linux, Windows and macOS checks pass on main, CI tags new package versions together in one atomic push. For example, `http/v0.2.0` identifies the HTTP directory at its release commit. All files under each package directory are immutable for that version. Bump the package version when changing its directory. A version such as `0.3.0-beta.2` or `0.3.0-rc.1` remains a prerelease. A separate `kscript/vX.Y.Z` tag can identify the library snapshot tested with a compiler release.
+After every test of a run on main has passed on that commit, CI tags new package versions together in one atomic push. The catalogue waits for the same tests. A new job in [libraries.yml](.github/workflows/libraries.yml) must be added to `ci-ok` and, directly or through another, to `tag`. For example, `http/v0.2.0` identifies the HTTP directory at its release commit. All files under each package directory are immutable for that version. Bump the package version when changing its directory. A version such as `0.3.0-beta.2` or `0.3.0-rc.1` remains a prerelease. A separate `kscript/vX.Y.Z` tag can identify the library snapshot tested with a compiler release.
 
 `kscript lib add kscript/http@latest` selects the stable version in the local CLI catalogue. Use an explicit version or range for a narrower requirement. The CLI fails if its snapshot has no match. No moving Git tag or network lookup changes an existing application.
 
@@ -312,4 +312,4 @@ Review the program, arguments, input and required variable names for each plan. 
 
 The [dispatch test](tests/provider_dispatch.py) checks all 17 providers together on Linux using disposable executables. Live deployments, image publishing and cross-provider recovery are outside that test.
 
-Pull requests merge through the Mergify queue. It takes one with the label `ready-to-land`, which whoever read it sets, and waits for the `ci-ok` check (see mergify-config). It tests up to four at once, each on a draft pull request on top of those ahead of it, and merges them in order ([.mergify.yml](.mergify.yml)).
+Pull requests merge through the Mergify queue. It takes one with the label `ready-to-land`, which whoever read it sets, and waits for the `ci-ok` check (see mergify-config). It tests up to four at once, each on a draft pull request on top of those ahead of it, and merges them in order ([.mergify.yml](.mergify.yml)). ⚠️ A pull request can merge without passing on its draft, when one behind it passes, so `main` can be red until repaired. No version tag or catalogue comes of that: a run on `main` gives them only after every test passed on its commit.
