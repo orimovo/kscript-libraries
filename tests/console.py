@@ -1,7 +1,9 @@
 """Run with python3 -B tests/console.py /path/to/kscript."""
 
 import json
+import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -9,10 +11,20 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 LIBRARIES = ROOT / "libraries"
-IMPORT = 'import "kscript/console" as console\n'
-def project(app, source):
+IMPORT = 'import "kscript/console" as console\nimport "kscript/io" as io\n'
+STEPS = """let sum = console.step("Add", fn() => 1 + 2)
+fn say() { echo "inside" }
+console.step("Say", fn() => say())
+echo sum
+console.step("Break \\u{1b}[31m", fn(): int => throw Type "no")
+echo "not reached"
+"""
+WRITES = 'console.step("Save", fn() => io.writeText("made.txt", "yes"))\necho io.readText("made.txt")\n'
+
+
+def project(app, source, **rights):
     """An application with the package and what it needs."""
-    dependencies, pending = {}, ["console"]
+    dependencies, pending = {}, ["console", "io"]
     while pending:
         slug = pending.pop()
         if f"kscript/{slug}" in dependencies:
@@ -22,12 +34,53 @@ def project(app, source):
         dependencies[f"kscript/{slug}"] = {"path": folder.name}
         manifest = json.loads((folder / "kscript.json").read_text(encoding="utf-8"))
         pending += [name.split("/")[1] for name in manifest["dependencies"]]
+    dependencies["kscript/console"].update(rights)
     (app / "kscript.json").write_text(json.dumps({"schemaVersion": 1, "dependencies": dependencies}), encoding="utf-8")
     (app / "main.kscript").write_text(IMPORT + source, encoding="utf-8")
 
 
 def call(app, *command, **options):
     return subprocess.run(command, cwd=app, capture_output=True, text=True, encoding="utf-8", timeout=300, **options)
+
+
+def commands(kscript, app):
+    """The script on the VM and as a program of its own."""
+    locked = call(app, kscript, "lock", "main.kscript")
+    assert locked.returncode == 0, locked.stdout
+    program = app / ("app" + (".exe" if os.name == "nt" else ""))
+    built = call(app, kscript, "build", "main.kscript", "--out", program)
+    assert built.returncode == 0, built.stdout
+    return [[kscript, "main.kscript"], [str(program)]]
+
+
+def steps(kscript):
+    with tempfile.TemporaryDirectory() as folder:
+        app = Path(folder)
+        project(app, STEPS)
+        for command in commands(kscript, app):
+            done = call(app, *command)
+            # The failure of a step is the failure of the script.
+            assert done.returncode != 0, done
+            lines = done.stdout.splitlines()
+            said = [re.sub(r"\d+ms|\d+\.\ds", "T", line) for line in lines]
+            assert said[:5] == ["DONE Add (T)", "inside", "DONE Say (T)", "3", "FAIL Break [31m (T)"], done
+            assert "not reached" not in done.stdout and "\x1b" not in done.stdout, done
+
+
+def rights(kscript):
+    """A step that uses a right needs `handlers`, as any function a library calls."""
+    with tempfile.TemporaryDirectory() as folder:
+        app = Path(folder)
+        project(app, WRITES)
+        refused = call(app, kscript, "lock", "main.kscript")
+        assert refused.returncode, refused.stdout
+        assert json.loads(refused.stdout)["diagnostics"][0]["code"] == "KS_GRANT", refused.stdout
+    with tempfile.TemporaryDirectory() as folder:
+        app = Path(folder)
+        project(app, WRITES, handlers=True)
+        assert call(app, kscript, "lock", "main.kscript").returncode == 0
+        done = call(app, kscript, "main.kscript", "--read", ".", "--write", ".")
+        assert done.returncode == 0 and "DONE Save" in done.stdout and done.stdout.endswith("yes\n"), done
 
 
 def cases(kscript):
@@ -45,6 +98,8 @@ def cases(kscript):
 def main():
     kscript = str(Path(sys.argv[1]).resolve())
     cases(kscript)
+    steps(kscript)
+    rights(kscript)
     print("console ok")
 
 

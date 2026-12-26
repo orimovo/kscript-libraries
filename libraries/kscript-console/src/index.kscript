@@ -322,3 +322,29 @@ export fn markdown(source: string): terminal.Text {
     }
     return gathered(chunks, held)
 }
+
+// ---- Steps ----
+
+fn took(ms: int): string {
+    if ms < 1000 => return "{ms}ms"
+    if ms < 60000 => return "{ms->divFloor(1000)}.{ms->divFloor(100) % 10}s"
+    return "{ms->divFloor(60000)}m {ms->divFloor(1000) % 60}s"
+}
+
+/// Runs one step and prints DONE or FAIL with its name and time. It gives back
+/// what the step gives, and a failure goes on to your script.
+export fn step<T>(name: string, run: fn(): T): T {
+    let began = hostClock()
+    var done = false
+    try {
+        let value = run()
+        done = true
+        return value
+    } finally {
+        terminal.print(terminal.row([
+            terminal.style(done ? "DONE" : "FAIL", colour: done ? terminal.Colour.green : terminal.Colour.red, bold),
+            terminal.text(name),
+            terminal.style("({took(hostClock() - began)})", dim),
+        ]))
+    }
+}

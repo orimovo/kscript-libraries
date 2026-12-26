@@ -44,7 +44,7 @@ INVENTORY = {
     "collections": 1,
     "color": 1,
     "component": 9,
-    "console": 2,
+    "console": 3,
     "convert": 2,
     "country": 1,
     "crypto": 2,

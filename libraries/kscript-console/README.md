@@ -1,6 +1,6 @@
-# Tables and Markdown in a terminal
+# Tables, Markdown and steps in a terminal
 
-`kscript/console` draws a list of records as a table and shows Markdown with styles.
+`kscript/console` draws a list of records as a table, shows Markdown with styles and prints what each step of a script did.
 
 ## Table
 
@@ -43,6 +43,30 @@ terminal.print(console.markdown("## Release\n\n- **Fixed** the login\n- [ ] Tell
 ```
 
 Headings, bold and italic words, `code`, lists, tasks, quotes, code blocks, rules and tables. The address of a link stands after its words. Long lines are wrapped by the terminal.
+
+## Steps
+
+```kscript
+import "kscript/console" as console
+
+let total = console.step("Add up", fn() => [1, 2, 3]->sum())
+echo total
+```
+
+```text
+DONE Add up (0ms)
+6
+```
+
+`step` gives back what the function gives. When it fails, `FAIL` is printed and the error goes on.
+
+⚠️ A function that reads files, calls a service or starts a program needs one line in `kscript.json`, as for any function that a library calls:
+
+```json
+{"dependencies": {"kscript/console": {"path": "kscript-console", "handlers": true}}}
+```
+
+Without it, `kscript lock` says `KS_GRANT` and names the line. A step whose function gives nothing is written `console.step("Clean", fn() => clean())`.
 
 Colours are left out for a file, a pipe and with `NO_COLOR`, as with [`kscript/terminal`](../kscript-terminal/README.md).
 
