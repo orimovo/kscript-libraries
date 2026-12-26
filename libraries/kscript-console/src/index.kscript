@@ -348,3 +348,78 @@ export fn step<T>(name: string, run: fn(): T): T {
         ]))
     }
 }
+
+// ---- Timing ----
+
+fn mostLaps(): int => 10000
+
+/// One part of a run that a stopwatch timed: its name, when it began, in
+/// milliseconds from the start of the stopwatch, and how long it took.
+export struct Lap { name: string, at: int, ms: int }
+
+/// Times the parts of a run. Make one with `stopwatch()` in a `var`, and say
+/// `watch->lap("load")` after each part.
+export struct Stopwatch {
+    began: private set int
+    laps: private set list<Lap>
+
+    /// Ends a part: the time since the lap before it, or since the start.
+    /// At most 10,000 laps, more is `ConsoleError`.
+    fn lap(name: string): Stopwatch {
+        if this.laps.length >= mostLaps() => throw ConsoleError "A stopwatch holds at most 10,000 laps"
+        var at = 0
+        if this.laps.length > 0 {
+            let before = this.laps->last()
+            at = before.at + before.ms
+        }
+        let now = (hostClock() - this.began)->max(at)
+        return Stopwatch(began: this.began, laps: this.laps->push(Lap(name: name, at: at, ms: now - at)))
+    }
+
+    /// The parts as a table, the slowest first. Laps with one name count together.
+    fn report(): terminal.Text {
+        var totals: map = {}
+        var times: map = {}
+        var longest: map = {}
+        var whole = 0
+        for lap in this.laps {
+            totals = totals->set(lap.name, totals->get(lap.name, 0) + lap.ms)
+            times = times->set(lap.name, times->get(lap.name, 0) + 1)
+            longest = longest->set(lap.name, lap.ms->max(longest->get(lap.name, 0)))
+            whole += lap.ms
+        }
+        let rows = totals->keys()->sortBy(fn(name) => 0 - totals[name])->map(fn(name) => {
+            part: name,
+            times: times[name],
+            total: took(totals[name]),
+            share: "{whole == 0 ? 0 : (totals[name] * 100 + whole->divFloor(2))->divFloor(whole)}%",
+            longest: took(longest[name]),
+        })
+        return table(rows, columns: ["part", "times", "total", "share", "longest"],
+            align: {total: "right", share: "right", longest: "right"})
+    }
+
+    /// The laps in the trace event format, for Perfetto or `chrome://tracing`.
+    /// Save it with `io.writeText("trace.json", watch->trace())`.
+    fn trace(): string {
+        let events = this.laps->map(fn(lap) => {name: lap.name, ph: "X", ts: lap.at * 1000, dur: lap.ms * 1000, pid: 1, tid: 1})
+        return {traceEvents: events}->toJson()
+    }
+}
+
+/// A stopwatch that starts now.
+export fn stopwatch(): Stopwatch => Stopwatch(began: hostClock(), laps: [])
+
+/// Says on standard error how long each call of a function took. With `slow`,
+/// only a call that took that long or longer: `fn page(..)->timed("page", slow: 500ms)`, with `import "kscript/console" as console { timed }`.
+export modifier timed<T>(name: string, slow: duration = 0s) on fn(..): T {
+    let began = hostClock()
+    try {
+        return next()
+    } finally {
+        let ms = hostClock() - began
+        if ms * 1ms >= slow {
+            terminal.printError(terminal.row([terminal.style("TIME", dim), terminal.text(name), terminal.style("({took(ms)})", dim)]))
+        }
+    }
+}

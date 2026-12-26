@@ -197,6 +197,27 @@ On Windows `config` is in `%APPDATA%\NAME` and the others are in `%LOCALAPPDATA%
 - `KSCRIPT_APP_DATA=/absolute/folder` puts all five below that folder instead. Choose a folder that nobody else can write to.
 - `kscript test --app-data` gives each test file empty ones and deletes them afterwards.
 
+### A scratch folder
+
+For files that are gone afterwards, make a folder of this run in `cache` and delete it in `finally`. It needs no folder of the person, only `--app-data`.
+
+```kscript
+import "kscript/io" as io
+import "kscript/random" as random
+
+let cache = io.app("cache")
+let scratch = "scratch/{random.uuid()}"
+cache->createFolder(scratch)
+try {
+    cache->write("{scratch}/part.txt", "tea")
+    echo cache->read("{scratch}/part.txt")
+} finally {
+    cache->delete(scratch, all)
+}
+```
+
+`"{cache.path}/{scratch}"` is its full path, for a program that you start. A run that is killed leaves its folder. It is in `cache`, so the system or `cache->delete("scratch", all)` removes it.
+
 ## Settings a person changes for themselves
 
 Keep the project's values in a [settings block](https://github.com/orimovo/kscript-lang/blob/main/docs/settings.md), and lay the person's own file over them. Read the file again to take up a change.

@@ -44,7 +44,7 @@ INVENTORY = {
     "collections": 1,
     "color": 1,
     "component": 9,
-    "console": 3,
+    "console": 5,
     "convert": 2,
     "country": 1,
     "crypto": 4,
@@ -77,7 +77,7 @@ INVENTORY = {
     "mariadb": 1,
     "markdown": 4,
     "mask": 2,
-    "math": 2,
+    "math": 4,
     "mcp": 0,
     "meilisearch": 1,
     "middleware": 1,
@@ -100,6 +100,7 @@ INVENTORY = {
     "redis": 2,
     "redis-provider": 1,
     "release": 2,
+    "report": 2,
     "router": 1,
     "rooms": 1,
     "routes": 12,
@@ -157,6 +158,7 @@ NEEDS_HOST = {
     "client:6": "external HTTPS origin",
     "client:7": "external HTTPS origin",
     "client:8": "external HTTPS origin",
+    "report:1": "external HTTPS origin",
     "bucket:1": "S3 server",
     "bucket:2": "S3 server",
     "bucket:3": "S3 server",
@@ -175,6 +177,7 @@ NEEDS_HOST = {
     "socket:1": "upgraded WebSocket connection",
 }
 DELEGATED = {
+    "report",
     "ai",
     "auth",
     "bucket",
@@ -384,6 +387,9 @@ def exercise(cli, version, ahead, service, root, case, code, first):
         for name in ("git", "sort"):
             grants += ["--exec", f"{name}={Path(shutil.which(name)).resolve()}"]
         grants += ["--read", app]
+    if case == "report:2":
+        (app / "logs").mkdir()
+        grants = ["--edit", app / "logs"]
     if case in SAVES:
         data = app / "data"
         data.mkdir()
