@@ -70,3 +70,56 @@ fn testLongNames() {
     try { echo random.uuidFor("x"->repeat(1000000), namespace: space) } catch random.NameTooLong { refused += 1 }
     assert(refused == 4)
 }
+
+fn testPick() {
+    let names = ["Ann", "Bob", "Cy"]
+    var seen: list<string> = []
+    for _ in 0..200 {
+        let name: string = random.pick(names)
+        assert(name in names)
+        if not (name in seen) { seen->push(name) }
+    }
+    assert(seen.length == 3)
+    assert(random.pick([null]) == null)
+    let none: list<int> = []
+    assert((random.pick(none) catch random.NothingToPick => 7) == 7)
+}
+
+fn testShuffle() {
+    let cards = [1, 2, 2, 3]
+    var orders: list<string> = []
+    for _ in 0..600 {
+        let mixed: list<int> = random.shuffle(cards)
+        assert(mixed->sortBy(fn(card: int) => card) == cards)
+        let order = "{mixed}"
+        if not (order in orders) { orders->push(order) }
+    }
+    // Each of the 12 orders of these four comes up, and the list itself stays as it is.
+    assert(orders.length == 12 and cards == [1, 2, 2, 3])
+    assert(random.shuffle([]) == [] and random.shuffle(["a"]) == ["a"])
+}
+
+fn testToken() {
+    assert(random.token().length == 43 and random.token() != random.token())
+    for size in [1, 2, 3, 16, 1024] {
+        let text = random.token(size)
+        assert(text.length == (size * 4 + 2)->divFloor(3))
+        for sign in ["+", "/", "="] { assert(not text->contains(sign)) }
+    }
+    assert(random.token(65536).length == 87382)
+}
+
+fn testHexToken() {
+    let text = random.hexToken(20)
+    assert(text.length == 40 and text != random.hexToken(20))
+    let checked: hex = "0x" + text
+    assert(random.hexToken().length == 64)
+    assert(random.hexToken(65536).length == 131072)
+}
+
+fn testTokenSizes() {
+    for size in [0, -1, 65537] {
+        assert((random.token(size) catch random.TokenSize => "{err.bytes}") == "{size}")
+        assert((random.hexToken(size) catch random.TokenSize => "{err.bytes}") == "{size}")
+    }
+}
