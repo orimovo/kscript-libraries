@@ -159,7 +159,7 @@ def exercise(cli, provider, root, place):
         return used[-1]
 
     used = []
-    for name in ("queue-insight", "queue-waiting", "job-batch"):
+    for name in ("queue-insight", "queue-waiting", "job-batch", "job-chain"):
         folder, source, binary = program(name, (TESTS / f"{name}.test.kscript").read_text(encoding="utf-8"))
         for native, command in enumerate(([cli, "run", source], [binary])):
             flags = [] if native else ["--locked"]

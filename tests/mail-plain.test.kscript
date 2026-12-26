@@ -29,3 +29,11 @@ assert(mail.compose(to: "ann@books.test", subject: "Long", text: long)->send().a
 assert(mail.sent()[2].text.length == 990000)
 let large = mail.compose(to: "ann@books.test", subject: "Long", text: long, html: "x"->repeat(10000))->send() catch MailError => null
 assert(large == null and mail.sent().length == 3)
+
+// A long newsletter in HTML goes whole, with the text that is made of it.
+mail.fake()
+let news = "<p>News of the week, with <a href=\"https://books.test/a\">a link</a>.</p>"->repeat(5000)
+assert(news.length > 300000 and mail.compose(to: "ann@books.test", subject: "News", html: news)->send().accepted)
+// The text made of a very long one is its start.
+let got = mail.sent()->last()
+assert(got.html == news and got.text->startsWith("News of the week, with a link") and got.text->endsWith("…"))

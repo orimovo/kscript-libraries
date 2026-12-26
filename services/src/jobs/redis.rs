@@ -152,6 +152,10 @@ impl Store for Redis {
         self.finish(id, &["retry", &id.to_string(), lease, &delay.to_string()])
     }
 
+    fn give_up(&mut self, id: i64, lease: &str) -> Result<bool> {
+        self.finish(id, &["giveUp", &id.to_string(), lease])
+    }
+
     fn failed(&mut self, name: &str) -> Result<i64> {
         self.run(name, &["failed"], &[])?.number()
     }

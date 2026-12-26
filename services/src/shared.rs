@@ -21,7 +21,7 @@ type Result<T, E = &'static str> = std::result::Result<T, E>;
 const MAX_KEY_CHARS: usize = 256;
 const MAX_VALUE: usize = 1_000_000;
 const MAX_TTL_MS: i64 = 604_800_000;
-const MAX_LEASE_MS: i64 = 60_000;
+const MAX_LEASE_MS: i64 = 86_400_000;
 // Waits stay well inside the host's request deadline.
 const MAX_WAIT_MS: i64 = 2_000;
 const MAX_LIMIT: i64 = 1_000_000;
@@ -105,6 +105,10 @@ trait Store: Send {
         since: Instant,
     ) -> Result<Option<i64>>;
     fn unlock(&mut self, key: &str, lease: &str) -> Result<bool>;
+    /// Ends a live lease without its token, for a holder that died.
+    fn free(&mut self, key: &str) -> Result<bool>;
+    /// Milliseconds until the value of a key ends, or None when there is none.
+    fn left(&mut self, key: &str) -> Result<Option<i64>>;
     fn extend(&mut self, key: &str, lease: &str, ttl: i64) -> Result<bool>;
     /// Stores the entry in one step with the check that the lease holds.
     fn save(&mut self, lock: &str, lease: &str, entry: &Entry<'_>) -> Result<bool>;
@@ -202,6 +206,12 @@ impl Shared {
                 Ok(vec![winner.unwrap_or_else(|| data.to_owned())])
             }
             ("forget", [name]) => flag(store.forget(&key(name)?)?),
+            ("timeLeft", [name]) => Ok(store
+                .left(&key(name)?)?
+                .into_iter()
+                .map(|millis| millis.to_string())
+                .collect()),
+            ("free", [name]) => flag(store.free(&key(name)?)?),
             ("lock", [name, ttl, wait]) => {
                 let (ttl, wait) = (bound(ttl, 1, MAX_LEASE_MS)?, bound(wait, 0, MAX_WAIT_MS)?);
                 self.lock(&key(name)?, ttl, wait)

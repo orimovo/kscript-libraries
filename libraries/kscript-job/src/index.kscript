@@ -43,6 +43,9 @@ export fn perform(self: Spec, data: map): Attempt {
         return {ok: false, code: "failed", error: "", message: ""}
     } catch Type {
         return {ok: false, code: "rejected", error: "Type", message: ""}
+    } catch store.JobGivenUp as why {
+        let gone = store.givenUp(why)
+        return {ok: false, code: gone.code, error: gone.error ?? "", message: gone.message ?? ""}
     } catch err {
         let why = store.thrown(err)
         return {ok: false, code: why.code, error: why.error ?? "", message: why.message ?? ""}
@@ -168,6 +171,42 @@ export fn prepare(self: Spec, payload: Self, on: Self.queues? = null, delay: dur
     let target = chosen(self, on)
     return {job: self.name, queue: target.name, payload: stored(self, payload), attempts: target.retries, delaySeconds: seconds(delay), key: key}
 }
+
+/// Jobs that run one after another, each only when the one before succeeded. A job that fails
+/// for good stops the rest: it is listed with what was still to come, and running it again goes
+/// on from there. Each job keeps its own queue, delay and attempts.
+///
+/// The answer is one prepared job: `->send()` it, give it to `schedule.job`, or record it in a
+/// `job.fake()`. Only the first may have a `key`.
+///
+/// ```kscript fragment
+/// job.chain([Resize->prepare(id: 7), Publish->prepare(id: 7)])->send()
+/// ```
+export fn chain(steps: list<store.Prepared>): store.Prepared {
+    if steps.length == 0 or steps.length > 50 => throw JobError "A chain has one to 50 jobs"
+    let head = version + ":"
+    if steps->count(fn(item) => not item.payload->startsWith(head)) > 0 => throw JobError "A chain holds typed jobs only"
+    if steps->skip(1)->count(fn(item) => item.key != "") > 0 => throw JobError "Only the first job of a chain can have a key"
+    let first = steps[0]
+    if steps.length == 1 => return first
+    let text = store.linked(steps)
+    if text.length > maxPayload => throw JobError "Job payload is too large"
+    return {job: first.job, queue: first.queue, payload: text, attempts: first.attempts, delaySeconds: first.delaySeconds, key: first.key}
+}
+
+/// The job that a worker runs now: its `id`, the `attempt` (1 on the first try), the `attempts`
+/// its queue allows and the `queue`. Null outside a worker, also with `--jobs now` and when a
+/// test calls `->handle`. It asks the provider, so a test that calls `->handle` of a job that
+/// uses it runs with `--service local`, else it stops with `KS_GRANT`.
+///
+/// ```kscript fragment
+/// let last = job.current()?.attempt == job.current()?.attempts
+/// ```
+export fn current(): store.Running? => store.running()
+
+/// `return job.giveUp("card declined")` in a handler fails the job for good at once: no more
+/// tries, and it is in the failed list with this text.
+export fn giveUp(why: string): any => store.giveUp(why)
 
 /// Queue prepared jobs in order and return their IDs. Each is its own step in the store. If one
 /// fails the jobs before it are queued, so give them a `key`, or use a `batch`, to repeat it.
@@ -552,7 +591,11 @@ export fn record(self: Fake, spec: Spec, data: map, delay: duration = 0s, on: st
 
 /// Record a prepared job instead of sending it.
 export fn add(self: Fake, item: store.Prepared): Fake {
-    return {dispatched: self.dispatched->push({name: item.job, queue: item.queue, payload: item.payload, delaySeconds: item.delaySeconds})}
+    var all = self.dispatched
+    for step in store.links(item.payload) ?? [item] {
+        all = all->push({name: step.job, queue: step.queue, payload: step.payload, delaySeconds: step.delaySeconds})
+    }
+    return {dispatched: all}
 }
 
 /// Record prepared jobs, such as the ones the code under test returned.
@@ -585,8 +628,13 @@ export fn collect(self: Fake, from: store.Queue): Fake {
         // A job with a single attempt would stay failed.
         let again = store.retryFailed(from.name, each.id)
         let text = part(each.payload)?.payload ?? each.payload
-        let name = text->startsWith(version + ":") ? text->after(":")->before(":") : ""
-        all = {dispatched: all.dispatched->push({name: name, queue: from.name, payload: text, delaySeconds: 0})}
+        let steps = store.links(text)
+        let plain = steps == null ? text : steps[0].payload
+        let name = plain->startsWith(version + ":") ? plain->after(":")->before(":") : ""
+        all = {dispatched: all.dispatched->push({name: name, queue: from.name, payload: plain, delaySeconds: 0})}
+        for step in (steps ?? [])->skip(1) {
+            all = {dispatched: all.dispatched->push({name: step.job, queue: step.queue, payload: step.payload, delaySeconds: step.delaySeconds})}
+        }
     }
     return all
 }

@@ -1,0 +1,100 @@
+import "kscript/markdown" as markdown
+
+fn same(source: string, expected: string) {
+    let out = markdown.render(source)
+    if out != expected { echo "{source}\n  got  {out}\n  want {expected}" }
+    assert(out == expected)
+}
+
+// Link definitions: by name, by the words themselves, and wherever they stand.
+same("[a][b]\n\n[b]: /c", '<p><a href="/c">a</a></p>')
+same("[B]: <https://e.org/x> 'T'\nsee [a][ b ] and [b][] and [b]", '<p>see <a href="https://e.org/x" title="T">a</a> and <a href="https://e.org/x" title="T">b</a> and <a href="https://e.org/x" title="T">b</a></p>')
+same("[Two  words]: #top\n  \"On a line of its own\"\n\n[two words] [*a*][TWO WORDS]", '<p><a href="#top" title="On a line of its own">two words</a> <a href="#top" title="On a line of its own"><em>a</em></a></p>')
+same("![x][p] ![p]\n\n[p]: /p.png", '<p><img src="/p.png" alt="x"> <img src="/p.png" alt="p"></p>')
+same("- [a]\n\n> [a]: /in-a-quote\n\n| [a] |\n|---|", '<ul><li><a href="/in-a-quote">a</a></li></ul><blockquote></blockquote><table><thead><tr><th><a href="/in-a-quote">a</a></th></tr></thead><tbody></tbody></table>')
+same("[a]: /first\n[a]: /second\n[a]", '<p><a href="/first">a</a></p>')
+same("# [Guide][g]\n\n[g]: /guide", '<h1><a href="/guide">Guide</a></h1>')
+assert(markdown.sections("# [Guide][g]\n\n[g]: /guide")[0].id == "guide")
+// Under only definitions, a line of `=` is text.
+same("[a]: /b\n===", "<p>===</p>")
+same("[a]: /b\n---\n[a]", '<hr><p><a href="/b">a</a></p>')
+same("[a]: /b\n--", "<p>--</p>")
+same("[a]: /b\nTitle\n---\n[a]", '<h2>Title</h2><p><a href="/b">a</a></p>')
+// What is not a definition or has an address that is refused stays as typed.
+for source in ["text\n[a]: /b", "[a]: javascript:alert(1)\n\n[a]", "[a]: //evil.org\n\n[x][a]", "[a]: data:text/html,x\n\n![a]", "[a]:\n\n[a]", "[a] : /b\n\n[a]", "[^1]: /b\n\n[^1]", "[a]: /b c\n\n[a]", "[a][none]\n\n[a]: /b"] {
+    assert(not markdown.render(source)->contains("href=") and not markdown.render(source)->contains("src="))
+}
+same("`[a]` \\[a]\n\n```\n[a]: /code\n```\n\n[a]: /b", "<p><code>[a]</code> [a]</p><pre><code>[a]: /code\n</code></pre>")
+var many = false
+try { let _ = markdown.render((0..1001)->map(fn(i) => "[n{i}]: /a")->join("\n")) } catch MarkdownError { many = true }
+assert(many)
+
+// An address written once cannot fill the memory of a run.
+let long = "[a]: /" + "x"->repeat(1000) + " 'title'\n\n"
+for source in [long + "[a] "->repeat(600), long + "[ A  ] "->repeat(600), long + "![x][A] "->repeat(600), (0..201)->map(fn(i) => "[n{i}]: /" + "x"->repeat(1000))->join("\n")] {
+    var refused = false
+    try { let _ = markdown.render(source) } catch MarkdownError { refused = true }
+    assert(refused)
+}
+assert(markdown.render(long + "[a] "->repeat(250))->split("<a href").length == 251)
+let quoted = "[a]: /b '" + "&"->repeat(1000) + "'\n\n"
+var heavy = false
+try { let _ = markdown.render(quoted + "[a] "->repeat(100)) } catch MarkdownError { heavy = true }
+assert(heavy)
+same("[a\\]b]: /c\n\n[a\\]b]", "<p>[a]b]: /c</p><p>[a]b]</p>")
+
+// Formulas, marked up for a maths script.
+fn marked(source: string): string => markdown.html(source, math: true)->toString()
+assert(marked("Area $a*b*c$ and *d*") == '<p>Area <span class="math inline">\\(a*b*c\\)</span> and <em>d</em></p>')
+assert(marked("$$\n\\sum_i x_i < 1 & 2\n$$") == '<div class="math display">\\[\\sum_i x_i &lt; 1 &amp; 2\\]</div>')
+assert(marked("so $$x^2$$ it is") == '<p>so <span class="math display">\\[x^2\\]</span> it is</p>')
+assert(marked("$<script>$ costs $5 and $6 today") == '<p><span class="math inline">\\(&lt;script&gt;\\)</span> costs $5 and $6 today</p>')
+assert(marked("`$x$`") == "<p><code>$x$</code></p>")
+// Without `math`, a dollar is text.
+same("$a*b*c$", "<p>$a<em>b</em>c$</p>")
+same("$$\nx\n$$", "<p>$$\nx\n$$</p>")
+
+// A long guide is read in one call, and its anchors never repeat.
+let section = "## A part\n\nThis is a line of ordinary text with [a link](https://e.org/a) and `code`.\nAnother line that goes on for a while, to make the guide long.\n\n```\nlet x = 1\n```\n\n"
+let guide = section->repeat(700)
+assert(guide.length > 100000)
+var short = false
+try { let _ = markdown.render(guide) } catch MarkdownError { short = true }
+assert(short)
+let out = markdown.render(guide, headingIds: true, most: 200000)
+assert(out->split("<h2 id=").length == 701 and out->contains('id="a-part-699"'))
+assert(markdown.sections(guide, most: 200000).length == 700)
+for source in ["a "->repeat(131073), ("[a](/b) "->repeat(1000) + "\n\n")->repeat(25), ("|a|a|a|a|a|a|a|a|\n|-|-|-|-|-|-|-|-|\n" + "|1|2|3|4|5|6|7|8|\n"->repeat(3000))->repeat(2)] {
+    var refused = false
+    try { let _ = markdown.render(source, most: 262144) } catch MarkdownError { refused = true }
+    assert(refused)
+}
+
+for source in [("\"'&"->repeat(3000) + "\n\n")->repeat(20), ("$x$ "->repeat(2000) + "\n\n")->repeat(20), "```kscript\n" + ("if "->repeat(3000) + "\n")->repeat(20) + "```", ("<a@b.co> "->repeat(1000) + "\n\n")->repeat(20)] {
+    var refused = false
+    try { let _ = markdown.html(source, math: true, most: 262144)->toString() } catch MarkdownError { refused = true }
+    assert(refused)
+}
+var too = false
+try { let _ = markdown.render("a", most: 262145) } catch MarkdownError { too = true }
+assert(too)
+for unit in ['"', "&", "a b\n"] {
+    let one = unit->repeat(9000->divFloor(unit.length)) + "\n\n"
+    let source = one->repeat(100000->divFloor(one.length))
+    try { let _ = markdown.render(source, most: 262144) } catch MarkdownError { }
+}
+
+// A use is counted however it is written: across lines of a quote or in a table.
+let big = "[a b]: /x '" + "t"->repeat(3900) + "'\n[a|b]: /x '" + "t"->repeat(3900) + "'\n\n"
+for source in [big + "> [a\n> b]\n"->repeat(300), big + "> [\n> a b]\n"->repeat(300), big + "|a|\n|-|\n" + "|[a\\|b]|\n"->repeat(300), ("]"->repeat(9990) + "\n")->repeat(26)] {
+    var refused = false
+    try { let _ = markdown.render(source) } catch MarkdownError { refused = true }
+    assert(refused)
+}
+
+// What the definitions add counts towards a long page too.
+let loaded = "[a]: /x '" + '"'->repeat(3900) + "'\n\n" + "[a] "->repeat(12) + "\n" + ('"'->repeat(9990) + "\n")->repeat(12) + '"'->repeat(9000)
+var stopped = false
+try { let _ = markdown.render(loaded, most: 262144) } catch MarkdownError { stopped = true }
+assert(stopped)
+echo "markdown-a25"
