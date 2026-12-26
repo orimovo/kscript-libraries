@@ -90,6 +90,11 @@ let carried = accounts->importAccount("carried@example.test", older, keepOldHash
 assert(carried?.hasPassword == true and carried?.user?.id == 900)
 assert(accounts->importAccount("late@example.test", id: 900) == null and accounts->importAccount("late@example.test", id: 12) == null)
 assert(accounts->importAccount("late@example.test", id: 901)?.user?.id == 901)
+// bcrypt up to cost 12, and only on request.
+let bcrypt = "$2y$10$abcdefghijklmnopqrstuuZz1Zz1Zz1Zz1Zz1Zz1Zz1Zz1Zz1Zz1."
+assert(accounts->importAccount("plain@example.test", bcrypt)?.hasPassword == false)
+assert(accounts->importAccount("blow@example.test", bcrypt, keepOldHash: true)?.hasPassword == true)
+assert(accounts->importAccount("slow@example.test", bcrypt->replace("$10$", "$13$"), keepOldHash: true)?.hasPassword == false)
 
 let gone = accounts->delete(id)
 assert(gone?.subject == subject and accounts->find(id) == null and accounts->delete(id) == null)

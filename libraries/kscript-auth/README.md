@@ -595,7 +595,7 @@ accounts->importAccount(row.email, row.password, row.name,
 
 | Argument | Effect |
 | --- | --- |
-| `keepOldHash: true` | Keeps an `argon2id` or `argon2i` hash (version 19) up to `m=65536`, `t=4`, `p=4`. The first sign-in replaces it with this provider's own |
+| `keepOldHash: true` | Keeps an `argon2id` or `argon2i` hash (version 19) up to `m=65536`, `t=4`, `p=4`, or a bcrypt hash (`$2a$`, `$2b$`, `$2y$`) up to cost 12. The first sign-in replaces it with this provider's own `argon2id` |
 | `id:` | The account keeps its number, so records of yours still point at it. Import the lowest first: a number that was given once, or a lower one, gives null |
 
 - ⚠️ While an old hash waits, every refused sign-in takes 600 ms, so the time does not tell whose address has one.

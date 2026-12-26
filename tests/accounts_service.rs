@@ -1261,8 +1261,8 @@ fn an_import_keeps_older_hashes_and_numbers_only_when_asked() {
     // Beyond the bounds nothing is kept, whatever the import asks.
     let large = old.replace("m=65536", "m=65537");
     let slow = old.replace("t=4", "t=5");
-    let bcrypt = "$2y$12$abcdefghijklmnopqrstuuK0Zz1Zz1Zz1Zz1Zz1Zz1Zz1Zz1Zz1Zz";
-    for (n, hash) in [large.as_str(), slow.as_str(), bcrypt, "!", ""].into_iter().enumerate() {
+    let costly = made_by_bcrypt(13, phrase());
+    for (n, hash) in [large.as_str(), slow.as_str(), costly.as_str(), "!", ""].into_iter().enumerate() {
         let email = format!("person{n}@example.test");
         assert_eq!(import(&mut auth, &email, hash, "1", "").unwrap()[8], "0", "{n}");
         assert_eq!(
@@ -1281,6 +1281,52 @@ fn an_import_keeps_older_hashes_and_numbers_only_when_asked() {
     let own = hash_password(phrase()).unwrap();
     assert_eq!(verify(phrase(), &own, "crypto.verifyOldPassword"), "1");
     assert_eq!(verify(phrase(), &large, "crypto.verifyOldPassword"), "0");
+}
+
+/// A bcrypt hash as another system would have made it.
+fn made_by_bcrypt(cost: u32, password: &str) -> String {
+    bcrypt::hash_with_salt(password, cost, *b"a salt, 16 bytes")
+        .unwrap()
+        .format_for_version(bcrypt::Version::TwoY)
+}
+
+#[test]
+fn a_bcrypt_hash_is_kept_only_on_request_and_replaced_at_the_first_sign_in() {
+    let store = Store::new();
+    let mut auth = store.all();
+    let hash_of = |email: &str| -> String {
+        Connection::open(store.file())
+            .unwrap()
+            .query_row("SELECT password_hash FROM users WHERE address=?1", [email], |r| r.get(0))
+            .unwrap()
+    };
+    let import = |auth: &mut Identity, email: &str, hash: &str, keep: &str| {
+        app(&store, auth, "import", &[email, hash, "", "{}", "", "", keep, ""]).unwrap()
+    };
+    let old = made_by_bcrypt(4, phrase());
+    assert_eq!(import(&mut auth, "dropped@example.test", &old, "0")[8], "0");
+    assert_eq!(import(&mut auth, JO, &old, "1")[8], "1");
+    // Cost 12 is the most, and the broken `2x` of old PHP is not read.
+    assert_eq!(import(&mut auth, "most@example.test", &old.replace("$04$", "$12$"), "1")[8], "1");
+    assert_eq!(import(&mut auth, "more@example.test", &old.replace("$04$", "$13$"), "1")[8], "0");
+    assert_eq!(import(&mut auth, "broken@example.test", &old.replace("$2y$", "$2x$"), "1")[8], "0");
+    app(&store, &mut auth, "delete", &["3"]).unwrap();
+    // Passwords that a program keeps itself are not read this way.
+    let fields = ["crypto.verifyOldPassword".into(), phrase().into(), old.clone()];
+    assert_eq!(super::crypto(&fields).unwrap(), ["0"]);
+    // A wrong password takes as long as an unknown account.
+    for email in [JO, "nobody@example.test"] {
+        let start = Instant::now();
+        assert_eq!(
+            call(&mut auth, &["auth.login", email, other_phrase(), "60"]),
+            Err("credentials")
+        );
+        assert!(start.elapsed() >= Duration::from_millis(600), "{email}");
+    }
+    assert_eq!(hash_of(JO), old);
+    assert!(call(&mut auth, &["auth.login", JO, phrase(), "60"]).is_ok());
+    assert!(hash_of(JO).starts_with("$argon2id$v=19$m=19456,t=2,p=1$"));
+    assert!(call(&mut auth, &["auth.login", JO, phrase(), "60"]).is_ok());
 }
 
 #[test]

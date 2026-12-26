@@ -245,8 +245,8 @@ fn other_profile(encoded: &str) -> Option<PasswordHash<'_>> {
     .then_some(hash)
 }
 
-// The hash that an account holds: ours, or one kept from another system.
-fn verify_stored(password: &str, encoded: &str) -> bool {
+// Ours, or Argon2 of another system.
+fn verify_argon2(password: &str, encoded: &str) -> bool {
     if verify_password(password, encoded) {
         return true;
     }
@@ -263,6 +263,27 @@ fn own_profile(encoded: &str) -> Option<PasswordHash<'_>> {
     let hash = PasswordHash::new(encoded).ok()?;
     (encoded.len() <= 128
         && hash.algorithm.as_str() == "argon2id"
+// A bcrypt hash of another system. Only an import that asked to keep it stores
+// one, and the cost bounds what one sign-in takes. bcrypt reads 72 bytes.
+fn bcrypt_hash(encoded: &str) -> bool {
+    encoded.len() == 60
+        && ["$2a$", "$2b$", "$2y$"]
+            .iter()
+            .any(|version| encoded.starts_with(version))
+        && encoded
+            .parse::<bcrypt::HashParts>()
+            .is_ok_and(|parts| (4..=12).contains(&parts.get_cost()))
+}
+
+// The hash that an account holds: ours, or one kept from another system.
+fn verify_stored(password: &str, encoded: &str) -> bool {
+    verify_argon2(password, encoded)
+        || (!password.is_empty()
+            && password.len() <= 1024
+            && bcrypt_hash(encoded)
+            && bcrypt::verify(password, encoded).unwrap_or(false))
+}
+
         && hash.version == Some(19)
         && hash.params.as_str() == "m=19456,t=2,p=1"
         && hash.salt.is_some_and(|salt| salt.as_str().len() == 22)
@@ -437,7 +458,7 @@ fn crypto_basic(fields: &[String]) -> Reply {
             u8::from(verify_password(password, encoded)).to_string()
         }
         [op, password, encoded] if op == "crypto.verifyOldPassword" => {
-            u8::from(verify_stored(password, encoded)).to_string()
+            u8::from(verify_argon2(password, encoded)).to_string()
         }
         [op] if op == "crypto.randomToken" => token()?,
         [op, text] if op == "crypto.sha256" => digest(text),
@@ -892,9 +913,9 @@ impl Identity {
 
         // A hash of another system becomes one of ours at the first sign-in.
         // Never hold a write lock during Argon2.
-        let renewed = match other_profile(&hash) {
-            Some(_) => Some(hash_password(password)?),
-            None => None,
+        let renewed = match own_profile(&hash) {
+            None => Some(hash_password(password)?),
+            Some(_) => None,
         };
 
         let tx = self

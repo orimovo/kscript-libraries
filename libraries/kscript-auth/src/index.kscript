@@ -981,8 +981,8 @@ export struct Accounts {
     }
 
     /// Bring in an account with its Argon2id hash. Another kind of hash is not kept. Times are in milliseconds.
-    /// `keepOldHash: true` also keeps an Argon2id or Argon2i hash of another system, up to 64 MiB
-    /// and 4 passes. The first sign-in makes it one of this provider's own. `id` keeps the number
+    /// `keepOldHash: true` also keeps a hash of another system: Argon2id or Argon2i up to 64 MiB
+    /// and 4 passes, or bcrypt up to cost 12. The first sign-in makes it one of this provider's own. `id` keeps the number
     /// the account had: import in the order of the numbers, as one that was given once, or a
     /// lower one, is refused. Both need `kscript-services` 0.1.0-rc.37.
     fn importAccount(address: email, passwordHash: string? = null, name: string = "", facts: map? = null, createdAt: int? = null, verifiedAt: int? = null, keepOldHash: bool = false, id: int? = null): Imported? {

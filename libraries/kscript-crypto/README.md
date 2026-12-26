@@ -18,7 +18,7 @@ if not crypto.verifyHmacSha256("example-key", "seed:42", mac) => throw Signature
 
 | A hash that you moved here | Call |
 | --- | --- |
-| Check it at sign-in | `verifyOldPassword(password, hash)`: also Argon2id and Argon2i of another system, up to `m=65536`, `t=4`, `p=4`. bcrypt is not read yet |
+| Check it at sign-in | `verifyOldPassword(password, hash)`: also Argon2id and Argon2i of another system, up to `m=65536`, `t=4`, `p=4`. Not bcrypt: that is read only [for accounts that you import](../kscript-auth/README.md#accounts-of-another-system) |
 | Renew it | When `needsRehash(hash)` is true after a correct password, store `hashPassword(password)` |
 
 `randomToken()` returns 32 bytes from the operating system as 64 lowercase hexadecimal characters. `sha256(text)` returns the lowercase hexadecimal digest of the exact UTF-8 input. Use the password functions for credentials.

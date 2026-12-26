@@ -1,7 +1,8 @@
 //! The account record, what a person changes on it, and the powers over other
 //! people's accounts that an operator can give to one application.
 use super::{
-    Identity, Life, NO_PASSWORD, Purpose, Reply, address, attempt_key, bound, digest, guests,
+    Identity, Life, NO_PASSWORD, Purpose, Reply, address, attempt_key, bcrypt_hash, bound, digest,
+    guests,
     hash_password, is_token, mailer, other_profile, own_profile, passkeys, replace_password, revoke,
     sweep_browsers, token, tokens, validate_new_password, verify_stored, with_tokens,
 };
@@ -686,7 +687,7 @@ impl Identity {
                 // data: only the provider's own settings are kept, and on request
                 // those of another system within fixed bounds.
                 let kept = own_profile(encoded).is_some()
-                    || (keep_old && other_profile(encoded).is_some());
+                    || (keep_old && (other_profile(encoded).is_some() || bcrypt_hash(encoded)));
                 let hash = if kept { encoded } else { NO_PASSWORD };
                 let profile = profile(&[name.clone(), facts.clone()])?;
                 let email = address(email)?;
