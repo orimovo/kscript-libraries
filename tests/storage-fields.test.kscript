@@ -28,8 +28,10 @@ orm Step with [orm.Owned] { id: orm.Id, note_id: Note.Id, text: string, note: or
 orm Pin with [orm.Owned] { id: orm.Id, note_id: Note.Id?(cascade) = null, after_id: Pin.Id? = null, thing_id: Thing.Id? = null }
 orm Vault { id: orm.Id, keeper: orm.Owner? = null }
 orm Deed with [orm.Owned] { id: orm.Id, vault_id: Vault.Id, vault: orm.BelongsTo<Vault> }
+struct Sticker { text: string }
+orm Bag { id: orm.Id, stickers: list<Sticker>? = null, shades: hidden list<Color>? = null }
 
-let plan = [database.tables([Thing, Vote, Page, Author, Book, Note, Label, Mark, Part, Step, Pin, Vault, Deed])]
+let plan = [database.tables([Thing, Vote, Page, Author, Book, Note, Label, Mark, Part, Step, Pin, Vault, Deed, Bag])]
 assert(database.migrate(plan) == 1)
 
 // Lists, maps and records are kept as JSON and come back typed.
@@ -49,6 +51,20 @@ assert(Thing->save(empty->set("tags", ["y"])).tags == ["y"])
 assert(Thing->dirty(empty->set("tags", ["y"])) == [])
 assert(Thing->dirty(empty) == ["tags"])
 assert(Thing->pluck(.tags) == [["a", "b"], ["y"]])
+// The code, field and row of the error that a read ends with.
+fn named(read: string, column: string, id: int): string {
+    try {
+        if read == "find" { let found = Bag->find(id) }
+        if read == "rows" { let found = Bag->rows(5) }
+        if read == "pluck" { let found = column == "stickers" ? Bag->pluck(.stickers) : Bag->pluck(.shades) }
+        if read == "raw" { let found = Bag->fromSql("SELECT * FROM bags") }
+    } catch Unavailable {
+        // The stored text is in no part of it.
+        if err.message->contains("77777") { return "told" }
+        return "{err.code} {err.path} {err.row}"
+    }
+    return "read"
+}
 fn refusedJson(what: string): bool {
     if what == "where" { let found = Thing->where(tags: ["a"])->count() catch ModelError => return true }
     if what == "order" { let found = Thing->orderBy(.tags)->rows(1) catch ModelError => return true }
@@ -64,6 +80,16 @@ fn broken(id: int): string {
     return ""
 }
 assert(broken(empty.id) == "schema_mismatch")
+
+// A list of records holds records, and a list of enums texts or records. Anything
+// else is an error that a program catches, and it names the row and the field.
+let bag = Bag->create(stickers: [{text: "a"}], shades: [Color.red])
+assert(Bag->find(bag.id)?.stickers?.length == 1)
+for column in ["stickers", "shades"] {
+    assert(sql.execute("UPDATE bags SET stickers = NULL, shades = NULL").ok)
+    assert(sql.execute(column == "stickers" ? "UPDATE bags SET stickers = $1" : "UPDATE bags SET shades = $1", params: ["[77777]"]).ok)
+    for read in ["find", "rows", "pluck", "raw"] { assert(named(read, column, bag.id) == "schema_mismatch {column} {bag.id}") }
+}
 
 // Fields that are unique together, and indexes.
 Vote->create(poll_id: 1, voter: "ada")

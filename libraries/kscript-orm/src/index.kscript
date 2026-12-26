@@ -286,8 +286,8 @@ fn scalar(item: Model, name: string, value: any): bool {
 }
 
 // Whether a value out of JSON has the shape the field says: `string[]`,
-// `int[][]`, `map`. A list of records or enums names no type here, so any
-// value passes it.
+// `int[][]`, `map`. A list of records or enums names no type here, so its items
+// are only checked to be a record or a text, which is what they are stored as.
 fn fits(shape: string, value: any): bool {
     let kind = value->type()
     if shape->endsWith("[]") {
@@ -296,7 +296,7 @@ fn fits(shape: string, value: any): bool {
         let parts: list = value
         return parts->count(fn(part) => not fits(inner, part)) == 0
     }
-    if shape->startsWith("#") { return true }
+    if shape->startsWith("#") { return kind == "map" or kind == "string" }
     return kind == shape
 }
 
@@ -1102,10 +1102,11 @@ export fn pluck(self: Model, column: Self.Field, limit: PageSize = 100): list {
     let item = checked(self)
     let kind = readable(item, column)
     let clause = matching(item, "", [])
-    let result = answered(sql.query("SELECT " + quoted(column) + " AS n FROM " + quoted(item.table) + clause.text + ranked(item, clause.rank ?? "") + " LIMIT " + limit->toString(), params: clause.params))
+    let result = answered(sql.query("SELECT " + quoted(column) + " AS n, " + quoted(item.key) + " AS k FROM " + quoted(item.table) + clause.text + ranked(item, clause.rank ?? "") + " LIMIT " + limit->toString(), params: clause.params))
     let secret = column in (item.hidden ?? [])
     return result->map(fn(row) {
         let value = loaded(item, column, row.n)
+        if not valid(item, column, value) => throw mismatched(item, column, row.k)
         return secret and value != null ? value->hide() : value
     })
 }
@@ -1777,6 +1778,16 @@ fn unavailable(code: string): map {
     return {type: "Unavailable", message: reasons->get(code, "The database did not answer"), code: code}
 }
 
+// A stored value that the model does not take. The error names the field and the
+// row, and never the stored value, as the field may be hidden.
+fn mismatched(item: Model, column: string, key: any): map {
+    let id = hydrate(item.fields[item.key], key)
+    // A key that is wrong itself would be a stored value in the message.
+    let row = valid(item, item.key, id) ? id : null
+    let place = "field " + column + " of table " + item.table + (row == null ? "" : ", row {row}")
+    return {type: "Unavailable", message: "A stored row does not fit the model: " + place, code: "schema_mismatch", path: column, row: row}
+}
+
 fn answered(result: sql.Rows): list {
     if not result.ok => throw unavailable(result.code)
     return result.rows
@@ -1799,7 +1810,7 @@ fn taken(item: Model, found: list, linked: bool = false): list {
         var record = empty
         for name, field in item.fields {
             let value: any = isTarget(item, name) ? {type: row[name + "_type"], id: hydrate(field, row[name + "_id"])} : loaded(item, name, row[name])
-            if not valid(item, name, value) => throw unavailable("schema_mismatch")
+            if not valid(item, name, value) => throw mismatched(item, name, row[item.key])
             record = record->set(name, name in (item.hidden ?? []) ? value->hide() : value)
         }
         return linked ? record->set(ownerColumn(), row[ownerColumn()]) : record
