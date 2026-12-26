@@ -218,6 +218,21 @@ It prints `true`, `0 1` and `1`.
 | Your own fields | `made: orm.CreatedAt?`, `changed: orm.UpdatedAt?` and `gone: orm.DeletedAt?` work without `with` |
 | ⚠️ The name `deleted_at` | Belongs to soft delete. A model that has it without soft delete is refused where it is declared. Add `with [orm.SoftDeletes]` and leave the field out, or name yours otherwise, such as `removed_at` |
 
+## Dates and times
+
+A field may be a `date` or a `datetime`. It needs a KScript release that has these types.
+
+```kscript fragment
+orm Book { id: orm.Id, title: string, published: date, sold: datetime? = null }
+
+Book->create(title: "Dune", published: "2026-03-01")
+Book->where(.published > "2026-01-01")->count()
+```
+
+The column holds the text, `2026-03-01` or `2026-12-25T10:00:00Z`, so it sorts by time. Every read gives the type back, also `max`, `min`, `pluck` and the groups. A value that is no date is refused. A stored text that is no date throws `Type`, and the error names the field and the row.
+
+⚠️ A `string` column that you turn into `datetime` keeps its old text, so `where`, `orderBy` and `after` compare that raw text for old rows.
+
 ## Find and filter
 
 | Call | Result |
