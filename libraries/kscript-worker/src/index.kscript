@@ -66,7 +66,7 @@ export fn block(queue: store.Queue, jobs: list<kjob.Spec>, pollMilliseconds: sto
         if not listed(queue, spec) => throw WorkerError "Job does not list this queue"
     }
     let lane = "{queue.name}".length > 119 ? null : store.lane(queue.name)
-    let source = store.worker(queue.name, seconds(queue.lease), pollMilliseconds, maxIdlePolls, lane)
+    let source = store.worker(queue.name, seconds(queue.lease), pollMilliseconds, maxIdlePolls, lane, queue.connection ?? "")
     let held = store.next(source)
     if held == null => return {status: Status.idle, id: 0, code: null}
     return serve(queue, jobs, held ?? throw WorkerError "No job")
@@ -140,7 +140,7 @@ fn opened(queue: store.Queue, jobs: list<kjob.Spec>, held: store.Job): Taken {
 fn follow(self: Taken) {
     if self.then.length == 0 => return
     let next = kjob.chain(self.then)
-    let queued = store.offer(next.queue, next.payload, next.attempts, "ks-chain-{self.held.id}", next.delaySeconds)
+    let queued = store.offer(next.queue, next.payload, next.attempts, "ks-chain-{self.held.id}", next.delaySeconds, next.connection ?? "")
     // The job stays, so the rest of the chain is not lost without a word.
     if queued == null => throw WorkerError "Another job has the key of the next job of this chain"
 }
@@ -240,7 +240,7 @@ export fn take(jobs: list<kjob.Spec>, command: string?, names: string?, log: str
         var pause = look > 0
         for queue in queues {
             let lane = "{queue.name}".length > 119 ? null : store.lane(queue.name)
-            let source = store.worker(queue.name, seconds(queue.lease), 250, pause ? 2 : 1, lane)
+            let source = store.worker(queue.name, seconds(queue.lease), 250, pause ? 2 : 1, lane, queue.connection ?? "")
             pause = false
             let held = store.next(source)
             if held != null => return begun(queue, jobs->filter(fn(spec) => listed(queue, spec)), held, log)
@@ -284,7 +284,7 @@ fn two(value: int): string => value < 10 ? "0{value}" : "{value}"
 
 // One line for one job. It has the type of an error, never its message or a field of the job.
 fn told(self: Taken, job: string, outcome: Outcome, error: string, log: string): int {
-    let at = store.clock()
+    let at = store.clock(self.queue.connection ?? "")
     let most = self.item == null ? self.queue.retries : tries(self.queue)
     let took = (at - (self.held.expiresAt - seconds(self.queue.lease) * 1000))->max(0)
     let done = outcome.status == Status.done

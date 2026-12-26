@@ -40,6 +40,20 @@ pub(crate) fn settled<T>(map: &BTreeMap<String, T>) -> Result<(), &'static str> 
 }
 
 impl Services {
+    /// `queue.held` and `queue.holding` without fields. A store keeps the job
+    /// that runs when it came from that store, and the caller does not know
+    /// which: the first that has one answers, and all of them let go.
+    pub(crate) fn running(&mut self, args: &[String]) -> Reply {
+        let mut found = None;
+        for store in self.jobs.iter_mut().chain(self.jobs_named.values_mut()) {
+            let reply = store.call(args)?;
+            if found.as_ref().is_none_or(Vec::is_empty) {
+                found = Some(reply);
+            }
+        }
+        found.ok_or("denied")
+    }
+
     pub(crate) fn named(&mut self, args: &[String], flight: Option<&Arc<flight::Flight>>) -> Reply {
         let [route, name, rest @ ..] = args else {
             return Err("operation");

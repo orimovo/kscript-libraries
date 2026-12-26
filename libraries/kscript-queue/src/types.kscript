@@ -29,10 +29,10 @@ export type PollLimit with [int] { min: 1, max: 86400 }
 /// `lane` is a second queue to look in when this one has no ready job. `stop` on the first covers it.
 export interface Worker {
     name: slug, generation: Cursor, leaseSeconds: LeaseSeconds,
-    pollMilliseconds: PollMilliseconds, maxIdlePolls: PollLimit, lane?: slug
+    pollMilliseconds: PollMilliseconds, maxIdlePolls: PollLimit, lane?: slug, connection?: string
 }
 /// A leased job: its ID, payload, attempt count, lease token and lease expiry.
-export interface Job { id: int, payload: string, attempts: int, lease: string, expiresAt: int }
+export interface Job { id: int, payload: string, attempts: int, lease: string, expiresAt: int, connection?: string }
 /// A failed job as returned by inspectFailed: ID, payload and attempts, and why it failed if
 /// that was kept. `at` is the provider's time in milliseconds.
 export interface Failure {
@@ -63,9 +63,10 @@ export enum Ended { idle, done, retried, deadLettered }
 /// The outcome of one `work` call, with the job's ID and its failure code.
 export interface Result { status: Ended, id: int, code: string }
 /// A job that is ready to send, as plain data. `send` queues it. A test can look at it instead.
+/// `due` is the moment of `at:`, in milliseconds of the store's clock. `delaySeconds` was the wait when it was prepared.
 export interface Prepared {
     job: string, queue: slug, payload: string, attempts: Attempts,
-    delaySeconds: EnqueueSeconds, key: string
+    delaySeconds: EnqueueSeconds, key: string, connection?: string, due?: int
 }
 /// Where a queue keeps its jobs. `service` is the store of the provider. Whoever runs the program
 /// chooses it in the provider's configuration: a file, or a PostgreSQL database for many servers.
@@ -77,5 +78,5 @@ export interface Running { id: int, attempt: int, attempts: int, queue: slug }
 /// before a job is dead-lettered, or kept as failed when no target is set.
 export interface Queue {
     name: slug, driver: Driver, retries: Attempts, backoff: duration, lease: duration,
-    deadLetter: slug?, labels: map?, waits: list<duration>?, retryFor: duration?
+    deadLetter: slug?, labels: map?, waits: list<duration>?, retryFor: duration?, connection?: string
 }

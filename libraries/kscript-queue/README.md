@@ -57,6 +57,27 @@ The source of queues, jobs and workers is the same for every store, and never co
 
 Design workers for at-least-once delivery. Commit the work before acknowledgement and handle duplicate deliveries idempotently, including timeouts with an unknown outcome. Keep lease values private. The service stores their digests. Payloads and keys are stored as plain text. When the store does not answer, or refuses, a call throws a `QueueError` whose `code` says why, such as `unavailable`. So a loop can `catch` it and go on.
 
+## More than one store
+
+A queue block names a connection of [`jobsNamed`](../../services/README.md#further-connections). Its jobs, schedules, failed jobs and workers are all there. A queue without one uses `jobs`.
+
+```text
+queue Emails {}
+queue Reports(connection: "slow") {}
+```
+
+| Case | What happens |
+| --- | --- |
+| Which store a job uses | That of the queue it is dispatched on, so `on:` chooses |
+| Functions that take a queue name | `connection: "slow"`, such as `queue.enqueue` |
+| A name that the settings do not have | `QueueError` with code `no_connection` |
+| A `deadLetter` queue | Same connection as the queues that name it |
+| Batches | Jobs may be on any connection. The batch records stay in `jobs` |
+| `kscript schedule` | Its stop switch and function tasks stay in `jobs` |
+| Job numbers | Each store has its own. `kscript queue show ID QUEUE` says which |
+
+Needs `kscript-services` 0.1.0-rc.35.
+
 ## Run a worker
 
 Use `kscript/queue` version `0.1.0-rc.4` with `kscript-services` version `0.1.0-rc.4` or newer. Run this entry as a separate locked application. Its handler puts a validated task in a second queue. Only the application selects the handler. Treat payloads as data and keep the lease out of logs and downstream messages.

@@ -1027,10 +1027,13 @@ export fn claim(self: Model, limit: PageSize, changes: Self.Partial): list<Self>
     let change = changing(item, changes)
     let clause = change.clause
     // SQLite writes one at a time, so only PostgreSQL has rows to skip.
-    let skip = sql.dialect() == "postgres" ? " FOR UPDATE SKIP LOCKED" : ""
+    let postgres = sql.dialect() == "postgres"
     let key = quoted(item.key)
-    let chosen = "SELECT " + key + " FROM " + quoted(item.table) + clause.text + ranked(item, clause.rank ?? "") + " LIMIT " + limit->toString() + skip
-    let claimed = written(item, "UPDATE " + quoted(item.table) + " SET " + change.updates + " WHERE " + key + " IN (" + chosen + ")", clause.params)
+    let chosen = "SELECT " + key + " FROM " + quoted(item.table) + clause.text + ranked(item, clause.rank ?? "") + " LIMIT " + limit->toString() + (postgres ? " FOR UPDATE SKIP LOCKED" : "")
+    // PostgreSQL may run a subquery after `IN` once for each row and then takes
+    // more than the limit. An array is read once.
+    let among = postgres ? " = ANY(ARRAY(" + chosen + "))" : " IN (" + chosen + ")"
+    let claimed = written(item, "UPDATE " + quoted(item.table) + " SET " + change.updates + " WHERE " + key + among, clause.params)
     if claimed == null => throw bulkRefused(item, change.values)
     if claimed.rows->isEmpty() {
         let gone = lost(item, change.values)

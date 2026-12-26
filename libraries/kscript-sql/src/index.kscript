@@ -130,8 +130,9 @@ export struct Database {
     fn transaction(statements: list<Statement>): Mutation => write(["sql.on", this.name, "sql.transaction"], statements)
 }
 
-/// The database of this name. The first call says when the settings have no such name.
-export fn on(name: string): Database => Database(name: name)
+/// The database of this name. The name is written in the program, so data never picks a database.
+/// The first call says when the settings have no such name.
+export fn on(name: written string): Database => Database(name: name)
 
 /// Define a migration with a version and its up and down statements.
 export fn migration(version: Version, up: written list<string>, down: written list<string>): Migration {

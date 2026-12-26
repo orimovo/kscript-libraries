@@ -110,12 +110,16 @@ A guest needs no table of its own: keep `guestId` of [kscript/auth](../kscript-a
 ```kscript fragment
 let guest = auth.guestId(request)
 let cart = Note->ownedBy(guest.id)
-// after the person signed up
+// only after the sign-in was checked
 cart->handOver(user.subject)
+http.redirect("/")->addCookie(auth.forgetGuest())
 ```
 
 | `handOver(to)` | |
 | --- | --- |
+| ⚠️ When | Only after the sign-in is checked. `to` comes from the checked session, never from the request |
+| ⚠️ The guest id | Forget it afterwards, so the next person at this browser starts with none |
+| How | One statement, so one transaction. It gives the number of rows that moved |
 | What moves | Every row of the owner, or those that `where` keeps. Deleted rows too after `withDeleted()` |
 | Refused | Without `ownedBy`, after `anyOwner()`, or to the same owner |
 | Clash | A second row of a `unique:` set of the new owner throws `Conflict`, and nothing moves |
