@@ -1,7 +1,7 @@
 // The provider setup can carry additional fields. Project only these into Compose.
 export interface Setup {
     name: string, kind: string, entry: string, port: int, restart: string,
-    services: map, required: list, health: map, providers?: list
+    services: map, required: list, health: map, providers?: list, variables?: map
 }
 
 fn checkPart(part: string) {
@@ -28,10 +28,29 @@ fn checkKey(key: any) {
     if not key->containsOnly(first + "0123456789") => throw Deployment "Invalid environment key character"
 }
 
+// The CLI receives these names too. Reject process and Compose controls.
+fn checkFree(key: string) {
+    if (key in ["PATH", "HOME", "USERPROFILE", "APPDATA", "SYSTEMROOT", "COMSPEC", "PATHEXT", "GCONV_PATH", "SSL_CERT_FILE", "SSL_CERT_DIR", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"]) => throw Deployment "Reserved environment key"
+    for prefix in ["LD_", "DYLD_", "DOCKER_", "COMPOSE_", "XDG_", "GODEBUG", "CURL_"] {
+        if key->startsWith(prefix) => throw Deployment "Reserved environment key prefix"
+    }
+}
+
+// The values of `env(set:)`, written into the document as they are.
+fn given(setup: Setup): map => setup.variables ?? {}
+
+// A name that env(set:) gives a value needs none from the caller.
+fn wanted(setup: Setup): list {
+    let values = given(setup)
+    return setup.required->filter(fn(key) => key->type() != "string" or (values->get(key) ?? "") == "")
+}
+
 // `files` has the secrets that a companion shares with the application. Those
 // come as a file, and only its path stands in the environment.
-fn environment(required: list, files: list): map {
-    if required.length > 64 => throw Deployment "At most 64 environment keys are supported"
+fn environment(setup: Setup, files: list): map {
+    let required = wanted(setup)
+    let values = given(setup)
+    if required.length + values.length > 64 => throw Deployment "At most 64 environment keys are supported"
     var result = {"KSCRIPT_ENV": "prod"}
     for key in required {
         checkKey(key)
@@ -40,13 +59,18 @@ fn environment(required: list, files: list): map {
             result = result->set(key + "_FILE", secret(key))
             continue
         }
-        // The CLI receives these names too. Reject process and Compose controls.
-        if (key in ["PATH", "HOME", "USERPROFILE", "APPDATA", "SYSTEMROOT", "COMSPEC", "PATHEXT", "GCONV_PATH", "SSL_CERT_FILE", "SSL_CERT_DIR", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"]) => throw Deployment "Reserved environment key"
-        for prefix in ["LD_", "DYLD_", "DOCKER_", "COMPOSE_", "XDG_", "GODEBUG", "CURL_"] {
-            if key->startsWith(prefix) => throw Deployment "Reserved environment key prefix"
-        }
+        checkFree(key)
         // Compose resolves the value at use time. No value enters the generated file.
         result = result->set(key, '${' + key + ':?required}')
+    }
+    for key, text in values {
+        if key in required => continue
+        checkKey(key)
+        checkFree(key)
+        if key in files => throw Deployment "{key} is a secret file of a service, so give it no value in env(set:)"
+        if result->has(key) => throw Deployment "Duplicate environment key"
+        // `plain` keeps Compose from reading a dollar sign as a name of the caller's shell.
+        result = result->set(key, plain(text))
     }
     return result
 }
@@ -155,10 +179,7 @@ fn companion(name: string, spec: any, published: bool): map {
 fn encode(value: any): string {
     let kind = value->type()
     if kind == "bool" or kind == "int" { return value->toString() }
-    if kind == "string" {
-        let text = value->replace("\\", "\\\\")->replace('"', '\\"')->replace("\n", "\\n")
-        return '"' + text + '"'
-    }
+    if kind == "string" { return value->toJson() }
     if kind == "list" { return '[' + value->map(encode)->join(",") + ']' }
     if kind != "map" => throw Deployment "Unsupported configuration value"
     let fields = value->keys()->map(fn(key) => encode(key) + ":" + encode(value[key]))
@@ -248,7 +269,7 @@ export fn compose(setup: Setup, image: string, host: Host? = null, build: string
     let files = secretNames(setup)
     var worker = {
         image: image, pull_policy: "never", restart: setup.restart,
-        environment: environment(setup.required, files),
+        environment: environment(setup, files),
         read_only: true, user: "65532:65532", cap_drop: ["ALL"],
         security_opt: ["no-new-privileges:true"]
     }
@@ -334,27 +355,29 @@ fn described(networks: list<string>?, volumes: map?, memory: string?, container:
 export fn block(
     name: string, image: string, setup: Setup? = null, port: port? = null,
     restart: string? = null, require: list<string>? = null, health: string? = null,
-    networks: list<string>? = null, volumes: map? = null, memory: string? = null, container: string? = null
+    networks: list<string>? = null, volumes: map? = null, memory: string? = null, container: string? = null,
+    variables: map? = null
 ): Environment {
     checkPart(name)
     let host = described(networks, volumes, memory, container)
     if setup != null {
         if not (setup?.name === name) => throw Deployment "Setup belongs to a different target"
-        if not (port == null and restart == null and require == null and health == null) => throw Deployment "Do not combine setup with individual settings"
+        if not (port == null and restart == null and require == null and health == null and variables == null) => throw Deployment "Do not combine setup with individual settings"
         return target(setup, image, host)
     }
     var probe = {}
     if health != null { probe = {path: health, every: 30, timeout: 5, tries: 3} }
     return target({
         name: name, kind: "site", entry: "web.kscript", port: port ?? 8080,
-        restart: restart ?? "on-failure", services: {}, required: require ?? [], health: probe
+        restart: restart ?? "on-failure", services: {}, required: require ?? [], health: probe,
+        variables: variables ?? {}
     }, image, host)
 }
 
 // The names whose values Compose reads. A secret is a file, so it is not one of them.
 fn forwarded(target: Environment): list {
     let files = secretNames(target.setup)
-    let names = target.setup.required->filter(fn(key) => not (key in files))
+    let names = wanted(target.setup)->filter(fn(key) => not (key in files))
     return target.build == "" and files.length == 0 ? names : names->push(root)->unique()
 }
 

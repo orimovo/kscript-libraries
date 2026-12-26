@@ -20,7 +20,7 @@ SETTINGS = {
 # Values of the run block that a registration spells itself. Every character reaches the app as written.
 VALUE = "tea \"cup\" \\ $HOME ${HOME} $(HOME)\n\té"
 VARIABLES = {"GREETING": VALUE}
-CARRIES = {"fly", "kubernetes"}
+CARRIES = {"docker", "fly", "kubernetes"}
 # Docker reads the restart policy and the required names from the run setup.
 EXTRA = {"docker": ', restart: "unless-stopped", require: ["APP_KEY"]'}
 PORT = {"docker": "port", "fly": "port", "kubernetes": "port", "server": "sitePort", "systemd": "sitePort"}
@@ -36,6 +36,10 @@ def text(value):
 
 def carried(slug, document):
     """What the app would find in its environment, read the way the provider's tool reads it."""
+    if slug == "docker":
+        env = json.loads(document)["services"]["worker"]["environment"]
+        assert env["APP_KEY"] == "${APP_KEY:?required}", env
+        return {key: value.replace("$$", "$") for key, value in env.items() if key != "APP_KEY"}
     if slug == "fly":
         return tomllib.loads(document)["env"]
     [app] = [item for item in json.loads(document)["items"] if item["kind"] == "Deployment"]
@@ -225,12 +229,11 @@ def check(cli, root):
         (new / "environments.kscript").write_text(source + "// changed\n", encoding="utf-8")
         run(new, "deploy", "--env", "staging", "--exec", str(mock), *grants, error="KS_LOCK_DRIFT")
     # A value or a required name that a target cannot send stops the plan and is named.
-    # kscript/docker says nothing of its own yet: kscript/run finds the name missing in its plan.
     for slug, declared in (
             ("fly", 'require: ["LOST_KEY"]'), ("kubernetes", 'require: ["LOST_KEY"]'),
             ("systemd", 'require: ["LOST_KEY"]'), ("systemd", 'set: {LOST_KEY: "one"}'),
             ("fly", BESIDE), ("kubernetes", BESIDE), ("systemd", BESIDE),
-            ("server", 'require: ["LOST_KEY"]'), ("server", 'set: {LOST_KEY: "one"}'), ("docker", 'set: {LOST_KEY: "one"}')):
+            ("server", 'require: ["LOST_KEY"]'), ("server", 'set: {LOST_KEY: "one"}')):
         folder = root / f"{slug}-listed"
         before = (folder / "environments.kscript").read_text(encoding="utf-8")
         cases = before.split("    env(", 1)
