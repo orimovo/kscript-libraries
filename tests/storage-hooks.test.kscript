@@ -148,5 +148,11 @@ Login->create(account_id: ann.id)
 let loaded = Account->with([.logins])->find(ann.id) ?? throw ModelError "gone"
 assert(Account->save(loaded->set("name", "ann")).name == "ann")
 
+// A hook takes a function only, so no text reaches a write through it.
+fn textHook(): string {
+    let taken = orm.block("Bad", table: "bad", saving: "DROP TABLE posts") catch ModelError => return "refused"
+    return "taken"
+}
+assert(textHook() == "refused")
 assert(sql.rollback(migration.plan(plan, sql.dialect())).ok)
 echo "storage passed"
