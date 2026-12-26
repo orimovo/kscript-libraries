@@ -100,6 +100,10 @@ struct Config {
     desktop: Option<desktop::Desktop>,
     oidc: Option<oidc::Settings>,
     origins: Vec<String>,
+    /// Off by default. Only this file turns it on, never a program or a
+    /// package.
+    #[serde(rename = "anyPublicOrigin")]
+    any_public_origin: bool,
 }
 
 // An omitted policy uses the defaults. Reject null and positional arrays
@@ -250,6 +254,15 @@ impl Services {
         if c.oidc.is_some() && c.identity.is_none() {
             return Err("configuration");
         }
+        let client = if c.origins.is_empty() && !c.any_public_origin {
+            None
+        } else {
+            let mut client = client::Client::open(&c.origins)?;
+            if c.any_public_origin {
+                client = client.any_public()?;
+            }
+            Some(client)
+        };
         let state = state::State::new(c.state.unwrap_or_default().into());
         let ai = ai::Ai::open(c.ai, state.clone())?;
         let later = client::Later::new(state.clone());
@@ -314,11 +327,7 @@ impl Services {
                 .transpose()?,
             crypto: c.crypto,
             desktop: c.desktop,
-            client: if c.origins.is_empty() {
-                None
-            } else {
-                Some(client::Client::open(&c.origins)?)
-            },
+            client,
         })
     }
 

@@ -59,6 +59,7 @@ Create `kscript-services.json` alongside that executable. Use a private director
 | `redis` | [Values, counters and lists](../libraries/kscript-redis/README.md) in Redis or Valkey |
 | `privateNetwork` | Set to true to allow Redis and PostgreSQL without TLS on private addresses as well as this machine, such as on a container network |
 | `origins` | Array of exact [HTTP client origins](../libraries/kscript-client/README.md) |
+| `anyPublicOrigin` | Set to true to let `kscript/client` call [any public HTTPS address](#call-any-public-address). Off by default |
 | `crypto` | Set to true for [password hashing, random tokens, HMAC-SHA256 and Ed25519](../libraries/kscript-crypto/README.md) |
 | `desktop` | Explicit local [Linux display](../libraries/kscript-desktop/README.md) for short, public dialogs |
 
@@ -653,9 +654,22 @@ The same program runs with either. Workers and servers that name the same place 
 - Recent writes to a file can be lost on power failure. The request deadline still applies: a timed-out call may already have counted or taken a lease.
 - Anyone who can create many distinct keys can fill a table. Prefer keys for signed-in users and limit clients at the proxy too.
 
+## Call any public address
+
+`"anyPublicOrigin": true` lets the application and every library that may use the service call any public HTTPS address, listed or not. ⚠️ Any of them can then send what it holds anywhere on the internet. Leave it off when you can name the origins. No program or package can turn it on. It needs `kscript-services` 0.1.0-rc.35.
+
+| Rule for an unlisted origin | |
+| --- | --- |
+| Scheme | HTTPS only |
+| Address | Public. This machine, private and local networks, the addresses of cloud platforms for their own data and special blocks are refused with `denied` |
+| Names | Looked up before the connection, which then uses the checked addresses. One refused address refuses the name |
+| Redirects | Never followed by the provider. [`follow`](../libraries/kscript-client/README.md#redirects-and-cookies) asks again, so every address is checked |
+
+Listed `origins` keep their own rules, so list a private API there. The check knows address ranges, not your network: a public address of this machine or its network passes. In an IPv6-only network with DNS64, a name with only IPv4 is refused.
+
 ## Check HTTPS behaviour
 
-The [client](src/client.rs) permits outbound connections to configured origins. Use HTTPS for external services. An origin includes the scheme, hostname and port, and applies to all paths there. The provider disables automatic redirects, retries and proxy discovery. A certificate failure ends the request. Do not retry with HTTP. The only permitted cleartext origins are explicitly allowed numeric loopback addresses.
+The [client](src/client.rs) permits outbound connections to configured origins, unless [`anyPublicOrigin`](#call-any-public-address) is on. Use HTTPS for external services. An origin includes the scheme, hostname and port, and applies to all paths there. The provider disables automatic redirects, retries and proxy discovery. A certificate failure ends the request. Do not retry with HTTP. The only permitted cleartext origins are explicitly allowed numeric loopback addresses.
 
 Run the [certificate checks](../tests/client_tls.rs) from the repository root with Python 3 and OpenSSL available to the test runner.
 

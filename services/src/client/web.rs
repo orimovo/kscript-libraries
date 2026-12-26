@@ -1,0 +1,172 @@
+//! `anyPublicOrigin`: which addresses a request may reach when its origin is
+//! not listed. The check runs on the addresses that the connection then uses,
+//! so a name cannot answer one way to the check and another to the request.
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
+use std::{
+    error::Error,
+    fmt,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs},
+};
+
+/// Whether an address belongs to the public internet. Anything that is not
+/// clearly public is not: this machine, private and local networks, the
+/// addresses of cloud platforms for their own data, and special blocks.
+pub(crate) fn public(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(v4) => public_v4(v4),
+        IpAddr::V6(v6) => public_v6(v6),
+    }
+}
+
+fn public_v4(address: Ipv4Addr) -> bool {
+    let [a, b, c, _] = address.octets();
+    let special = a == 0
+        || a == 10
+        || a == 127
+        // Shared address space, where some clouds keep their data.
+        || (a == 100 && (64..128).contains(&b))
+        // Link local, where most clouds keep their data.
+        || (a == 169 && b == 254)
+        || (a == 172 && (16..32).contains(&b))
+        || (a == 192 && b == 0 && (c == 0 || c == 2))
+        || (a == 192 && b == 88 && c == 99)
+        || (a == 192 && b == 168)
+        || (a == 198 && (b == 18 || b == 19))
+        || (a == 198 && b == 51 && c == 100)
+        || (a == 203 && b == 0 && c == 113)
+        // The platform address of Azure, which looks public.
+        || address == Ipv4Addr::new(168, 63, 129, 16)
+        // Multicast, reserved and broadcast.
+        || a >= 224;
+    !special
+}
+
+fn public_v6(address: Ipv6Addr) -> bool {
+    let [first, second, ..] = address.segments();
+    // Only global unicast. Loopback, unique and link local, mapped and
+    // translated IPv4 and multicast all lie outside it.
+    (0x2000..0x4000).contains(&first)
+        // Protocol assignments, with Teredo, and documentation.
+        && !(first == 0x2001 && (second < 0x0200 || second == 0x0db8))
+        // 6to4, which carries an IPv4 address of any kind.
+        && first != 0x2002
+        && !(first == 0x3fff && second < 0x1000)
+}
+
+/// A name led to an address that is not public.
+#[derive(Debug)]
+struct Refused;
+
+impl fmt::Display for Refused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("not a public address")
+    }
+}
+
+impl Error for Refused {}
+
+/// Whether a request failed because `Public` refused the name.
+pub(super) fn refused(error: &reqwest::Error) -> bool {
+    let mut cause: Option<&(dyn Error + 'static)> = error.source();
+    while let Some(inner) = cause {
+        if inner.is::<Refused>() {
+            return true;
+        }
+        cause = inner.source();
+    }
+    false
+}
+
+/// The resolver of requests to unlisted origins.
+pub(super) struct Public(pub(super) fn(IpAddr) -> bool);
+
+impl Resolve for Public {
+    fn resolve(&self, name: Name) -> Resolving {
+        let allowed = self.0;
+        let host = name.as_str().to_owned();
+        Box::pin(async move {
+            // reqwest puts the port of the URL in place of 0.
+            let found: Vec<SocketAddr> = tokio::task::spawn_blocking(move || {
+                (host.as_str(), 0).to_socket_addrs().map(Iterator::collect)
+            })
+            .await??;
+            // One private address among public ones refuses the name.
+            if found.is_empty() || !found.iter().all(|a| allowed(a.ip())) {
+                return Err(Box::new(Refused) as Box<dyn Error + Send + Sync>);
+            }
+            Ok(Box::new(found.into_iter()) as Addrs)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_public_addresses_are_public() {
+        for address in [
+            "1.1.1.1",
+            "8.8.8.8",
+            "93.184.215.14",
+            "100.63.255.255",
+            "100.128.0.0",
+            "172.15.255.255",
+            "172.32.0.0",
+            "169.253.0.1",
+            "223.255.255.255",
+            "2606:4700:4700::1111",
+            "2001:4860:4860::8888",
+            "2a00:1450::1",
+        ] {
+            assert!(public(address.parse().unwrap()), "{address}");
+        }
+        for address in [
+            "0.0.0.0",
+            "0.1.2.3",
+            "10.0.0.1",
+            "100.64.0.1",
+            "100.100.100.200",
+            "127.0.0.1",
+            "127.255.255.254",
+            "168.63.129.16",
+            "169.254.0.1",
+            "169.254.169.254",
+            "169.254.170.2",
+            "172.16.0.1",
+            "172.31.255.255",
+            "192.0.0.192",
+            "192.0.2.1",
+            "192.88.99.1",
+            "192.168.1.1",
+            "198.18.0.1",
+            "198.19.255.255",
+            "198.51.100.1",
+            "203.0.113.1",
+            "224.0.0.1",
+            "240.0.0.1",
+            "255.255.255.255",
+            "::",
+            "::1",
+            "::127.0.0.1",
+            "::ffff:127.0.0.1",
+            "::ffff:169.254.169.254",
+            "::ffff:8.8.8.8",
+            "64:ff9b::7f00:1",
+            "64:ff9b:1::1",
+            "100::1",
+            "2001::1",
+            "2001:db8::1",
+            "2002:7f00:1::",
+            "3fff::1",
+            "5f00::1",
+            "fc00::1",
+            "fd00:ec2::254",
+            "fe80::1",
+            "fec0::1",
+            "ff02::1",
+        ] {
+            assert!(!public(address.parse().unwrap()), "{address}");
+        }
+    }
+}
