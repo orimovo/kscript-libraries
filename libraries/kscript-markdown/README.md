@@ -15,12 +15,12 @@ Save as `main.kscript`, run `kscript lock main.kscript`, review the graph and ru
 
 | Function | Gives |
 | --- | --- |
-| `md.html(text, headingIds, ownHosts, tableClass, math, most, anyLinks)` | `view.Html`, for a slot of a view. No `unsafeRaw` needed |
-| `md.sections(text, math, most)` | The top-level headings as `{level, id, text}`, with the anchors `headingIds: true` writes. `text` is plain |
-| `md.render(text, headingIds, most, anyLinks, keepHtml)` | The same markup as a `string` |
+| `md.html(text, headingIds, ownHosts, tableClass, math, most, anyLinks, extras)` | `view.Html`, for a slot of a view. No `unsafeRaw` needed |
+| `md.sections(text, math, most, extras)` | The top-level headings as `{level, id, text}`, with the anchors `headingIds: true` writes. `text` is plain |
+| `md.render(text, headingIds, most, anyLinks, keepHtml, extras)` | The same markup as a `string` |
 | `md.escape(text)` | Markdown that shows the text as typed, line by line. Use it for what a person typed inside Markdown of your own |
 | `md.highlight(code, language)` | Source code as markup with [coloured parts](#source-code) |
-| `md.blocks(text, anyAddress, extras)` | The text as values, for a program that draws it itself: `list<Block>` |
+| `md.blocks(text, anyAddress, extras, more)` | The text as values, for a program that draws it itself: `list<Block>`. `more` reads the [extras](#extras) |
 
 | Option | Effect |
 | --- | --- |
@@ -31,6 +31,7 @@ Save as `main.kscript`, run `kscript lock main.kscript`, review the graph and ru
 | `most: 200000` | Takes a longer text of your own, up to 262,144 characters |
 | `anyLinks: true` | Also links `http://`, `tel:` and [files beside the page](#addresses) |
 | `keepHtml: true` | `render` only: the [HTML in your own text](#html-in-your-own-text) stays HTML |
+| `extras: true` | Reads the [extras](#extras) below |
 
 A `Block` has a `kind` (`heading`, `text`, `bullets`, `numbers`, `item`, `quote`, `code`, `rule` or `table`) and a `depth`: what a list, item or quote holds comes right after it, one deeper. Its words are `spans`, each with a `text`, a `style` (`b`, `i`, `s`, `c`, or `p` for a picture) and a `url`. A table has `rows` of `cells`, and the side of each column in `label`. [kscript/document](../kscript-document/README.md) is made with it. `anyAddress: true` keeps every address, so check each `url` yourself then. `extras: true` reads formulas and footnotes too: `$x$` is a span with the style `$`, `$$x$$` one with `$$` or, on its own lines, a `code` block with that label, and `^[a note]` a span whose words are in `note`.
 
@@ -46,6 +47,33 @@ echo md.render("Note: " + md.escape("*not* bold"))   // <p>Note: *not* bold</p>
 ```
 
 `highlight` puts each keyword, string, number and comment in a `span` of that class name; your style sheet gives the colours. It knows `kscript`, `js` (`ts`), `json`, `sql`, `sh` (`bash`) and `python`. Another language is shown with no spans. It marks by the look of the words and does not parse the code. At most 19,999 characters and 4,999 marks, else `MarkdownError`.
+
+## Extras
+
+```kscript
+import "kscript/markdown" as md
+
+echo md.render("Water is H~2~O -- ==mostly==[^1].\n\n[^1]: Also salt.", extras: true)
+```
+
+It gives `<p>Water is H<sub>2</sub>O – <mark>mostly</mark><sup>1</sup>.</p><section class="footnotes">…`.
+
+| Write | Get |
+| --- | --- |
+| `a -- b`, `1--2`, `x---y` | En and em dashes. `--help` stays |
+| `&copy;`, `&#8364;` | The character: the common names and any numbered one |
+| `==a==` | `<mark>` |
+| `H~2~O`, `x^2^` | `<sub>` and `<sup>`, without a space inside. `~~a~~` still strikes out |
+| `Term`, then lines `: Meaning` | A definition list |
+| `a[^1]`, with `[^1]: words` on a line of its own | A footnote, numbered as first used. With `headingIds: true` the number links to it |
+| `*[HTML]: words` | Each `HTML` in text gets `<abbr title="words">` |
+| `> [!NOTE]`, also `TIP`, `IMPORTANT`, `WARNING`, `CAUTION` | `<blockquote class="note">` that says Note |
+| `::: aside` … `:::` | `<div class="aside">`, nested too |
+| `## Title {.wide}`, or `{.lead}` ending a paragraph | `class="wide"`. Class names only: no other attribute |
+| `a.` or `A)` lists | `<ol type="a">`. A list starts at `a`, and `A.` needs two spaces |
+| `![An owl](/o.png)` as a paragraph | `<figure>` with the description as its caption |
+
+Without `extras` all of this is text, and `~a~` strikes out. Not read: grid tables (use pipe tables), and video players (a view takes no address for `<video>`). Classes and abbreviations in text from strangers can borrow your page's styles.
 
 ## Maths
 
@@ -89,8 +117,8 @@ Items, quotes and lists hold blocks of any kind, each indented as far as the tex
 
 | Text | Result |
 | --- | --- |
-| HTML and entities such as `&copy;` | Shown as typed. Everything is escaped once. `keepHtml` keeps HTML |
-| Footnotes | Shown as typed |
+| HTML and entities such as `&copy;` | Shown as typed. Everything is escaped once. `keepHtml` keeps HTML, `extras` reads entities |
+| Footnotes | Shown as typed, read with [`extras`](#extras) |
 | Link with an address outside the rules below | Shown as typed |
 | Emphasis beside Chinese, Japanese or Korean text | Needs no space around it |
 | `kscript` code | Selected words sit in `span.keyword`, also in quoted text |
@@ -144,7 +172,8 @@ let block: view.Html = view.unsafeRaw(about)
 | One line | 9,999 characters |
 | Blocks | 10,000. Each list, item, quote and paragraph is one, so the longest list has 4,999 items |
 | The values of `blocks` | 1,040,000 bytes. A block takes about 90 on top of its words, and a change of the look or address about 30 |
-| Marks of emphasis | 10,000 outside code blocks. `*`, `**`, `_`, `__`, `~` and `~~` are one each |
+| Marks of emphasis | 10,000 outside code blocks. `*`, `**`, `_`, `__`, `~` and `~~` are one each, and with `extras` `==` and `^` |
+| Footnotes and abbreviations | 1,000 and 100. Their words add at most 300,000 characters to a page |
 
 Marks take time. The hardest text of full size takes about 35 million of the 50 million steps that one run has, which took 0.7 seconds in a request on a Mac. One of 8,000 characters takes at most 7 million steps. Set such a limit for text from strangers, above all where a page shows several.
 
