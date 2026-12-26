@@ -301,6 +301,8 @@ fn fits(shape: string, value: any): bool {
         return parts->count(fn(part) => not fits(inner, part)) == 0
     }
     if shape->startsWith("#") { return true }
+    // A date in a list is text until the record type reads it, as a column is.
+    if shape in ["date", "datetime"] and kind == "string" { return true }
     return kind == shape
 }
 

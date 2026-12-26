@@ -6,8 +6,9 @@ import "kscript/database" as database
 import "kscript/calendar" as calendar
 
 orm Book { id: orm.Id, title: string, published: date, sold: datetime? = null }
+orm Trip { id: orm.Id, days: list<date>, seen: list<datetime>? = null }
 
-let plan = [database.tables([Book])]
+let plan = [database.tables([Book, Trip])]
 assert(database.migrate(plan) == 1)
 fn titles(rows: list<Book>): string => rows->sortBy(.published)->map(fn(book) => book.title)->join("")
 
@@ -39,5 +40,16 @@ fn read(): bool {
     return true
 }
 assert(not read())
+
+// A list of dates is kept as JSON and comes back typed, and a stored day that does not exist is refused.
+let trip = Trip->create(days: ["2026-03-01", "2026-03-02"], seen: ["2026-03-01T12:00:00+02:00"])
+assert(trip.days[1]->type() == "date" and trip.days[1].day == 2)
+assert((Trip->find(trip.id)?.seen ?? []) == trip.seen and "{trip.seen}" == "[2026-03-01T10:00:00Z]")
+assert(sql.execute("UPDATE trips SET days = '[\"2026-02-31\"]'").ok)
+fn reread(id: Trip.Id): bool {
+    let _ = Trip->find(id) catch Type => return false
+    return true
+}
+assert(not reread(trip.id))
 assert(sql.rollback(migration.plan(plan, sql.dialect())).ok)
 echo "storage passed"
