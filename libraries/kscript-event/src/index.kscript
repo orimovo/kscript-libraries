@@ -50,6 +50,8 @@ export fn listeners(self: Event, payload: Self, key: string = ""): list<store.Pr
         if names->contains(spec.name) => throw EventError "Two listeners have the name {spec.name}"
         names = names->push(spec.name)
         let once = key == "" ? "" : "ks-event-{self.name}-{spec.name}-{key}"
+        // Every key is checked before anything is queued. The store takes 256 bytes.
+        if once->toBytes().length > 256 => throw EventError "The key is too long"
         found = found->push(kjob.ready(spec, taken(self, spec, payload), once))
     }
     return found

@@ -158,6 +158,29 @@ Everything the function reads and writes is one change, models included. It is s
 
 SQLite lets one writer in at a time. PostgreSQL uses `SERIALIZABLE`. Needs KScript 0.17.0 and `kscript-services` 0.1.0-rc.20.
 
+## A test that saves nothing
+
+```kscript
+import "kscript/sql" as sql { undone }
+
+fn testRenames()->undone() {
+    sql.execute("UPDATE books SET title = $1", params: ["Dune"])
+    assert(sql.query("SELECT title FROM books").rows->filter(fn(row) => row.title != "Dune")->isEmpty())
+}
+```
+
+The rows that the case saves, changes or deletes are as before when it ends, also when it fails. The next case starts where this one did.
+
+| | |
+| --- | --- |
+| Tables | Make them first, in `beforeEach()`. A migration inside an undone case is refused |
+| `undone(limit: 30s)` | How long the case may take, at most 30 seconds. More is `SqlError` |
+| A job, a mail, shared state, Redis, `sql.on(..)` | Throws `InTransaction`, also when the case catches it: nothing takes them back |
+| `->atomic()` inside | Works, and is undone with the case |
+| ⚠️ A case that calls `app.get` of kscript/test-app | Cannot be undone: `KS_GRANT`. Give it a file of its own and `--temp-data` |
+
+Run it with `kscript test --service FILE`. Needs KScript 0.17.0 and `kscript-services` 0.1.0-rc.20. Tested with [atomic.py](../../tests/atomic.py) on SQLite and PostgreSQL.
+
 ## Another database
 
 `databases` in [kscript-services.json](../../services/README.md#further-connections) names further ones. The address stays there.
