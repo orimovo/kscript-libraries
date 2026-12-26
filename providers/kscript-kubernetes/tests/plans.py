@@ -16,7 +16,7 @@ def provided(fields="", name="mailpit"):
     spec = ('{image: "example.org/team/mail@sha256:" + "a"->repeat(64), user: "65532:65532", ports: ["1025:1025"]}'
             f'->merge({{{fields}}})')
     return ('environment.destination(setup: {name: "shop", kind: "site", port: 8080, runtime: "docker", '
-            f'services: {{}}->set("{name}", {spec}), images: {{}}->set("{name}", "x")}}, image: target.image, context: "lab")')
+            f'services: {{}}->set("{name}", {spec}), images: {{}}->set("{name}", "x")}}, image: target.image, context: "lab", namespace: "shop")')
 
 
 def check(cli, root):

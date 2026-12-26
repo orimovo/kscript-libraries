@@ -169,7 +169,7 @@ def beside_kubernetes(root, env, run, project):
     pin = '"ghcr.io/acme/shop@sha256:" + "b"->repeat(64)'
     target = f'context: "test-cluster", namespace: "acme", image: {pin}'
 
-    def listed(name, declared, settings, runtime=", in: environment.docker", **expect):
+    def listed(name, declared, settings, runtime=", in: environment.docker", target=target, **expect):
         folder = project(name, ["kscript/run", "kscript/kubernetes"], (
             'import "kscript/run" as environment\nimport "kscript/kubernetes" as target\n'
             f'environment shop {{\n    run(as: site, entry: "web.kscript", port: 8080{runtime})\n    {declared}\n'
@@ -197,14 +197,15 @@ def beside_kubernetes(root, env, run, project):
     assert order == [
         ("Deployment", "shop"), ("Service", "shop"),
         ("NetworkPolicy", "mailpit"), ("Deployment", "mailpit"), ("Service", "mailpit"),
-        ("NetworkPolicy", "postgres"), ("PersistentVolumeClaim", "postgres-data"), ("Deployment", "postgres"), ("Service", "postgres"),
-        ("NetworkPolicy", "redis"), ("PersistentVolumeClaim", "redis-data"), ("Deployment", "redis"), ("Service", "redis"),
+        ("NetworkPolicy", "postgres"), ("PersistentVolumeClaim", "postgres-data"), ("StatefulSet", "postgres"), ("Service", "postgres"),
+        ("NetworkPolicy", "redis"), ("PersistentVolumeClaim", "redis-data"), ("StatefulSet", "redis"), ("Service", "redis"),
     ], order
     by = {key: item["spec"] for key, item in zip(order, items)}
     app = by[("Deployment", "shop")]["template"]["metadata"]["labels"]
+    kinds = {"postgres": "StatefulSet", "redis": "StatefulSet", "mailpit": "Deployment"}
     for name, ports in (("postgres", [5432]), ("redis", [6379]), ("mailpit", [1025, 8025])):
         policy = by[("NetworkPolicy", name)]
-        deployment = by[("Deployment", name)]
+        deployment = by[(kinds[name], name)]
         labels = deployment["template"]["metadata"]["labels"]
         assert policy == {
             "podSelector": {"matchLabels": labels}, "policyTypes": ["Ingress"],
@@ -212,8 +213,14 @@ def beside_kubernetes(root, env, run, project):
                          "ports": [{"protocol": "TCP", "port": port} for port in ports]}],
         }, policy
         assert labels != app
-        # Never two copies on one volume.
-        assert deployment["replicas"] == 1 and deployment["strategy"] == {"type": "Recreate"}, deployment
+        # Never two copies on one volume. A StatefulSet waits for the old pod to be gone, however it went.
+        assert deployment["replicas"] == 1, deployment
+        if kinds[name] == "StatefulSet":
+            assert deployment["serviceName"] == name and deployment["updateStrategy"] == {"type": "RollingUpdate"}, deployment
+            assert "strategy" not in deployment and "volumeClaimTemplates" not in deployment, deployment
+        else:
+            assert deployment["strategy"] == {"type": "Recreate"}, deployment
+            assert not any("persistentVolumeClaim" in volume for volume in deployment["template"]["spec"]["volumes"])
         service = by[("Service", name)]
         assert service["selector"] == labels and [port["port"] for port in service["ports"]] == ports, service
         assert "type" not in service
@@ -227,7 +234,7 @@ def beside_kubernetes(root, env, run, project):
         assert "command" not in worker, "the entrypoint of the image stays"
 
     def parts(name):
-        pod = by[("Deployment", name)]["template"]["spec"]
+        pod = by[(kinds[name], name)]["template"]["spec"]
         [worker] = pod["containers"]
         return worker, {volume["name"]: volume for volume in pod["volumes"]}, {
             mount["mountPath"]: mount for mount in worker["volumeMounts"]}, {
@@ -280,7 +287,7 @@ def beside_kubernetes(root, env, run, project):
     assert pull["args"][4:] == ["get", "secret", "registry", "--output=name"], pull
     assert "{{if .data.DATABASE_ROOT_PASSWORD}}" in check["args"][-1], check
     items = json.loads(apply["input"])["items"]
-    [database] = [item["spec"]["template"]["spec"] for item in items if item["kind"] == "Deployment" and item["metadata"]["name"] == "mysql"]
+    [database] = [item["spec"]["template"]["spec"] for item in items if item["kind"] == "StatefulSet" and item["metadata"]["name"] == "mysql"]
     assert database["imagePullSecrets"] == [{"name": "registry"}]
     # A new disk holds a folder of its own, which this database will not start in.
     assert {"name": "data", "mountPath": "/var/lib/mysql", "subPath": "data"} in database["containers"][0]["volumeMounts"]
@@ -302,6 +309,9 @@ def beside_kubernetes(root, env, run, project):
             ("twice", "provide(environment.mailpit)",
              ', services: {mailpit: {image: "docker.io/acme/mail@sha256:" + "e"->repeat(64), port: 1025}}', ", in: environment.docker", "mailpit")):
         listed(f"kubernetes-{name}", declared, settings, runtime, error="KS_THROW", names=named)
+    # Services have the names of providers, so the namespace is chosen and never "default" by itself.
+    listed("kubernetes-anywhere", provided, secrets, target=f'context: "test-cluster", image: {pin}',
+           error="KS_THROW", names="namespace")
 
 
 def check(cli, root):

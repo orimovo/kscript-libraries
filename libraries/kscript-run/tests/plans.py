@@ -206,8 +206,10 @@ assert(setup.plan("staging", ready) == request)
     shell += ('let kube = ["--context", "lab", "--namespace", "shop"]\n'
               'let look = {program: "kubectl", args: kube->push("get", "secret")->push("shop-secrets", "--output=name"), '
               'input: "", required: ["KUBECONFIG"]}\n'
-              'let apply = {program: "kubectl", args: kube->push("apply", "--filename")->push("-"), input: "x", required: ["KUBECONFIG"]}\n')
-    entry.write_text(example(PACKAGE) + "\n" + shell + '\nlet several = {steps: [push, copy, ssh, look, apply]}\n'
+              'let apply = {program: "kubectl", args: kube->push("apply", "--filename")->push("-"), input: "x", required: ["KUBECONFIG"]}\n'
+              'let read = kube->push("get", "secret")->push("shop-secrets", "--allow-missing-template-keys=false")\n'
+              "let names = look->set(\"args\", read->push('--output=go-template={{if .data.A_1}}{{end}}{{if .data.B}}{{end}}'))\n")
+    entry.write_text(example(PACKAGE) + "\n" + shell + '\nlet several = {steps: [push, copy, ssh, look, names, apply]}\n'
                      'assert(environment.plan("staging", staging->deploy(to: several)) == several)\necho "checked"\n', encoding="utf-8")
     invoke("lock")
     assert invoke("run")["output"] == "checked"
@@ -226,6 +228,13 @@ assert(setup.plan("staging", ready) == request)
         step('apply->set("args", kube->push("apply", "--filename")->push("-", "--prune"))'),
         step('apply->set("args", kube->push("apply", "--filename")->push("http://example.org/x"))'),
         step('apply->set("args", ["apply", "--filename", "-"])'),
+        # No step keeps what kubectl printed, and no template prints a value of a Secret.
+        step('look->set("digest", "out")'), step('names->set("digest", "out")'), step('apply->set("digest", "out")'),
+        *[step(f"names->set(\"args\", read->push('--output=go-template={template}'))") for template in (
+            "", "{{.data.A}}", "{{if .data.A}}{{.data.A}}{{end}}", "{{if .data.A}}{{end}}{{.data.A}}",
+            "x{{if .data.A}}{{end}}", "{{if .data.a b}}{{end}}", "{{range .data}}{{.}}{{end}}")],
+        step('look->set("args", read->push("--output=name"))'),
+        step('look->set("args", kube->push("get", "secret")->push("shop-secrets", "--output=name")->push("--output=name"))'),
     ]
     for call in bad_steps:
         entry.write_text(example(PACKAGE) + "\n" + shell + "\necho " + call + "\n", encoding="utf-8")

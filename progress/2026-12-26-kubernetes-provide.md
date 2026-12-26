@@ -2,9 +2,9 @@
 
 | Change | Detail |
 | --- | --- |
-| `kscript/kubernetes` 0.4.0 | Each service of `provide(..)` gets a Deployment (one replica, `Recreate`), a NetworkPolicy that lets in the application alone, a Service and, with data, a claim |
+| `kscript/kubernetes` 0.4.0 | Each service of `provide(..)` gets a NetworkPolicy that lets in the application alone, a Service and one replica: a StatefulSet and a claim with data, else a Deployment. `namespace` has to be written |
 | Secrets | Read from `<app>-secrets`, which the person makes. `kubectl get secret` steps run before `apply` and fail for a Secret or a name that is not there |
-| `kscript/run` 0.10.0 | A plan of several steps may hold `kubectl get secret` and `kubectl apply --filename -`, each with `KUBECONFIG` alone |
+| `kscript/run` 0.10.0 | A plan of several steps may hold `kubectl get secret` and `kubectl apply --filename -`, each with `KUBECONFIG` alone. No `digest`, and no template but `{{if .data.NAME}}{{end}}` |
 | Needs `run(in: environment.docker)` | Otherwise the settings of the application point at `127.0.0.1` |
 
 | Gap | |
