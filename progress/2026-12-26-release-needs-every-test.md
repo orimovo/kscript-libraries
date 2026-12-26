@@ -17,6 +17,14 @@ The queue can put a pull request on `main` without its own check, so the run on 
 | Not changed | |
 | --- | --- |
 | The `stable_editor` run by hand | It tests the catalogue of the 11.1 base, and still tags the versions of the commit |
-| The number of queue checks | A follow-up, once this is on `main` |
+| The number of queue checks | It stays four. `.mergify.yml` and the README now say what that allows and what holds it |
+
+| With four checks | |
+| --- | --- |
+| A pull request can merge | On the pass of one behind it, without passing on its own draft |
+| Version tags and catalogues | Safe: the run on `main` waits for every test on its commit |
+| `main` itself | ⚠️ Not safe: it can be red until repaired |
+
+The effect of the removed option is from the text of Mergify's pull request #235. No queue run has shown it.
 
 Checks on macOS: `tests/cut_release.py`, `actionlint`, `tools/api_check.py` on `main` at `9018186`. No run on `main` has used the new rule.
