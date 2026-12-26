@@ -1,0 +1,49 @@
+import "kscript/markdown" as markdown
+
+fn shows(text: string) {
+    let page = markdown.render(markdown.escape(text))
+    // Only paragraphs and line breaks: nothing of the text became markup.
+    let bare = page->replace("<p>", "")->replace("</p>", "")->replace("<br>", "")
+    assert(not bare->contains("<"))
+}
+
+for text in ["*a* _b_ **c** ~~d~~ `e`", "# title", "> quote", "- item", "+ item", "1. item", "2) item", "---", "===", "[a](/b) ![c](/d) [e]: /f", "|a|b|\n|-|-|", "<script>alert(1)</script>", "&amp; &copy;", "```\ncode\n```", "~~~", "    indented", "\tindented", "$x$ \\( \\", "end\\", "see https://example.org/a and www.example.org and me@example.org", "a  \nb", "a\n\n\n# b\n===", "\\*"] {
+    shows(text)
+}
+assert(markdown.render(markdown.escape("2 * 3 = 6")) == "<p>2 * 3 = 6</p>")
+assert(markdown.render(markdown.escape("one\ntwo\n\nthree")) == "<p>one<br>two</p><p>three</p>")
+assert(markdown.escape("") == "")
+// A carriage return on its own breaks a line, as `render` reads it.
+shows("a\r- b\r# c")
+assert(markdown.render(markdown.escape("one\rtwo")) == "<p>one<br>two</p>")
+
+// Words, text, numbers and comments each sit in their own span.
+fn marked(code: string, language: string): string => markdown.highlight(code, language)->toString()
+let script = marked("let n = 12.5 // 3 \"x\"\necho \"# not\" + x2", "kscript")
+assert(script->startsWith("<pre><code class=\"language-kscript\">"))
+assert(script->contains("<span class=\"keyword\">let</span>"))
+assert(script->contains("<span class=\"number\">12.5</span>"))
+assert(script->contains("<span class=\"comment\">// 3 &quot;x&quot;</span>"))
+assert(script->contains("<span class=\"keyword\">echo</span> <span class=\"string\">&quot;# not&quot;</span> + x2"))
+assert(marked("a /* 1\n2 */ b", "js")->contains("<span class=\"comment\">/* 1\n2 */</span> b"))
+assert(marked("SELECT 'it''s' FROM t -- x", "sql")->contains("<span class=\"keyword\">SELECT</span> <span class=\"string\">&#39;it&#39;&#39;s&#39;</span> <span class=\"keyword\">FROM</span> t <span class=\"comment\">-- x</span>"))
+assert(marked('{"a": [1, true, null]}', "json")->contains("<span class=\"keyword\">true</span>"))
+assert(marked("if [ $# -gt 1 ]; then echo '#'; fi # done", "sh")->contains("<span class=\"comment\"># done</span>"))
+assert(not marked("echo $#", "sh")->contains("comment"))
+assert(marked('echo "#a" \'#b\'', "sh")->contains("<span class=\"string\">&quot;#a&quot;</span> <span class=\"string\">&#39;#b&#39;</span>"))
+assert(marked("def f(): return 'a' # b", "python")->contains("<span class=\"keyword\">def</span>"))
+// Text in a language it does not know is shown, and nothing is marked.
+assert(marked("<b> let 1", "brainfuck") == "<pre><code class=\"language-brainfuck\">&lt;b&gt; let 1</code></pre>")
+assert(marked("<i>", "\"><x")->startsWith("<pre><code>"))
+fn refused(code: string): bool {
+    try { let _ = marked(code, "js") } catch MarkdownError { return true }
+    return false
+}
+// Each limit, filled up to it and one past it.
+assert(marked("1 "->repeat(4999), "js")->contains("<span class=\"number\">1</span>"))
+assert(refused("1 "->repeat(5000)))
+assert(marked("x"->repeat(19999), "js").length > 19999)
+assert(refused("x"->repeat(20000)))
+assert(refused("1 "->repeat(30000)))
+assert(marked("''"->repeat(9999), "nothing").length > 19999)
+echo "markdown-helpers"

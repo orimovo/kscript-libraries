@@ -177,3 +177,70 @@ fn testRejectsInvalidInput() {
         assert(failure.message == "Tabs are unsupported in drawings")
     }
 }
+
+fn testBigAndRagged() {
+    var rows: list<list<string>> = []
+    for y in 0..50 {
+        rows->push((0..100)->map(fn(x) => x == 99 and y == 49 ? "#" : "."))
+    }
+    let dot = mask.define("dot", "#")
+    assert(mask.find(rows, dot, most: 5000).length == 1)
+    assert(refused(fn() => mask.find(rows, dot)))
+    assert(refused(fn() => mask.find(rows, dot, most: 4999)))
+    assert(refused(fn() => mask.find(rows, dot, most: 40001)))
+    // The most that can be asked for, and one row more.
+    let row = "."->repeat(1000) + "\n"
+    assert(mask.find(row->repeat(40), dot, most: 40000).length == 0)
+    assert(refused(fn() => mask.find(row->repeat(41), dot, most: 40000)))
+    // Padding counts towards the limit too.
+    assert(refused(fn() => mask.find("."->repeat(9999) + "\n.\n.\n.\n.", dot, pad: ".", most: 40000)))
+    let pair = mask.define("pair", "##")
+    assert(refused(fn() => mask.find("##\n#", pair)))
+    assert(mask.find("##\n#", pair, pad: " ").length == 1)
+    assert(mask.find("#\n##", pair, pad: " ").length == 1)
+    // Padding is a cell of the grid like any other.
+    assert(mask.find("##\n#", pair, pad: "#").length == 2)
+}
+
+fn count(input: any, shape: mask.Mask): int => mask.find(input, shape, rotated: true).length
+
+fn testShapes() {
+    assert(count("####\n....", mask.line(4)) == 1)
+    assert(count("#.\n#.\n#.", mask.line(3)) == 1)
+    assert(count("#..\n.#.\n..#", mask.diagonal(3)) == 1)
+    assert(count("..#\n.#.\n#..", mask.diagonal(3)) == 1)
+    assert(count("###\n#.#\n###", mask.square(3)) == 1)
+    assert(count("###\n#.#\n###", mask.square(3, filled: true)) == 0)
+    assert(count("##\n##", mask.square(2, filled: true)) == 1)
+    assert(count("####\n#..#\n####", mask.rectangle(4, 3)) == 1)
+    assert(count("###\n#.#\n#.#\n###", mask.rectangle(4, 3)) == 1)
+    assert(count("..#..\n.#.#.\n#...#\n.#.#.\n..#..", mask.diamond(2)) == 1)
+    assert(count(".###.\n#...#\n#...#\n#...#\n.###.", mask.circle(2)) == 1)
+    assert(count(".#.\n###\n.#.", mask.circle(2)) == 0)
+    assert(refused(fn() => mask.line(0)))
+    assert(refused(fn() => mask.square(17)))
+    assert(mask.square(16).layout[0].length == 16)
+    assert(mask.line(256).layout[0][0].length == 256)
+    assert(refused(fn() => mask.circle(8)))
+    assert(mask.circle(7).layout[0].length == 15)
+}
+
+fn testPoints() {
+    let square = [{column: 1, row: 1}, {column: 2, row: 1}, {column: 1, row: 2}, {column: 2, row: 2}]
+    let grid = mask.plot(square)
+    assert(grid == [[" ", " ", " "], [" ", "#", "#"], [" ", "#", "#"]])
+    let found = mask.find(grid, mask.square(2))
+    assert(found.length == 1 and found[0].points[0].column == 1 and found[0].points[0].row == 1)
+    assert(mask.plot([]) == [[" "]])
+    assert(refused(fn() => mask.plot([{column: -1, row: 0}])))
+    assert(refused(fn() => mask.plot([{column: 200, row: 200}])))
+}
+
+fn refused(call: function): bool {
+    try {
+        call()
+    } catch {
+        return true
+    }
+    return false
+}
