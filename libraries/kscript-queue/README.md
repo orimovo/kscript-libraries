@@ -40,7 +40,7 @@ if job != null {
 }
 ```
 
-- `enqueue` returns a positive job ID. Queue names are native slugs up to 128 bytes. Payloads are UTF-8 text up to 64 KiB without the character U+0000. Delay defaults to zero and accepts 0 to 2592000 seconds. The attempt limit defaults to three and accepts 1 to 100.
+- `enqueue` returns a positive job ID. Queue names are native slugs up to 128 bytes. Payloads are UTF-8 text up to 64 KiB without the character U+0000. Delay defaults to zero and accepts 0 to 31622400 seconds (366 days). A retry waits at most 2592000. The attempt limit defaults to three and accepts 1 to 100.
 - An optional nonempty key of up to 256 bytes deduplicates outstanding jobs in that queue. Submitting the same payload and attempt limit returns the existing ID without rescheduling. A conflict stops execution. Acknowledgement releases the key.
 - `reserve` atomically claims the earliest ready job, ordered by ID for ties, or returns null. The default lease is 60 seconds, with a range of 1 to 86400 seconds. Each claim increments `attempts` and issues a new private lease. `expiresAt` is a Unix timestamp in milliseconds.
 - `ack(job)` removes a completed job. `retry(job, delaySeconds: 30)` releases a lease and delays the next attempt. Both return false for expired or replaced leases. After the final attempt a retry or lease expiry leaves the row in the store for review. `failed(name)` counts these rows. Retained failures hold their keys until removed by the operator.

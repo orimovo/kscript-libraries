@@ -1,3 +1,4 @@
+import "kscript/calendar" as calendar
 import "kscript/convert" as convert
 import "kscript/json" as json
 import "kscript/queue" as store
@@ -85,6 +86,17 @@ fn encoded(value: any, depth: int): string {
 
 fn seconds(span: duration): int => (span / 1s)->floor()
 
+// The wait before a job may run: `delay`, or up to the moment `at`, by the store's own clock.
+fn wait(delay: duration, at: calendar.DateTime?): int {
+    if at == null => return seconds(delay)
+    if delay != 0s => throw JobError "Give delay or at, not both"
+    let due = calendar.toUnix(at) ?? throw JobError "at is not a date and time that exists"
+    // Rounded up, so that a job never runs early. A moment that has passed waits for nothing.
+    let ahead = ((due * 1000 - store.clock())->max(0) + 999)->divFloor(1000)
+    if ahead > 31622400 => throw JobError "at may be at most 366 days ahead"
+    return ahead
+}
+
 fn prefix(self: Spec): string => version + ":" + self.name + ":"
 
 // Does one decoded value fit the field's base type? A refinement such as
@@ -143,9 +155,13 @@ fn chosen(self: Spec, on: string?): store.Queue {
 /// it is a compile error (`KS_ENUM`). Without `on` the job's first queue is used. A wrong or
 /// missing field, or a wrong type, is a compile error. `key` makes a repeat dispatch of the
 /// same job a no-op. Returns the queued job's ID.
-export fn dispatch(self: Spec, payload: Self, on: Self.queues? = null, delay: duration = 0s, key: string = ""): int {
+///
+/// `delay: 5m` waits that long. `at:` takes a `calendar.DateTime`, at most 366 days ahead, and a
+/// moment that has passed runs at once. The store's clock counts, not the clock of the program.
+export fn dispatch(self: Spec, payload: Self, on: Self.queues? = null, delay: duration = 0s, at: calendar.DateTime? = null, key: string = ""): int {
     let target = chosen(self, on)
-    return store.enqueue(target.name, stored(self, payload), seconds(delay), target.retries, key)
+    let text = stored(self, payload)
+    return store.enqueue(target.name, text, wait(delay, at), target.retries, key)
 }
 
 /// Support for `kscript run --jobs now`: the fields of a prepared job as its handler gets them.
@@ -167,9 +183,10 @@ export fn ran(ok: bool): int => ok ? 0 : throw JobError "The handler of this job
     let recorded = job.fake()->addAll(ready)
     assert(recorded->count(Ping) == 2 and recorded->pushed(Ping)[1].to == "bo")
 }
-export fn prepare(self: Spec, payload: Self, on: Self.queues? = null, delay: duration = 0s, key: string = ""): store.Prepared {
+export fn prepare(self: Spec, payload: Self, on: Self.queues? = null, delay: duration = 0s, at: calendar.DateTime? = null, key: string = ""): store.Prepared {
     let target = chosen(self, on)
-    return {job: self.name, queue: target.name, payload: stored(self, payload), attempts: target.retries, delaySeconds: seconds(delay), key: key}
+    let text = stored(self, payload)
+    return {job: self.name, queue: target.name, payload: text, attempts: target.retries, delaySeconds: wait(delay, at), key: key}
 }
 
 /// Jobs that run one after another, each only when the one before succeeded. A job that fails
