@@ -76,7 +76,8 @@ A list in `params` stands for its values, so no placeholder is numbered by hand:
 | With a list in `params` | |
 | --- | --- |
 | Most values | 256 together in one statement |
-| Refused with `sql_bind` | An empty list (check for it first), a list in a list, a `$n` without its param, and a text with `\`, `?`, `[` or `$$` |
+| Where a list goes | Only as the whole of `IN ($n)` or `NOT IN ($n)`. A list at `= $1` or `LIMIT $1` is refused, so a request cannot send a list where one value belongs |
+| Refused with `sql_bind` | An empty list (check for it first), a list in a list, a `$n` without its param, and a text with `\`, `?`, `[`, `$$` or a bare CR in a comment |
 | Placeholders | Write `$1`, `$2`. One inside a text or a comment is left as it is |
 
 Use one statement per string. Bind consecutive `$1`, `$2` parameters. The provider supports integers, finite floats, booleans, text and null. KScript email, UUID, handle, IP and slug parameters become canonical text. SQLite returns booleans as integers. Use explicit casts for PostgreSQL parameters with no inferred type, and cast unsupported result types such as timestamps or numeric to text. Select distinct, nonempty column names. Each statement accepts at most 256 parameters and 64 KiB of SQL. A service frame fits 1 MiB and 8,192 fields, including headers. Limit and page larger queries.

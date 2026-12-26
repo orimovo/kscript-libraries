@@ -30,11 +30,22 @@ export interface Statement { text: private set string, params: list }
 export interface Migration { version: Version, up: list<string>, down: list<string> }
 
 /// Build a statement from SQL text and bind parameters. Values are sent apart from the text. A list
-/// in `params` stands for its values: `WHERE id IN ($1)` with `params: [[3, 7]]`.
+/// in `params` stands for its values, only as the whole of `IN ($n)`: `WHERE id IN ($1)` with
+/// `params: [[3, 7]]`. Anywhere else a list is `sql_bind`.
 export fn statement(text: written string, params: list? = null): Statement {
     return {text: text, params: params ?? []}
 }
 
+
+// Whether the SQL before a placeholder ends with the word `IN` and `(`.
+fn listed(code: string): bool {
+    let open = code->trim()
+    if not open->endsWith("(") { return false }
+    let before = open->slice(0, open.length - 1)->trim()
+    if before.length < 3 or not before->upper()->endsWith("IN") { return false }
+    // A name that ends in `in`, such as `min`, is not the word.
+    return before[before.length - 3] in [" ", "\n", "\t", "\r", ")", '"']
+}
 
 // The text in pieces, split at the numbers of its `$n` placeholders. A `$n` in a
 // text, a name or a comment is none. Null for a text that this file does not read
@@ -45,6 +56,8 @@ fn placed(text: string): list? {
     let word = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_" + digits
     var pieces = []
     var held = ""
+    // The SQL so far without its comments, and with `"` for each text and name.
+    var code = ""
     // What closes the text, name or comment that is being read.
     var until = ""
     var at = 0
@@ -60,13 +73,18 @@ fn placed(text: string): list? {
                 continue
             }
         } else if until != "" {
+            // PostgreSQL ends a comment at a bare CR and SQLite does not.
+            if until == "\n" and here == "\r" and pair != "\r\n" { return null }
             // A doubled quote closes and opens again, which reads the same.
             if here == until { until = "" }
         } else if here == "'" or here == '"' or here == "`" {
             until = here
+            code = code + '"'
         } else if pair == "--" {
             until = "\n"
+            code = code + " "
         } else if pair == "/*" {
+            code = code + " "
             held = held + pair
             at += 2
             until = "*/"
@@ -82,9 +100,12 @@ fn placed(text: string): list? {
                 at += 1
             }
             if number == "" { return null }
-            pieces = pieces->push(held, number->toInt())
+            pieces = pieces->push(held, {number: number->toInt(), whole: listed(code) and text->slice(at)->trim()->startsWith(")")})
             held = ""
+            code = code + "?"
             continue
+        } else {
+            code = code + here
         }
         held = held + here
         at += 1
@@ -94,7 +115,9 @@ fn placed(text: string): list? {
 }
 
 // A list among the params stands for its values: `IN ($1)` with [1, 2] is sent as
-// `IN ($1, $2)`. Only the placeholders change. Null when that cannot be done.
+// `IN ($1, $2)`. Only the placeholders change. A list fills nothing but the whole of
+// `IN ($n)`, so data that came as a list never passes where one value belongs.
+// Null when that cannot be done.
 fn spread(item: Statement): Statement? {
     let pieces = placed(item.text)
     if pieces == null { return null }
@@ -117,9 +140,11 @@ fn spread(item: Statement): Statement? {
             text = text + piece
             continue
         }
-        if piece < 1 or piece > slots.length { return null }
-        used = used->set("{piece}", true)
-        text = text + slots[piece - 1]
+        let number: int = piece.number
+        if number < 1 or number > slots.length { return null }
+        if item.params[number - 1]->type() == "list" and not piece.whole { return null }
+        used = used->set("{number}", true)
+        text = text + slots[number - 1]
     }
     if used->keys().length != slots.length { return null }
     return {text: text, params: params}
@@ -142,7 +167,7 @@ fn append(fields: list, given: Statement): list {
     return result
 }
 
-/// Run a read statement through the SQL service. Returns rows keyed by column, or a failure code without throwing for provider errors. A parallel entry may call it. A list in `params` stands for its values: `IN ($1)`. An empty list is `sql_bind`.
+/// Run a read statement through the SQL service. Returns rows keyed by column, or a failure code without throwing for provider errors. A parallel entry may call it. A list in `params` stands for its values in `IN ($1)`. A list anywhere else, or an empty one, is `sql_bind`.
 export fn query(text: written string, params: list? = null): Rows {
     let fields = append(["sql.query"], statement(text, params: params))
     if fields.length == 0 { return {ok: false, code: "sql_bind", rows: []} }

@@ -258,6 +258,23 @@ assert(slugs(sql.query("SELECT slug FROM pages WHERE slug IN ($1) AND slug <> 'o
 assert(slugs(sql.query("SELECT slug FROM pages WHERE slug IN ($1) /* /* */", params: [wanted])) == "sql_bind")
 assert(slugs(sql.query("SELECT slug FROM pages WHERE slug IN ($1) AND slug = ANY(ARRAY[$2])", params: [wanted, "list-a"])) == "sql_bind")
 assert(slugs(sql.query("SELECT slug AS a$1 FROM pages WHERE slug IN ($1)", params: [wanted])) == "sql_bind")
+// A list fills only the whole of `IN ($n)`. Anywhere else it is refused, so a list
+// that came with a request never passes where one value belongs.
+assert(slugs(sql.query("SELECT slug FROM pages WHERE slug = $1", params: [wanted])) == "sql_bind")
+assert(slugs(sql.query("SELECT slug FROM pages WHERE slug != $1", params: [wanted])) == "sql_bind")
+assert(slugs(sql.query("SELECT slug FROM pages ORDER BY slug LIMIT $1", params: [wanted])) == "sql_bind")
+assert(slugs(sql.query("SELECT min($1) AS slug FROM pages", params: [wanted])) == "sql_bind")
+assert(slugs(sql.query("SELECT slug FROM pages WHERE slug IN ('x', $1)", params: [wanted])) == "sql_bind")
+assert(slugs(sql.query("SELECT slug FROM pages WHERE slug IN ($1, 'x')", params: [wanted])) == "sql_bind")
+assert(slugs(sql.query("SELECT slug FROM pages WHERE slug IN ($1 || 'x')", params: [wanted])) == "sql_bind")
+assert(slugs(sql.query("SELECT slug FROM pages WHERE slug IN (($1))", params: [wanted])) == "sql_bind")
+assert(slugs(sql.query("SELECT slug FROM pages WHERE slug = -- in (\n$1)", params: [wanted])) == "sql_bind")
+assert(slugs(sql.query("SELECT slug FROM pages WHERE slug IN ($1) OR slug = $1", params: [wanted])) == "sql_bind")
+assert(sql.execute("UPDATE pages SET slug = $1 WHERE slug = 'list-b'", params: [["taken"]]).code == "sql_bind")
+assert(slugs(sql.query("SELECT slug FROM pages WHERE slug in(  $1\n) AND slug Not In\t($2) ORDER BY slug", params: [wanted, ["list-c"]])) == "list-a")
+// PostgreSQL ends a comment at a bare CR and SQLite does not, so it is refused.
+assert(slugs(sql.query("SELECT slug FROM pages WHERE slug IN ($1) AND slug <> $2 -- x\r AND slug <> $2", params: [wanted, "none"])) == "sql_bind")
+assert(slugs(sql.query("SELECT slug FROM pages WHERE slug IN ($1) -- x\r\nORDER BY slug", params: [wanted])) == "list-a,list-c")
 // 256 values together are the most for one statement.
 fn numbered(count: int): list<string> {
     var found: list<string> = []
