@@ -80,6 +80,17 @@ else:
         self.assertEqual(self.run_list("ECOSYSTEM_OUTPUT=. list_packages cli tests/other.py tests/workers.py"),
                          (0, ["tests/workers.py", "tests/other.py"]))
 
+    def test_later_package_groups_keep_earlier_failures_and_times(self):
+        lines = ("list_packages cli tests/bad.py tests/other.py\n"
+                 "list_packages cli tests/workers.py tests/client_waits.py")
+        said = []
+        code, ran = self.run_list(lines, carry="1", said=said)
+        self.assertEqual(code, 1)
+        self.assertCountEqual(ran, ["tests/other.py", "tests/workers.py", "tests/client_waits.py"])
+        times, failures = said[0].split("The slowest tests:\n")[1].split("Failed tests:\n")
+        self.assertCountEqual([line.split()[-1] for line in times.splitlines()], [*ran, "tests/bad.py"])
+        self.assertEqual(failures.split(), ["tests/bad.py"])
+
     def test_a_failure_ends_the_list_with_its_status(self):
         self.assertEqual(self.run_list("python3 -B tests/bad.py\npython3 -B tests/other.py"), (7, []))
 

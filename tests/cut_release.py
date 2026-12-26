@@ -89,7 +89,7 @@ class Workflow(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
         self.assertIn('"$RELEASE_SHA" != "$GITHUB_SHA"', workflow)
         tag = workflow.split("\n  tag:\n")[1].split("\n  publish:\n")[0]
-        self.assertIn("needs: [libraries, services, relay, cost, host, desktop, programs, versions]", tag)
+        self.assertIn("needs: [libraries, services, relay, cost, host, desktop, programs, versions, companion-linux]", tag)
         self.assertIn("inputs.release_sha == github.sha", tag)
         self.assertIn("github.ref == 'refs/heads/main'", tag)
 
@@ -102,7 +102,7 @@ class Workflow(unittest.TestCase):
         # job to branch.yml or, when it does not belong there, to this list.
         self.assertEqual(jobs["required"] - jobs["branch"], {
             "discover", "build", "catalog", "programs", "versions", "companions", "relay", "cost",
-            "host", "ci-ok", "tag", "publish"})
+            "host", "ci-ok", "tag", "publish", "companion-linux-build"})
         for job in ("libraries", "services", "desktop"):
             # The service tests run the host that `host` builds for them.
             names = [job] + (["host"] if job == "services" else [])
@@ -115,6 +115,18 @@ class Workflow(unittest.TestCase):
                 command = command.replace("target/native/kscript-services-linux-x64", "target/native/release/kscript-services")
                 self.assertTrue(command in " ".join(branch.split()), f"{command}: not in branch.yml")
         self.assertIn("bash tools/companions.sh", branch)
+
+    def test_linux_companion_tests_gate_merge_and_release(self):
+        source = (ROOT / ".github/workflows/libraries.yml").read_text()
+        def job(name):
+            return re.search(rf"(?ms)^  {name}:$(.*?)(?=^  [\w-]+:$|\Z)", source)[1]
+        self.assertIn("bash tools/companions.sh build", job("companion-linux-build"))
+        self.assertIn("bash tools/companions.sh test", job("companion-linux"))
+        for gate in ("tag", "ci-ok"):
+            self.assertIn("companion-linux", re.search(r"needs: \[(.*?)\]", job(gate))[1].split(", "))
+        for consumer in ("services", "relay"):
+            self.assertIn("companion-linux-build", re.search(r"needs: \[(.*?)\]", job(consumer))[1].split(", "))
+            self.assertIn("name: native-linux-x64", job(consumer))
 
     def test_a_host_handed_on_is_of_the_compiler_under_test(self):
         workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
