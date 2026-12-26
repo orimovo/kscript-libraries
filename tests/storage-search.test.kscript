@@ -1,0 +1,169 @@
+import "kscript/sql" as sql
+import "kscript/orm" as orm
+import "kscript/migration" as migration
+import "kscript/database" as database
+
+orm Book { id: orm.Id, title: string, body: string, note: string?, pages: int, shelf: string, code: hidden string, notes: orm.HasMany<Note> }
+orm Note { id: orm.Id, book_id: Book.Id, text: string }
+orm Page with [orm.SoftDeletes] { id: orm.Id, title: string }
+orm Memo with [orm.Owned] { id: orm.Id, text: string }
+
+let plan = [database.tables([Book, Note, Page, Memo])]
+assert(database.migrate(plan) == 1)
+
+fn add(title: string, body: string, pages: int = 100, note: string? = null, shelf: string = "a"): int {
+    return Book->create(title: title, body: body, note: note, pages: pages, shelf: shelf, code: "dune").id
+}
+assert(add("Café Cosmos", "A diner among the stars", pages: 120) == 1)
+assert(add("Dune", "Frank Herbert", pages: 412) == 2)
+assert(add("Frank Herbert", "Wrote DUNE and more", pages: 90, shelf: "b") == 3)
+assert(add("ÉCOLE Łódź", "Ærø", pages: 300, note: "crème brûlée") == 4)
+assert(add("100% _real_ [draft] *new* a?b", 'back\\slash ^start$ (end) a+b.c|d {2}', pages: 10) == 5)
+assert(add("Ölmütz İstanbul Δοκιμή", "naïve résumé", pages: 50) == 6)
+
+fn ids(books: list<Book>): list => books->map(fn(book) => book.id)
+fn ids_of(rows: list): list => rows->map(fn(row) => row.id)
+fn hits(text: string): list => ids(Book->search(text, [.title, .body])->rows(20))
+
+// Part of a word, any case, with or without accents, on either side.
+assert(hits("cosm") == [1])
+assert(hits("cafe") == [1])
+assert(hits("CAFÉ") == [1])
+assert(hits("câfê") == [1])
+assert(hits("ecole lodz") == [4])
+assert(hits("École Łódź") == [4])
+assert(hits("olmutz istanbul") == [6])
+assert(hits("resume NAIVE") == [6])
+assert(hits("İstanbul") == [6] and hits("ISTANBUL") == [6])
+assert(hits("δοκιμή") == [6])
+assert(hits("ΔΟΚΙΜ") == [6])
+// Every word, and each may be in its own field.
+assert(hits("cosm stars") == [1])
+assert(hits("cosm herbert") == [])
+assert(hits("zebra") == [])
+// The earlier field counts for more. Equal rows follow the key.
+assert(hits("dune") == [2, 3])
+assert(hits("herbert") == [3, 2])
+assert(ids(Book->search("dune", [.body, .title])->rows(20)) == [3, 2])
+assert(hits("frank herbert") == [3, 2])
+// Punctuation around a word does not count.
+assert(hits("  Cosmos,  ") == [1])
+assert(hits("(dune).") == [2, 3])
+// What SQL reads as a pattern is only text.
+for text in ["100%", "_real_", "[draft]", "*new*", "?", "(", "back\\slash", "^start$", "a+b.c|d", '{2}', "[", "]", "*", "%", "_", "\\"] {
+    assert(hits(text) == [5])
+}
+for text in ["1.0%", "' OR 1=1 --", "[^a]", "a.*b", "x' OR '1'='1", "\u0001"] {
+    assert(hits(text) == [])
+}
+// Nothing to search keeps every row.
+assert(hits("") == [1, 2, 3, 4, 5, 6])
+assert(hits(" \t\n ") == [1, 2, 3, 4, 5, 6])
+fn absent(): string? => null
+assert(Book->search(absent(), [.title])->count() == 6)
+// A character that no database takes is a space.
+assert(hits("dune\u0000") == [2, 3] and hits("\u0000") == [1, 2, 3, 4, 5, 6])
+// Only the first 8 words are read, and a long one is cut.
+assert(hits("d u n e f r a zebra") == [])
+assert(hits("d u n e f r a h zebra") == hits("d u n e f r a h") and hits("d u n e f r a h").length == 2)
+assert(hits("x"->repeat(5000)) == [])
+assert(Book->search("dune "->repeat(1000), [.title])->count() == 1)
+
+// Filters, in either order.
+assert(ids(Book->search("dune", [.title, .body])->where(.pages > 100)->rows(20)) == [2])
+assert(ids(Book->where(shelf: "b")->search("dune", [.title, .body])->rows(20)) == [3])
+assert(ids(Book->search("", [.title])->where(.pages < 60)->rows(20)) == [5, 6])
+// Your own order comes first, then the best match, then the key.
+assert(ids(Book->search("dune", [.title, .body])->orderBy(.pages)->rows(20)) == [3, 2])
+assert(ids(Book->search("dune", [.title, .body])->orderBy(.shelf)->rows(20)) == [2, 3])
+assert(ids(Book->search("herbert", [.title, .body])->latest()->rows(20)) == [3, 2])
+assert(ids(Book->search("dune", [.title, .body])->rows(1, offset: 1)) == [3])
+// A column that may be empty.
+assert(ids(Book->search("creme brulee", [.note])->rows(20)) == [4])
+assert(ids(Book->search("cosm creme", [.title, .note])->rows(20)) == [])
+
+// Every read keeps to the search.
+let found = Book->search("dune", [.title, .body])
+assert(found->count() == 2 and found->sum(.pages) == 502)
+assert(found->find(2) != null and found->find(1) == null)
+assert(found->findBy(pages: 120) == null)
+assert(found->bind("3") != null and found->bind("1") == null)
+let page = found->paginate(1, page: 2)
+assert(page.total == 2 and page.lastPage == 2 and ids(page.items) == [3])
+Note->create(book_id: 2, text: "Spice")
+let noted: list<Book> = found->with([.notes])->rows(20)
+let top: Book = noted[0]
+assert(top.notes->all().length == 1)
+let inner = Book->with([.notes], from: Note->search("spi", [.text]))->find(2)
+let spiced: Book = inner ?? throw NotFound "No book"
+assert(spiced.notes->all().length == 1)
+
+// Every write keeps to it too.
+assert(not found->delete(1))
+fn missed(): bool {
+    let done = Book->search("dune", [.title, .body])->update(1, pages: 1) catch NotFound => return true
+    return false
+}
+assert(missed() and Book->find(1)?.pages == 120)
+assert(found->update(2, pages: 413).pages == 413)
+
+// What cannot be searched.
+fn refused(what: string): bool {
+    if what == "hidden" { let done = Book->search("dune", [.code]) catch ModelError => return true }
+    if what == "hidden empty" { let done = Book->search("", [.code]) catch ModelError => return true }
+    if what == "number" { let done = Book->search("1", [.pages]) catch ModelError => return true }
+    if what == "none" { let done = Book->search("1", []) catch ModelError => return true }
+    if what == "twice" { let done = Book->search("a", [.title])->search("b", [.body]) catch ModelError => return true }
+    if what == "create" { let done = Book->search("a", [.title])->create(title: "x", body: "y", note: null, pages: 1, shelf: "a", code: "c") catch ModelError => return true }
+    return false
+}
+for what in ["hidden", "hidden empty", "number", "none", "twice", "create"] { assert(refused(what)) }
+
+// A row that is gone, and one that was changed.
+Book->update(1, title: "Kitchen")
+assert(hits("cosm") == [] and hits("kitchen") == [1])
+assert(Book->delete(1) and hits("kitchen") == [] and hits("stars") == [])
+
+// All rows of a search, one column of them and their SQL follow the best match.
+assert(ids(Book->search("herbert", [.title, .body])->all()) == [3, 2])
+assert(Book->search("herbert", [.title, .body])->pluck(.id) == [3, 2])
+let shown = Book->search("dune", [.title])->toSql()
+assert(shown.text->contains("ORDER BY") and shown.params.length == 3)
+// A relation condition keeps to the search of the other rows, or to none of them.
+assert(ids(Book->having(.notes, Note->search("spi", [.text]))->rows(20)) == [2])
+assert(ids(Book->having(.notes, Note->search("zebra", [.text]))->rows(20)) == [])
+assert(ids(Book->notHaving(.notes, Note->search("zebra", [.text]))->rows(20)).length == 5)
+// A search is no where: many rows are never changed by it alone.
+fn unnarrowed(): bool {
+    let done = Book->search("dune", [.title])->deleteAll() catch ModelError => return true
+    return false
+}
+assert(unnarrowed() and Book->count() == 5)
+// `after` follows `orderBy`, which a best match does not.
+fn continued(): bool {
+    let last: Book = Book->find(2) ?? throw NotFound "No book"
+    let done = Book->search("dune", [.title])->after(last)->rows(10) catch ModelError => return true
+    return false
+}
+assert(continued())
+
+// Deleted rows stay out, and owned rows keep to their owner.
+Page->create(title: "Dune notes")
+Page->create(title: "Dune draft")
+assert(Page->delete(2))
+assert(ids_of(Page->search("dune", [.title])->rows(10)) == [1])
+assert(Page->search("dune", [.title])->withDeleted()->count() == 2)
+assert(Page->search("draft", [.title])->onlyDeleted()->count() == 1)
+Memo->ownedBy("ann")->create(text: "Dune for Ann")
+Memo->ownedBy("bob")->create(text: "Dune for Bob")
+assert(Memo->ownedBy("ann")->search("dune", [.text])->count() == 1)
+assert(Memo->search("bob", [.text])->ownedBy("ann")->count() == 0)
+assert(Memo->search("dune", [.text])->anyOwner()->count() == 2)
+fn unowned(): bool {
+    let done = Memo->search("dune", [.text])->count() catch ModelError => return true
+    return false
+}
+assert(unowned())
+
+assert(sql.rollback(migration.plan(plan, sql.dialect())).ok)
+echo "storage passed"

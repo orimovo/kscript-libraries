@@ -39,6 +39,72 @@ Follow the [SQL setup](../kscript-sql/README.md) first, and give the program ser
 
 The table name is the model name in snake case and plural: `BlogPost` is `blog_posts`, `Category` is `categories`. Write `orm Shelf(table: "shelves")` for another one. A key of your own is `key: "code"` in the header, and then `create` takes it.
 
+## Lists, unique sets and indexes
+
+```kscript
+import "kscript/orm" as orm
+import "kscript/database" as database
+
+orm Vote(unique: [["poll_id", "voter"]], index: ["voter"]) { id: orm.Id, poll_id: int, voter: string, tags: list<string>, meta: map? = null }
+database.migrate([database.tables([Vote])])
+
+let vote = Vote->create(poll_id: 1, voter: "ada", tags: ["early"], meta: {from: "web"})
+echo Vote->find(vote.id)?.tags
+
+fn again(): string {
+    let copy = Vote->create(poll_id: 1, voter: "ada", tags: []) catch Validation => return err.errors[0].code
+    return "saved"
+}
+echo again()
+```
+
+It prints `[early]` and `unique`.
+
+| In the model | Meaning |
+| --- | --- |
+| `tags: list<string>`, `meta: map?`, a struct | Kept as JSON text and read back typed. A condition compares it with `null` only, and no order, group or index takes it |
+| `unique: [["poll_id", "voter"]]` | No two rows with the same pair. One name alone is `name: string(unique)` |
+| `index: ["voter", ["poll_id", "voter"]]` | An index to read by, on one field or several |
+
+`database.tables` and `kscript db make` write both. ⚠️ Taking one out of the model leaves it in the database.
+
+## Owned rows
+
+```kscript
+import "kscript/orm" as orm
+import "kscript/database" as database
+
+orm Note with [orm.Owned] { id: orm.Id, text: string }
+database.migrate([database.tables([Note])])
+
+let mine = Note->ownedBy("ann")
+let note = mine->create(text: "milk")
+Note->ownedBy("bob")->create(text: "bread")
+echo mine->all()->map(fn(found) => found.text)
+echo "{note.owner} {Note->ownedBy("bob")->find(note.id)} {Note->anyOwner()->count()}"
+```
+
+It prints `[milk]` and `ann null 2`.
+
+`with [orm.Owned]` adds `owner`, the user's subject or any other text. Forgetting whose rows you read is an error, not a leak.
+
+| Call | Result |
+| --- | --- |
+| `Note->ownedBy(user.subject)` | Only that owner's rows, for every read, count, change and delete. `create` writes the owner |
+| `Note->anyOwner()` | Every row, for a task or an administrator. It cannot `create` |
+| `Note` without either | Refused with `ModelError`, also in route-model binding: find the row in the handler |
+
+| Rule | |
+| --- | --- |
+| Changing the owner | Refused. Only `anyOwner()->update(id, owner: …)` gives a row away |
+| Relations, `having`, `counts` | Owned rows on the other side keep to the same owner. From a model that has no owner, say it: `from: Note->ownedBy(me)` |
+| `link`, `unlink`, `toggle`, `sync` | Both rows must be the owner's. So from a model that has no owner they are refused for owned rows: call them on the owned model |
+| An ID in a row of an owner | `create`, `update`, `save` and `updateAll` take the ID of your own row, or of a row without an owner. Another's reads as a missing one: `Validation` `reference` |
+| ⚠️ A bare `Note.Id` | It is checked against a column named `owner`. When the other model's owner field has another name, or `owner` there means something else, add its `BelongsTo` relation |
+| ⚠️ A model without an owner | Nothing checks whose row its ID names, link models included. Check `Note->ownedBy(me)->find(id)` first |
+| ⚠️ Written SQL | `sql.query` knows no owner. `fromSql` needs `anyOwner()` alone |
+| Unique values | Unique among all owners. `unique: [["owner", "slug"]]` makes them unique for each owner |
+
 ## Save
 
 | Call | Result |
@@ -140,6 +206,7 @@ It prints `true`, `0 1` and `1`.
 | `User->findBy(email: address)` | The one row that matches, or null. Two matching rows throw `ModelError`, so name a unique field |
 | `Book->where(author_id: 1, pages: 412)` | Every named field must be equal. `null` means the field is null |
 | `Book->where(.pages > 300 and .title->contains("sea", ignoreCase))` | A condition over the fields |
+| `Book->search(text, [.title, .body])` | The rows that hold every word, best match first. See [Search by words](#search-by-words) |
 | `->rows(20, offset: 40)` | At most 100 rows |
 | `->paginate(20, page: text)` | `items`, `page`, `lastPage`, `total`, `from`, `to`, `hasMore`. Text that is no page number is page 1 |
 | `->orderBy(.price, desc)`, `->latest()`, `->oldest(.day)` | The order. A second `orderBy` sorts the rows the first left equal |
@@ -241,6 +308,7 @@ It prints `Dune`, `[Ben]`, `[2, 0]`, `new: 1`, `old: 1`, `1`, `[Dune, Emma]` and
 | `Book->fresh(book)` | The stored row again |
 | `Book->create(book->set("title", "Dune II"))` | A copy of a row, with a new ID |
 | `Book->sync(id, .tags, [1, 2])` | The links are exactly these |
+| `Book->fromSql("SELECT * FROM books WHERE pages > $1", params: [300])` | Your SQL, read as records with their relations. All columns, no `where` |
 | `Book->toggle(id, .tags, 1)` | Links them, or unlinks them. True when linked now |
 
 | Good to know | |
@@ -250,6 +318,41 @@ It prints `Dune`, `[Ben]`, `[2, 0]`, `new: 1`, `old: 1`, `1`, `[Dune, Emma]` and
 | Through another relation | `Note->having(.book, Book->where(author_id: ada.id))` reads the notes of an author. `with([.books], from: Book->where(…))` limits what is loaded |
 | A hidden field | `distinct` and grouping by it are refused, and `toSql` shows `[hidden]` |
 | Limits | 1,000 groups or distinct values, 200 links in one `sync`, 4 relation conditions inside each other |
+
+## Search by words
+
+`Book->search(text, [.title, .body])` is for a search box. It works on the table itself, so there is no index to build, fill or clear.
+
+```kscript
+import "kscript/orm" as orm
+import "kscript/database" as database
+
+orm Book { id: orm.Id, title: string, body: string, pages: int }
+database.migrate([database.tables([Book])])
+Book->create(title: "Café Cosmos", body: "A diner among the stars", pages: 120)
+Book->create(title: "Dune", body: "Frank Herbert", pages: 412)
+Book->create(title: "Frank Herbert", body: "Wrote Dune and more", pages: 90)
+
+echo Book->search("cafe cosm", [.title, .body])->rows(10)->map(fn(book) => book.title)
+echo Book->search("dune", [.title, .body])->rows(10)->map(fn(book) => book.title)
+echo Book->search("herbert", [.title, .body])->where(.pages > 100)->count()
+
+let page = Book->search("", [.title])->orderBy(.pages, desc)->paginate(2, page: "1")
+echo page.items->map(fn(book) => book.pages)
+```
+
+It prints `[Café Cosmos]`, `[Dune, Frank Herbert]`, `1` and `[412, 120]`.
+
+| Rule | |
+| --- | --- |
+| Words | A row must hold every word, each in any of the fields |
+| Match | Part of a word is enough. Letter case and accents do not count |
+| Order | The best match first: a word in an earlier field counts for more. After `orderBy` your order comes first |
+| No text | `null`, `""` or only spaces keeps every row |
+| With `where` | Both hold, in either order. Every read and write keeps to them |
+| Fields | 1 to 8 text fields. A `hidden` field is refused |
+| Long input | The first 8 words of the first 512 characters. A word is cut at 64 |
+| Speed | The database reads every row that `where` leaves. For many thousands of rows narrow with `where`, or use a search server |
 
 ## Relations
 
@@ -345,7 +448,7 @@ It is stored in the columns `target_type` and `target_id`. ⚠️ One column can
 
 MySQL and MariaDB are not supported: `kscript-services` has no driver for them.
 
-Tested on SQLite and PostgreSQL 17 with `python3 -B tests/storage.py KSCRIPT SERVICES --entry storage-NAME.test.kscript` for `everyday`, `where`, `relations`, `many`, `targets`, `tables`, `model`, `plans` and `queries`. `python3 -B tests/orm_queries.py KSCRIPT SERVICES` counts the queries.
+Tested on SQLite and PostgreSQL 17 with `python3 -B tests/storage.py KSCRIPT SERVICES --entry storage-NAME.test.kscript` for `everyday`, `where`, `relations`, `many`, `targets`, `tables`, `model`, `plans`, `queries`, `fields`, `search` and `fake`. `python3 -B tests/orm_queries.py KSCRIPT SERVICES` counts the queries.
 
 ## Made-up records
 

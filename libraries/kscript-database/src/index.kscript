@@ -49,10 +49,17 @@ fn created(all: list<orm.Table>): list {
         let numbered = table.columns->count(fn(column) => column.kind == "numbered") > 0
         steps = steps->push({kind: "create", table: table.name, columns: columns, keys: numbered ? [] : table.keys, unique: table.unique})
         count += 1
+        for list in table->get("indexes", []) {
+            steps = steps->push(indexOf(table.name, list))
+            count += 1
+        }
     }
     if count + late.length > 256 => throw ModelError "One migration takes at most 256 statements. Make a second one for some of the models"
     return [steps, late]->flatten()
 }
+
+// The index that a model's `index:` asks for.
+fn indexOf(table: string, columns: list): map => {kind: "index", table: table, name: table + "_" + columns->join("_") + "_index", columns: columns, unique: false}
 
 // The first table whose rows can point to tables that are there. When tables
 // wait for each other, one with only fields that may be empty goes first.
@@ -597,6 +604,9 @@ fn aligned(start: map, table: orm.Table, options: map): map {
     for list in table.unique {
         let now: map = work.state[name]
         if not (list in now.unique) and onlyIndex(now, list, true) == null { work = taken(work, {kind: "index", table: name, name: name + "_" + list->join("_") + "_unique", columns: list, unique: true}) }
+    }
+    for list in table->get("indexes", []) {
+        if onlyIndex(work.state[name], list, false) == null { work = taken(work, indexOf(name, list)) }
     }
     return work
 }
