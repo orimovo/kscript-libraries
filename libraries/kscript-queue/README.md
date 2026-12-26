@@ -171,7 +171,7 @@ Tests: [queue-insight.test.kscript](../../tests/queue-insight.test.kscript), and
 
 ## Give up at once
 
-A handler that knows that another try cannot help returns `queue.giveUp("why")`, or `job.giveUp` in a [typed job](../kscript-job/README.md). The job is not tried again. It is in the failed list with code `gaveUp` and your text, under its own ID and key, or in the dead-letter queue when there is one, and `rerun` works as for any failed job. With `kscript-services` before 0.1.0-rc.33 a job without a dead-letter queue is kept as a letter instead: it gets another ID and its key is free again.
+A handler that knows that another try cannot help returns `queue.giveUp("why")`, or `job.giveUp` in a [typed job](../kscript-job/README.md). The job is not tried again. It is in the failed list with code `gaveUp` and your text, under its own ID and key, or in the dead-letter queue when there is one, and `rerun` works as for any failed job. With `kscript-services` before 0.1.0-rc.34 a job without a dead-letter queue is kept as a letter instead: it gets another ID and its key is free again.
 
 ```kscript
 import "kscript/queue" as queue

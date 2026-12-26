@@ -391,7 +391,7 @@ fn moved(self: Queue, held: Job, reason: Reason): Ended? {
 }
 
 // Ends a reserved job where it is, with its ID and key. False when the lease is gone, and null
-// when kscript-services is older than 0.1.0-rc.33.
+// when kscript-services is older than 0.1.0-rc.34.
 fn stopHere(held: Job): bool? {
     let reply = service.call(["queue.giveUp", "{held.id}", held.lease])
     if not reply.ok and reply.code == "operation" => return null
@@ -1016,7 +1016,7 @@ export fn released() {
 /// Support for `kscript/job`. The job that a worker of this program runs now, or null.
 export fn running(): Running? {
     if atOnce() => return null
-    let reply = asked(["queue.held"], "0.1.0-rc.33")
+    let reply = asked(["queue.held"], "0.1.0-rc.34")
     need(reply)
     if reply.values.length == 0 => return null
     if reply.values.length != 4 => throw QueueError "Invalid running job"

@@ -35,7 +35,7 @@ if held != null {
 
 ## Run long work under a lock
 
-Leases over 60s, `free` and `timeLeft` need `kscript-services` 0.1.0-rc.33.
+Leases over 60s, `free` and `timeLeft` need `kscript-services` 0.1.0-rc.34.
 
 ```kscript fragment
 let held = shared.lock("report", ttl: 10m, wait: 30s)

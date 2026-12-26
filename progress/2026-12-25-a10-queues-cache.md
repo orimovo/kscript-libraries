@@ -10,7 +10,7 @@
 | 10-007 | `shared.timeLeft(key)` | the same two |
 | 10-028 | The Redis and Valkey plans return the lines of `kscript-services.json` | `providers/*/tests/settings.test.kscript` |
 
-`kscript-services` 0.1.0-rc.33: `shared.free`, `shared.timeLeft`, `queue.holding`, `queue.held`, `queue.giveUp`, leases up to a day.
+`kscript-services` 0.1.0-rc.34: `shared.free`, `shared.timeLeft`, `queue.holding`, `queue.held`, `queue.giveUp`, leases up to a day.
 
 Behaviour changes:
 
