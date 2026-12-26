@@ -74,6 +74,12 @@ for entry in relations many where targets everyday model tables plans atomic cha
 done
 "${redis[@]}" tests/atomic.py "$cli" "$service"
 python3 -B tests/orm_queries.py "$cli" "$service"
+# Meilisearch: a loopback stand-in, and with Docker the pinned image too.
+if command -v docker > /dev/null; then
+  python3 -B tests/search_server.py "$cli" "$service" --real
+else
+  python3 -B tests/search_server.py "$cli" "$service"
+fi
 python3 -B tests/form_asks.py "$cli" "$service"
 python3 -B tests/migration.py "$cli" "$service"
 python3 -B tests/database_command.py "$cli" "$service"

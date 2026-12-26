@@ -1,0 +1,215 @@
+import "kscript/client" as client
+import "kscript/http" as http
+
+/// The name of an index: letters, digits, `-` and `_`.
+export type IndexName with [string] { pattern: '[A-Za-z0-9_-]{1,128}' }
+/// Hits per page, from 1 to 100.
+export type PageSize with [int] { min: 1, max: 100 }
+/// One index of a Meilisearch server. index() makes one. It prints without the key.
+export struct Index { name: IndexName, url: string, key: hidden string?, primaryKey: IndexName, timeout: duration }
+/// One page of hits with the number of all of them. A hit is the record as it was put, without its hidden fields.
+export struct Found { hits: list, total: int, page: int, perPage: int, lastPage: int, hasMore: bool }
+/// How many documents the index holds, and whether the server is still working on it.
+export struct Status { documents: int, indexing: bool }
+/// How one change went: `enqueued`, `processing`, `succeeded`, `failed` or `canceled`, and the server's code when it failed.
+export struct Task { status: string, error: string }
+/// A call that the server did not do. `code` is the server's code, such as `invalid_api_key`, or that of kscript/client, such as `timeout`.
+export error SearchServerError { code: string, status: int }
+
+/// One index of a server: `let books = searchserver.index("books", url: App.searchUrl, key: App.searchKey)`. Nothing is sent yet.
+/// - url: The address of the server, without a path. Name its origin in `kscript-services.json`.
+/// - key: Its API key. It is sent to the server only.
+/// - primaryKey: The field that tells documents apart. Its values are numbers or texts of letters, digits, `-` and `_`.
+/// - timeout: The longest one call waits. A page may wait 4s at most.
+export fn index(name: IndexName, url: string, key: hidden string? = null, primaryKey: IndexName = "id", timeout: duration = 3.5s): Index {
+    var origin = url
+    while origin->endsWith("/") { origin = origin->slice(0, origin.length - 1) }
+    return Index(name: name, url: origin, key: key, primaryKey: primaryKey, timeout: timeout)
+}
+
+fn unsent(code: string, status: int = 0): map {
+    return {type: "SearchServerError", message: "The search server did not do this", code: code, status: status}
+}
+
+// The server's own words are never passed on, only its short code.
+fn named(body: string): string {
+    let answer = body->parseJson() catch problem => null
+    if answer == null or answer->type() != "map" { return "http" }
+    let code = "{answer->get("code", "")}"
+    return code != "" and code.length <= 64 and code->containsOnly("abcdefghijklmnopqrstuvwxyz_") ? code : "http"
+}
+
+fn send(self: Index, method: http.Method, path: string, body: string = ""): map {
+    var headers: list<list<string>> = [["Content-Type", "application/json"]]
+    let key = self.key
+    if key != null { headers = headers->push(["Authorization", "Bearer " + key->reveal()]) }
+    let reply = client.request(method, self.url + path, body: body, headers: headers, timeout: self.timeout, maxBytes: 917504)
+    let status: int = reply.status ?? 0
+    if not reply.ok => throw unsent(reply.code == "http" ? named(reply.body) : reply.code, status: status)
+    let answer = reply.body->parseJson() catch problem => null
+    if answer == null or answer->type() != "map" => throw unsent("protocol", status: status)
+    return answer
+}
+
+fn at(self: Index, rest: string): string => "/indexes/" + self.name + rest
+
+fn queued(answer: map): int => answer->get("taskUid", null) ?? throw unsent("protocol")
+
+/// Adds records, or replaces those with the same key: `books->put(Book->rows(100))`. Hidden fields are not sent. Many records go in parts. The server works on them after it answered: the number names the last part for `task`. Null means there was nothing to send.
+export fn put(self: Index, rows: list): int? {
+    let path = at(self, "/documents?primaryKey=" + self.primaryKey)
+    var part: list<string> = []
+    var size = 0
+    var last: int? = null
+    for row in rows {
+        let text = row->toJson()
+        let bytes = text->toBytes().length + 1
+        // One request holds 1 MiB.
+        if size + bytes > 500000 and not part->isEmpty() {
+            last = queued(send(self, http.Method.POST, path, body: "[" + part->join(",") + "]"))
+            part = []
+            size = 0
+        }
+        part = part->push(text)
+        size += bytes
+    }
+    if not part->isEmpty() { last = queued(send(self, http.Method.POST, path, body: "[" + part->join(",") + "]")) }
+    return last
+}
+
+/// Makes the index hold exactly these records: `books->fill(Book->all())`. It empties the index first, so searches find less until the server has read them.
+export fn fill(self: Index, rows: list): int? {
+    let emptied = clear(self)
+    return put(self, rows) ?? emptied
+}
+
+/// Removes one document by its key: a number or a text.
+export fn forget(self: Index, id: any): int {
+    let kind = id->type()
+    let text = "{id}"
+    if not (kind in ["int", "string", "slug", "uuid"]) or not text->matches(/^[A-Za-z0-9_-]{1,511}$/) => throw SearchServerError(message: "This is not a key of a document", code: "invalid_document_id", status: 0)
+    return queued(send(self, http.Method.DELETE, at(self, "/documents/" + text)))
+}
+
+/// Removes every document. The settings of the index stay.
+export fn clear(self: Index): int => queued(send(self, http.Method.DELETE, at(self, "/documents")))
+
+/// Says which fields are searched, the most important first, and which `filter` and `sort` may name. A list that is left out stays as it is. Do it once, before `filter` or `sort` is used.
+export fn configure(self: Index, searchable: list<string>? = null, filterable: list<string>? = null, sortable: list<string>? = null): int {
+    var settings = {}
+    if searchable != null { settings = settings->set("searchableAttributes", searchable) }
+    if filterable != null { settings = settings->set("filterableAttributes", filterable) }
+    if sortable != null { settings = settings->set("sortableAttributes", sortable) }
+    return queued(send(self, http.Method.PATCH, at(self, "/settings"), body: settings->toJson()))
+}
+
+fn unfit(message: string) {
+    throw SearchServerError(message: message, code: "filter", status: 0)
+}
+
+// Checked while a filter grows: a text past the limit of a value ends the
+// program where no `catch` reaches.
+fn bounded(size: int) {
+    if size > 65536 => unfit("A filter holds at most 65536 characters")
+}
+
+// A value as the filter language reads it. Each backslash and quote is paired
+// with a backslash, so no text ends its quotes.
+fn literal(value: any): string {
+    let kind = value->type()
+    if kind in ["int", "float", "bool"] { return "{value}" }
+    if kind == "list" {
+        var parts: list<string> = []
+        var size = 0
+        for part in value {
+            let written = literal(part)
+            size += written.length + 2
+            bounded(size)
+            parts = parts->push(written)
+        }
+        return "[" + parts->join(", ") + "]"
+    }
+    if kind in ["string", "slug", "email", "uuid"] {
+        let text = "{value}"
+        if text.length > 1000 => unfit("A text in a filter holds at most 1000 characters")
+        return "\"" + text->replace("\\", "\\\\")->replace("\"", "\\\"") + "\""
+    }
+    throw SearchServerError(message: "A filter takes texts, numbers, booleans and lists of them", code: "filter", status: 0)
+}
+
+// The quotes of a value come with the value, so a `?` within quotes of the
+// filter itself is refused.
+fn unquoted(filter: string) {
+    var quote = ""
+    var skip = false
+    for letter in filter->chars() {
+        if letter == "?" and quote != "" => unfit("Write ? without quotes around it")
+        if skip {
+            skip = false
+        } else if quote == "" {
+            if letter == "\"" or letter == "'" { quote = letter }
+        } else if letter == "\\" {
+            skip = true
+        } else if letter == quote {
+            quote = ""
+        }
+    }
+}
+
+fn filtered(filter: string, values: list): string {
+    unquoted(filter)
+    let parts = filter->split("?")
+    if parts.length != values.length + 1 => throw SearchServerError(message: "A filter needs one value for each ?", code: "filter", status: 0)
+    var text: string = parts[0]
+    for i in 0..values.length {
+        text = text + literal(values[i]) + parts[i + 1]
+        bounded(text.length)
+    }
+    return text
+}
+
+// A page number from a web address. Anything but a plain positive number is
+// page 1.
+fn pageNumber(raw: any): int {
+    if raw->type() == "int" { return raw->max(1) }
+    if raw->type() != "string" { return 1 }
+    let text: string = raw
+    return text->matches(/^[1-9][0-9]{0,8}$/) ? text->toInt() : 1
+}
+
+/// Searches, with typos forgiven and the best match first: `books->find(q, filter: "pages > ? AND shelf = ?", values: [100, shelf], sort: ["pages:desc"], page: page)`. No text finds everything.
+/// - filter: Written in the program. Each `?` takes one of `values`, so text of a visitor stays a value. Write no quotes around a `?`. `=` and `IN` ignore letter case, outer spaces and character width.
+/// - sort: `field:asc` or `field:desc`, for fields that `configure` made sortable.
+export fn find(self: Index, text: string?, filter: written string? = null, values: list? = null, sort: list<string>? = null, limit: PageSize = 20, page: any = 1): Found {
+    let number = pageNumber(page)
+    var asked = {q: (text ?? "")->slice(0, (text ?? "").length->min(512)), page: number, hitsPerPage: limit}
+    if filter != null { asked = asked->set("filter", filtered(filter, values ?? [])) }
+    if filter == null and values != null => throw SearchServerError(message: "A filter needs one value for each ?", code: "filter", status: 0)
+    if sort != null {
+        for order in sort {
+            if not order->matches(/^[A-Za-z0-9_-]+:(asc|desc)$/) => throw SearchServerError(message: "Sort by field:asc or field:desc", code: "sort", status: 0)
+        }
+        asked = asked->set("sort", sort)
+    }
+    let answer = send(self, http.Method.POST, at(self, "/search"), body: asked->toJson())
+    let hits: list = answer->get("hits", null) ?? throw unsent("protocol")
+    let total: int = answer->get("totalHits", null) ?? throw unsent("protocol")
+    let last: int = answer->get("totalPages", null) ?? throw unsent("protocol")
+    return Found(hits: hits, total: total, page: number, perPage: limit, lastPage: last->max(1), hasMore: number < last)
+}
+
+/// How many documents the index holds.
+export fn status(self: Index): Status {
+    let answer = send(self, http.Method.GET, at(self, "/stats"))
+    let documents: int = answer->get("numberOfDocuments", null) ?? throw unsent("protocol")
+    let indexing: bool = answer->get("isIndexing", null) ?? throw unsent("protocol")
+    return Status(documents: documents, indexing: indexing)
+}
+
+/// How the change with this number went. A change that failed did nothing.
+export fn task(self: Index, id: int): Task {
+    let answer = send(self, http.Method.GET, "/tasks/" + id->toString())
+    let status: string = answer->get("status", null) ?? throw unsent("protocol")
+    let problem = answer->get("error", null)
+    return Task(status: status, error: problem == null ? "" : "{problem->get("code", "")}")
+}
