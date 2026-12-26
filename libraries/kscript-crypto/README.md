@@ -55,9 +55,11 @@ let again = crypto.decrypt(Shop.secretKey->reveal(), sealed, context: "user:{use
 
 | Function | Does |
 | --- | --- |
-| `encryptionKey()` | A new key: 43 characters. Put it in `.env` and keep a copy, as without it nothing opens again |
+| `encryptionKey()` | A new key: 43 characters, `hidden`, so it stays out of output and JSON |
 | `encrypt(key, value, context: "")` | `v1.` and the value under AES-256-GCM, with a fresh random nonce |
 | `decrypt(key, sealed, context: "")` | The value. `key` is one key or a list of up to 8, newest first, while you change keys |
+
+Make the key once with `echo crypto.encryptionKey()->reveal()`, put that line in `.env` and keep a copy: without it nothing opens again.
 
 `context` says where the value belongs, such as `"user:7:token"`: a copy in another place does not open. A changed value, another key and another context all throw the same `CryptoDecrypt`. A value holds up to 65,536 bytes and a context 1,024. Change the key long before it has sealed 4,000 million values. For passwords use `hashPassword`, which nobody can turn back.
 
