@@ -31,6 +31,98 @@ export fn randomToken(): string => request(["crypto.randomToken"])
 /// Returns a random 256-bit token as 43 unpadded base64url characters.
 export fn randomUrlToken(): string => base64Url(randomToken())
 
+// One value back, or `ok` of 0 or 1.
+fn holds(fields: list<string>): bool {
+    let result = request(fields)
+    if not (result in ["0", "1"]) => throw CryptoService "Invalid verification result"
+    return result == "1"
+}
+
+fn written(base64: bool): string => base64 ? "base64" : "hex"
+
+/// The SHA-512 digest of a value as 128 lowercase hexadecimal characters.
+export fn sha512(value: string): string => request(["crypto.sha512", value])
+
+/// The SHA-1 digest, for the checksums of older systems. SHA-1 is broken: use `sha256` for anything new.
+export fn legacySha1(value: string): string => request(["crypto.legacySha1", value])
+
+/// The MD5 digest, for older systems such as Gravatar links. MD5 is broken: use `sha256` for anything new.
+export fn legacyMd5(value: string): string => request(["crypto.legacyMd5", value])
+
+/// The HMAC of a message, in lowercase hexadecimal or in base64, as the system you talk to sends it.
+export fn hmac(key: string, message: string, hash: Hash = Hash.sha256, base64: bool = false): string {
+    return request(["crypto.hmac", "{hash}", written(base64), key, message])
+}
+
+/// True when `mac` is the HMAC of the message. The service compares in constant time.
+export fn verifyHmac(key: string, message: string, mac: string, hash: Hash = Hash.sha256, base64: bool = false): bool {
+    return holds(["crypto.verifyHmac", "{hash}", written(base64), key, message, mac])
+}
+
+/// A new key for `encrypt`. It is `hidden`: print it once with `->reveal()`, keep it in your settings
+/// and keep a copy, as without it nothing sealed with it opens again.
+export fn encryptionKey(): hidden string => request(["crypto.encryptionKey"])
+
+/// Seals a value with AES-256-GCM, so that it can be stored and read again. `context`
+/// binds it to its place, such as `"user:7:token"`: it opens with the same one only.
+export fn encrypt(key: hidden string, value: string, context: string = ""): string {
+    return request(["crypto.encrypt", key->reveal(), context, value])
+}
+
+/// The value that `encrypt` sealed. While you change keys, `key` is a list: the new
+/// one, then the ones before it, up to 8. Each key is a `string` or a `hidden string`.
+/// A changed value, another key and another context all throw the same `CryptoDecrypt`.
+export fn decrypt(key: any, sealed: string, context: string = ""): string {
+    var fields: list<string> = ["crypto.decrypt", context, sealed]
+    let keys: list = key->type() == "list" ? key : [key]
+    for each in keys { fields->push(each->reveal()) }
+    let reply = service.call(fields)
+    if not reply.ok or reply.values.length != 2 or not (reply.values[0] in ["0", "1"]) => throw CryptoService "Invalid decryption result"
+    if reply.values[0] == "0" => throw CryptoDecrypt "The value does not open with this key and context"
+    return reply.values[1]
+}
+
+/// A fresh ES256 (P-256) key pair as PEM.
+export fn keyPair(): KeyPair {
+    let reply = service.call(["crypto.es256KeyPair"])
+    if not reply.ok or reply.values.length != 2 => throw CryptoService "Expected a key pair"
+    return {publicKey: reply.values[0], privateKey: reply.values[1]}
+}
+
+/// Signs the UTF-8 `message` with a PEM private key: ES256 for a P-256 key, RS256 for
+/// an RSA key. The signature is unpadded base64url, as a JSON web token holds it.
+export fn sign(privateKey: string, message: string): string => request(["crypto.sign", privateKey, message])
+
+/// True when `signature` is the ES256 or RS256 signature of the message under a PEM public key.
+export fn verify(publicKey: string, message: string, signature: string): bool {
+    return holds(["crypto.verify", publicKey, message, signature])
+}
+
+/// The PEM public key of a PEM private key.
+export fn publicKey(privateKey: string): string => request(["crypto.publicKey", privateKey])
+
+/// A public key as a JSON web key. It takes a PEM key or an Ed25519 key.
+export fn jwk(publicKey: string): map => request(["crypto.jwk", publicKey])->parseJson()
+
+/// The PEM public key of a JSON web key with an `EC` (P-256) or `RSA` key, as a JWKS address lists them.
+/// A key with a `use` other than `sig` is refused.
+export fn publicKeyFromJwk(jwk: map): string {
+    if jwk->has("use") and jwk->get("use") != "sig" => throw CryptoService "The JSON web key is not for signatures"
+    var fields: list<string> = ["crypto.publicKeyFromJwk"]
+    for member in ["kty", "crv", "x", "y", "n", "e"] { fields->push("{jwk->get(member, "")}") }
+    return request(fields)
+}
+
+/// The thumbprint of a public key (RFC 7638): the SHA-256 of its JSON web key, in base64url.
+export fn thumbprint(publicKey: string): string => request(["crypto.thumbprint", publicKey])
+
+/// A certificate request (PKCS #10) in PEM for these host names, signed with the key.
+export fn certificateRequest(privateKey: string, names: list<string>): string {
+    var fields: list<string> = ["crypto.certificateRequest", privateKey]
+    for name in names { fields->push(name) }
+    return request(fields)
+}
+
 // Re-encodes the service's 64 hex digits. `toBase64Url` reads text, so it
 // cannot carry raw bytes. Three digits (12 bits) make two characters and the
 // last digit, padded with two zero bits, makes one.
