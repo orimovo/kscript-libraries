@@ -57,6 +57,6 @@ With `"listen": true` for `kscript/routes` in `kscript.json`, run `kscript lock 
 | Answer the text of `kscript make css` | `routes.text(site.stylesheet(), type: "text/css")` |
 | A file instead of a route | `io.writeText("theme.css", css)` with `--write` |
 
-`rule` checks its selector, names and values as `compile` does, and throws `StyleError` with a `reason`. It also takes `:root` and names such as `--gap`. A value is text or a number, so `var()`, `calc()` and lists of fonts stay in a stylesheet file. Declarations are written in the order of their names, which puts a shorthand before its longhand: set a later override in a second rule.
+`rule` checks its selector, names and values as `compile` does, and throws `StyleError` with a `reason`. It also takes `:root` and names such as `--gap`. A value is text or a number, so `var()`, `calc()` and lists of fonts stay in a stylesheet file. Declarations are written in the order of their names, not in the order you give them: put an override in a second rule.
 
 Run `python3 -B tests/portable.py /path/to/kscript` from the repository root to check both runtimes, including injection attempts.

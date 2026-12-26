@@ -114,7 +114,7 @@ fn declared(name: string): bool => identifier(name->startsWith("--") ? name->sli
 /// its own loops and choices. Each value is text or a number and is checked as
 /// in `compile`, with no `$` slots. A name may be a custom property such as
 /// `--gap`, and the selector may be `:root`. The declarations are written in
-/// the order of their names, so a shorthand comes before its longhand.
+/// the order of their names, not in yours: put an override in a second rule.
 /// `minWidth` puts the rule in `@media (min-width: …)`. A refused part throws
 /// `StyleError`, so no half of a sheet goes out.
 export fn rule(selector: string, declarations: map, minWidth: Width? = null): string {
