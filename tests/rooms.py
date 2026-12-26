@@ -340,7 +340,9 @@ def scenario(store, config, command, built, app, env, logs, log):
         assert ask(ann, "hold lobby") == "true"
         dot.close()
         eventually(lambda: ask(ann, "saw") == "yes")
-        time.sleep(6)
+        # Until the hold is over: the next socket joins the lobby as it connects,
+        # and a join that finds the room busy closes it with 1011.
+        time.sleep(8)
 
         # A socket that is put out of a room while its join of another is refused
         # stays out.
