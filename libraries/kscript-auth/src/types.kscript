@@ -8,7 +8,7 @@ export type GuestSeconds with [int] { min: 60, max: 2592000 }
 export type TokenSeconds with [int] { min: 1, max: 315360000 }
 /// Accounts in one page of `accounts->list`.
 export type PageSize with [int] { min: 1, max: 100 }
-/// Shortest password length, in characters, the package documents for accounts.
+/// Shortest password length, in characters, unless `passwordMinimum` of the provider lowers it.
 export const minimumPasswordLength: int = 15
 /// Session lifetime used when none is given, one hour.
 export const defaultSessionSeconds: SessionSeconds = 3600

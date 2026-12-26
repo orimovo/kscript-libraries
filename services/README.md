@@ -50,6 +50,7 @@ Create `kscript-services.json` alongside that executable. Use a private director
 | `state` | File for what the provider keeps itself, such as mail for a worker and questions to a model. Default: `kscript-services-state.sqlite` beside the executable, made on first use |
 | `visits` | File for what [`kscript/session`](../libraries/kscript-session/README.md) keeps for visitors. Default: `kscript-services-visits.sqlite` beside the executable, made on the first value |
 | `codes` | How long each mailed code works, in seconds |
+| `passwordMinimum` | A [shorter password minimum](#a-shorter-password-minimum), 8 to 15. Requires `identity` |
 | `passkeys` | [Sign-in with a passkey](#passkeys). Requires `identity` |
 | `tokens` | The [longest life of a named token](#limit-how-long-tokens-last). Requires `identity` |
 | `accounts` | [Powers over every account](#give-an-application-powers-over-accounts) for one application. Requires `identity` |
@@ -155,6 +156,23 @@ Starting with `kscript-services` 0.1.0-rc.11, the provider can act as a relying 
 - After a failed discovery or key request, the provider waits 10 seconds before trying again.
 - Applications sharing an identity database keep separate sessions by `clientId`.
 - Key your own records on the account `subject`. The email address is only for display.
+
+## A shorter password minimum
+
+A new password has at least 15 characters. A project can lower that for itself, never below 8:
+
+```json
+"passwordMinimum": 10
+```
+
+| What | How it works |
+| --- | --- |
+| Range | 8 to 15. Another value stops the service at the start with `configuration` |
+| Log | The service says the value when it starts |
+| Covers | Registration, password changes and resets, and accounts that you import |
+| Your form | A rule of its own, such as `hidden string with { min: 15, max: 1024 }`, still applies: change it too |
+
+⚠️ A shorter password is easier to guess. Keep [the attempt limits](#limit-password-attempts) on, and show `auth.passwordStrength(password, minimum: 10)`. It needs `kscript-services` 0.1.0-rc.37.
 
 ## Limit password attempts
 

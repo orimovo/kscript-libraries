@@ -1330,6 +1330,36 @@ fn a_bcrypt_hash_is_kept_only_on_request_and_replaced_at_the_first_sign_in() {
 }
 
 #[test]
+fn a_project_may_lower_the_password_minimum_to_eight_and_no_further() {
+    let store = Store::new();
+    for (minimum, ok) in [(0, false), (7, false), (8, true), (15, true), (16, false)] {
+        let made = store.plain().with_password_minimum(Some(minimum));
+        assert_eq!(made.err(), (!ok).then_some("configuration"), "{minimum}");
+    }
+    let of = |length: usize| -> String { phrase().chars().take(length).collect() };
+    let register = |auth: &mut Identity, email: &str, password: &str| {
+        call(auth, &["auth.register", email, password, "", "{}"])
+    };
+    // Unset, the minimum is still 15, also for an imported password.
+    let mut auth = store.all();
+    assert_eq!(register(&mut auth, JO, &of(14)), Err("input"));
+    let old = made_by_bcrypt(4, &of(8));
+    app(&store, &mut auth, "import", &[ALEX, &old, "", "{}", "", "", "1", ""]).unwrap();
+    assert_eq!(
+        call(&mut auth, &["auth.login", ALEX, &of(8), "60"]),
+        Err("credentials")
+    );
+    drop(auth);
+
+    let mut auth = store.all().with_password_minimum(Some(8)).unwrap();
+    assert_eq!(register(&mut auth, JO, &of(7)), Err("input"));
+    assert!(register(&mut auth, JO, &of(8)).is_ok());
+    assert!(call(&mut auth, &["auth.login", JO, &of(8), "60"]).is_ok());
+    // The imported account signs in too, and its hash becomes ours.
+    assert!(call(&mut auth, &["auth.login", ALEX, &of(8), "60"]).is_ok());
+}
+
+#[test]
 fn imported_accounts_keep_only_hashes_of_our_own_kind() {
     let store = Store::new();
     let mut auth = store.all();

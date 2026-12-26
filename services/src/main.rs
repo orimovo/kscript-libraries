@@ -65,6 +65,9 @@ struct Config {
     #[serde(skip)]
     database_log: String,
     identity: Option<String>,
+    /// The shortest new password, 8 to 15. Only this file sets it.
+    #[serde(rename = "passwordMinimum")]
+    password_minimum: Option<usize>,
     #[serde(rename = "authThrottle", deserialize_with = "auth_throttle")]
     auth_throttle: Option<identity::AuthThrottle>,
     #[serde(rename = "recoveryOutbox")]
@@ -303,6 +306,9 @@ impl Services {
                 return Err("configuration");
             }
         }
+        if c.password_minimum.is_some() && c.identity.is_none() {
+            return Err("configuration");
+        }
         if c.oidc.is_some() && c.identity.is_none() {
             return Err("configuration");
         }
@@ -368,7 +374,8 @@ impl Services {
                     .with_recovery_outbox(c.recovery_outbox.as_deref())?
                     .with_accounts(c.accounts, account_mail, c.codes)?
                     .with_passkeys(c.passkeys)?
-                    .with_tokens(c.tokens)
+                    .with_tokens(c.tokens)?
+                    .with_password_minimum(c.password_minimum)
             })
             .transpose()?;
         let oidc = match (c.oidc, &identity) {
@@ -679,7 +686,11 @@ fn run() -> Result<(), &'static str> {
     let visits = &mut settings.visits;
     visits.get_or_insert_with(|| beside("kscript-services-visits.sqlite"));
     settings.database_log = beside("kscript-services-database.log");
+    let minimum = settings.password_minimum;
     let mut services = Services::open(settings)?;
+    if let Some(minimum) = minimum {
+        eprintln!("KScript service: passwordMinimum is {minimum}. The default is 15.");
+    }
     if checks {
         return check(&mut services, io::stdout().lock());
     }

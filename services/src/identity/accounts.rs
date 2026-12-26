@@ -653,7 +653,7 @@ impl Identity {
                 let hash = if password.is_empty() {
                     NO_PASSWORD.to_owned()
                 } else {
-                    validate_new_password(password)?;
+                    validate_new_password(password, self.password_minimum)?;
                     hash_password(password)?
                 };
                 let verified = match verified.as_str() {
@@ -724,7 +724,7 @@ impl Identity {
             }
             ("setPassword", [id, password]) => {
                 let id = identifier(id)?;
-                validate_new_password(password)?;
+                validate_new_password(password, self.password_minimum)?;
                 let hash = hash_password(password)?;
                 self.change(|tx| {
                     find(tx, id)?;

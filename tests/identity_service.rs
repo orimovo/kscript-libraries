@@ -42,7 +42,7 @@ const EMAIL: &str = "Jo@example.test";
 fn a_new_password_has_at_least_15_characters() {
     // Characters, not bytes: each of these is two bytes long.
     for (count, accepted) in [(14, false), (15, true)] {
-        assert_eq!(validate_new_password(&"é".repeat(count)).is_ok(), accepted);
+        assert_eq!(validate_new_password(&"é".repeat(count), super::MINIMUM_PASSWORD).is_ok(), accepted);
     }
 }
 

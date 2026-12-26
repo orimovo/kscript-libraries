@@ -156,6 +156,25 @@ class Browser:
         return self.post(path, expected, page=f"{path}?code={code}", code=code, **fields)
 
 
+def password_minimum(provider, root):
+    """Only the provider's file lowers the minimum, never below 8, and its start log says so."""
+    folder = root / "minimum"
+    folder.mkdir()
+    exe = folder / ("kscript-services" + SUFFIX)
+    shutil.copy2(provider, exe)
+    settings = folder / "kscript-services.json"
+    for minimum, code in ((7, "configuration"), (8, None)):
+        settings.write_text(json.dumps({"identity": str(folder / "identity.sqlite"),
+                                        "passwordMinimum": minimum}), encoding="utf-8")
+        settings.chmod(0o600)
+        result = subprocess.run([exe, "check"], stdin=subprocess.DEVNULL, capture_output=True,
+                                text=True, timeout=60)
+        if code:
+            assert result.returncode == 1 and f"({code})" in result.stderr, (result.returncode, result.stderr)
+        else:
+            assert result.returncode == 0 and f"passwordMinimum is {minimum}" in result.stderr, result.stderr
+
+
 def open_from_webmail(address, folder, file, person, mail):
     with tls_front(HOST, address, folder) as port:
         config = dict(origin=ORIGIN, host=HOST, port=port, mail=str(file), address=person)
@@ -350,6 +369,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory).resolve()
+        password_minimum(args.provider.resolve(), root)
         powers(args.cli.resolve(), args.provider.resolve(), root)
         exercise(args.cli.resolve(), args.provider.resolve(), root, args.browser)
     print("accounts passed")

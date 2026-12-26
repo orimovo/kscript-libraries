@@ -18,7 +18,7 @@ fn canRead(headers: map, storedOwner: string?): bool {
 }
 ```
 
-- `register(address, password, name, facts)` returns a user or null for a duplicate or invalid registration. `name` and `facts` are [optional](#what-an-account-holds). Addresses match without ASCII case distinctions. Registration accepts at least `auth.minimumPasswordLength` (15) Unicode characters and at most 1024 UTF-8 bytes. It uses the [Argon2id profile](../kscript-crypto/README.md) internally without granting general crypto access.
+- `register(address, password, name, facts)` returns a user or null for a duplicate or invalid registration. `name` and `facts` are [optional](#what-an-account-holds). Addresses match without ASCII case distinctions. Registration accepts at least `auth.minimumPasswordLength` (15) Unicode characters and at most 1024 UTF-8 bytes. A project can [lower that to 8](../../services/README.md#a-shorter-password-minimum). It uses the [Argon2id profile](../kscript-crypto/README.md) internally without granting general crypto access.
 - `login(address, password)` returns null for invalid credentials. A successful login issues a new independent session. The default lifetime is `auth.defaultSessionSeconds` (3600 seconds), with a range of 1 to 2592000 seconds. `expiresAt` is a Unix timestamp in milliseconds.
 - `user(token)` returns the current user or null, for a session token or a [named token](#tokens-for-programs). The service checks expiration on every lookup. `logout(token)` revokes that token and returns true only when it was active. The database stores a SHA-256 digest of each random 256-bit token. Failed service operations stop execution.
 
@@ -544,9 +544,9 @@ fn show() {
 - A missing power or a wrong key throws. No answer holds a password hash, a session or a code.
 - Before `login` for an address from another service, check that `verifiedAt` is set. Someone may have signed up with that address without owning it. `subject` is safer to link on.
 - `login` takes a GET or POST that comes from your own site. A return from another service needs one more step on your site first.
-- `setAddress` counts as unconfirmed. `setPassword` keeps the 15 characters.
+- `setAddress` counts as unconfirmed. `setPassword` keeps the [password minimum](../../services/README.md#a-shorter-password-minimum).
 - ⚠️ A session of `login` counts as a fresh sign-in. For an account without a password it can make a named token and delete the account. So give `signIn` only to code that may do both.
-- `importAccount` keeps an Argon2id hash with this provider's settings (`m=19456,t=2,p=1`). With `keepOldHash: true` it also keeps [an older Argon2 hash](#accounts-of-another-system). A bcrypt or other hash is dropped, and the person signs in by link or resets the password. A person with a correct but too short password is refused and gets a reset mail.
+- `importAccount` keeps an Argon2id hash with this provider's settings (`m=19456,t=2,p=1`). With `keepOldHash: true` it also keeps [an older Argon2 or bcrypt hash](#accounts-of-another-system). Another hash is dropped, and the person signs in by link or resets the password. A person with a correct password that is shorter than the minimum is refused and gets a reset mail.
 
 ## Application responsibilities
 
@@ -556,7 +556,7 @@ Use the stable `User.subject` for resource ownership across stores. The provider
 
 ## Easy passwords
 
-The provider asks for 15 characters and nothing else. `passwordStrength` says what else makes one easy to guess, so your form can tell the person before it registers or changes a password.
+The provider asks for 15 characters (or your [`passwordMinimum`](../../services/README.md#a-shorter-password-minimum), then pass `minimum:` here) and nothing else. `passwordStrength` says what else makes one easy to guess, so your form can tell the person before it registers or changes a password.
 
 ```kscript
 import "kscript/auth" as auth
@@ -599,6 +599,7 @@ accounts->importAccount(row.email, row.password, row.name,
 | `id:` | The account keeps its number, so records of yours still point at it. Import the lowest first: a number that was given once, or a lower one, gives null |
 
 - ⚠️ While an old hash waits, every refused sign-in takes 600 ms, so the time does not tell whose address has one.
-- A bcrypt hash is not kept yet.
+- bcrypt reads the first 72 bytes of a password, so that is all the first sign-in checks.
+- A password shorter than 15 characters needs [`passwordMinimum`](../../services/README.md#a-shorter-password-minimum), or its owner resets it.
 - The `subject` of an account is always new. Keep the old one in `facts` if you need it.
 

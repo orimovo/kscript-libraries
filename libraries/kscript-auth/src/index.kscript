@@ -666,11 +666,12 @@ fn shown(request: BrowserRequest): string {
 /// It knows the common words, with digits for letters and signs around them, runs
 /// of the keyboard and the alphabet, and repeats. It does not know every leaked
 /// password, so a score of 4 is no proof.
-export fn passwordStrength(password: string, personal: list<string> = []): PasswordStrength {
+export fn passwordStrength(password: string, personal: list<string> = [], minimum: int = minimumPasswordLength): PasswordStrength {
     var problems: list<PasswordProblem> = []
     // Longer than the provider takes. Looking closer would only cost time.
     if password->toBytes().length > 1024 { return {score: 0, problems: [PasswordProblem.long]} }
-    let short = password.length < minimumPasswordLength
+    // `passwordMinimum` of the provider, which is never below 8.
+    let short = password.length < (minimum < 8 ? 8 : minimum)
     if short { problems = problems->push(PasswordProblem.short) }
     let lower = password->lower()
     let common = madeOfWords(lower)

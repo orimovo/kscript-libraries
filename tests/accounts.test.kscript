@@ -120,6 +120,9 @@ assert(found("x"->repeat(2000)) == [auth.PasswordProblem.long])
 assert(auth.passwordStrength("P@ssw0rd").score == 0)
 assert(auth.passwordStrength("passwordpassword").score == 1)
 assert(auth.passwordStrength("Tq7#mk2").score == 2)
+// A project with a lower minimum says so, and 8 is the floor here too.
+assert(not (auth.PasswordProblem.short in auth.passwordStrength("Tq7#mk2Lp9", minimum: 8).problems))
+assert(auth.PasswordProblem.short in auth.passwordStrength("Tq7#mk2", minimum: 1).problems)
 assert(auth.passwordStrength("kestrel umbrella").score == 3)
 assert(auth.passwordStrength("kestrel umbrella quartz").score == 4)
 echo "accounts passed"

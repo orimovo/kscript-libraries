@@ -53,6 +53,8 @@ pub struct Identity {
     guests: guests::Guests,
     tokens: Option<TokenLimits>,
     passkeys: Option<passkeys::Passkeys>,
+    /// The shortest new password, `passwordMinimum` of the settings.
+    password_minimum: usize,
 }
 
 #[derive(serde::Deserialize)]
@@ -79,6 +81,8 @@ const MIN_IDLE: i64 = 300;
 /// How often a visit is written down for a session with a quiet limit.
 const SEEN_SECONDS: i64 = 60;
 const MINIMUM_PASSWORD: usize = 15;
+/// The lowest that `passwordMinimum` may set for a project.
+const LOWEST_PASSWORD_MINIMUM: usize = 8;
 /// Kept instead of a hash by an account that has no password. No password
 /// verifies against it.
 const NO_PASSWORD: &str = "!";
@@ -106,8 +110,8 @@ fn proof(secret: &str, submitted: &str) -> Result<(), &'static str> {
     }
 }
 
-fn validate_new_password(password: &str) -> Result<(), &'static str> {
-    if password.len() > 1024 || password.chars().count() < MINIMUM_PASSWORD {
+fn validate_new_password(password: &str, minimum: usize) -> Result<(), &'static str> {
+    if password.len() > 1024 || password.chars().count() < minimum {
         return Err("input");
     }
     Ok(())
@@ -259,10 +263,6 @@ fn verify_argon2(password: &str, encoded: &str) -> bool {
         })
 }
 
-fn own_profile(encoded: &str) -> Option<PasswordHash<'_>> {
-    let hash = PasswordHash::new(encoded).ok()?;
-    (encoded.len() <= 128
-        && hash.algorithm.as_str() == "argon2id"
 // A bcrypt hash of another system. Only an import that asked to keep it stores
 // one, and the cost bounds what one sign-in takes. bcrypt reads 72 bytes.
 fn bcrypt_hash(encoded: &str) -> bool {
@@ -284,6 +284,10 @@ fn verify_stored(password: &str, encoded: &str) -> bool {
             && bcrypt::verify(password, encoded).unwrap_or(false))
 }
 
+fn own_profile(encoded: &str) -> Option<PasswordHash<'_>> {
+    let hash = PasswordHash::new(encoded).ok()?;
+    (encoded.len() <= 128
+        && hash.algorithm.as_str() == "argon2id"
         && hash.version == Some(19)
         && hash.params.as_str() == "m=19456,t=2,p=1"
         && hash.salt.is_some_and(|salt| salt.as_str().len() == 22)
@@ -578,6 +582,7 @@ impl Identity {
             guests: guests::Guests::open(&db)?,
             tokens: None,
             passkeys: None,
+            password_minimum: MINIMUM_PASSWORD,
             db,
             path: path.into(),
             throttle,
@@ -677,6 +682,18 @@ impl Identity {
 
     /// The operator's longest life of a named token. Without it a token can
     /// last until somebody revokes it.
+    /// A project's own shortest password. It can lower the default, never
+    /// below 8, for imported accounts too.
+    pub fn with_password_minimum(mut self, minimum: Option<usize>) -> Result<Self, &'static str> {
+        if let Some(minimum) = minimum {
+            if !(LOWEST_PASSWORD_MINIMUM..=MINIMUM_PASSWORD).contains(&minimum) {
+                return Err("configuration");
+            }
+            self.password_minimum = minimum;
+        }
+        Ok(self)
+    }
+
     pub fn with_tokens(mut self, limits: Option<TokenLimits>) -> Result<Self, &'static str> {
         if let Some(limits) = &limits {
             limits.check()?;
@@ -795,7 +812,7 @@ impl Identity {
         guest: Option<&str>,
     ) -> Reply {
         let address = address(email)?;
-        validate_new_password(password)?;
+        validate_new_password(password, self.password_minimum)?;
         self.reserve_attempt(&attempt_key("register", &address), guest)?
             .ok_or("duplicate")?;
         let hash = hash_password(password)?;
@@ -902,7 +919,7 @@ impl Identity {
         if !verify_stored(password, &hash) {
             return Err("credentials");
         }
-        if password.chars().count() < MINIMUM_PASSWORD {
+        if password.chars().count() < self.password_minimum {
             // Only an imported account can have one. Its owner chooses a new
             // password through the mailbox. The attempt stays counted.
             if self.outbox.is_some() {
@@ -1064,7 +1081,7 @@ impl Identity {
             .optional()
             .map_err(|_| "storage")?
             .ok_or("credentials")?;
-        validate_new_password(password)?;
+        validate_new_password(password, self.password_minimum)?;
         self.reserve_attempt(&attempt_key("verify", &address), None)?
             .ok_or("credentials")?;
         if !verify_stored(current, &hash) {
@@ -1098,7 +1115,7 @@ impl Identity {
         // the same write lock as consumption and session invalidation.
         self.guests.require(&self.db, secret)?;
         reset_user(&self.db, &key, self.codes.reset)?;
-        validate_new_password(password)?;
+        validate_new_password(password, self.password_minimum)?;
         let next = hash_password(password)?;
         let tx = self
             .db
