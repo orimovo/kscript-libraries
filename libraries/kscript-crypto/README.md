@@ -90,6 +90,32 @@ Keys are PEM text: `PRIVATE KEY`, `EC PRIVATE KEY` or `RSA PRIVATE KEY`, and `PU
 
 Sealed values and these keys need `kscript-services` 0.1.0-rc.34 or later.
 
+## Signed tokens of another system
+
+A JSON web token (JWT) that another service signed, such as a webhook or an API key with an end.
+
+```kscript
+import "kscript/crypto" as crypto
+
+fn who(token: string, secret: hidden string): string {
+    let found = crypto.readJwt(token, secret, crypto.JwtAlgorithm.hs256, audience: "shop")
+    return "{(found?.claims ?? {})->get("sub", "nobody")}"
+}
+
+echo who("not a token", crypto.encryptionKey())
+```
+
+| You want | Write |
+| --- | --- |
+| Check an RS256 or ES256 token | `crypto.readJwt(token, publicKeyPem, crypto.JwtAlgorithm.rs256)` |
+| When it ends | `found.expiresAt`, in Unix seconds, or null for no end |
+| Whether it ran out | `allowExpired: true`, then `found.expired`. Without it a token that ran out is null |
+| The sender and the receiver | `issuer: "https://id.example.com"`, `audience: "shop"` |
+
+- ⚠️ You choose the algorithm. A token with another one is null, so is `none`.
+- An `hs256` secret has 32 characters or more. A key that does not fit the algorithm throws `CryptoService`.
+- A token is at most 8192 characters. `crit` in its header is refused.
+
 ## Signed links
 
 A signed link cannot be changed. Anyone who has it can open it, until it runs out.

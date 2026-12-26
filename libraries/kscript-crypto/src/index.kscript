@@ -167,6 +167,79 @@ export fn certificateRequest(privateKey: string, names: list<string>): string {
     return request(fields)
 }
 
+/// A signed token (JWT) of another system, when its signature holds under your key.
+/// `key` is the shared secret for `hs256` (32 characters or more), or the PEM public
+/// key of the sender for `rs256` and `es256`. Null for a token that is malformed, has
+/// another algorithm or a changed part, is not valid yet, or has run out. `issuer`
+/// and `audience`, when given, must be in it. With `allowExpired: true` one that ran
+/// out is given too, with `expired` true. The clocks may differ by 60 seconds.
+export fn readJwt(token: string, key: any, algorithm: JwtAlgorithm, issuer: string = "", audience: string = "", allowExpired: bool = false): Jwt? {
+    let held: string = tokenKey(key->reveal(), algorithm)
+    let letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_."
+    if token.length > 8192 or not token->containsOnly(letters) { return null }
+    let parts = token->split(".")
+    if parts.length != 3 or parts[2] == "" { return null }
+    let header = tokenPart(parts[0])
+    // `crit` names rules that this function does not know.
+    if header == null or header->get("alg") != "{algorithm}"->upper() or header->has("crit") { return null }
+    let signed = parts[0] + "." + parts[1]
+    if algorithm == JwtAlgorithm.hs256 {
+        let mac = parts[2]->replace("-", "+")->replace("_", "/")
+        if mac.length != 43 or not holds(["crypto.verifyHmac", "sha256", "base64", held, signed, mac + "="]) { return null }
+    } else if not verify(held, signed, parts[2]) {
+        return null
+    }
+    let claims = tokenPart(parts[1])
+    if claims == null { return null }
+    if issuer != "" and claims->get("iss") != issuer { return null }
+    if audience != "" {
+        let meant: any = claims->get("aud")
+        let all: list = meant->type() == "list" ? meant : [meant]
+        if not all->contains(audience) { return null }
+    }
+    let now = hostClock()->divFloor(1000)
+    if claims->has("nbf") {
+        let from = seconds(claims->get("nbf"))
+        if from == null or now + 60 < (from ?? 0) { return null }
+    }
+    if not claims->has("exp") { return {claims: claims, expired: false} }
+    let until = seconds(claims->get("exp"))
+    if until == null { return null }
+    let expired = now - 60 >= (until ?? 0)
+    if expired and not allowExpired { return null }
+    return {claims: claims, expiresAt: until, expired: expired}
+}
+
+// A key that cannot be right is a mistake of the program, not a bad token.
+fn tokenKey(key: string, algorithm: JwtAlgorithm): string {
+    if algorithm == JwtAlgorithm.hs256 {
+        if key.length < 32 or key->contains("-----BEGIN") => throw CryptoService "An hs256 key is a shared secret of at least 32 characters"
+        return key
+    }
+    let kind = algorithm == JwtAlgorithm.rs256 ? "RSA" : "EC"
+    if jwk(key)->get("kty") != kind => throw CryptoService "The public key does not fit the algorithm"
+    return key
+}
+
+// One part of a token: base64url of a JSON object, or null.
+fn tokenPart(part: string): map? {
+    let text = part->fromBase64Url()
+    if text == null { return null }
+    let value: any = (text ?? "")->parseJson() catch Type => null
+    if value->type() != "map" { return null }
+    return value
+}
+
+// A time in a token is a number of seconds, sometimes with a fraction.
+fn seconds(value: any): int? {
+    let kind = value->type()
+    if kind == "int" { return value }
+    if kind != "float" { return null }
+    let number: float = value
+    // A year far past 9999 is nonsense, and would not fit an int.
+    return number < 0.0 or number > 1000000000000.0 ? null : number->floor()
+}
+
 // Re-encodes the service's 64 hex digits. `toBase64Url` reads text, so it
 // cannot carry raw bytes. Three digits (12 bits) make two characters and the
 // last digit, padded with two zero bits, makes one.
