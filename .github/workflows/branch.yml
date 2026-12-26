@@ -11,6 +11,10 @@ on:
       compiler:
         type: string
         required: true
+      # Every test runs, also after one failed. The run still fails.
+      carry_on:
+        type: boolean
+        default: false
   push:
     # main has libraries.yml. Mergify and releases make the others.
     branches-ignore: [main, 'mergify/**', 'release/**']
@@ -87,6 +91,7 @@ jobs:
     timeout-minutes: 30
     env:
       KSCRIPT_CATALOG: ${{ github.workspace }}/target/catalog/kscript-libraries-v1.json
+      KSCRIPT_TEST_CARRY_ON: ${{ inputs.carry_on && '1' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -108,13 +113,16 @@ jobs:
           done
           python3 -B tools/releases.py
           python3 -B tools/images.py --check
+      # From here each step also runs after a failed one, when `carry_on` asks.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: success() || inputs.carry_on && !cancelled()
         with:
           shared-key: libraries
           workspaces: toolchain -> target
           save-if: false
       # After rust-cache: a partial cache restore empties target/.
       - name: Build the catalogue
+        if: success() || inputs.carry_on && !cancelled()
         run: |
           set -euo pipefail
           for library in $(python3 -B tools/builds.py --list | jq -r '.[]'); do
@@ -124,19 +132,23 @@ jobs:
             --tag "catalog/$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" --output target/catalog \
             --compiler "$(python3 -c 'import tomllib; print(tomllib.load(open("toolchain/Cargo.toml","rb"))["package"]["version"])')"
       - name: Test candidate services against the compiler hosts
+        if: success() || inputs.carry_on && !cancelled()
         working-directory: toolchain
         run: >-
           cargo test --locked --features host,mcp,lsp,debug --test it --
           debug:: mcp:: lsp:: process:: connect:: io::
       - name: Build the host
+        if: success() || inputs.carry_on && !cancelled()
         working-directory: toolchain
         run: cargo build --locked --release --features host,debug,ide,mcp,fast-build --bins
       - name: Test packages on VM and standalone executables
+        if: success() || inputs.carry_on && !cancelled()
         env:
           PYTHONUTF8: "1"
         run: bash tools/test_packages.sh toolchain/target/release/kscript
       # The one dependency has a fixed version and runs no install script.
       - name: Test live components in three browsers
+        if: success() || inputs.carry_on && !cancelled()
         env:
           BROWSERS: chromium,firefox,webkit
         run: |
@@ -157,6 +169,7 @@ jobs:
     timeout-minutes: 20
     env:
       KSCRIPT_CATALOG: ${{ github.workspace }}/target/catalog/kscript-libraries-v1.json
+      KSCRIPT_TEST_CARRY_ON: ${{ inputs.carry_on && '1' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -244,6 +257,7 @@ jobs:
     env:
       RUSTUP_TOOLCHAIN: 1.95.0
       PLATFORM: ${{ matrix.platform }}
+      KSCRIPT_TEST_CARRY_ON: ${{ inputs.carry_on && '1' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -258,11 +272,13 @@ jobs:
         shell: bash
         run: bash tools/window_program.sh "$PLATFORM"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: success() || inputs.carry_on && !cancelled()
         with:
           repository: orimovo/kscript-lang
           ref: ${{ needs.start.outputs.compiler }}
           path: toolchain
           persist-credentials: false
       - name: Open windows, and pack and open an app
+        if: success() || inputs.carry_on && !cancelled()
         shell: bash
         run: bash tools/test_windows.sh "$PLATFORM"

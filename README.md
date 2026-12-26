@@ -126,7 +126,7 @@ Push the branch and read its run:
 | --- | --- | --- |
 | [Branch tests](.github/workflows/branch.yml) | Every push to a branch without an open PR, or `gh workflow run branch.yml --ref BRANCH` | Every check on Linux. A push uses the kscript-lang branch of the same name, or main when there is none. A run by hand uses main, or the branch in `-f compiler=BRANCH` |
 | [KScript libraries](.github/workflows/libraries.yml) | Every PR and merge, or `gh workflow run libraries.yml --ref BRANCH` | Linux, Windows, macOS and ARM64, with the [deciding KScript](#tested-and-released-on-their-own). Only its `ci-ok` lets a PR merge |
-| [Other KScript](.github/workflows/other-kscript.yml) | Every PR and merge | The jobs of Branch tests with the other KScript. Stops nothing |
+| [Other KScript](.github/workflows/other-kscript.yml) | Every PR and merge | The jobs of Branch tests with the other KScript. Runs every test, also after one failed. Stops nothing |
 
 `gh run list --branch BRANCH` finds a run and `gh run view RUN_ID --log-failed` shows what failed. An older branch needs these files first, so merge main into it. Both runs use the lists in [tools/test_packages.sh](tools/test_packages.sh) and [tools/test_services.sh](tools/test_services.sh). Add a new check there. The service list runs in three jobs, the parts of [tools/test_list.sh](tools/test_list.sh); a new check is in `rest` unless that file names it. Each run names every test with its time and ends with the ten slowest.
 

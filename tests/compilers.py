@@ -115,6 +115,9 @@ class Workflows(unittest.TestCase):
                         "pull_request_target", "workflow_run"):
             self.assertNotIn(refused, other)
         self.assertIn("workflow_call:", (ROOT / ".github/workflows/branch.yml").read_text())
+        # Only this run goes on after a failed test.
+        self.assertIn("carry_on: true", other)
+        self.assertNotIn("CARRY_ON", (ROOT / ".github/workflows/libraries.yml").read_text())
         self.assertIn("tools/compilers.py gate", job("libraries", "discover"))
         self.assertNotIn("ref: main", job("libraries", "discover"))
 

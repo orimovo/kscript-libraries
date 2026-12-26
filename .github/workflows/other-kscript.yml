@@ -40,6 +40,8 @@ jobs:
     uses: ./.github/workflows/branch.yml
     with:
       compiler: ${{ needs.compiler.outputs.sha }}
+      # One fault must not hide the ones behind it.
+      carry_on: true
 
   told:
     needs: [compiler, other]
