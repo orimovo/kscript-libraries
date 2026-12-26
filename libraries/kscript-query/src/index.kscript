@@ -77,17 +77,21 @@ export fn pathSegments(path: string): list<string>? {
     return parts
 }
 
-/// Decode a query string into pairs. Splits on delimiters before unescaping, and limits size to 8192 characters and 128 pairs. Form mode treats plus as a space.
-export fn decode(text: string, form: bool = false): Decoded {
+/// Decode a query string into pairs. Splits on delimiters before unescaping, and limits size to 8192 characters, or `most`, and 128 pairs. Form mode treats plus as a space.
+export fn decode(text: string, form: bool = false, most: int = 8192): Decoded {
     if text == "" { return {pairs: [], error: null} }
-    if text.length > 8192 or text->countOf("&") >= 128 { return {pairs: [], error: Error.limit} }
+    if text.length > most or text->countOf("&") >= 128 { return {pairs: [], error: Error.limit} }
     if not text->containsOnly(alphabet() + "~!$&'()*+,;=:@/?%") { return {pairs: [], error: Error.character} }
     var pairs = []
     // Split on the wire delimiters before inspecting any escaped bytes.
     for pair in text->split("&") {
-        if not pair->contains("=") { return {pairs: [], error: Error.pair} }
-        let key = unescape(pair->before("="), form: form)
-        let value = unescape(pair->after("="), form: form)
+        // A URL is read as browsers read it: `?draft` is draft with no value, and
+        // `a=1&` has one pair. A browser writes every form in full.
+        if pair == "" and not form { continue }
+        let marked = pair->contains("=")
+        if not marked and form { return {pairs: [], error: Error.pair} }
+        let key = unescape(marked ? pair->before("=") : pair, form: form)
+        let value = unescape(marked ? pair->after("=") : "", form: form)
         if key == null or value == null { return {pairs: [], error: Error.escape} }
         pairs = pairs->push([key, value])
     }
