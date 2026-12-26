@@ -209,7 +209,9 @@ Book->create(title: "Dune", published: "2026-03-01")
 Book->where(.published > "2026-01-01")->count()
 ```
 
-The column holds the text, `2026-03-01` or `2026-12-25T10:00:00Z`, so it sorts by time. A value that is no date is refused, also when it is read from a row.
+The column holds the text, `2026-03-01` or `2026-12-25T10:00:00Z`, so it sorts by time. Every read gives the type back, also `max`, `min`, `pluck` and the groups. A value that is no date is refused. A stored text that is no date throws `Type`, and the error names the field and the row.
+
+⚠️ A `string` column that you turn into `datetime` keeps its old text, so `where`, `orderBy` and `after` compare that raw text for old rows.
 
 ## Find and filter
 

@@ -7,4 +7,7 @@
 | A model field may be a `date` or a `datetime`: a text column, compared in the order of time | kscript/orm |
 | `sql` sends both as text | kscript/sql |
 
-It needs the kscript-lang branch `feat/a1-date-types`. On an older compiler the libraries work as before and `tests/storage-dates.test.kscript` is skipped. Run: `python3 -B tests/storage.py KSCRIPT SERVICES --entry storage-dates.test.kscript`.
+| Every read gives the type back, also `max`, `min`, `pluck`, `distinct`, the groups and lists of dates | kscript/orm |
+| A stored text that is no date throws `Type` with the field (`path`) and the row (`row`) | kscript/orm |
+
+It needs the compiler change in kscript-lang that adds the types with `toDate()` and `toDateTime()`. On an older compiler the libraries work as before, for models without dates. `tests/storage-dates.test.kscript` is not skipped there: it fails. Run: `python3 -B tests/storage.py KSCRIPT SERVICES --entry storage-dates.test.kscript`.
