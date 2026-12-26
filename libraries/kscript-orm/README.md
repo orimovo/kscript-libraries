@@ -447,4 +447,4 @@ It is stored in the columns `target_type` and `target_id`. ⚠️ One column can
 
 MySQL and MariaDB are not supported: `kscript-services` has no driver for them.
 
-Tested on SQLite and PostgreSQL 17 with `python3 -B tests/storage.py KSCRIPT SERVICES --entry storage-NAME.test.kscript` for `everyday`, `where`, `relations`, `many`, `targets`, `tables`, `model`, `plans`, `queries` and `fields`. `python3 -B tests/orm_queries.py KSCRIPT SERVICES` counts the queries.
+Tested on SQLite and PostgreSQL 17 with `python3 -B tests/storage.py KSCRIPT SERVICES --entry storage-NAME.test.kscript` for `everyday`, `where`, `relations`, `many`, `targets`, `tables`, `model`, `plans`, `queries`, `fields` and `search`. `python3 -B tests/orm_queries.py KSCRIPT SERVICES` counts the queries.
