@@ -9,7 +9,6 @@ merge_queue:
   # one behind it passes. Mergify removes the option on 2027-03-31 and replaces it
   # with nothing: set max_parallel_checks back to 1 before then. Mergify may open a
   # pull request that removes the line: set the 1 in that same pull request.
-  skip_intermediate_results: false
 
 # Stricter than the shared rule: a green pull request does not land by itself.
 # It lands once somebody has read it and set the label, or with `@mergifyio queue`.

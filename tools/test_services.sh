@@ -69,7 +69,7 @@ command -v redis-server || { sudo apt-get update -q; sudo apt-get install -y --n
 # With a Redis server of its own beside the file and PostgreSQL.
 redis=(python3 -B tests/redis_server.py python3 -B)
 python3 -B tests/redis.py "$cli" "$service"
-for entry in relations many where targets everyday model tables plans atomic changes stamps queries; do
+for entry in relations many where targets everyday model tables plans atomic changes stamps queries fields search; do
   python3 -B tests/storage.py "$cli" "$service" --entry "storage-$entry.test.kscript"
 done
 "${redis[@]}" tests/atomic.py "$cli" "$service"
@@ -89,6 +89,7 @@ python3 -B tests/make_files.py "$cli" "$service" "$postgres"
 python3 -B tests/new_projects.py "$cli" "$service"
 python3 -B tests/identity.py "$cli" "$service"
 python3 -B tests/crypto.py "$cli" "$service"
+python3 -B tests/signed_links.py "$cli" "$service"
 python3 -B tests/browser_auth.py "$cli" "$service"
 python3 -B tests/accounts.py "$cli" "$service"
 python3 -B tests/test_app.py "$cli" "$service"

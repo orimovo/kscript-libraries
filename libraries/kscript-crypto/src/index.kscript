@@ -26,6 +26,50 @@ export fn verifyHmacSha256(key: string, message: string, mac: string): bool {
     return result == "1"
 }
 
+// Kept apart from every other use of the same key.
+fn linkMac(key: string, link: string): string {
+    if key.length < 32 => throw CryptoService "A link key has at least 32 characters"
+    return "kscript.link.v1\n" + link
+}
+
+fn named(link: string, name: string): bool => link->contains("?" + name + "=") or link->contains("&" + name + "=")
+
+/// A path of this site that nobody can change, such as
+/// `signLink("/files/7", key, expires: 1h)` for a link in a mail. Whoever has
+/// it can use it, until `expires` is over or for as long as the key stays.
+export fn signLink(link: string, key: string, expires?: duration): string {
+    // A browser reads `//host` and `/\\host` as another site, and drops a tab or
+    // a line break before it looks.
+    let elsewhere = link->startsWith("//") or link->startsWith("/\\") or link->contains("\t") or link->contains("\r") or link->contains("\n")
+    if not link->startsWith("/") or elsewhere or link->contains("#") => throw CryptoService "Sign a path of this site, such as /files/7"
+    if named(link, "expires") or named(link, "signature") => throw CryptoService "A signed link adds expires and signature itself"
+    var signed = link
+    if expires != null {
+        let seconds = (expires ?? 0s).ms->divFloor(1000)
+        if seconds < 1 => throw CryptoService "expires is at least one second"
+        signed += (signed->contains("?") ? "&" : "?") + "expires={hostClock()->divFloor(1000) + seconds}"
+    }
+    let mac = hmacSha256(key, linkMac(key, signed))
+    return signed + (signed->contains("?") ? "&" : "?") + "signature=" + mac
+}
+
+/// Whether `signLink` made this path and query with this key, and its time is
+/// not over. Pass `request->target()`.
+export fn validLink(link: string, key: string): bool {
+    if not named(link, "signature") => return false
+    let head = link->before("signature=", last)
+    let mac = link->after("signature=", last)
+    if mac.length != 64 or not mac->containsOnly("0123456789abcdef") => return false
+    // The separator is outside the signature, so only the one `signLink` writes
+    // counts.
+    let signed = head->slice(0, head.length - 1)
+    if head != signed + (signed->contains("?") ? "&" : "?") => return false
+    if not verifyHmacSha256(key, linkMac(key, signed), mac) => return false
+    if not named(signed, "expires") => return true
+    let until = signed->after("expires=", last)
+    return until != "" and until.length <= 12 and until->containsOnly("0123456789") and hostClock()->divFloor(1000) < until->toInt()
+}
+
 /// Returns a random token from the crypto service.
 export fn randomToken(): string => request(["crypto.randomToken"])
 /// Returns a random 256-bit token as 43 unpadded base64url characters.
