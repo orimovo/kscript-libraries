@@ -158,7 +158,7 @@ fn chosen(self: Spec, on: string?): store.Queue {
 ///
 /// `delay: 5m` waits that long. `at:` takes a `calendar.DateTime`, at most 366 days ahead, and a
 /// moment that has passed runs at once. The store's clock counts, not the clock of the program.
-export fn dispatch(self: Spec, payload: Self, on: Self.queues? = null, delay: duration = 0s, at: calendar.DateTime? = null, key: string = ""): int {
+export fn dispatch(self: Spec, payload: Self, on: Self.queues? = null, delay: duration = 0s, key: string = "", at: calendar.DateTime? = null): int {
     let target = chosen(self, on)
     let text = stored(self, payload)
     return store.enqueue(target.name, text, wait(delay, at), target.retries, key)
@@ -183,7 +183,7 @@ export fn ran(ok: bool): int => ok ? 0 : throw JobError "The handler of this job
     let recorded = job.fake()->addAll(ready)
     assert(recorded->count(Ping) == 2 and recorded->pushed(Ping)[1].to == "bo")
 }
-export fn prepare(self: Spec, payload: Self, on: Self.queues? = null, delay: duration = 0s, at: calendar.DateTime? = null, key: string = ""): store.Prepared {
+export fn prepare(self: Spec, payload: Self, on: Self.queues? = null, delay: duration = 0s, key: string = "", at: calendar.DateTime? = null): store.Prepared {
     let target = chosen(self, on)
     let text = stored(self, payload)
     return {job: self.name, queue: target.name, payload: text, attempts: target.retries, delaySeconds: wait(delay, at), key: key}
