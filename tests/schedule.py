@@ -116,6 +116,12 @@ let held = queue.reserve(Solo.name) ?? throw Bad "A job"
 let ended = queue.fail(Solo, held, {job: "", code: "failed"})
 echo (Solo->failures()[0].at ?? 0) > 1700000000000
 '''
+# The store fails after the task's time began. What the program does next has no such limit.
+AFTER = '''let tasks = [schedule.call("clean", clean, cron: "HOURLY", lease: 1s)]
+try { let lines = schedule.runDue(tasks) } catch err { echo err.type }
+for _ in 0..3 { let reply = service.call(["queue.wait", "1000"]) }
+echo "went on"
+'''
 RELAY = '''#!PYTHON -IS
 import struct, subprocess, sys
 real = subprocess.Popen([SERVICE], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
@@ -123,7 +129,7 @@ def frame(source):
     size = source.read(4)
     return size + source.read(struct.unpack("<I", size)[0]) if size else b""
 while request := frame(sys.stdin.buffer):
-    for new in (b"queue.now", b"queue.waiting", b"queue.clear", b"queue.cron"):
+    for new in (WITHOUT):
         request = request.replace(new, new[:-1] + b"_")
     real.stdin.write(request)
     real.stdin.flush()
@@ -210,6 +216,7 @@ def exercise(cli, provider, root, address, native):
                        ("stuck", HEAD + program_of([ENDLESS, *QUICK]).replace("HOURLY", hourly_cron)),
                        ("busy", HEAD + program_of(BUSY).replace("HOURLY", hourly_cron)),
                        ("waits", 'import "kscript/service" as service\n' + HEAD + program_of(WAITS).replace("HOURLY", hourly_cron)),
+                       ("after", 'import "kscript/service" as service\n' + HEAD + AFTER.replace("HOURLY", hourly_cron)),
                        ("switch", HEAD + SWITCH), ("clear", HEAD + CLEAR), ("old", HEAD + OLD)):
         program(name, text)
     config.write_text("{}", encoding="utf-8")
@@ -386,11 +393,21 @@ def exercise(cli, provider, root, address, native):
     # An older provider needs no second round.
     if native and os.name != "nt" and not address:
         relay = private / "older"
-        relay.write_text(RELAY.replace("PYTHON", sys.executable).replace("SERVICE", repr(str(service))), encoding="utf-8")
+        relay.write_text(RELAY.replace("PYTHON", sys.executable).replace("SERVICE", repr(str(service))).replace(
+            "WITHOUT", 'b"queue.now", b"queue.waiting", b"queue.clear", b"queue.cron"'), encoding="utf-8")
         relay.chmod(0o700)
         subprocess.run([relay], stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
         store = Store(private).write(config)
         assert ask("old", True, relay) == ["ran", "ScheduleError 0.1.0-rc.17"] + ["QueueError 0.1.0-rc.17"] * 3 + ["true"]
+        store.drop()
+
+        # What fails before the function begins takes the time limit with it.
+        store = Store(private).write(config)
+        assert ask("after", True)[-1] == "went on"
+        store.rewind(61)
+        relay.write_text(RELAY.replace("PYTHON", sys.executable).replace("SERVICE", repr(str(service))).replace(
+            "WITHOUT", 'b"queue.clear",'), encoding="utf-8")
+        assert ask("after", True, relay) == ["ScheduleError", "went on"]
 
 
 if __name__ == "__main__":

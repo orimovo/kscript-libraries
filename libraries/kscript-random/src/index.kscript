@@ -73,20 +73,22 @@ export fn token(bytes: int = 32): string {
     // Three hex digits are twelve bits, so two signs. Zeros fill the last group.
     let digits = secret(bytes) + "00"
     var parts: list<string> = []
-    var part = ""
-    var at = 0
-    while at + 3 <= digits.length {
-        let group: hex = "0x" + digits->slice(at, at + 3)
-        let bits = group->toNumber()
-        let first = bits->divFloor(64)
-        part += signs->slice(first, first + 1) + signs->slice(bits % 64, bits % 64 + 1)
-        at += 3
-        if part.length >= 1024 {
-            parts->push(part)
-            part = ""
+    var from = 0
+    // A short piece at a time, for a cut in a long text costs its whole length.
+    while from + 3 <= digits.length {
+        let piece = digits->slice(from, from + 768)
+        var part = ""
+        var at = 0
+        while at + 3 <= piece.length {
+            let group: hex = "0x" + piece->slice(at, at + 3)
+            let bits = group->toNumber()
+            let first = bits->divFloor(64)
+            part += signs->slice(first, first + 1) + signs->slice(bits % 64, bits % 64 + 1)
+            at += 3
         }
+        parts->push(part)
+        from += 768
     }
-    parts->push(part)
     return parts->join("")->slice(0, (bytes * 4 + 2)->divFloor(3))
 }
 

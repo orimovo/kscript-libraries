@@ -180,6 +180,18 @@ fn untried(tasks: list<Task>, first: string): bool {
 
 fn ran(self: Task, result: Line): bool => self.run != null and result.reason in [Reason.none, Reason.threw]
 
+// Takes the tick and the turn. The task's time runs already, and ends when this fails.
+fn begun(self: Task, hold: list<string>, first: string): Taken {
+    try {
+        let held = take(routed(self.connection ?? "", hold))
+        if held.reason == "" { tookTurn("{self.name}", first == "" ? "{self.name}" : first) }
+        return held
+    } catch {
+        hostRunning("", 0s)
+        throw
+    }
+}
+
 // One task, if it is due. Only a queue that is not stopped takes a tick, and the store checks that
 // in the same step. `first` is the function that had the first turn, if one had.
 fn fire(self: Task, first: string = ""): Line {
@@ -204,12 +216,11 @@ fn fire(self: Task, first: string = ""): Line {
     if run == null => return receipt(self, take(routed(self.connection ?? "", [["queue.cronFire"], place, [self.payload, "{self.attempts}"], ticks, [self.overlap ? "1" : "0", current]]->flatten())))
     // The task's time begins before its hold does, so it is over no later than the hold.
     hostRunning("{self.name}", 1s * self.leaseSeconds)
-    let held = take(routed(self.connection ?? "", [["queue.cronHold"], place, ticks, ["{self.leaseSeconds}", current]]->flatten()))
+    let held = begun(self, [["queue.cronHold"], place, ticks, ["{self.leaseSeconds}", current]]->flatten(), first)
     if held.reason != "" {
         hostRunning("", 0s)
         return line(self, refused(held.reason))
     }
-    tookTurn("{self.name}", first == "" ? "{self.name}" : first)
     try { let result = run() } catch err {
         hostRunning("", 0s)
         return line(self, Reason.threw, null, queues.thrown(err).error ?? "")
