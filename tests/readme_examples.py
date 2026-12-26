@@ -87,7 +87,7 @@ INVENTORY = {
     "nginx": 1,
     "oidc": 0,
     "openapi": 2,
-    "orm": 10,
+    "orm": 11,
     "pdf": 4,
     "policy": 1,
     "postgres": 1,
@@ -114,7 +114,7 @@ INVENTORY = {
     "settings": 2,
     "shared": 1,
     "socket": 1,
-    "sql": 3,
+    "sql": 4,
     "static-site": 1,
     "storage": 1,
     "style": 2,
@@ -330,7 +330,7 @@ def exercise(cli, version, ahead, service, root, case, code, first):
     entry = "main.kscript"
     if case in {"test:1", "chrome:1"}:
         entry = "math.test.kscript" if case == "test:1" else "chrome.test.kscript"
-    elif case in ("ai:5", "mail:5"):
+    elif case in ("ai:5", "mail:5", "sql:4"):
         entry = "asserts.test.kscript"
     elif case in {"auth:1", "html:1", "release:1", "web:2"}:
         # Compile the original excerpt as application code first. Only the

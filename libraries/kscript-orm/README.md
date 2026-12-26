@@ -251,6 +251,43 @@ The column holds the text, `2026-03-01` or `2026-12-25T10:00:00Z`, so it sorts b
 
 ⚠️ A `string` column that you turn into `datetime` keeps its old text, so `where`, `orderBy` and `after` compare that raw text for old rows.
 
+## Hooks
+
+A function named in the header runs around every write of one row, so no caller can go round it.
+
+```kscript
+import "kscript/orm" as orm
+import "kscript/database" as database
+
+fn slugged(values: map): map {
+    if values->get("title", null) == null { return values }
+    let title: string = values["title"]
+    return values->set("slug", title->lower()->replace(" ", "-"))
+}
+fn announce(post: map) { echo "new post: {post.slug}" }
+
+orm Post(saving: slugged, created: announce) { id: orm.Id, title: string, slug: string = "" }
+database.migrate([database.tables([Post])])
+echo Post->create(title: "Dune Part Two").slug
+```
+
+It prints `new post: dune-part-two` and `dune-part-two`.
+
+| Hook | Runs | Gets |
+| --- | --- | --- |
+| `creating` | Before `create` | The values. It may give them back changed |
+| `saving` | Before `create`, `update`, `save` | The values, or only those being changed |
+| `created`, `saved` | After the row is written | The row |
+| `deleting`, `deleted` | Around `delete` and `forceDelete` | The row |
+
+| Rule | |
+| --- | --- |
+| Refuse a write | Throw in `creating`, `saving` or `deleting`: nothing is written |
+| One change | Call the write in an `->atomic()` function, and what a hook writes is saved or undone with the row |
+| Values a hook sets | Checked against the type and rules. Not the key, a field with a `pattern` or one that a `rule` line reads |
+| Bulk verbs | `updateAll` and `claim` are refused with a `saving` or `saved` hook, `deleteAll` and `forceDeleteAll` with a `deleting` or `deleted` one |
+| ⚠️ No hook runs for | `touch`, `restore`, `handOver`, and rows the database itself deletes or clears (`cascade`, `setNull`) |
+
 ## Find and filter
 
 | Call | Result |
@@ -476,6 +513,20 @@ It prints `Dune: 1 note, 1 tag` and `Dune by Ada`.
 | Two fields for one model | Name the one you mean: `orm.HasMany<Letter>(by: .reader_id)` |
 | Your own link table | `orm.ManyToMany<Tag>(through: PostTag)`, a model with one `Post.Id` and one `Tag.Id`. You create its rows |
 | ⚠️ Who may see it | A relation returns every linked row. Check access in the application |
+
+### Your own table of users
+
+The accounts stay with [kscript/auth](../kscript-auth/README.md). Give your records a user to join by keeping a model of your own, keyed on `user.subject`:
+
+```text
+orm Member { id: orm.Id, subject: string(unique), email: email, posts: orm.HasMany<Post> }
+orm Post { id: orm.Id, member_id: Member.Id, title: string, member: orm.BelongsTo<Member> }
+
+let me = Member->findBy(subject: user.subject) ?? Member->create(subject: user.subject, email: user.email)
+Post->with([.member])->latest()->rows(20)
+```
+
+⚠️ The address is a copy. Update it at sign-in when it changed.
 
 ## When the other row is deleted
 
