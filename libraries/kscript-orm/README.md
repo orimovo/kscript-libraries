@@ -167,6 +167,9 @@ It prints `stay 1` and `taken: guest`.
 | Rules and `update` | `Stay->update(id, ends: 2)` is checked against the stored `starts` in the same statement, so no other change can slip between |
 | ⚠️ Data from outside | JSON and forms never take a default. A field that is missing there is refused |
 | ⚠️ IDs have gaps | PostgreSQL uses up a number when a `create` fails |
+| A stored row that does not fit | A read throws `Unavailable` with code `schema_mismatch`, `path` (the field) and `row` (the key, or null) |
+| ⚠️ The key is in that error | `message` and `row` hold the key of the row, so it reaches your logs. Do not use a private text, such as an email address, as the key |
+| ⚠️ Do not retry a `create` on it | `create` and `update` read the row back after writing it. If that read throws `schema_mismatch`, the row is already written, and a retry inserts a second one |
 
 ## Time stamps and soft deletes
 

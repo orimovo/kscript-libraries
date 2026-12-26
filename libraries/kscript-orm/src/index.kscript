@@ -1210,11 +1210,11 @@ export fn pluck(self: Model, column: Self.Field, limit: PageSize = 100): list {
     let item = checked(self)
     let kind = readable(item, column)
     let clause = matching(item, "", [])
-    let result = answered(sql.query("SELECT " + quoted(column) + " AS n, " + quoted(item.key) + " AS k FROM " + quoted(item.table) + clause.text + ranked(item, clause.rank ?? "") + " LIMIT " + limit->toString(), params: clause.params))
+    let result = answered(sql.query("SELECT " + quoted(column) + " AS _kscript_value, " + quoted(item.key) + " AS _kscript_key FROM " + quoted(item.table) + clause.text + ranked(item, clause.rank ?? "") + " LIMIT " + limit->toString(), params: clause.params))
     let secret = column in (item.hidden ?? [])
     return result->map(fn(row) {
-        let value = loaded(item, column, row.n, row.k)
-        if not readBack(item, column, value) => throw mismatched(item, column, row.k)
+        let value = loaded(item, column, row["_kscript_value"], row["_kscript_key"])
+        if not readBack(item, column, value) => throw mismatched(item, column, row["_kscript_key"])
         return secret and value != null ? value->hide() : value
     })
 }
@@ -1297,15 +1297,15 @@ fn grouped(self: Model, by: string, what: string, of: string?): list<Group> {
     let clause = matching(item, "", [])
     let name = quoted(by)
     let tail = " GROUP BY " + name + " ORDER BY " + name + (by in item.nullable ? " NULLS LAST" : "") + " LIMIT " + (mostGroups() + 1)->toString()
-    let found = answered(sql.query("SELECT " + name + " AS k, " + expression + " AS n FROM " + quoted(item.table) + clause.text + tail, params: clause.params))
+    let found = answered(sql.query("SELECT " + name + " AS _kscript_key, " + expression + " AS _kscript_value FROM " + quoted(item.table) + clause.text + tail, params: clause.params))
     if found.length > mostGroups() => throw ModelError "More than 1000 groups. Narrow them with where"
     var groups: list<Group> = []
     for row in found {
-        var value: any = hydrate(result, row.n)
+        var value: any = hydrate(result, row["_kscript_value"])
         // The smallest or largest date is read as its column is.
-        if result == Field.date or result == Field.datetime { value = loaded(item, of ?? by, row.n) }
+        if result == Field.date or result == Field.datetime { value = loaded(item, of ?? by, row["_kscript_value"]) }
         if secret and value != null { value = value->hide() }
-        groups = groups->push(Group(key: loaded(item, by, row.k), value: value))
+        groups = groups->push(Group(key: loaded(item, by, row["_kscript_key"]), value: value))
     }
     return groups
 }
