@@ -556,7 +556,8 @@ def emails(project):
     """An email column keeps one row for each address, in any letter case."""
     project.models("orm Person { id: orm.Id, address: string(unique), name: string = \"\" }")
     project.db("make", service=False)
-    project.db("migrate")
+    # One PostgreSQL database serves every scenario, so start with none of their tables.
+    project.db("fresh", "--lose", "all")
     project.run('let a = Person->create(address: "Ann@books.test")\nlet b = Person->create(address: "ann@books.test")')
     project.models("orm Person { id: orm.Id, address: email(unique), name: string = \"\" }")
     project.db("make", "lowered", service=False)

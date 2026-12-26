@@ -37,6 +37,19 @@ Follow the [SQL setup](../kscript-sql/README.md) first, and give the program ser
 | `author_id: Author.Id` | The ID of an author. The table gets a foreign key |
 | `rule starts < ends` | Checked before anything is saved |
 
+### Email columns
+
+An address stays as it was typed, and every other letter case is the same address.
+
+| With `address: email(unique)` | |
+| --- | --- |
+| `findBy`, `where`, `ask` | `ANN@x.test` finds `Ann@x.test`. Also `!=`, `in`, `startsWith`, `endsWith` and `contains` |
+| `unique`, `index:`, `unique:` | The index is over `lower(address)`, so two spellings are one value |
+| A table that holds both spellings | `db migrate` stops and names the two rows by their key |
+| ⚠️ An email that is the key | Compared exactly, as every key |
+| ⚠️ `Model->schema(dialect)` | Its SQL has a plain `UNIQUE`. Make tables with `database.tables` |
+| Order, `distinct`, `countBy` | As written: the two spellings stand apart |
+
 The table name is the model name in snake case and plural: `BlogPost` is `blog_posts`, `Category` is `categories`. Write `orm Shelf(table: "shelves")` for another one. A key of your own is `key: "code"` in the header, and then `create` takes it.
 
 ## Lists, unique sets and indexes

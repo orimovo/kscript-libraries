@@ -81,6 +81,7 @@ export migration tighter {
 | `->ignoreCase()` | SQLite only: `A@x.test` equals `a@x.test`. PostgreSQL throws |
 | `primary(["book", "tag"])` | A key of several columns, in `create` only |
 | `index(["a", "b"])`, `unique(["a", "b"])` | One index of several columns. `name:` gives it another name |
+| `unique(["address"], lower: ["address"])` | The named columns count in lower case, so `A@x.test` and `a@x.test` are one value. Both databases |
 | `dropIndex(name)`, `dropUnique(column)`, `dropReference(column)` | Takes the rule away and keeps the values |
 
 SQLite cannot change a column in place. The library makes the table again and copies every row, in the same transaction, and then checks every reference. A number stays a number and a text stays a text: for anything else add a column, copy with `statement()` and drop the old one.

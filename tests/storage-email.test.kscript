@@ -1,0 +1,42 @@
+import "kscript/sql" as sql
+import "kscript/orm" as orm
+import "kscript/migration" as migration
+import "kscript/database" as database
+
+// An address is the same one in any letter case. It stays as it was typed.
+orm Person(unique: [["team", "backup"]], index: ["seen"]) { id: orm.Id, address: email(unique), seen: email? = null, team: int = 1, backup: email? = null }
+
+let plan = [database.tables([Person])]
+assert(database.migrate(plan) == 1)
+
+let ann = Person->create(address: "Ann@Example.com", seen: "Ann@Example.com", backup: "b@x.com")
+assert(ann.address == "Ann@example.com")
+assert(Person->findBy(address: "ann@example.com")?.id == ann.id and Person->findBy(address: "ANN@EXAMPLE.COM")?.id == ann.id)
+assert(Person->where(.address == "ann@EXAMPLE.com")->count() == 1 and Person->where(.address != "ann@EXAMPLE.com")->count() == 0)
+assert(Person->where(.address in ["ANN@example.com", "no@example.com"])->count() == 1)
+assert(Person->where(.address not in ["ANN@example.com"])->count() == 0)
+assert(Person->where(.address->contains("ANN@"))->count() == 1 and Person->where(.address->startsWith("aNN"))->count() == 1)
+assert(Person->where(seen: "ann@example.com")->count() == 1)
+assert(not Person->askFree(.address, ["ANN@example.com"], null) and Person->askFree(.address, ["ANN@example.com"], ann.id))
+assert(Person->askExists(.address, ["ANN@example.com", "ann@example.com"], null))
+assert(not Person->askExists(.address, ["ann@example.com", "no@example.com"], null))
+
+fn again(address: email): string {
+    let made = Person->create(address: address) catch Validation => return err.path
+    return "saved"
+}
+assert(again("ann@example.com") == "address" and Person->count() == 1)
+fn pair(): string {
+    let made = Person->create(address: "c@x.com", backup: "B@X.com") catch Validation => return err.path
+    return "saved"
+}
+assert(pair() == "team" and Person->count() == 1)
+
+// The indexes are over the lower case, and they are listed with their columns.
+let lowered = sql.indexes("persons")->filter(fn(index) => index.name->endsWith("_lower_unique") or index.name->endsWith("_lower_index"))
+assert(lowered->count(fn(index) => index.columns == ["address"] and index.unique) == 1)
+assert(lowered->count(fn(index) => index.columns == ["seen"] and not index.unique) == 1)
+assert(lowered->count(fn(index) => index.columns == ["team", "backup"] and index.unique) == 1)
+
+assert(sql.rollback(migration.plan(plan, sql.dialect())).ok)
+echo "storage passed"

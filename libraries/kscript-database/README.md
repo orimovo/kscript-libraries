@@ -98,6 +98,7 @@ It writes nothing until it knows what you mean.
 | --- | --- |
 | Renamed `note` to `text` | `--rename books.note=books.text`, or `--drop books.note` when it is another field |
 | Added a required field without a default | `--fill authors.born=1900`, the value for the rows that are there |
+| Made a field `email` | Nothing. It moves the index to `lower(..)`. Rows with both spellings stop `migrate` until you change one |
 | Gave a model another name | Nothing. It makes a new empty table and says how to say `--rename books=novels` |
 | Took a model away | Nothing. The table stays until you say `--drop notes` |
 
