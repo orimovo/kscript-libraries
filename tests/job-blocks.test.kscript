@@ -1,3 +1,4 @@
+import "kscript/calendar" as calendar
 import "kscript/convert" as convert
 import "kscript/job" as job
 import "kscript/queue" as queue
@@ -131,3 +132,21 @@ assert(waiting != null and (waiting?.attempts ?? -1) == 1)
 let fake = job.fake()->record(PlanReading, {title: "Dune", pages: 3, note: null}, delay: 5m, on: "Mail")
 assert(fake->count(PlanReading) == 1 and fake->count(Other) == 0)
 assert(fake.dispatched[0].delaySeconds == 300 and fake.dispatched[0].queue == "mail")
+
+// `at:` queues a job for a moment, by the clock of the store. One that has passed runs at once,
+// and one that is months ahead waits.
+let past = calendar.parseDateTime("2020-01-01T00:00:00Z")
+assert(PlanReading->dispatch(title: "Then", pages: 1, note: null, on: Mail, at: past) > 0)
+assert(worker(queue: Mail, jobs: [PlanReading], maxIdlePolls: 1) { }.status == worker.Status.done)
+let ahead = calendar.add(calendar.fromUnix(queue.clock()->divFloor(1000)), 200d)
+assert(PlanReading->prepare(title: "Later", pages: 1, note: null, at: ahead).delaySeconds > 199 * 86400)
+assert(PlanReading->dispatch(title: "Later", pages: 1, note: null, on: Mail, at: ahead) > 0)
+assert(worker(queue: Mail, jobs: [PlanReading], maxIdlePolls: 1) { }.status == worker.Status.idle)
+
+fn stops(work: fn(): int): bool {
+    let id = work() catch JobError => return true
+    return false
+}
+let tooFar = calendar.add(calendar.fromUnix(queue.clock()->divFloor(1000)), 367d)
+assert(stops(fn() => PlanReading->dispatch(title: "Far", pages: 1, note: null, at: tooFar)))
+assert(stops(fn() => PlanReading->dispatch(title: "Both", pages: 1, note: null, delay: 1m, at: past)))

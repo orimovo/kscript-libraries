@@ -21,7 +21,7 @@ SUFFIX = ".exe" if os.name == "nt" else ""
 # The libraries of a mail, and the ones that a queue needs besides.
 MAIL = ("mail", "service", "terminal")
 QUEUE = (*MAIL, "queue")
-JOBS = (*QUEUE, "job", "worker", "convert", "json", "csv")
+JOBS = (*QUEUE, "job", "worker", "calendar", "convert", "json", "csv")
 WEB = (*MAIL, "routes", "policy", "router", "http", "middleware", "query", "web", "html", "json", "component", "view")
 CALLS = {"ai", "mail", "queue", "job", "worker"}
 

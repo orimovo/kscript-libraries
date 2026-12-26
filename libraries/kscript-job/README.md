@@ -30,14 +30,30 @@ Tested by [job-blocks.test.kscript](../../tests/job-blocks.test.kscript), [job-b
 | --- | --- |
 | `job Name(queues: [A, B]) { fields, fn handle }` | Declares `interface Name`. `queues` is one to sixteen distinct queue blocks, the first is the default |
 | `fn handle(item: Name): bool` | Required, inside the block. `true` acknowledges, `false` or a throw fails the attempt |
-| `Name->dispatch(fields…, on:, delay:, key:)` | Queues the job. `on: Mail` must be a listed queue, otherwise `KS_ENUM`. Unknown label `KS_LABEL`, wrong type `KS_TYPE`, failed refinement `KS_REFINEMENT`. `key` dedupes while outstanding |
+| `Name->dispatch(fields…, on:, delay:, at:, key:)` | Queues the job. `on: Mail` must be a listed queue, otherwise `KS_ENUM`. Unknown label `KS_LABEL`, wrong type `KS_TYPE`, failed refinement `KS_REFINEMENT`. `key` dedupes while outstanding |
 | `Name->schedule(fields…, every:, on:)` | Queues it on an interval through the queue's own clock. For calendar times give `Name->prepare(…)` to [kscript/schedule](../kscript-schedule/README.md) |
-| `Name->prepare(fields…, on:, delay:, key:)` | The same job as data, not queued yet. Send it with `->send()` from [kscript/queue](../kscript-queue/README.md), `job.sendAll(list)` or a [batch](#many-jobs-at-once) |
+| `Name->prepare(fields…, on:, delay:, at:, key:)` | The same job as data, not queued yet. Send it with `->send()` from [kscript/queue](../kscript-queue/README.md), `job.sendAll(list)` or a [batch](#many-jobs-at-once) |
 | `perform`, `fieldsOf`, `ran`, `decode`, `owns`, `part`, `standing`, `succeeded`, `mark` | Used by the worker |
 | `Name->handle(item)` | Runs the handler here and now, with the data checked first and the rights of your program. Only your own files can. For [tests](#test-a-handler) |
 | `fake()` | Records jobs without a queue, for [tests](#see-what-the-code-queued) |
 
 Attempts come from the chosen queue's `retries`. After the last one the payload goes to that queue's dead-letter target, see [worker](../kscript-worker/README.md).
+
+## At a date and time
+
+```kscript fragment
+import "kscript/calendar" as calendar
+
+Report->dispatch(month: "July", at: calendar.parseDateTime("2027-01-01T09:00:00Z"))
+```
+
+| `at:` | |
+| --- | --- |
+| Value | A `calendar.DateTime`, with its offset. Also on `->prepare` |
+| Past | Runs at once |
+| Far | At most 366 days ahead, else `JobError`. Over 30 days needs kscript-services 0.1.0-rc.35 |
+| Clock | The store's clock counts, so servers with other clocks agree |
+| ⚠️ With `delay:` | Give one of the two |
 
 ## Many jobs at once
 

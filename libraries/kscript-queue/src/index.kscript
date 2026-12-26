@@ -59,6 +59,13 @@ fn need(reply: service.Reply) {
     if not reply.ok => throw QueueError(message: trouble(reply.code), code: reply.code)
 }
 
+// An older kscript-services takes 30 days at most.
+fn tooFar(reply: service.Reply, delaySeconds: int) {
+    if reply.code == "input" and delaySeconds > 2592000 {
+        throw QueueError(message: "A delay of more than 30 days needs kscript-services 0.1.0-rc.35 or later", code: reply.code)
+    }
+}
+
 fn receipt(reply: service.Reply): int {
     need(reply)
     if reply.values.length != 1 => throw QueueError "Expected an enqueue receipt"
@@ -76,9 +83,11 @@ fn stores() {
 }
 
 /// Adds a job to the named queue and returns its ID. Delay, attempt limit and lease values are range-checked types; a nonempty key is passed to the provider. Throws QueueError on an invalid receipt.
-export fn enqueue(name: slug, payload: string, delaySeconds: DelaySeconds = 0, maxAttempts: Attempts = 3, key: string = ""): int {
+export fn enqueue(name: slug, payload: string, delaySeconds: EnqueueSeconds = 0, maxAttempts: Attempts = 3, key: string = ""): int {
     stores()
-    return receipt(service.call(["queue.enqueue", "{name}", payload, "{delaySeconds}", "{maxAttempts}", key]))
+    let reply = service.call(["queue.enqueue", "{name}", payload, "{delaySeconds}", "{maxAttempts}", key])
+    tooFar(reply, delaySeconds)
+    return receipt(reply)
 }
 
 /// Queues a prepared job and returns its ID. With a key, sending it again while the first is
@@ -86,10 +95,11 @@ export fn enqueue(name: slug, payload: string, delaySeconds: DelaySeconds = 0, m
 export fn send(self: Prepared): int => enqueue(self.queue, self.payload, self.delaySeconds, self.attempts, self.key)
 
 /// Support for `kscript/job`. Queues a job once for its key. Null when the key holds another payload.
-export fn offer(name: slug, payload: string, maxAttempts: Attempts, key: string, delaySeconds: DelaySeconds = 0): int? {
+export fn offer(name: slug, payload: string, maxAttempts: Attempts, key: string, delaySeconds: EnqueueSeconds = 0): int? {
     stores()
     let reply = service.call(["queue.enqueue", "{name}", payload, "{delaySeconds}", "{maxAttempts}", key])
     if not reply.ok and reply.code == "conflict" => return null
+    tooFar(reply, delaySeconds)
     return receipt(reply)
 }
 

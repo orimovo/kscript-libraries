@@ -5,6 +5,8 @@ export const deadVersion: string = "kdead1"
 export const maxMessage: int = 500
 /// Seconds to delay a job, from 0 to 30 days.
 export type DelaySeconds with [int] { min: 0, max: 2592000 }
+/// Seconds before a new job may run, from 0 to 366 days.
+export type EnqueueSeconds with [int] { min: 0, max: 31622400 }
 /// Seconds a reserved job stays leased, from 1 to 86400.
 export type LeaseSeconds with [int] { min: 1, max: 86400 }
 /// Maximum attempts for a job, from 1 to 100.
@@ -63,7 +65,7 @@ export interface Result { status: Ended, id: int, code: string }
 /// A job that is ready to send, as plain data. `send` queues it. A test can look at it instead.
 export interface Prepared {
     job: string, queue: slug, payload: string, attempts: Attempts,
-    delaySeconds: DelaySeconds, key: string
+    delaySeconds: EnqueueSeconds, key: string
 }
 /// Where a queue keeps its jobs. `service` is the store of the provider. Whoever runs the program
 /// chooses it in the provider's configuration: a file, or a PostgreSQL database for many servers.
