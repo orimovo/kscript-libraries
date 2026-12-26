@@ -337,6 +337,43 @@ def patient(address):
         assert stream.recv(65536).startswith(b"HTTP/1.1 200")
 
 
+SLOW = """import "kscript/http" as http
+import "kscript/routes" as routes
+import "acme/nap" as nap
+
+struct Photo with [http.Upload] { rule size <= 5000000 }
+struct Album { title: string, photo: Photo }
+
+fn pause(): map => nap.nap(["-c", "import time; time.sleep(6)"])
+fn save(album: Album): string {
+    let slept = pause()
+    return "{album.photo.size}"
+}
+routes {
+    post("/save", save)->timeout(30s)
+    post("/usual", save)
+}
+"""
+
+
+def slow(kscript, root):
+    """An upload over 1 MiB to a route with ->timeout has that time once all of it is in."""
+    app = project(root, SLOW, extra={"nap": "export fn nap(args: list<string>): map => hostProcess(args, 1m)\n"})
+    manifest = json.loads((app / "kscript.json").read_text(encoding="utf-8"))
+    manifest["dependencies"]["acme/nap"] = {"path": "nap", "host": ["exec"]}
+    (app / "kscript.json").write_text(json.dumps(manifest), encoding="utf-8")
+    subprocess.run([kscript, "lock", "main.kscript"], cwd=app, check=True, capture_output=True)
+    data = root / "slow"
+    data.mkdir()
+    command = [kscript, "serve", "main.kscript", "--port", "0", "--write", str(data), "--exec", str(Path(sys.executable).resolve()), "--locked"]
+    photo = PNG + bytes(1_500_000)
+    sent = form(text("title", "t"), file("photo", "a.png", photo))
+    with listening(command, app, 1) as address:
+        assert post(address, "/save", sent)[0::2] == (200, str(len(photo)).encode())
+        # The same upload where the route has no time of its own: 5 seconds.
+        assert post(address, "/usual", sent)[0] == 500
+
+
 def main():
     kscript = str(Path(sys.argv[1]).resolve())
     with tempfile.TemporaryDirectory() as temp:
@@ -353,6 +390,7 @@ def main():
         done = subprocess.run([kscript, "lock", "main.kscript"], cwd=app, capture_output=True, text=True)
         assert done.returncode != 0 and json.loads(done.stdout)["diagnostics"][0]["code"] == "KS_PRIVATE", done
 
+        slow(kscript, root)
         app = project(root, MAIN)
         (app / "who.kscript").write_text(WHO)
         subprocess.run([kscript, "lock", "main.kscript"], cwd=app, check=True, capture_output=True)
