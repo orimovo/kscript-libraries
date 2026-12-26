@@ -250,6 +250,22 @@ impl Services {
                 return Err("configuration");
             }
         }
+        // A further connection is a database of its own, however its URL is
+        // written.
+        let mut servers: Vec<&String> = [
+            c.database.as_ref(),
+            c.jobs.as_ref(),
+            shared.and_then(|s| s.url.as_ref()),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        for further in databases.values().chain(jobs_named.values()) {
+            if servers.iter().any(|one| storage::pg::same(one, further)) {
+                return Err("configuration");
+            }
+            servers.push(further);
+        }
         // Never share a session or worker database with application SQL.
         let mut paths = std::collections::HashSet::new();
         for file in [
@@ -575,6 +591,8 @@ fn serve(
         if services.database.as_ref().is_some_and(|db| db.lost())
             || services.jobs.as_ref().is_some_and(|jobs| jobs.lost())
             || services.shared.as_ref().is_some_and(|state| state.lost())
+            || services.databases.values().any(|db| db.lost())
+            || services.jobs_named.values().any(|jobs| jobs.lost())
         {
             return Err("database_unavailable");
         }
