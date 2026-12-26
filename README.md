@@ -246,7 +246,7 @@ It does not change package versions. Bump them in a pull request. The KScript re
 | [kscript/graph](libraries/kscript-graph/README.md) | Typed graphs from blocks, records or grids: routes, orders, loops, trees, and Mermaid and DOT text | None |
 | [kscript/mask](libraries/kscript-mask/README.md) | `Mask`, `Run`, mask literals, grid matching and captures | None |
 | [kscript/collections](libraries/kscript-collections/README.md) | Fold, find and sort lists, pad and trim text, percent-encode, code points and bit operations | None |
-| [kscript/math](libraries/kscript-math/README.md) | Angles, logarithms, roots, rounding to decimal places, divisors and factorials, with the same digits on every system | None |
+| [kscript/math](libraries/kscript-math/README.md) | Angles, logarithms, roots, rounding to decimal places, divisors, factorials and whole numbers of up to 1,000 digits, with the same digits on every system | None |
 | [kscript/process](libraries/kscript-process/README.md) | `run` returns a `Result` with exit code and UTF-8 streams | One trusted executable with `--exec` |
 | [kscript/net](libraries/kscript-net/README.md) | `line` and `exchange` for bounded text over TCP | One private or loopback IP and port with `--connect` |
 | [kscript/redis](libraries/kscript-redis/README.md) | Values, counters and lists in Redis or Valkey, with a password and TLS | `kscript-services` with a [`redis` address](libraries/kscript-redis/README.md#address) |
