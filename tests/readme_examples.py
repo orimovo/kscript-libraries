@@ -114,7 +114,7 @@ INVENTORY = {
     "sql": 3,
     "static-site": 1,
     "storage": 1,
-    "style": 1,
+    "style": 2,
     "systemd": 1,
     "terminal": 3,
     "test": 1,
@@ -424,12 +424,16 @@ def exercise(cli, version, ahead, service, root, case, code, first):
         run("test", entry)
     elif case == "web:2":
         run("test", entry)
-    elif case.startswith(("http:", "web:", "website:", "routes:", "session:")) or case in ("auth:3", "auth:4", "component:1", "component:2", "component:3", "component:4", "component:5", "component:6", "component:7", "component:9", "pdf:2", "word:2"):
+    elif case.startswith(("http:", "web:", "website:", "routes:", "session:")) or case in ("auth:3", "auth:4", "component:1", "component:2", "component:3", "component:4", "component:5", "component:6", "component:7", "component:9", "pdf:2", "word:2", "style:2"):
         public = []
         if case == "http:2":
             (app / "public").mkdir()
             (app / "public" / "site.css").write_bytes(b"body {}")
             public = ["--public", "public"]
+        if case == "style:2":
+            (app / "data").mkdir()
+            (app / "data" / "theme.json").write_text('{"color": {"primary": "#3355ff"}}', encoding="utf-8")
+            public = ["--read", app / "data"]
         if case in ("http:4", "routes:9", "routes:12"):
             data = app / "data"
             (data / "reports").mkdir(parents=True)
@@ -576,6 +580,11 @@ def exercise(cli, version, ahead, service, root, case, code, first):
             elif case == "word:2":
                 reply = send(address, b"GET /letters/Ann HTTP/1.1\r\n" + HOST + b"\r\n")
                 assert b'filename="letter.docx"' in reply and b"\r\n\r\nPK" in reply, reply[:900]
+            elif case == "style:2":
+                reply = send(address, b"GET /theme.css HTTP/1.1\r\n" + HOST + b"\r\n")
+                fields, _, sheet = reply.partition(b"\r\n\r\n")
+                assert fields.startswith(b"HTTP/1.1 200 ") and b"\r\nContent-Type: text/css; charset=utf-8" in fields, fields
+                assert b"--color-primary: #3355ff;" in sheet and b".gap-3 " in sheet and b"@media (min-width: 800px)" in sheet, sheet
             elif case == "http:3":
                 request = b"POST /message HTTP/1.1\r\n" + HOST + b"Content-Length: 3\r\n\r\ntea"
                 verify(send(address, request), 201, b"tea")
