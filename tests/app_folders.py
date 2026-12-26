@@ -248,6 +248,55 @@ def places(test):
         expect(test.run(app, *program, FLAG, KSCRIPT_APP_DATA=None, **missing), "KS_APP_FOLDER")
 
 
+PERSONAL = """import "kscript/settings" as settings
+settings App {
+    theme: string = "light"
+    perPage: int = 20
+}
+interface Prefs { theme: string, perPage: int }
+fn shown(): string {
+    let saved = io.app("config")->readOrNull("settings.json") ?? '{}'
+    let own: map = saved->parseJson()
+    let prefs: Prefs = App->merge(own)
+    return "{prefs.theme} {prefs.perPage}"
+}
+"""
+
+
+def personal(test):
+    """A person's own file over the project's settings, as the README of kscript/io shows it."""
+    manifest = project("acme/notes", settings={"perPage": 25})
+    manifest["dependencies"]["kscript/settings"] = {"path": "kscript-settings"}
+    # Read, save, read again: the second read takes up the change.
+    source = PERSONAL + 'echo shown()\nio.app("config")->replace("settings.json", \'{"theme":"dark"}\')\necho shown()'
+    app = test.app(source, manifest)
+    shutil.copytree(PACKAGE.parent / "kscript-settings", app / "kscript-settings")
+    for program in ([test.kscript, "main.kscript"], [test.built(app)]):
+        shutil.rmtree(test.data, ignore_errors=True)
+        expect(test.run(app, *program, FLAG), "light 25\ndark 25")
+    write(app, {"main.kscript": IMPORT + PERSONAL + "echo shown()\n"})
+    kept = test.data / "acme/notes/config/settings.json"
+    for text, expected in (
+        ('{"perPage": 50}', "light 50"),
+        ('{}', "light 25"),
+        ('{"nobody": "asked", "read": "/"}', "light 25"),
+        ('{"perPage": "many"}', "KS_TYPE"),
+        ('{"theme": null}', "KS_TYPE"),
+        ('[1]', "KS_TYPE"),
+        ('not json', "KS_TYPE"),
+        ('', "KS_TYPE"),
+    ):
+        kept.write_text(text, encoding="utf-8")
+        expect(test.run(app, test.kscript, "main.kscript", FLAG), expected)
+    # A link to a file somewhere else is not read.
+    if os.name != "nt":
+        other = test.top / "elsewhere.json"
+        other.write_text('{"theme": "theirs"}', encoding="utf-8")
+        kept.unlink()
+        kept.symlink_to(other)
+        expect(test.run(app, test.kscript, "main.kscript", FLAG), "KS_GRANT")
+
+
 def tests(test):
     """Each test file finds nothing there, and leaves nothing behind."""
     case = IMPORT + 'fn testKeeps() {\n    let data = io.app("data")\n    assert(not data->exists("a"))\n    data->write("a", "x")\n    assert(data->read("a") == "x")\n}\n'
@@ -267,7 +316,7 @@ def main():
     kscript = str(Path(sys.argv[1]).resolve())
     with tempfile.TemporaryDirectory() as folder:
         test = Test(kscript, Path(folder).resolve())
-        for part in (calls, rights, kinds, together, names, places, tests):
+        for part in (calls, rights, kinds, together, names, places, personal, tests):
             part(test)
     print("app folders ok")
 
