@@ -7,6 +7,7 @@
   },
   "dependencies": {
     "kscript/auth": { "path": "kscript-auth", "service": true },
+    "kscript/calendar": { "path": "kscript-calendar" },
     "kscript/component": { "path": "kscript-component" },
     "kscript/convert": { "path": "kscript-convert" },
     "kscript/crypto": { "path": "kscript-crypto", "service": true },

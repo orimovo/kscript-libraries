@@ -6,6 +6,17 @@
 set -euo pipefail
 runner=(python3)
 ext=""
+# With KSCRIPT_TEST_CARRY_ON set, a failed test does not stop the ones after it,
+# and the script fails at its end.
+failed=0
+check() {
+  "$@" || {
+    local code=$?
+    [[ -n "${KSCRIPT_TEST_CARRY_ON:-}" ]] || exit "$code"
+    failed=$code
+    echo "Failed: $*" >&2
+  }
+}
 case "$RUNNER_OS" in
   Linux)
     sudo apt-get update -qq
@@ -24,7 +35,7 @@ window="target-artifacts/kscript-desktop-$1$ext"
 # Artifacts and copies can lose it.
 chmod +x "$window"
 # Which files of a project an app takes. No window opens, so it needs no OpenGL.
-"${runner[@]}" -B tests/app_files.py "$cli" "$window" toolchain
+check "${runner[@]}" -B tests/app_files.py "$cli" "$window" toolchain
 # These computers have no graphics card, and Windows itself only OpenGL 1.1.
 # MSYS2, which the runner brings, has Mesa, which draws without a card.
 if [[ "$RUNNER_OS" == Windows ]]; then
@@ -35,7 +46,7 @@ if [[ "$RUNNER_OS" == Windows ]]; then
   msys=/c/msys64
   if [[ ! -x "$msys/usr/bin/pacman.exe" ]]; then
     echo "::warning::No window was opened: this computer has no OpenGL 2 and no MSYS2 to get it from"
-    exit 0
+    exit "$failed"
   fi
   "$msys/usr/bin/pacman.exe" -Sy --noconfirm --needed "$package"
   # The window program is started without a PATH, so all of it stands beside it.
@@ -51,14 +62,15 @@ if [[ "$RUNNER_OS" == Windows ]]; then
   KSCRIPT_TEST_GL="$(cygpath -w "$gl")"
   export KSCRIPT_TEST_GL
 fi
-"${runner[@]}" -B tests/window_program.py "$cli" "$window"
-"${runner[@]}" -B tests/app_program.py "$cli" "$window" --shell
+check "${runner[@]}" -B tests/window_program.py "$cli" "$window"
+check "${runner[@]}" -B tests/app_program.py "$cli" "$window" --shell
 # The stand-in and the packages of the editor need a Unix shell.
 if [[ "$RUNNER_OS" != Windows ]]; then
   python3 -B tools/builds.py ide --output target/builds/library-ide
   python3 -B tools/catalog.py --editor target/builds/library-ide/kscript-ide.vsix --output target/catalog \
     --compiler "$(python3 -c 'import tomllib; print(tomllib.load(open("toolchain/Cargo.toml","rb"))["package"]["version"])')"
   export KSCRIPT_CATALOG="$PWD/target/catalog/kscript-libraries-v1.json"
-  python3 -B tests/desktop_editor.py "$cli"
+  check python3 -B tests/desktop_editor.py "$cli"
 fi
-"${runner[@]}" -B tests/desktop_samples.py "$cli" "$window"
+check "${runner[@]}" -B tests/desktop_samples.py "$cli" "$window"
+exit "$failed"

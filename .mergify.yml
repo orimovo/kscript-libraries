@@ -2,14 +2,20 @@ extends: mergify-config
 
 # Up to four pull requests are tested at once, each on a draft that holds main and
 # the pull requests ahead of it, and they merge in order. batch_size stays 1, from
-# mergify-config, so each commit that lands is one that was tested.
+# mergify-config.
+#
+# A pull request is queued only after `ci-ok` passed on its own branch, but it can
+# merge without passing on its draft: when the check of one behind it, which holds
+# its changes, passes, both merge. What goes out is still tested, because the run
+# on main tags no version and publishes no catalogue unless every test passed on
+# that commit (libraries.yml, held by tests/cut_release.py). Keep that rule, or
+# set the number to 1.
+#
+# It does not protect main: a commit on it can be red, and main can stay red until
+# somebody repairs it. Nor the run by hand with stable_editor, which tags the
+# versions of the commit and tests part of it against the 11.1 catalogue.
 merge_queue:
   max_parallel_checks: 4
-  # Without this a pull request whose own check failed merges when the check of
-  # one behind it passes. Mergify removes the option on 2027-03-31 and replaces it
-  # with nothing: set max_parallel_checks back to 1 before then. Mergify may open a
-  # pull request that removes the line: set the 1 in that same pull request.
-  skip_intermediate_results: false
 
 # Stricter than the shared rule: a green pull request does not land by itself.
 # It lands once somebody has read it and set the label, or with `@mergifyio queue`.

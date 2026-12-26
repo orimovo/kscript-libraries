@@ -9,7 +9,30 @@ fn unexpected(id: int): string {
     return "unreachable"
 }
 
+type Sku with [string] { pattern: /^[A-Z]{3}-[0-9]+$/ }
+fn stocked(sku: Sku): string => "sku " + sku->toString()
+fn coded(code: int): string => "code " + code->toString()
+fn called(name: string): string => "name " + name
+fn teamed(team: int, part: string): string => "team " + team->toString() + " " + part
+fn other(team: string, part: string): string => "other " + team + " " + part
+fn closed(): bool {
+    assert(false)
+    return false
+}
+
 routes {
+    // A path that does not fit a typed segment goes on to the next route.
+    get(/shop/:code<int>, coded)
+    get("/shop/:name", called)
+    get(/item/:sku<Sku>, stocked)
+    get("/item/:name", called)
+    get(/guarded/:code<int>, [closed, coded])
+    get("/guarded/:name", called)
+    get(/only/:code<int>, coded)
+    group(/team/:team<int>) {
+        get("/part/:part", teamed)
+    }
+    get("/team/:team/part/:part", other)
     get("/books/:id", show)
     get("/tags/:tag", tagged)
     get("/search", search)

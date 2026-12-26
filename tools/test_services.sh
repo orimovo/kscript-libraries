@@ -69,9 +69,11 @@ command -v redis-server || { sudo apt-get update -q; sudo apt-get install -y --n
 # With a Redis server of its own beside the file and PostgreSQL.
 redis=(python3 -B tests/redis_server.py python3 -B)
 python3 -B tests/redis.py "$cli" "$service"
-for entry in relations many where targets everyday model tables plans atomic changes stamps queries fields search dates; do
+for entry in relations many where targets everyday model tables plans atomic changes stamps queries fields search fake dates; do
   python3 -B tests/storage.py "$cli" "$service" --entry "storage-$entry.test.kscript"
 done
+python3 -B tests/storage.py "$cli" "$service" --entry storage-claim.test.kscript --nested-loops
+python3 -B tests/claim_race.py "$cli" "$service"
 "${redis[@]}" tests/atomic.py "$cli" "$service"
 python3 -B tests/orm_queries.py "$cli" "$service"
 # Meilisearch: a loopback stand-in, and with Docker the pinned image too.
@@ -83,11 +85,14 @@ fi
 python3 -B tests/form_asks.py "$cli" "$service"
 python3 -B tests/migration.py "$cli" "$service"
 python3 -B tests/database_command.py "$cli" "$service"
+python3 -B tests/named_database.py "$cli" "$service"
 postgres=$KSCRIPT_TEST_POSTGRES
 unset KSCRIPT_TEST_POSTGRES
 python3 -B tests/make_files.py "$cli" "$service" "$postgres"
 python3 -B tests/new_projects.py "$cli" "$service"
 python3 -B tests/identity.py "$cli" "$service"
+python3 -B tests/crypto.py "$cli" "$service"
+python3 -B tests/signed_links.py "$cli" "$service"
 python3 -B tests/browser_auth.py "$cli" "$service"
 python3 -B tests/accounts.py "$cli" "$service"
 python3 -B tests/test_app.py "$cli" "$service"
@@ -112,6 +117,7 @@ python3 -B tests/ai_slow.py "$cli" "$service"
 python3 -B tests/ai_errors.py "$cli" "$service"
 python3 -B tests/ai_config.py "$cli" "$service"
 python3 -B tests/queue_ops.py "$cli" "$service"
+python3 -B tests/queue_connections.py "$cli" "$service"
 "${redis[@]}" tests/queue_insight.py "$cli" "$service" "$postgres"
 "${redis[@]}" tests/worker_deaths.py "$cli" "$service" "$postgres"
 "${redis[@]}" tests/workers.py "$cli" "$service" "$postgres"

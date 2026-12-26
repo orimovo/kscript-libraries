@@ -68,7 +68,7 @@ CASES = [
     (POST + b"Content-Type: text/plain\r\nContent-Length: 1\r\n\r\n\xff", 400),
     (POST + b"Content-Length: 917505\r\n\r\n", 413),
     (POST + b"Content-Length: 99999999999999999999\r\n\r\n", 413),
-    (POST + b"Expect: 100-continue\r\n\r\n", 417),
+    (POST + b"Expect: 200-ok\r\n\r\n", 417),
     (POST + b"X: " + b"a" * 8192 + b"\r\n\r\n", 431),
     (POST + b"X: v\r\n" * 100 + b"\r\n", 431),
 ]

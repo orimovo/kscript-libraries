@@ -233,6 +233,19 @@ fn a_key_stands_for_one_outstanding_job() {
 }
 
 #[test]
+fn a_new_job_may_wait_366_days() {
+    each(|lab| {
+        let mut jobs = lab.open();
+        add(&mut jobs, "work", "data", "31622400", "1", "");
+        assert_eq!(ask(&mut jobs, "queue.reserve work 60"), Err("empty"));
+        for delay in ["31622401", "-1"] {
+            let fields = ["queue.enqueue", "work", "data", delay, "1", ""];
+            assert_eq!(run(&mut jobs, &fields), Err("input"));
+        }
+    });
+}
+
+#[test]
 fn failed_jobs_are_listed_run_again_and_removed() {
     each(|lab| {
         let mut jobs = lab.open();

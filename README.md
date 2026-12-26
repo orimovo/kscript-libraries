@@ -16,7 +16,7 @@ The editor indexes open files by default. With preview extension 0.4.2 and a mat
 
 The KScript installer downloads the [latest stable library release](https://github.com/orimovo/kscript-libraries/releases/latest) for developer installations. It checks the catalogue and VSIX, then tests compatibility before replacing an installation. Run the installer again to update. Use `--libraries-tag catalog/NUMBER.ATTEMPT` to pin a published release. Air-gapped installations can use the native installer's prepackaged catalogue. The production profile omits both files.
 
-The CLI supplies bounded transport and compiler data. Opening a project cannot select replacement protocol handlers. CI tests changes against a pinned compiler and publishes a separate release after the platform and version checks. A catalogue containing a prerelease package stays off the stable channel.
+The CLI supplies bounded transport and compiler data. Opening a project cannot select replacement protocol handlers. The libraries are [tested and released on their own](#tested-and-released-on-their-own). A catalogue containing a prerelease package stays off the stable channel.
 
 For the 0.2.0 editor maintenance release, the manual `stable_editor` workflow option rebuilds the stable 11.1 catalogue with just the new IDE and LSP packages. It checks the resulting channel and preserves the stable HTTP adapter and web lock. The normal push workflow continues to test and publish the complete preview catalogue. The maintenance job refuses to supersede a newer stable release.
 
@@ -125,11 +125,12 @@ Push the branch and read its run:
 | Run | Starts | Covers |
 | --- | --- | --- |
 | [Branch tests](.github/workflows/branch.yml) | Every push to a branch without an open PR, or `gh workflow run branch.yml --ref BRANCH` | Every check on Linux. A push uses the kscript-lang branch of the same name, or main when there is none. A run by hand uses main, or the branch in `-f compiler=BRANCH` |
-| [KScript libraries](.github/workflows/libraries.yml) | Every PR and merge, or `gh workflow run libraries.yml --ref BRANCH` | Linux, Windows, macOS, ARM64 and released compilers. Only its `ci-ok` lets a PR merge |
+| [KScript libraries](.github/workflows/libraries.yml) | Every PR and merge, or `gh workflow run libraries.yml --ref BRANCH` | Linux, Windows, macOS and ARM64, with the [deciding KScript](#tested-and-released-on-their-own). Only its `ci-ok` lets a PR merge |
+| [Other KScript](.github/workflows/other-kscript.yml) | Every PR and merge | The jobs of Branch tests with the other KScript. Runs every test, also after one failed. Stops nothing |
 
 `gh run list --branch BRANCH` finds a run and `gh run view RUN_ID --log-failed` shows what failed. An older branch needs these files first, so merge main into it. Both runs use the lists in [tools/test_packages.sh](tools/test_packages.sh) and [tools/test_services.sh](tools/test_services.sh). Add a new check there. The service list runs in three jobs, the parts of [tools/test_list.sh](tools/test_list.sh); a new check is in `rest` unless that file names it. Each run names every test with its time and ends with the ten slowest.
 
-The [workflow](.github/workflows/libraries.yml) pins the language host, checks the candidate MCP and LSP packages with real client transcripts, then runs the package tests on both the VM and standalone programs. The native tests require a Rust toolchain on the test machine. For the web tests use a KScript CLI with host support and allow a temporary loopback listener.
+The [workflow](.github/workflows/libraries.yml) builds the language host from one commit, checks the candidate MCP and LSP packages with real client transcripts, then runs the package tests on both the VM and standalone programs. The native tests require a Rust toolchain on the test machine. For the web tests use a KScript CLI with host support and allow a temporary loopback listener.
 
 ```sh
 python3 -B tests/web.py /absolute/path/to/kscript
@@ -181,11 +182,26 @@ Install [kscript/ide](libraries/kscript-ide/README.md) with `kscript lib add ksc
 
 Add [kscript/test](libraries/kscript-test/README.md) to an application with `kscript lib add kscript/test`. Use `kscript test` for recursive discovery or `kscript test path/to/math.test.kscript` to run a single file. Each named case runs with fresh VM state.
 
+## Tested and released on their own
+
+A change here needs no new KScript and no change to its `catalogue.json`.
+
+| KScript | Red there | Run |
+| --- | --- | --- |
+| The newest release | Stops the change: no `ci-ok`, no version tag, no catalogue | KScript libraries |
+| kscript-lang main | Stops nothing. It goes to the compiler's owner | Other KScript |
+
+A change that needs something only main has, such as the second half of a language change, writes `needs-newer-kscript.txt`: one line with the newest release and the reason, for example `0.17.0 orm needs the new date type`. Then main decides and the release is only reported on. The next release ends that: the line counts no more, and the file can go.
+
+⚠️ The file covers the whole repository. While it counts, every change that is red with that release, for any reason, still gets version tags and a catalogue. No KScript fetches a newer catalogue by itself: each release names its own by tag. Before one does, a catalogue must say which KScript it passed with.
+
+[tools/compilers.py](tools/compilers.py) makes the choice, once for each run. It also refuses a `kscript` range that would drop a published package from the catalogue.
+
 ## Versioned packages
 
-A pull request is red when an exported function changes so that an old call still builds and does something else, compared with the last `catalog/` tag. Give the function a new name or the argument a new type: `python3 -B tools/api_check.py`.
+A pull request is red when an exported function changes so that an old call still builds and does something else, compared with the last `catalog/` tag. Give the function a new name or the argument a new type: `python3 -B tools/api_check.py`. A run on `main` compares again before it tags.
 
-After the Linux, Windows and macOS checks pass on main, CI tags new package versions together in one atomic push. For example, `http/v0.2.0` identifies the HTTP directory at its release commit. All files under each package directory are immutable for that version. Bump the package version when changing its directory. A version such as `0.3.0-beta.2` or `0.3.0-rc.1` remains a prerelease. A separate `kscript/vX.Y.Z` tag can identify the library snapshot tested with a compiler release.
+After every test of a run on main has passed on that commit, CI tags new package versions together in one atomic push. The catalogue waits for the same tests. A new job in [libraries.yml](.github/workflows/libraries.yml) must be added to `ci-ok` and, directly or through another, to `tag`. For example, `http/v0.2.0` identifies the HTTP directory at its release commit. All files under each package directory are immutable for that version. Bump the package version when changing its directory. A version such as `0.3.0-beta.2` or `0.3.0-rc.1` remains a prerelease. A separate `kscript/vX.Y.Z` tag can identify the library snapshot tested with a compiler release.
 
 `kscript lib add kscript/http@latest` selects the stable version in the local CLI catalogue. Use an explicit version or range for a narrower requirement. The CLI fails if its snapshot has no match. No moving Git tag or network lookup changes an existing application.
 
@@ -198,7 +214,7 @@ A push to main releases by itself. Run **Cut release** from the Actions tab on `
 1. Run it with `dry-run` on, the default. The summary lists the commit, compiler version, channel, commits since the last catalogue, new package tags and packages left out by their compiler range. It publishes nothing and does not run the package tests.
 2. Run it again with `dry-run` off. It starts **KScript libraries** for that commit, which tests, tags, signs and publishes as a push does. It stops if main has moved or a release run on main is still in progress.
 
-It does not change package versions. Bump them in a pull request. The compiler version is read again when the release runs.
+It does not change package versions. Bump them in a pull request. The KScript release is looked up again when the release runs.
 
 ## Typed application libraries
 
@@ -312,4 +328,4 @@ Review the program, arguments, input and required variable names for each plan. 
 
 The [dispatch test](tests/provider_dispatch.py) checks all 17 providers together on Linux using disposable executables. Live deployments, image publishing and cross-provider recovery are outside that test.
 
-Pull requests merge through the Mergify queue. It takes one with the label `ready-to-land`, which whoever read it sets, and waits for the `ci-ok` check (see mergify-config). It tests up to four at once, each on a draft pull request on top of those ahead of it, and merges them in order ([.mergify.yml](.mergify.yml)).
+Pull requests merge through the Mergify queue. It takes one with the label `ready-to-land`, which whoever read it sets, and waits for the `ci-ok` check (see mergify-config). It tests up to four at once, each on a draft pull request on top of those ahead of it, and merges them in order ([.mergify.yml](.mergify.yml)). ⚠️ A pull request can merge without passing on its draft, when one behind it passes, so `main` can be red until repaired. No version tag or catalogue comes of that: a run on `main` gives them only after every test passed on its commit.

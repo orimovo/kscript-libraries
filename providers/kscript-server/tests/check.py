@@ -95,6 +95,7 @@ echo rollback.input
             if field == "action" and value != "rollback":
                 code = "KS_ENUM"
             cli("run", code=code)
+    installing(cli, entry, source, data)
     # An undeclared key is rejected by 0.7.0 and dropped by later compilers; it must never reach the plan.
     entry.write_text(source + '''
 let extra = environment.deploy("staging", target->set("command", "id")) catch Deployment => plan
@@ -113,6 +114,107 @@ echo "dropped"
     print(f"server passed locked VM{' and standalone' if native else ''}, "
           f"rejected {4 + sum(map(len, invalid.values()))} invalid inputs.")
     return data
+
+
+def installing(cli, entry, source, request):
+    """The printed steps that install the receiver. Only their first checks run here, in a folder."""
+    def printed(more):
+        entry.write_text(source + "\n" + more + "\n")
+        return cli("run")["output"]
+
+    def policy_of(text):
+        return json.loads(text.split("<<'KSCRIPT_POLICY'\n", 1)[1].split("\nKSCRIPT_POLICY\n", 1)[0])
+
+    sys.path.insert(0, str(PACKAGE / "remote"))
+    if os.name != "nt":
+        import receiver
+    version = json.loads((PACKAGE / "kscript.json").read_text())["version"]
+    single = printed('echo environment.receiver(target)')
+    containers = printed('let many = environment { name: "shop", folder: "/srv/shop", access: environment.Access(), '
+                         'image: target.image, sitePort: 8080, health: "/health", secrets: ["APP_KEY"] }\n'
+                         'echo environment.receiver(many)\n'
+                         'echo environment.policy(many)')
+    containers, _, policy = containers.rstrip("\n").rpartition("\n")
+    for text in (single, containers):
+        first = text.splitlines()[0]
+        assert first.startswith("#") and "read" in first.lower(), first
+        # The release whose receiver to copy is this one.
+        assert f"server/v{version}" in text, text
+        lowered = text.lower()
+        assert "private key" not in lowered and "password" not in lowered and "root@" not in lowered, text
+        # The receiver beside the lines is used, wherever they are run from. No file is written over.
+        assert '"$(dirname "$0")/receiver.py"' in text and " receiver.py /usr" not in text, text
+        assert "sudo tee" not in text, text
+        if os.name != "nt":
+            subprocess.run(["sh", "-n"], input=text.encode(), check=True)
+    # What the key may run names the application when there is one policy for each.
+    assert "kscript-server --name shop" in containers
+    assert "--name" not in single and "/etc/kscript/server.json" in single
+    one = policy_of(single)
+    assert one["approved"] == [request["image"]] and "/etc/kscript/server/shop.json" in containers
+    assert policy_of(containers) == json.loads(policy)
+    if os.name != "nt":
+        receiver.validate(one)
+        # The receiver takes what the deployment sends under this policy.
+        assert all(one[key] == request[key] for key in receiver.FIELDS)
+        receiver.validate_stack(policy_of(containers))
+        stops_before_replacing(single, "/etc/kscript/server.json")
+        stops_before_replacing(containers, "/etc/kscript/server/shop.json")
+    for call, code in [
+        ('environment.receiver(target->set("action", "rollback")->set("image", ""))', "KS_THROW"),
+        ('environment.receiver(target->set("user", "root"))', "KS_THROW"),
+        ('environment.receiver(target->set("folder", "/srv/$(id)"))', "KS_THROW"),
+        ('environment.receiver(target->set("name", "a;id"))', "KS_THROW"),
+    ]:
+        entry.write_text(source + "\necho " + call + "\n")
+        cli("run", code=code)
+
+
+def stops_before_replacing(text, policy):
+    """The lines up to the first change, with the folders of the server moved into a disposable one."""
+    checks = text.split("\n# 1.", 1)[0]
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary).resolve()
+        beside, elsewhere = root / "beside", root / "elsewhere"
+        for folder in (beside, elsewhere):
+            folder.mkdir()
+        installed, rules = root / "usr/local/libexec/kscript-server", root / policy.lstrip("/")
+        for path in (installed, rules):
+            path.parent.mkdir(parents=True, exist_ok=True)
+        moved = checks.replace("/etc/kscript", f"{root}/etc/kscript").replace("/usr/local/libexec", f"{root}/usr/local/libexec")
+        lines = [line for line in moved.splitlines() if not line.startswith("/usr/bin/")]
+        # `sudo` runs the command as this account.
+        stands = 'sudo() { [ "$1" = -v ] || "$@"; }\n'
+        (beside / "steps.sh").write_text(stands + "\n".join(lines) + "\n")
+        wanted = policy_text(text)
+        (beside / "receiver.py").write_text("the receiver\n")
+        (elsewhere / "receiver.py").write_text("another file\n")
+
+        def run():
+            return subprocess.run(["sh", str(beside / "steps.sh")], cwd=elsewhere, capture_output=True, timeout=30)
+
+        assert run().returncode == 0, run()
+        assert not installed.exists() and not rules.exists()
+        # A sudo that fails stops the lines, so it never reads as "no file there".
+        (beside / "steps.sh").write_text('sudo() { return 1; }\n' + "\n".join(lines) + "\n")
+        assert run().returncode != 0
+        (beside / "steps.sh").write_text(stands + "\n".join(lines) + "\n")
+        installed.write_text("the receiver\n")
+        rules.write_text(wanted)
+        assert run().returncode == 0, run()
+        for path, content in ((installed, "an older receiver\n"), (rules, "{}\n")):
+            before = path.read_text()
+            path.write_text(content)
+            done = run()
+            assert done.returncode != 0 and str(path).encode() in done.stderr, done
+            assert path.read_text() == content
+            path.write_text(before)
+        (beside / "receiver.py").unlink()
+        assert run().returncode != 0
+
+
+def policy_text(text):
+    return text.split("<<'KSCRIPT_POLICY'\n", 1)[1].split("\nKSCRIPT_POLICY\n", 1)[0] + "\n"
 
 
 def refused(call, *args, **kwargs):
