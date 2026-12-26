@@ -1,0 +1,270 @@
+import "kscript/sql" as sql
+import "kscript/orm" as orm
+import "kscript/migration" as migration
+import "kscript/database" as database
+
+orm Author { id: orm.Id, name: string, books: orm.HasMany<Book>, firstNote: orm.HasOne<Note> }
+orm Book { id: orm.Id, author_id: Author.Id, title: string, pages: int = 100, shelf: string = "new", isbn: string?(unique) = null, code: hidden string? = null, author: orm.BelongsTo<Author>, tags: orm.ManyToMany<Tag> }
+orm Tag { id: orm.Id, name: string, books: orm.ManyToMany<Book> }
+orm Note { id: orm.Id, author_id: Author.Id, text: string }
+orm Post with [orm.Timestamps, orm.SoftDeletes] { id: orm.Id, author_id: Author.Id, title: string }
+orm Span { id: orm.Id, starts: int, ends: int, rule starts < ends }
+orm Video { id: orm.Id, title: string, notes: orm.HasMany<Comment>(by: .target) }
+orm Clip { id: orm.Id, title: string, notes: orm.HasMany<Comment>(by: .target) }
+orm Comment { id: orm.Id, target: Video.Id | Clip.Id, text: string }
+orm Club { id: orm.Id, members: orm.ManyToMany<Person>(through: Seat) }
+orm Person { id: orm.Id, name: string }
+orm Seat with [orm.SoftDeletes] { id: orm.Id, club: Club.Id, person: Person.Id }
+orm Topic with [orm.SoftDeletes] { id: orm.Id, name: string, entries: orm.ManyToMany<Entry> }
+orm Entry { id: orm.Id, topic: Topic.Id, topics: orm.ManyToMany<Topic> }
+orm Reply { id: orm.Id, parent_id: Reply.Id?(setNull) = null, text: string, replies: orm.HasMany<Reply>(by: .parent_id) }
+
+// Table names that look like the names a query gives its own parts.
+orm Box(table: "h1") { id: orm.Id, name: string, items: orm.HasMany<Item>(by: .box_id) }
+orm Item { id: orm.Id, box_id: Box.Id }
+orm Crate(table: "l1") { id: orm.Id, name: string, tags: orm.ManyToMany<Tag> }
+
+let plan = [database.tables([Author, Book, Tag, Note, Post, Span, Video, Clip, Comment, Club, Person, Seat, Topic, Entry, Reply, Box, Item, Crate])]
+assert(database.migrate(plan) == 1)
+
+let ada = Author->create(name: "Ada")
+let ben = Author->create(name: "Ben")
+let cay = Author->create(name: "Cay")
+let dune = Book->create(author_id: ada.id, title: "Dune", pages: 412, code: "s1")
+let emma = Book->create(author_id: ada.id, title: "Emma", pages: 474, shelf: "old")
+let sea = Book->create(author_id: ben.id, title: "Sea", pages: 195)
+let maths = Tag->create(name: "maths")
+let space = Tag->create(name: "space")
+Note->create(author_id: ben.id, text: "hello")
+
+fn titles(books: list<Book>): list<string> => books->map(fn(book) => book.title)
+
+// Links are made to be exactly these, or flipped.
+assert(Book->sync(dune.id, .tags, [maths.id, space.id, maths.id]) == 2)
+assert(Book->sync(emma.id, .tags, [space.id]) == 1)
+assert(Book->sync(dune.id, .tags, [space.id]) == 1)
+assert(Book->having(.tags, Tag->where(name: "maths"))->count() == 0)
+assert(Book->toggle(dune.id, .tags, maths.id))
+assert(titles(Book->having(.tags, Tag->where(name: "maths"))->all()) == ["Dune"])
+assert(not Book->toggle(dune.id, .tags, maths.id))
+assert(Book->toggle(dune.id, .tags, maths.id))
+fn missing(others: list): bool {
+    let done = Book->sync(2, .tags, others) catch NotFound => return true
+    return false
+}
+assert(missing([1, 99]))
+assert(Book->having(.tags, Tag->where(name: "space"))->count() == 2)
+assert(Book->sync(sea.id, .tags, []) == 0)
+
+// Conditions read through every kind of relation, and nest.
+assert(titles(Book->having(.tags)->orderBy(.title)->all()) == ["Dune", "Emma"])
+assert(titles(Book->notHaving(.tags)->all()) == ["Sea"])
+assert(titles(Book->having(.author, Author->where(name: "Ada"))->where(.pages > 420)->all()) == ["Emma"])
+fn names(authors: list<Author>): list<string> => authors->map(fn(author) => author.name)
+assert(names(Author->having(.books)->all()) == ["Ada", "Ben"])
+assert(names(Author->notHaving(.books)->all()) == ["Cay"])
+assert(names(Author->having(.firstNote)->all()) == ["Ben"])
+assert(names(Author->having(.books, Book->having(.tags, Tag->where(name: "maths")))->all()) == ["Ada"])
+// Books of the authors who wrote a note: a relation through another one.
+assert(titles(Book->having(.author, Author->having(.firstNote))->all()) == ["Sea"])
+let root = Reply->create(text: "root")
+let answer = Reply->create(text: "answer", parent_id: root.id)
+let last = Reply->create(text: "last", parent_id: answer.id)
+assert(Reply->having(.replies, Reply->having(.replies))->all()->map(fn(reply) => reply.text) == ["root"])
+
+// A field that names one of several models, and a link model with soft delete.
+let video = Video->create(title: "v")
+let clip = Clip->create(title: "c")
+Comment->create(target: {type: "video", id: video.id}, text: "nice")
+assert(Video->having(.notes)->count() == 1 and Clip->having(.notes)->count() == 0)
+assert(Video->counts(.notes, [video]) == [1] and Clip->counts(.notes, [clip]) == [0])
+let club = Club->create({})
+let pat = Person->create(name: "Pat")
+let seat = Seat->create(club: club.id, person: pat.id)
+assert(Club->having(.members, Person->where(name: "Pat"))->count() == 1)
+assert(Club->counts(.members, [club]) == [1])
+assert(Seat->delete(seat.id))
+assert(Club->having(.members)->count() == 0)
+assert(Club->counts(.members, [club]) == [0])
+// Nothing new points at a deleted row.
+let entry = Entry->create(topic: Topic->create(name: "live").id)
+let closed = Topic->create(name: "closed")
+assert(Topic->delete(closed.id))
+fn pointed(topic: int): string {
+    let done = Entry->where(.id > 0)->updateAll(topic: topic) catch Validation => return err.errors[0].code
+    return "{done}"
+}
+assert(pointed(closed.id) == "reference" and Entry->find(entry.id)?.topic == entry.topic)
+fn linked(entry: int, topic: int): bool {
+    let done = Entry->sync(entry, .topics, [topic]) catch NotFound => return false
+    return true
+}
+assert(not linked(entry.id, closed.id))
+
+// Every matching row in one statement, and never without a `where`.
+assert(Book->where(author_id: ada.id)->updateAll(shelf: "kept") == 2)
+assert(Book->where(shelf: "kept")->count() == 2)
+assert(Book->having(.tags, Tag->where(name: "maths"))->updateAll(pages: 413) == 1)
+assert(Book->find(dune.id)?.pages == 413)
+fn bare(what: string): bool {
+    if what == "update" { let done = Book->updateAll(shelf: "x") catch ModelError => return true }
+    if what == "delete" { let done = Book->deleteAll() catch ModelError => return true }
+    if what == "force" { let done = Book->forceDeleteAll() catch ModelError => return true }
+    if what == "rule" { let done = Span->where(.id > 0)->updateAll(starts: 1) catch ModelError => return true }
+    return false
+}
+for what in ["update", "delete", "force", "rule"] { assert(bare(what)) }
+fn repeated(): string {
+    let done = Book->where(.id > 0)->updateAll(isbn: "1") catch Validation => return err.errors[0].code
+    return "{done}"
+}
+assert(repeated() == "unique")
+assert(Book->where(isbn: "1")->count() == 0)
+fn nobody(): string {
+    let done = Book->where(.id > 0)->updateAll(author_id: 99) catch Validation => return err.errors[0].code
+    return "{done}"
+}
+assert(nobody() == "reference")
+Span->create(starts: 1, ends: 5)
+assert(Span->where(.id > 0)->updateAll(starts: 2, ends: 6) == 1)
+
+// Soft deletes mark many rows and say how many.
+let p1 = Post->create(author_id: ada.id, title: "one")
+let p2 = Post->create(author_id: ada.id, title: "two")
+Post->create(author_id: ben.id, title: "three")
+assert(Post->where(author_id: ada.id)->deleteAll() == 2)
+assert(Post->count() == 1 and Post->withDeleted()->count() == 3)
+assert(Post->where(author_id: ada.id)->deleteAll() == 0)
+assert(names(Author->having(.books)->where(.id > 0)->all()) == ["Ada", "Ben"])
+assert(Post->onlyDeleted()->where(.id > 0)->deleteAll() == 0 and Post->count() == 1)
+assert(Post->onlyDeleted()->where(title: "one")->forceDeleteAll() == 1)
+assert(Post->withDeleted()->count() == 2)
+assert(Post->where(.id > 0)->updateAll(title: "seen") == 1)
+
+assert(Book->where(title: "Sea")->deleteAll() == 1)
+assert(Book->count() == 2)
+
+// Groups.
+Book->create(author_id: ben.id, title: "Sea", pages: 195)
+let shelves = Book->countBy(.shelf)
+assert(shelves->map(fn(group) => group.key) == ["kept", "new"])
+assert(shelves->map(fn(group) => group.value) == [2, 1])
+let pages = Book->sumBy(.author_id, .pages)
+assert(pages->map(fn(group) => group.key) == [ada.id, ben.id])
+assert(pages->map(fn(group) => group.value) == [887, 195])
+assert(Book->averageBy(.shelf, .pages)[0].value == 443.5)
+assert(Book->minBy(.shelf, .title)[0].value == "Dune")
+assert(Book->maxBy(.shelf, .pages)[0].value == 474)
+assert(Book->where(.pages > 400)->countBy(.shelf)->map(fn(group) => group.value) == [2])
+fn secretGroup(): bool {
+    let found = Book->countBy(.code) catch ModelError => return true
+    return false
+}
+assert(secretGroup())
+
+// Counts of related rows, without loading them.
+let authors = Author->orderBy(.name)->rows(10)
+assert(names(authors) == ["Ada", "Ben", "Cay"])
+assert(Author->counts(.books, authors) == [2, 1, 0])
+assert(Author->counts(.books, authors, from: Book->where(.pages > 450)) == [1, 0, 0])
+assert(Book->counts(.tags, Book->orderBy(.title)->rows(10)) == [2, 1, 0])
+assert(Author->counts(.firstNote, [ben]) == [1])
+assert(Author->counts(.books, []) == [])
+
+// Every row, however many calls it takes.
+for i in 1..2501 { Note->create(author_id: cay.id, text: "n{i}") }
+let every = Note->all()
+assert(every.length == 2501 and every[0].text == "hello" and every[2500].text == "n2500")
+assert(Note->orderBy(.text)->where(author_id: cay.id)->all().length == 2500)
+assert(Author->with([.books])->all()->map(fn(author) => author.books->all().length) == [2, 1, 0])
+assert(Book->where(.pages > 9999)->all() == [])
+// Piece by piece, also while the rows that were read change.
+var piece = Note->where(author_id: cay.id)->rows(100)
+var seen = 0
+while not piece->isEmpty() {
+    seen = seen + piece.length
+    let last = piece[piece.length - 1]
+    Note->where(.id <= last.id and .author_id == cay.id)->updateAll(text: "read")
+    piece = Note->where(author_id: cay.id)->after(last)->rows(100)
+}
+assert(seen == 2500)
+assert(Book->orderBy(.pages)->after(sea)->pluck(.title) == ["Sea", "Dune", "Emma"])
+
+// One column, without the rest, and each value once.
+assert(Book->latest()->pluck(.title, limit: 2) == ["Sea", "Emma"])
+assert(Book->distinct(.shelf) == ["kept", "new"])
+assert(Book->pluck(.code)[0]->isHidden())
+assert(Book->pluck(.isbn) == [null, null, null])
+fn secretValues(): bool {
+    let found = Book->distinct(.code) catch ModelError => return true
+    return false
+}
+assert(secretValues())
+
+// A row at random, without sorting the table.
+assert(Book->where(shelf: "new")->random()?.title == "Sea")
+assert(Book->where(.pages > 9999)->random() == null)
+let picked = Book->sample(10)
+assert(titles(picked)->sortBy(fn(title) => title) == ["Dune", "Emma", "Sea"])
+assert(Book->sample(2).length == 2)
+
+// The SQL and its values, without running it.
+let query = Book->where(.pages > 300 and .code == "s1")->latest()->toSql(limit: 20)
+assert(query.text->startsWith("SELECT ") and query.text->contains("WHERE") and query.text->contains("ORDER BY"))
+assert(query.params == [300, "[hidden]", 20, 0])
+assert(Book->having(.tags, Tag->where(name: "maths"))->toSql().text->contains("EXISTS"))
+
+// What changed, the stored row again, and a copy.
+let held = Book->find(dune.id) ?? throw ModelError "gone"
+assert(Book->dirty(held) == [])
+assert(Book->dirty(held) == [])
+assert(Book->dirty(held->set("pages", 1)->set("title", "x")) == ["pages", "title"])
+assert(Book->update(dune.id, pages: 500).pages == 500)
+assert(Book->dirty(held) == ["pages"])
+assert(Book->fresh(held)?.pages == 500)
+let copy = Book->create(held->set("title", "Copy"))
+assert(copy.id != held.id and copy.pages == held.pages and copy.title == "Copy")
+
+// Every row only when it is said.
+assert(Note->updateAll(text: "all", everyRow: true) == 2501)
+assert(Note->deleteAll(everyRow: true) == 2501 and Note->count() == 0)
+assert(Post->forceDeleteAll(everyRow: true) == 2 and Post->withDeleted()->count() == 0)
+fn both(): bool {
+    let done = Book->where(.id > 0)->deleteAll(everyRow: true) catch ModelError => return true
+    return false
+}
+assert(both())
+
+// A relation condition reads a table of any name.
+let bare_box = Box->create(name: "bare")
+let full_box = Box->create(name: "full")
+Item->create(box_id: full_box.id)
+assert(Box->having(.items)->all()->map(fn(box) => box.name) == ["full"])
+assert(Box->notHaving(.items)->all()->map(fn(box) => box.name) == ["bare"])
+let tagged = Crate->create(name: "tagged")
+Crate->create(name: "plain")
+assert(Crate->link(tagged.id, .tags, maths.id))
+assert(Crate->having(.tags)->all()->map(fn(crate) => crate.name) == ["tagged"])
+assert(Crate->notHaving(.tags)->all()->map(fn(crate) => crate.name) == ["plain"])
+
+// A search for no text, or a list without values to leave out, keeps every
+// row, so it is no `where` for a verb that changes many.
+fn open(what: string): bool {
+    let none = ""
+    let skipped = Box->where(.id > 99)->all()->map(fn(box) => box.id)
+    if what == "starts" { let done = Box->where(.name->startsWith(none))->deleteAll() catch ModelError => return true }
+    if what == "ends" { let done = Box->where(.name->endsWith(none))->updateAll(name: "x") catch ModelError => return true }
+    if what == "contains" { let done = Box->where(.name->contains(none))->forceDeleteAll() catch ModelError => return true }
+    if what == "either" { let done = Box->where(.name->contains(none) or .id > 1)->deleteAll() catch ModelError => return true }
+    if what == "notin" { let done = Box->where(.id not in skipped)->deleteAll() catch ModelError => return true }
+    return false
+}
+for what in ["starts", "ends", "contains", "either", "notin"] { assert(open(what)) }
+assert(Box->count() == 2)
+assert(Box->where(.name->startsWith("") and .id == bare_box.id)->updateAll(name: "kept") == 1)
+assert(Box->where(not .name->startsWith(""))->updateAll(name: "x") == 0)
+assert(Box->where(.id in [])->updateAll(name: "x") == 0)
+assert(Box->where(.name->startsWith(""))->updateAll(name: "every", everyRow: true) == 2)
+
+assert(sql.rollback(migration.plan(plan, sql.dialect())).ok)
+echo "storage passed"

@@ -48,7 +48,7 @@ The [notebook walkthrough](examples/notebook/README.md) builds an API with a pri
 | Markdown and scoped styles | [markdown](libraries/kscript-markdown/README.md), [style](libraries/kscript-style/README.md) |
 | Test helpers, and tests that open pages of your site | [test](libraries/kscript-test/README.md), [test-app](libraries/kscript-test-app/README.md) from KScript 0.17.0 |
 | Offline guide and library reference for `kscript docs` | [docs](libraries/kscript-docs/README.md) |
-| Ranked search, cache entries and disk storage | [search](libraries/kscript-search/README.md), [cache](libraries/kscript-cache/README.md), [storage](libraries/kscript-storage/README.md) |
+| Ranked search, cache entries and disk storage | [search](libraries/kscript-search/README.md), [search server](libraries/kscript-search-server/README.md), [cache](libraries/kscript-cache/README.md), [storage](libraries/kscript-storage/README.md) |
 | Mail through SMTP or SendGrid, from a queue, with files, caught in tests, and failures by mail | [mail](libraries/kscript-mail/README.md) |
 | Language models: answers, checked values and tools | [ai](libraries/kscript-ai/README.md) |
 | Managed workers, interval schedules, retries, and failed jobs with their reasons | [queue](libraries/kscript-queue/README.md) |
@@ -210,6 +210,7 @@ It does not change package versions. Bump them in a pull request. The compiler v
 | [kscript/calendar](libraries/kscript-calendar/README.md) | Read, write, move and compare dates, with patterns, UTC offsets and cron schedules | None |
 | [kscript/clock](libraries/kscript-clock/README.md) | The time now, today, and whether a date is past or to come | None |
 | [kscript/random](libraries/kscript-random/README.md) | Secure random numbers and new ids, also time-ordered | None |
+| [kscript/money](libraries/kscript-money/README.md) | Read, share and convert money, currencies, account and card numbers | None |
 | [kscript/timezone](libraries/kscript-timezone/README.md) | Offsets of every IANA time zone from 2000 to 2040, and cron lines that follow summer time | None |
 | [kscript/csv](libraries/kscript-csv/README.md) | CSV reading and writing with quoted fields and a choice of separator | None |
 | [kscript/document](libraries/kscript-document/README.md) | A document from parts, written as HTML, Markdown, LaTeX or text | None |
