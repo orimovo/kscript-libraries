@@ -275,7 +275,7 @@ It prints `new post: dune-part-two` and `dune-part-two`.
 
 | Hook | Runs | Gets |
 | --- | --- | --- |
-| `creating` | Before `create` | The values. It may give them back changed |
+| `creating` | Before `create` | The values. It gives nothing back, or all of them, changed or with more |
 | `saving` | Before `create`, `update`, `save` | The values, or only those being changed |
 | `created`, `saved` | After the row is written | The row |
 | `deleting`, `deleted` | Around `delete` and `forceDelete` | The row |
@@ -283,6 +283,7 @@ It prints `new post: dune-part-two` and `dune-part-two`.
 | Rule | |
 | --- | --- |
 | Refuse a write | Throw in `creating`, `saving` or `deleting`: nothing is written |
+| ⚠️ Taking a value out | Refused with `ModelError` code `hook_field`. To stop a value, throw |
 | One change | Call the write in an `->atomic()` function, and what a hook writes is saved or undone with the row |
 | Values a hook sets | Checked against the type and rules. Not the key, a field with a `pattern` or one that a `rule` line reads |
 | Bulk verbs | `updateAll` and `claim` are refused with a `saving` or `saved` hook, `deleteAll` and `forceDeleteAll` with a `deleting` or `deleted` one |

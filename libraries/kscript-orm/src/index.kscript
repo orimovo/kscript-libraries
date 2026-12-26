@@ -121,12 +121,24 @@ fn before(item: Model, name: string, values: map): map {
     if answer == null { return values }
     if answer->type() != "map" => throw {type: "ModelError", code: "hook_answer", message: "A creating or saving hook gives a map of values, or nothing"}
     let changes: map = answer
+    // A value left out would be written all the same, so a guard that removes one
+    // must not pass.
+    for field in values->keys() {
+        if not changes->has(field) => throw {type: "ModelError", code: "hook_field", message: "A creating or saving hook gives back every value it got", path: field}
+    }
     var found = values
     for field, value in changes {
-        if values->has(field) and values[field] == value { continue }
+        // A relation of a saved record is no column and is not written.
+        if values->has(field) and (not item.fields->has(field) or unchanged(values[field], value)) { continue }
         found = found->set(field, fitted(item, field, value))
     }
     return found
+}
+
+// A hidden value is refused by `==`, so two of them are compared revealed.
+fn unchanged(old: any, new: any): bool {
+    if old->isHidden() != new->isHidden() { return false }
+    return old->isHidden() ? old->reveal() == new->reveal() : old == new
 }
 
 // A value that a hook set, as the column takes it. The compiler checked the

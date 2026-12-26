@@ -38,7 +38,20 @@ fn coded(values: map): map {
     return values->set("code", "  ok  ")
 }
 orm Ticket(saving: coded) { id: orm.Id, title: string, code: Code? = null, word: Shaped? = null, starts: int = 1, ends: int = 2, rule starts < ends }
-let plan = [database.tables([Log, Post, Ticket])]
+// A guard that takes a value out again, and one that changes a hidden value.
+fn demoted(values: map): map {
+    if values->get("role", "") == "admin" { return values->remove("role") }
+    return values
+}
+orm Login { id: orm.Id, account_id: Account.Id }
+orm Account(saving: demoted) { id: orm.Id, name: string, role: string = "user", logins: orm.HasMany<Login> }
+fn sealed(values: map): map {
+    if values->get("secret", null) == null { return values }
+    return values->set("secret", "sealed"->hide())
+}
+orm Safe(saving: sealed) { id: orm.Id, secret: hidden string, note: string = "" }
+
+let plan = [database.tables([Log, Post, Ticket, Account, Login, Safe])]
 assert(database.migrate(plan) == 1)
 fn lines(): list<string> => Log->orderBy(.id)->rows(100)->map(fn(row) => row.line)
 fn clear() { let _ = Log->deleteAll(everyRow: true) }
@@ -106,6 +119,34 @@ assert(misused("unknown") == "owner hook_field")
 assert(misused("shape") == "word hook_field")
 assert(misused("starts") == "starts hook_field")
 assert(Ticket->count() == 1)
+
+// A value that a hook leaves out is refused, never written all the same.
+let ann = Account->create(name: "ann")
+assert(Account->save(ann->set("name", "anne")).name == "anne")
+fn guarded(what: string, id: int): string {
+    if what == "create" { let made = Account->create(name: "eve", role: "admin") catch ModelError => return "{err.path} {err.code}" }
+    if what == "update" { let made = Account->update(id, role: "admin") catch ModelError => return "{err.path} {err.code}" }
+    if what == "both" { let made = Account->update(id, name: "eve", role: "admin") catch ModelError => return "{err.path} {err.code}" }
+    if what == "save" { let made = Account->save((Account->find(id) ?? throw ModelError "gone")->set("role", "admin")) catch ModelError => return "{err.path} {err.code}" }
+    return "written"
+}
+for what in ["create", "update", "both", "save"] => assert(guarded(what, ann.id) == "role hook_field")
+assert(Account->count() == 1 and Account->find(ann.id)?.role == "user" and Account->find(ann.id)?.name == "anne")
+
+fn opened(id: int): string {
+    let found = Safe->find(id) ?? throw ModelError "gone"
+    return found.secret->reveal()
+}
+let safe = Safe->create(secret: "plain")
+assert(opened(safe.id) == "sealed")
+Safe->update(safe.id, secret: "other")
+assert(opened(safe.id) == "sealed")
+assert(Safe->update(safe.id, note: "kept").note == "kept" and Safe->save(safe->set("note", "saved")).note == "saved")
+assert(opened(safe.id) == "sealed")
+// A record that carries its relations and a hidden value is saved as any other.
+Login->create(account_id: ann.id)
+let loaded = Account->with([.logins])->find(ann.id) ?? throw ModelError "gone"
+assert(Account->save(loaded->set("name", "ann")).name == "ann")
 
 assert(sql.rollback(migration.plan(plan, sql.dialect())).ok)
 echo "storage passed"
