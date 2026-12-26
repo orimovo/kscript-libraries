@@ -75,7 +75,7 @@ INVENTORY = {
     "mail": 6,
     "mailpit": 1,
     "mariadb": 1,
-    "markdown": 5,
+    "markdown": 6,
     "mask": 2,
     "math": 4,
     "mcp": 0,
