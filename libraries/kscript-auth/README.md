@@ -538,7 +538,7 @@ fn show() {
 | | `update(id, name, facts)`, `setAddress(id, address)`, `setPassword(id, password)`, `markVerified(id)`, `signOut(id, tokens)` | False when it did not happen |
 | | `tokens(id)`, `revokeToken(id, tokenId)` | The [named tokens](#tokens-for-programs) of the account, and false for an unknown one |
 | | `delete(id)` | The last record, so you can remove rows of your own by `subject` |
-| `import` | `importAccount(address, passwordHash, name, facts, createdAt, verifiedAt)` | `{user, hasPassword}`, or null when the address is taken |
+| `import` | `importAccount(address, passwordHash, name, facts, createdAt, verifiedAt, keepOldHash:, id:)` | `{user, hasPassword}`, or null when the address or the number is taken |
 
 - ⚠️ Whoever has the key has these powers. Read it from a private file, and give the value only to code you trust. Printing it shows no key.
 - A missing power or a wrong key throws. No answer holds a password hash, a session or a code.
@@ -546,7 +546,7 @@ fn show() {
 - `login` takes a GET or POST that comes from your own site. A return from another service needs one more step on your site first.
 - `setAddress` counts as unconfirmed. `setPassword` keeps the 15 characters.
 - ⚠️ A session of `login` counts as a fresh sign-in. For an account without a password it can make a named token and delete the account. So give `signIn` only to code that may do both.
-- `importAccount` keeps an Argon2id hash with this provider's settings (`m=19456,t=2,p=1`). A bcrypt or other hash is dropped, and the person signs in by link or resets the password. A person with a correct but too short password is refused and gets a reset mail.
+- `importAccount` keeps an Argon2id hash with this provider's settings (`m=19456,t=2,p=1`). With `keepOldHash: true` it also keeps [an older Argon2 hash](#accounts-of-another-system). A bcrypt or other hash is dropped, and the person signs in by link or resets the password. A person with a correct but too short password is refused and gets a reset mail.
 
 ## Application responsibilities
 
@@ -585,3 +585,20 @@ echo advice("passwordpassword", "sam@example.test")
 | `problems` | Empty when nothing was found |
 
 ⚠️ It knows common words, keyboard rows and repeats, not every leaked password. A score of 4 is no proof. It does not change what the provider accepts.
+
+## Accounts of another system
+
+```text
+accounts->importAccount(row.email, row.password, row.name,
+    createdAt: row.createdAt, keepOldHash: true, id: row.id)
+```
+
+| Argument | Effect |
+| --- | --- |
+| `keepOldHash: true` | Keeps an `argon2id` or `argon2i` hash (version 19) up to `m=65536`, `t=4`, `p=4`. The first sign-in replaces it with this provider's own |
+| `id:` | The account keeps its number, so records of yours still point at it. Import the lowest first: a number that was given once, or a lower one, gives null |
+
+- ⚠️ While an old hash waits, every refused sign-in takes 600 ms, so the time does not tell whose address has one.
+- A bcrypt hash is not kept yet.
+- The `subject` of an account is always new. Keep the old one in `facts` if you need it.
+

@@ -16,6 +16,15 @@ export fn verifyPassword(password: string, hash: string): bool {
     return result == "1"
 }
 
+/// `verifyPassword` that also takes an Argon2id or Argon2i hash of another system,
+/// up to 64 MiB and 4 passes. For passwords you keep yourself and moved here. After
+/// a true answer, store `hashPassword(password)` when `needsRehash` says so. Needs
+/// `kscript-services` 0.1.0-rc.37.
+export fn verifyOldPassword(password: string, hash: string): bool => holds(["crypto.verifyOldPassword", password, hash])
+
+/// Whether a stored hash was made with other settings than `hashPassword` uses now.
+export fn needsRehash(hash: string): bool => not hash->startsWith("$argon2id$v=19$m=19456,t=2,p=1$")
+
 /// Returns the HMAC-SHA256 of a message as 64 lowercase hexadecimal characters.
 export fn hmacSha256(key: string, message: string): string => request(["crypto.hmacSha256", key, message])
 

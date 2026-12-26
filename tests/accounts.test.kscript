@@ -83,6 +83,13 @@ assert(imported?.user?.facts?.old_id == "7" and accounts->importAccount(none) ==
 let hash = "$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHRzb21lc2FsdA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 let kept = accounts->importAccount("kept@example.test", hash)
 assert(kept?.hasPassword == true)
+// An older hash and the number the account had, both only on request.
+let older = hash->replace("t=2", "t=3")
+assert(accounts->importAccount("dropped@example.test", older)?.hasPassword == false)
+let carried = accounts->importAccount("carried@example.test", older, keepOldHash: true, id: 900)
+assert(carried?.hasPassword == true and carried?.user?.id == 900)
+assert(accounts->importAccount("late@example.test", id: 900) == null and accounts->importAccount("late@example.test", id: 12) == null)
+assert(accounts->importAccount("late@example.test", id: 901)?.user?.id == 901)
 
 let gone = accounts->delete(id)
 assert(gone?.subject == subject and accounts->find(id) == null and accounts->delete(id) == null)

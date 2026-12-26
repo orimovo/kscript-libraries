@@ -224,6 +224,41 @@ fn verify_password(password: &str, encoded: &str) -> bool {
         .is_ok()
 }
 
+// Argon2 as another system made it, such as at an import that asked to keep it.
+// The bounds keep one sign-in at 64 MiB and a few passes. Our own settings are
+// not one of these.
+fn other_profile(encoded: &str) -> Option<PasswordHash<'_>> {
+    if encoded.len() > 256 || own_profile(encoded).is_some() {
+        return None;
+    }
+    let hash = PasswordHash::new(encoded).ok()?;
+    let params = argon2::Params::try_from(&hash).ok()?;
+    (matches!(hash.algorithm.as_str(), "argon2id" | "argon2i")
+        && hash.version == Some(19)
+        && params.m_cost() <= 65_536
+        && params.t_cost() <= 4
+        && params.p_cost() <= 4
+        && hash.salt.is_some()
+        && hash
+            .hash
+            .is_some_and(|output| (16..=64).contains(&output.len())))
+    .then_some(hash)
+}
+
+// The hash that an account holds: ours, or one kept from another system.
+fn verify_stored(password: &str, encoded: &str) -> bool {
+    if verify_password(password, encoded) {
+        return true;
+    }
+    !password.is_empty()
+        && password.len() <= 1024
+        && other_profile(encoded).is_some_and(|hash| {
+            Argon2::default()
+                .verify_password(password.as_bytes(), &hash)
+                .is_ok()
+        })
+}
+
 fn own_profile(encoded: &str) -> Option<PasswordHash<'_>> {
     let hash = PasswordHash::new(encoded).ok()?;
     (encoded.len() <= 128
@@ -401,6 +436,9 @@ fn crypto_basic(fields: &[String]) -> Reply {
         [op, password, encoded] if op == "crypto.verifyPassword" => {
             u8::from(verify_password(password, encoded)).to_string()
         }
+        [op, password, encoded] if op == "crypto.verifyOldPassword" => {
+            u8::from(verify_stored(password, encoded)).to_string()
+        }
         [op] if op == "crypto.randomToken" => token()?,
         [op, text] if op == "crypto.sha256" => digest(text),
         [op, key, message] if op == "crypto.hmacSha256" => {
@@ -486,6 +524,8 @@ impl Identity {
         db.execute_batch(
             "
             CREATE INDEX IF NOT EXISTS session_user ON sessions(user_id);
+            CREATE INDEX IF NOT EXISTS users_old_hash ON users(id)
+                WHERE substr(password_hash,1,31)<>'$argon2id$v=19$m=19456,t=2,p=1$' AND password_hash<>'!';
             CREATE TABLE IF NOT EXISTS browsers (
                 digest TEXT PRIMARY KEY,
                 user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
@@ -773,6 +813,19 @@ impl Identity {
         })
     }
 
+    // Whether an account still waits for its first sign-in with a hash of
+    // another system. The index of the same condition keeps this one lookup.
+    fn holds_old_hashes(&self) -> bool {
+        self.db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM users INDEXED BY users_old_hash
+                 WHERE substr(password_hash,1,31)<>'$argon2id$v=19$m=19456,t=2,p=1$' AND password_hash<>'!')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap_or(true)
+    }
+
     /// Every way in with a password: a browser, a login for a program, or a
     /// named token. `open` makes the credential in the same transaction.
     fn by_password(
@@ -784,9 +837,15 @@ impl Identity {
     ) -> Reply {
         let start = Instant::now();
         let result = self.checked_password(email, password, guest, open);
-        // One refusal also writes a mail. Hide the time that takes.
-        if result == Err("credentials") && self.outbox.is_some() {
-            pad(start, REFUSED);
+        if result == Err("credentials") {
+            // A hash of another system takes longer to check than ours. While the
+            // store holds one, a refusal does not say whose address it was.
+            if self.holds_old_hashes() {
+                pad(start, REFUSED_OLD);
+            } else if self.outbox.is_some() {
+                // One refusal also writes a mail. Hide the time that takes.
+                pad(start, REFUSED);
+            }
         }
         result
     }
@@ -819,7 +878,7 @@ impl Identity {
             hash_password(password)?;
             return Err("credentials");
         };
-        if !verify_password(password, &hash) {
+        if !verify_stored(password, &hash) {
             return Err("credentials");
         }
         if password.chars().count() < MINIMUM_PASSWORD {
@@ -830,6 +889,13 @@ impl Identity {
             }
             return Err("credentials");
         }
+
+        // A hash of another system becomes one of ours at the first sign-in.
+        // Never hold a write lock during Argon2.
+        let renewed = match other_profile(&hash) {
+            Some(_) => Some(hash_password(password)?),
+            None => None,
+        };
 
         let tx = self
             .db
@@ -846,6 +912,13 @@ impl Identity {
             .map_err(|_| "storage")?;
         if !current {
             return Err("credentials");
+        }
+        if let Some(renewed) = renewed {
+            tx.execute(
+                "UPDATE users SET password_hash=?2 WHERE id=?1",
+                params![id, renewed],
+            )
+            .map_err(|_| "storage")?;
         }
         // AUTOINCREMENT keeps later guesses distinct even if another worker
         // already cleared all earlier records during password verification.
@@ -973,7 +1046,7 @@ impl Identity {
         validate_new_password(password)?;
         self.reserve_attempt(&attempt_key("verify", &address), None)?
             .ok_or("credentials")?;
-        if !verify_password(current, &hash) {
+        if !verify_stored(current, &hash) {
             return Err("credentials");
         }
         let next = hash_password(password)?;
@@ -1114,6 +1187,8 @@ impl Identity {
 // Both hide how long a write took. A public endpoint still needs its own limit.
 const QUEUED: Duration = Duration::from_millis(50);
 const REFUSED: Duration = Duration::from_millis(100);
+/// Longer than the slowest hash that an import may keep.
+const REFUSED_OLD: Duration = Duration::from_millis(600);
 
 fn pad(start: Instant, floor: Duration) {
     std::thread::sleep(floor.saturating_sub(start.elapsed()));

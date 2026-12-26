@@ -76,4 +76,11 @@ for wrong in ["", "fixture-cron-token-012", "fixture-cron-token-01234", "Fixture
 let tiny: hidden string = "short"
 let accepted = "{crypto.sameSecret("short", tiny)}" catch CryptoService => "refused"
 assert(accepted == "refused")
+
+// A hash that was moved here, and when to renew one.
+let stored = crypto.hashPassword("fixture passphrase only")
+assert(crypto.verifyOldPassword("fixture passphrase only", stored) and not crypto.needsRehash(stored))
+assert(not crypto.verifyOldPassword("fixture passphrase onl", stored))
+assert(crypto.needsRehash(stored->replace("t=2", "t=4")) and crypto.needsRehash("$2y$12$anything"))
+assert(not crypto.verifyOldPassword("fixture passphrase only", stored->replace("m=19456", "m=1048576")))
 echo "crypto passed"
