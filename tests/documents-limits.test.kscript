@@ -24,4 +24,18 @@ assert(over(fn() => pdf.bytes(document.new()->text((0..4500)->map(fn(i) => docum
 // More footnotes than one list holds.
 assert(over(fn() => document.new()->markdown(("^[a]"->repeat(2400) + "\n\n")->repeat(6))) == "bytes")
 
+// A grid draws a line under every row, which counts like a row. A row here is 407
+// characters of text, so 1,228 rows below the head fit and 1,229 do not.
+fn tall(count: int): document.Document => document.new()->table(["a", "b"], (0..count)->map(fn(r): list => r == 0 ? ["w"->repeat(400), "x"] : ["x", "y"]), lines: grid)
+assert(over(fn() => tall(1228)->toText()) == "")
+assert(over(fn() => tall(1229)->toText()) == "letters in a table as text")
+assert(over(fn() => tall(1300)->toText()) != "")
+
+// Letters of several bytes pass the count of characters and stop at the count of bytes.
+assert(over(fn() => document.new()->table(["a", "b"], (0..700)->map(fn(r): list => ["猫"->repeat(400), "x"]), lines: grid)->toText()) != "")
+
+// The lines of a grid do not count against the 10,000 pieces that a list holds.
+let long = document.new()->table(["a"], (0..5001)->map(fn(r): list => ["x"]), caption: "Rows", lines: grid)->toText()
+assert(long->contains("Rows\n\na\n-\nx") and long->endsWith("x\n"))
+
 echo "documents-limits"
