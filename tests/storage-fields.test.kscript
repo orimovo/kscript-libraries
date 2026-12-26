@@ -234,5 +234,39 @@ assert(Step->ownedBy("ann")->update(step.id, text: "y").text == "y")
 assert(Step->ownedBy("ann")->save((Step->ownedBy("ann")->find(step.id) ?? throw ModelError "gone")->set("text", "z")).text == "z")
 assert(Step->anyOwner()->delete(step.id))
 
+// A list in `params` stands for its values, so no placeholder is numbered by hand (09-084).
+for slug in ["list-a", "list-b", "list-c"] => Page->create(slug: slug)
+fn slugs(found: sql.Rows): string => found.ok ? found.rows->map(fn(row) => "{row.slug}")->join(",") : found.code
+let wanted = ["list-a", "list-c"]
+let listed = "SELECT slug FROM pages WHERE slug IN ($1) AND id > $2 ORDER BY slug"
+assert(slugs(sql.query(listed, params: [wanted, 0])) == "list-a,list-c")
+assert(slugs(sql.query("SELECT slug FROM pages WHERE id > $1 AND slug IN ($2) ORDER BY slug", params: [0, wanted])) == "list-a,list-c")
+assert(slugs(sql.query("SELECT slug FROM pages WHERE slug IN ($1) OR slug IN ($2) OR slug IN ($1) ORDER BY slug", params: [["list-a"], ["list-b"]])) == "list-a,list-b")
+// A `$1` inside a text or a comment is not a placeholder.
+let quotedOne = sql.query("SELECT '$1' AS slug FROM pages /* $2 */ WHERE slug IN ($1) -- $3", params: [["list-b"]])
+assert(slugs(quotedOne) == "$1")
+// An empty list, a list in a list and a placeholder that does not match the params are refused.
+let none: list<string> = []
+assert(slugs(sql.query("SELECT slug FROM pages WHERE slug IN ($1)", params: [none])) == "sql_bind")
+assert(slugs(sql.query("SELECT slug FROM pages WHERE slug NOT IN ($1)", params: [none])) == "sql_bind")
+assert(slugs(sql.query("SELECT slug FROM pages WHERE slug IN ($1)", params: [[["list-a"]]])) == "sql_bind")
+assert(slugs(sql.query("SELECT slug FROM pages WHERE slug IN ($2)", params: [wanted])) == "sql_bind")
+assert(slugs(sql.query("SELECT slug FROM pages", params: [wanted])) == "sql_bind")
+assert(slugs(sql.query("SELECT slug FROM pages WHERE slug IN ($1) AND slug <> 'a\\'", params: [wanted])) == "sql_bind")
+assert(slugs(sql.query("SELECT slug FROM pages WHERE slug IN ($1) AND slug <> $q$a$q$", params: [wanted])) == "sql_bind")
+assert(slugs(sql.query("SELECT slug FROM pages WHERE slug IN ($1) AND slug <> 'open", params: [wanted])) == "sql_bind")
+assert(slugs(sql.query("SELECT slug FROM pages WHERE slug IN ($1) /* /* */", params: [wanted])) == "sql_bind")
+assert(slugs(sql.query("SELECT slug FROM pages WHERE slug IN ($1) AND slug = ANY(ARRAY[$2])", params: [wanted, "list-a"])) == "sql_bind")
+assert(slugs(sql.query("SELECT slug AS a$1 FROM pages WHERE slug IN ($1)", params: [wanted])) == "sql_bind")
+// 256 values together are the most for one statement.
+fn numbered(count: int): list<string> {
+    var found: list<string> = []
+    for n in 0..count => found = found->push("n{n}")
+    return found
+}
+assert(slugs(sql.query("SELECT slug FROM pages WHERE slug IN ($1)", params: [numbered(256)])) == "")
+assert(slugs(sql.query("SELECT slug FROM pages WHERE slug IN ($1)", params: [numbered(257)])) == "sql_bind")
+assert(sql.execute("DELETE FROM pages WHERE slug IN ($1)", params: [["list-a", "list-b", "list-c"]]).affected == 3)
+
 assert(sql.rollback(migration.plan(plan, sql.dialect())).ok)
 echo "storage passed"
