@@ -1,0 +1,6 @@
+# Group N2: data and queues
+
+| Row | What | Test |
+| --- | --- | --- |
+| 09-131 | A fault in a migration plan names the migration and the step | `libraries/kscript-migration/src/migration.test.kscript` |
+| 09-114, 15-121 | Already built: `kscript db seed [NAME]` and `fresh --seed` | `tests/database_command.py` (`seeders`, `confirmed`) |

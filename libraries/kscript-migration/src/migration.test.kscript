@@ -145,3 +145,15 @@ fn testHandBuiltMigrationsAreRevalidated() {
     }], "sqlite") catch => null
     assert(unknownStep == null)
 }
+
+fn testAFaultNamesTheMigrationAndTheStep() {
+    migration addPages {
+        table("books") {
+            integer("width")
+            dropColumn("missing")
+        }
+    }
+    var said = ""
+    try { let _ = migration.plan([books(), addPages], "sqlite") } catch MigrationError as why { said = why.message }
+    assert(said->contains("addPages") and said->contains("step 2") and said->contains("dropColumn books"))
+}
