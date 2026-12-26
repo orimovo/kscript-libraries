@@ -169,4 +169,19 @@ fn names_and_files_are_checked_at_the_start() {
     ] {
         assert!(open(settings.clone()).is_err(), "{settings}");
     }
+    // One database behind two spellings of its URL, refused before any connection.
+    let short = "postgresql://app@127.0.0.1/shop";
+    let long = "postgresql://app@127.0.0.1:5432/shop";
+    for settings in [
+        serde_json::json!({"database": short, "databases": {"reports": long}}),
+        serde_json::json!({"databases": {"a": short, "b": long}}),
+        serde_json::json!({"jobs": short, "jobsNamed": {"slow": long}}),
+        serde_json::json!({"jobsNamed": {"a": short, "b": long}}),
+    ] {
+        assert_eq!(
+            open(settings.clone()).err(),
+            Some("configuration"),
+            "{settings}"
+        );
+    }
 }

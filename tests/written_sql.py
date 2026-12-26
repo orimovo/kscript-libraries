@@ -26,6 +26,8 @@ CALLS = {
     "sql.execute.text": "sql.execute({})",
     "sql.executeReturning.text": "sql.executeReturning({})",
     "sql.migration.down": "sql.migration(1, [], [{}])",
+    # A database's name, which data must not pick.
+    "sql.on.name": "sql.on({})",
     "sql.migration.up": "sql.migration(1, [{}], [])",
     "sql.query.text": "sql.query({})",
     "sql.statement.text": "sql.statement({})",
@@ -59,7 +61,7 @@ NOT_SQL = set("""
     migration.enum.values migration.json.name migration.password.name migration.seed.name
     migration.uuid.name orm.linkSchema.dialect orm.model.key orm.model.nullable orm.model.table
     orm.ownedBy.owner orm.rules.terms orm.schema.dialect orm.search.text sql.adopt.ending
-    sql.columns.table sql.hasTable.name sql.indexes.table sql.on.name sql.references.table
+    sql.columns.table sql.hasTable.name sql.indexes.table sql.references.table
 """.split())
 
 # A list, map or value of any type can hold text too. These take migrations and
