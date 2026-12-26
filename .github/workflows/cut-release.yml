@@ -23,19 +23,15 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          repository: orimovo/kscript-lang
-          ref: main
-          path: compiler
-          persist-credentials: false
-      - id: compiler
-        working-directory: compiler
-        run: |
-          set -euo pipefail
-          echo "version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])')" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
           fetch-depth: 0
           persist-credentials: false
+      # The same choice as the release itself, so the preview leaves out the same.
+      - id: compiler
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 -B tools/compilers.py gate | tee -a "$GITHUB_OUTPUT"
       - name: Show what this release would publish
         env:
           GH_TOKEN: ${{ github.token }}

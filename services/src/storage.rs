@@ -11,6 +11,7 @@ mod sqlite;
 use crate::flight::Flight;
 pub use log::Log;
 use open::{Control, Open};
+use std::collections::VecDeque;
 use std::path::Path;
 use std::slice::Iter;
 use std::sync::Arc;
@@ -31,6 +32,9 @@ const UNDONE: [&str; 3] = ["refused", "dry", "failed"];
 const MAX_PARAMS: usize = 256;
 const MAX_SQL: usize = 65536;
 const CACHE_SIZE: usize = 64;
+/// The statements that `sql.sent` gives, and how much of each.
+const KEPT: usize = 100;
+const KEPT_CHARS: usize = 300;
 type Result<T> = std::result::Result<T, &'static str>;
 
 pub struct Storage {
@@ -38,6 +42,32 @@ pub struct Storage {
     /// `atomic` in kscript/sql began it and nothing has ended it yet.
     open: Option<Open>,
     log: Option<Log>,
+    sent: Sent,
+}
+
+/// What this worker has sent to the database, so that a test can count the
+/// queries of a page. Statement texts only, never their values.
+#[derive(Default)]
+struct Sent {
+    count: u64,
+    last: VecDeque<String>,
+}
+
+impl Sent {
+    fn keep(&mut self, statement: &Statement) {
+        self.count += 1;
+        if self.last.len() == KEPT {
+            self.last.pop_front();
+        }
+        self.last
+            .push_back(statement.text.chars().take(KEPT_CHARS).collect());
+    }
+
+    fn reply(&self) -> Vec<String> {
+        std::iter::once(self.count.to_string())
+            .chain(self.last.iter().cloned())
+            .collect()
+    }
 }
 
 enum Backend {
@@ -55,7 +85,6 @@ impl Storage {
     }
 
     /// `ca` names the only authority to trust for a PostgreSQL TLS connection.
-    #[cfg(test)]
     pub fn open_with(url: &str, ca: Option<&str>, private: bool) -> Result<Self> {
         Self::open_logged(url, ca, private, None)
     }
@@ -76,6 +105,7 @@ impl Storage {
             backend: backend?,
             open: None,
             log,
+            sent: Sent::default(),
         })
     }
 
@@ -149,6 +179,13 @@ impl Storage {
     }
 
     fn answer(&mut self, fields: &[String], flight: Option<&Arc<Flight>>) -> Result<Vec<String>> {
+        // It reads this worker's memory, so it needs no database.
+        if fields.first().is_some_and(|op| op == "sql.sent") {
+            return match fields.len() {
+                1 => Ok(self.sent.reply()),
+                _ => Err(INVALID),
+            };
+        }
         let request = Request::parse(fields)?;
         if let Backend::Closed(path) = &self.backend {
             if let Request::Adopt(copy) = request {
@@ -171,6 +208,11 @@ impl Storage {
             Request::Adopt(_) => return Err("adopted"),
             request => request,
         };
+        match &request {
+            Request::Query(s) | Request::Execute(s) | Request::Returning(s) => self.sent.keep(s),
+            Request::Transaction(batch) => batch.iter().for_each(|s| self.sent.keep(s)),
+            _ => {}
+        }
         if let Some(open) = &mut self.open {
             // Its own history belongs to no other transaction.
             if matches!(request, Request::Migrations(_)) {

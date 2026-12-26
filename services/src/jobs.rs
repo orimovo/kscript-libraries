@@ -16,6 +16,8 @@ type Reply = Result<Vec<String>>;
 const MAX_PAYLOAD: usize = 65_536;
 const MAX_KEY: usize = 256;
 pub(crate) const MONTH: i64 = 2_592_000;
+/// The longest a new job may wait. A retry or an interval stays within a month.
+const YEAR: i64 = 366 * 86_400;
 const MINUTE: i64 = 60_000;
 /// Rows one `queue.clear` removes, so that no write takes long.
 const CLEAR: i64 = 1_000;
@@ -286,7 +288,7 @@ impl Jobs {
                 Ok(vec![])
             }
             ("enqueue", [name, data, delay, max, key]) => {
-                let delay = bound(delay, 0, MONTH)?;
+                let delay = bound(delay, 0, YEAR)?;
                 one(store.enqueue(job(name, data, max)?, delay, text(key, MAX_KEY)?)?)
             }
             ("reserve", [name, ttl]) => self.reserve(name, ttl, None),

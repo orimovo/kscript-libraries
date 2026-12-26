@@ -296,6 +296,9 @@ fn answer(used: Element, event: map): any {
     }
     let choices = used.choices
     if event.kind == "choose" and choices != null {
+        // Two choices can share a label, so the place counts where it still fits.
+        let at: int = event->get("at", -1)
+        if at >= 0 and at < choices.length and choices[at].label == event.value { return {state: change(choices[at].value)} }
         for each in choices { if each.label == event.value { return {state: change(each.value)} } }
     }
     return null

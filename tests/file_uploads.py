@@ -77,6 +77,11 @@ routes {
     post("/beside", beside)
 }
 """
+MANY = """import "kscript/http" as http
+let request = http.receive(20000000)
+let kept = (request.parts ?? [])->filter(fn(part: http.Part) => part.file == null and part.text != null)
+http.respond(request, request.status, "{kept.length}")
+"""
 PNG = b"\x89PNG\r\n\x1a\n\x00\xff"
 JPG = b"\xff\xd8\xff\xe0\x00"
 # What a visitor calls a file, what is in it, and what the program sees.
@@ -337,6 +342,56 @@ def patient(address):
         assert stream.recv(65536).startswith(b"HTTP/1.1 200")
 
 
+def many(kscript, root):
+    """The texts of one form stay below a total, however large each one may be."""
+    app = project(root, MANY, listen="kscript/http")
+    manifest = json.loads((app / "kscript.json").read_text())
+    (app / "kscript.json").write_text(json.dumps({**manifest, "http": {"formLimit": "896KB"}}))
+    data = root / "many"
+    data.mkdir()
+    subprocess.run([kscript, "lock", "main.kscript"], cwd=app, check=True, capture_output=True)
+    sent = form(*[text(f"t{number}", "x" * 300_000) for number in range(10)], file("photo", "a.png", PNG))
+    with listening([kscript, "run", "main.kscript", "--listen", "127.0.0.1:0", "--write", str(data), "--locked"], app) as address:
+        assert post(address, "/", sent)[0::2] == (200, b"3")
+
+
+SLOW = """import "kscript/http" as http
+import "kscript/routes" as routes
+import "acme/nap" as nap
+
+struct Photo with [http.Upload] { rule size <= 5000000 }
+struct Album { title: string, photo: Photo }
+
+fn pause(): map => nap.nap(["-c", "import time; time.sleep(6)"])
+fn save(album: Album): string {
+    let slept = pause()
+    return "{album.photo.size}"
+}
+routes {
+    post("/save", save)->timeout(30s)
+    post("/usual", save)
+}
+"""
+
+
+def slow(kscript, root):
+    """An upload over 1 MiB to a route with ->timeout has that time once all of it is in."""
+    app = project(root, SLOW, extra={"nap": "export fn nap(args: list<string>): map => hostProcess(args, 1m)\n"})
+    manifest = json.loads((app / "kscript.json").read_text(encoding="utf-8"))
+    manifest["dependencies"]["acme/nap"] = {"path": "nap", "host": ["exec"]}
+    (app / "kscript.json").write_text(json.dumps(manifest), encoding="utf-8")
+    subprocess.run([kscript, "lock", "main.kscript"], cwd=app, check=True, capture_output=True)
+    data = root / "slow"
+    data.mkdir()
+    command = [kscript, "serve", "main.kscript", "--port", "0", "--write", str(data), "--exec", str(Path(sys.executable).resolve()), "--locked"]
+    photo = PNG + bytes(1_500_000)
+    sent = form(text("title", "t"), file("photo", "a.png", photo))
+    with listening(command, app, 1) as address:
+        assert post(address, "/save", sent)[0::2] == (200, str(len(photo)).encode())
+        # The same upload where the route has no time of its own: 5 seconds.
+        assert post(address, "/usual", sent)[0] == 500
+
+
 def main():
     kscript = str(Path(sys.argv[1]).resolve())
     with tempfile.TemporaryDirectory() as temp:
@@ -353,6 +408,7 @@ def main():
         done = subprocess.run([kscript, "lock", "main.kscript"], cwd=app, capture_output=True, text=True)
         assert done.returncode != 0 and json.loads(done.stdout)["diagnostics"][0]["code"] == "KS_PRIVATE", done
 
+        slow(kscript, root)
         app = project(root, MAIN)
         (app / "who.kscript").write_text(WHO)
         subprocess.run([kscript, "lock", "main.kscript"], cwd=app, check=True, capture_output=True)
@@ -389,6 +445,7 @@ def main():
             with listening(command(), app, 1) as address:
                 assert post(address, "/albums", form(text("title", "t"), file("photo", "a", PNG)))[0] == 500
                 assert post(address, "/single", form(file("file", "x", b"\xff" * (1 << 20))))[0] == 413
+        many(kscript, root)
     print("file uploads: VM and standalone passed")
 
 

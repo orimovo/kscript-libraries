@@ -1,7 +1,9 @@
 //! State shared by every worker using one store: a bounded cache, leased
 //! locks and fixed-window limits. This checks every field and leaves the rest
 //! to a file of one host or a server that many hosts reach. The store owns the
-//! clock. Keys and lock tokens are stored as digests only.
+//! clock. Keys and lock tokens are stored as digests only. A value written with
+//! a group is the one exception: its key stays readable, so that the group can
+//! be listed, until the value goes.
 mod pg;
 mod redis;
 mod sqlite;
@@ -19,6 +21,8 @@ type Reply = Result<Vec<String>, &'static str>;
 type Result<T, E = &'static str> = std::result::Result<T, E>;
 
 const MAX_KEY_CHARS: usize = 256;
+/// Names of one listing.
+const MAX_NAMES: i64 = 1_000;
 const MAX_VALUE: usize = 1_000_000;
 const MAX_TTL_MS: i64 = 604_800_000;
 const MAX_LEASE_MS: i64 = 86_400_000;
@@ -80,6 +84,18 @@ struct Entry<'a> {
     key: &'a str,
     data: &'a str,
     ttl: i64,
+    /// The group and the key as it was written, only for a listed value.
+    named: Option<(&'a str, &'a str)>,
+}
+
+impl Entry<'_> {
+    /// What it counts against `maxBytes`.
+    fn size(&self) -> i64 {
+        let named = self
+            .named
+            .map_or(0, |(group, name)| group.len() + name.len());
+        (self.data.len() + named) as i64
+    }
 }
 
 struct Allowance {
@@ -116,6 +132,9 @@ trait Store: Send {
     fn take(&mut self, key: &str, limit: i64, per: i64, cost: i64) -> Result<Allowance>;
     fn peek(&mut self, key: &str, limit: i64, per: i64) -> Result<Allowance>;
     fn reset(&mut self, key: &str) -> Result<bool>;
+    /// The keys of the live values of a group, in the order of their bytes,
+    /// after `after` and at most `limit`.
+    fn names(&mut self, group: &str, after: &str, limit: i64) -> Result<Vec<String>>;
     /// The process has to end, see `Target::lost`.
     fn lost(&self) -> bool {
         false
@@ -129,6 +148,14 @@ fn key(value: &str) -> Result<String, &'static str> {
         return Err("input");
     }
     Ok(digest(value))
+}
+
+/// A group or a key that is kept as it is. No store takes a NUL in a text.
+fn label(text: &str) -> Result<&str, &'static str> {
+    if text.is_empty() || text.chars().count() > MAX_KEY_CHARS || text.contains('\0') {
+        return Err("input");
+    }
+    Ok(text)
 }
 
 fn value(text: &str) -> Result<&str, &'static str> {
@@ -152,7 +179,12 @@ fn window(allowance: Allowance) -> Reply {
 
 fn entry<'a>(key: &'a str, data: &'a str, ttl: &str) -> Result<Entry<'a>> {
     let (data, ttl) = (value(data)?, bound(ttl, 1, MAX_TTL_MS)?);
-    Ok(Entry { key, data, ttl })
+    Ok(Entry {
+        key,
+        data,
+        ttl,
+        named: None,
+    })
 }
 
 impl Shared {
@@ -201,9 +233,21 @@ impl Shared {
         let store = &mut self.0;
         match (op.strip_prefix("shared.").ok_or("operation")?, rest) {
             ("get", [name]) => Ok(store.get(&key(name)?)?.into_iter().collect()),
-            (op @ ("put" | "add"), [name, data, ttl]) => {
-                let winner = store.put(&entry(&key(name)?, data, ttl)?, op == "add")?;
+            (op @ ("put" | "add"), [name, data, ttl, group @ ..]) if group.len() <= 1 => {
+                let digest = key(name)?;
+                let mut entry = entry(&digest, data, ttl)?;
+                if let [group] = group {
+                    entry.named = Some((label(group)?, label(name)?));
+                }
+                let winner = store.put(&entry, op == "add")?;
                 Ok(vec![winner.unwrap_or_else(|| data.to_owned())])
+            }
+            ("keys", [group, after, limit]) => {
+                let after = match after.as_str() {
+                    "" => "",
+                    after => label(after)?,
+                };
+                store.names(label(group)?, after, bound(limit, 1, MAX_NAMES)?)
             }
             ("forget", [name]) => flag(store.forget(&key(name)?)?),
             ("timeLeft", [name]) => Ok(store

@@ -19,6 +19,6 @@
 - A wrong password against PostgreSQL 17 in Docker was logged without the password, by hand on macOS.
 - `anyPublicOrigin` also refuses the addresses of this machine's interfaces.
 - `proxyAuthEnv` needs the host to pass a variable to the provider (11-033).
-- `kscript-services` 0.1.0-rc.35, the same number as PR 242.
+- `kscript-services` 0.1.0-rc.36. `logDatabaseErrors` does not cover the named `databases` of main yet.
 - Left: 11-008 needs chunked upload into mail. 10-099 needs a try against a real RustFS server.
 - Not tested here: Linux and Windows, and a real company proxy.

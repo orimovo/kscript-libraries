@@ -438,3 +438,51 @@ fn testDatePatternType() {
         assert(refusedPattern(bad))
     }
 }
+
+fn refusedSpan(text: string): bool {
+    let _: calendar.Span = text catch Type => return true
+    return false
+}
+
+fn spanned(from: string, span: string): string? {
+    let typed: calendar.Span = span
+    return calendar.formatDate(calendar.addSpan(calendar.parseDate(from), typed))
+}
+
+fn testSpanType() {
+    for good in ["5y10mo", "1y", "3mo", "2w", "10d", "-1y2mo3w4d", "0d", "1y3d"] {
+        assert(not refusedSpan(good))
+    }
+    for bad in ["", "-", "5m", "1h", "10mo5y", "1 y", "y", "1.5y", "--1d", "12345y", "1d1d", "+1d", "1Y"] {
+        assert(refusedSpan(bad))
+    }
+}
+
+fn testAddSpan() {
+    assert(spanned("2020-01-15", "5y10mo") == "2025-11-15")
+    assert(spanned("2024-02-29", "1y") == "2025-02-28")
+    assert(spanned("2024-01-31", "1mo1d") == "2024-03-01")
+    assert(spanned("2024-03-31", "-1mo") == "2024-02-29")
+    assert(spanned("2024-03-01", "-1w1d") == "2024-02-22")
+    assert(spanned("2024-03-01", "0d") == "2024-03-01")
+    assert(spanned("9999-12-31", "1d") == null)
+    assert(spanned("0001-01-01", "-1d") == null)
+    assert(spanned("2024-01-01", "9999y99999mo999999w9999999d") == null)
+    assert(calendar.addSpan(null, "1y") == null)
+}
+
+fn testSpanBetween() {
+    let day = fn(text: string) => calendar.parseDate(text)
+    assert(calendar.spanBetween(day("2020-01-15"), day("2025-11-15")) == "5y10mo")
+    assert(calendar.spanBetween(day("2024-01-01"), day("2024-01-01")) == "0d")
+    assert(calendar.spanBetween(day("2024-01-31"), day("2024-02-28")) == "28d")
+    assert(calendar.spanBetween(day("2025-11-15"), day("2020-01-15")) == "-5y10mo")
+    assert(calendar.spanBetween(day("2024-01-01"), null) == null)
+    // What is measured leads from the first date to the second.
+    for start in ["2023-01-29", "2023-01-31", "2024-02-29", "2023-12-31", "2023-05-15"] {
+        for end in ["2023-01-28", "2023-02-28", "2024-03-01", "2023-03-30", "2025-02-28", "2021-07-04"] {
+            let span = calendar.spanBetween(day(start), day(end)) ?? "0d"
+            assert(spanned(start, span) == end)
+        }
+    }
+}

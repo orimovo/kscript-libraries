@@ -3,6 +3,7 @@
   "dependencies": {
     "kscript/ai": { "path": "kscript-ai", "service": true },
     "kscript/bucket": { "path": "kscript-bucket", "service": true, "write": true, "edit": true, "handlers": true },
+    "kscript/calendar": { "path": "kscript-calendar" },
     "kscript/client": { "path": "kscript-client", "service": true },
     "kscript/component": { "path": "kscript-component" },
     "kscript/convert": { "path": "kscript-convert" },

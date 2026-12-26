@@ -14,10 +14,10 @@
           "client.kscript": "dfcc7ad42748c15537d052f31b9fa270315d66b58459d72ec941f2233ada9855",
           "types.kscript": "a9109f9b38f575f562f4fe9205a5aba616028480cfaa8482425b60419f3b043f"
         },
-        "sha256": "e41ed2d2f2dbf2b10e4546777b989b396f0fcade54eea1e05c0d940f113461dc",
-        "version": "0.1.0-rc.16"
+        "sha256": "61a1cfad04af8908bb6e27e45cc0faf19399f17a61ee75ee1268394b89738931",
+        "version": "0.1.0-rc.17"
       },
-      "sha256": "0f22bca80af909e68a3bcfb0fa70fbba6c4695426a2410cb648bc373e8c78a5f"
+      "sha256": "644119450c3acd2aaf1bcdb6bf546f434113b03e101f437944228b80a02bbbaa"
     },
     "kscript-html/src/index.kscript": {
       "imports": {},
@@ -34,12 +34,12 @@
         "name": "kscript/http",
         "parts": {
           "status.kscript": "09e4717632283a2e2f97f2fbc7f0084c3bdb376261d394c4592e02844121a837",
-          "types.kscript": "2bab27276311c39863de24ccef568a9c55a00fc93b4cf535b11d14fa478793b9"
+          "types.kscript": "f1e9454ae77995cb0b83141c6bad4a7722c62a4c85a602d6a3adb490b0c4bb10"
         },
-        "sha256": "daea37c5eb19dfb799c6f582d0a89c88830319e6e1d49721dc7be3ace5f9136e",
-        "version": "0.3.0-rc.14"
+        "sha256": "e5c0339bf4ff263e02b7b6b1849762703a95bbf9f0edc81f619956e16b8b4b10",
+        "version": "0.3.0-rc.16"
       },
-      "sha256": "0af0613f68c24d35e7ea93788f07c392bab9c94faea705b458f533f3a6fa5c89"
+      "sha256": "c6a4b7df7f883f55c256762766751c9ecd37e89c9571b85b8ce6ddda58b92f6a"
     },
     "kscript-middleware/src/index.kscript": {
       "imports": {
@@ -73,10 +73,10 @@
       "imports": {},
       "manifest": {
         "name": "kscript/query",
-        "sha256": "b74804610f1028a79c77eac635f4ad666c29f929d60ddbc30d4a84e3cc152282",
-        "version": "0.1.0-rc.4"
+        "sha256": "a672b198f9798fe6f286832a9d44ae35cd97cd1a84f0c23193216df2d0bbf108",
+        "version": "0.1.0-rc.5"
       },
-      "sha256": "9275a998bd5bb2f238270c016032ffb70bad42a6d2055aeaf705a6c53ccea7d7"
+      "sha256": "d207ec3276800879423ae8e9c53aae40271e9d9ee9606d0d7f851e56a57acf48"
     },
     "kscript-router/src/index.kscript": {
       "imports": {},
@@ -100,10 +100,10 @@
       "manifest": {
         "listenDelegated": true,
         "name": "kscript/routes",
-        "sha256": "7d5f0674d3433e907e67e35d4a0cf29ab17b6d1185ad3f408ea93212510fe9f2",
-        "version": "0.6.0-rc.22"
+        "sha256": "b7599530cb6d83d7fb6f5d2d4bfeae2b7bce22cd974236342750d632aba814dd",
+        "version": "0.6.0-rc.25"
       },
-      "sha256": "d5b13d8ec646939034d4914476e09e3ac8b0728cf719558a5199dcd7e8842af2"
+      "sha256": "d6f6069e13b3382fa43fe732197dd251a24ab96169a176e55a3044ab7a791cba"
     },
     "kscript-view/src/index.kscript": {
       "imports": {
@@ -127,10 +127,10 @@
         "parts": {
           "types.kscript": "e6d1694b53827017d7a547a2d19563e8ed1512b0d9cd6e5e8fa96cedef0384c5"
         },
-        "sha256": "314162c28f01071b0181037eaf3c78c6c2657ddfa44d59907494b64c490a8bfc",
-        "version": "0.1.0-rc.25"
+        "sha256": "d505e7acb63325b34e0f18ded929cd4ac0bed1b3f3443c67fc7a835a72b11ef0",
+        "version": "0.1.0-rc.26"
       },
-      "sha256": "527ac243fa72b3d1186b2d17076871ba0c90b33890072b94542ed20a3552225f"
+      "sha256": "c76f585e58edce5c2158b9887bc4c60d012614a359f8bab538537ff08715387e"
     },
     "main.kscript": {
       "imports": {
