@@ -68,9 +68,12 @@ export interface Prepared {
 /// Where a queue keeps its jobs. `service` is the store of the provider. Whoever runs the program
 /// chooses it in the provider's configuration: a file, or a PostgreSQL database for many servers.
 export enum Driver { service }
+/// The job that a worker runs now. `attempt` is 1 on the first try, and `attempts` is how many
+/// the queue allows.
+export interface Running { id: int, attempt: int, attempts: int, queue: slug }
 /// A queue declared with `queue Reading(retries: 3) { }`. `retries` is the number of attempts
 /// before a job is dead-lettered, or kept as failed when no target is set.
 export interface Queue {
     name: slug, driver: Driver, retries: Attempts, backoff: duration, lease: duration,
-    deadLetter: slug?, labels: map?
+    deadLetter: slug?, labels: map?, waits: list<duration>?, retryFor: duration?
 }

@@ -231,6 +231,12 @@ impl Store for Sqlite {
         Ok(self.change(sql, params![id, lease, delay])? > 0)
     }
 
+    fn give_up(&mut self, id: i64, lease: &str) -> Result<bool> {
+        let sql = "UPDATE jobs SET attempts=max_attempts, lease_hash=NULL, available_at=unixepoch('subsec')
+             WHERE id=?1 AND lease_hash=?2";
+        Ok(self.change(sql, params![id, lease])? > 0)
+    }
+
     fn failed(&mut self, name: &str) -> Result<i64> {
         let sql = format!("SELECT count(*) FROM jobs WHERE {FAILED}");
         self.0.query_row(&sql, [name], count).map_err(storage)

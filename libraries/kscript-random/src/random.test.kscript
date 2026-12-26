@@ -40,3 +40,33 @@ fn testIds() {
         }
     }
 }
+
+fn testIdsFromNames() {
+    // The example of RFC 9562, appendix B.2. The others are from Python's hashlib.
+    let dns: uuid = "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
+    let cases = [["www.example.com", "5c146b14-3c52-8afd-938a-375d0df1fbf6"],
+                 ["", "4ebc3bf9-4458-8d83-baae-f9d9dc2ad979"],
+                 ["joan@example.com", "e39cdf1c-0da4-82f3-b5ed-c7eccfad2292"],
+                 ["é"->repeat(100), "8a004943-5422-885f-8dcd-7c0944347d0e"],
+                 // 55 and 56 bytes with the namespace: the last of one block, the first of two.
+                 ["x"->repeat(39), "2661ec78-a256-8696-b65a-5806f0b1625b"],
+                 ["x"->repeat(40), "3d517f24-a78d-8c0e-bfb6-b9a767a54804"],
+                 ["x"->repeat(1000), "81565fc4-60f0-84dd-8e0e-1fd8a26deeaa"]]
+    for row in cases {
+        let id: uuid = row[1]
+        assert(random.uuidFor(row[0], namespace: dns) == id)
+    }
+    assert(random.uuidFor("a", namespace: dns) != random.uuidFor("a", namespace: random.uuid()))
+}
+
+fn testLongNames() {
+    let space: uuid = "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
+    let most: uuid = "463f4794-2197-8861-897c-6e6592aad932"
+    assert(random.uuidFor("x"->repeat(4096), namespace: space) == most)
+    var refused = 0
+    for name in ["x"->repeat(4097), "é"->repeat(2049), "é"->repeat(5001)] {
+        try { echo random.uuidFor(name, namespace: space) } catch random.NameTooLong { refused += 1 }
+    }
+    try { echo random.uuidFor("x"->repeat(1000000), namespace: space) } catch random.NameTooLong { refused += 1 }
+    assert(refused == 4)
+}
