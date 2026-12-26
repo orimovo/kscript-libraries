@@ -9,6 +9,7 @@ orm Tag { id: orm.Id, name: string, books: orm.ManyToMany<Book> }
 orm Note { id: orm.Id, author_id: Author.Id, text: string }
 orm Post with [orm.Timestamps, orm.SoftDeletes] { id: orm.Id, author_id: Author.Id, title: string }
 orm Span { id: orm.Id, starts: int, ends: int, rule starts < ends }
+orm Draft(unique: [["owner", "title"]]) with [orm.Owned] { id: orm.Id, title: string }
 orm Job { id: orm.Id, rank: int, state: string = "new", note: string? = null, secret: hidden string? = null, batch: string?(unique) = null }
 orm Video { id: orm.Id, title: string, notes: orm.HasMany<Comment>(by: .target) }
 orm Clip { id: orm.Id, title: string, notes: orm.HasMany<Comment>(by: .target) }
@@ -25,7 +26,7 @@ orm Box(table: "h1") { id: orm.Id, name: string, items: orm.HasMany<Item>(by: .b
 orm Item { id: orm.Id, box_id: Box.Id }
 orm Crate(table: "l1") { id: orm.Id, name: string, tags: orm.ManyToMany<Tag> }
 
-let plan = [database.tables([Author, Book, Tag, Note, Post, Span, Video, Clip, Comment, Club, Person, Seat, Topic, Entry, Reply, Box, Item, Crate, Job])]
+let plan = [database.tables([Author, Book, Tag, Note, Post, Span, Video, Clip, Comment, Club, Person, Seat, Topic, Entry, Reply, Box, Item, Crate, Job, Draft])]
 assert(database.migrate(plan) == 1)
 
 let ada = Author->create(name: "Ada")
@@ -324,6 +325,30 @@ let binned = Post->create(author_id: ada.id, title: "binned")
 assert(Post->delete(binned.id))
 assert(Post->where(title: "binned")->claim(5, title: "taken")->isEmpty())
 assert(Post->withDeleted()->where(title: "binned")->count() == 1)
+
+// What a guest made goes to the account in one statement.
+let guest = Draft->ownedBy("guest-1")
+let account = Draft->ownedBy("user-1")
+for title in ["one", "two"] { let made = guest->create(title: title) }
+let kept = account->create(title: "mine")
+let other = Draft->ownedBy("guest-2")->create(title: "theirs")
+assert(guest->where(title: "one")->handOver("user-1") == 1 and account->count() == 2 and guest->count() == 1)
+assert(guest->handOver("user-1") == 1 and account->count() == 3 and guest->count() == 0)
+assert(guest->handOver("user-1") == 0)
+assert(Draft->ownedBy("guest-2")->count() == 1)
+// A value the new owner has already moves nothing.
+let again = guest->create(title: "mine")
+fn moves(rows: orm.Model, to: string): bool {
+    let moved = rows->handOver(to) catch Conflict => return false
+    return true
+}
+assert(not moves(guest, "user-1") and guest->count() == 1 and account->count() == 3)
+fn refusedOwner(rows: orm.Model, to: string): bool {
+    let moved = rows->handOver(to) catch ModelError => return true
+    return false
+}
+assert(refusedOwner(Draft->anyOwner(), "user-1") and refusedOwner(Draft, "user-1"))
+assert(refusedOwner(guest, "") and refusedOwner(guest, "guest-1") and refusedOwner(Job->where(rank: 1), "user-1"))
 
 assert(sql.rollback(migration.plan(plan, sql.dialect())).ok)
 echo "storage passed"
