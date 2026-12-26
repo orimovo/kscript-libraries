@@ -64,7 +64,7 @@ The library calls the handler here, so a handler that reads a file or the enviro
 | `jobs` | One to sixteen jobs. Each must list the queue, otherwise `WorkerError` before anything is reserved |
 | `take`, `settle`, `answered`, `threw`, `refused` | Used by `kscript worker` |
 | `Outcome.status` | `done`, `retried`, `deadLettered` or `idle` |
-| `Outcome.code` | Why an attempt failed: `rejected` (bad payload), `failed` (handler said false), `threw`, `unclaimed` (no listed job owns it) or `lost` (a worker died in the last attempt of a [batch](../kscript-job/README.md#many-jobs-at-once) job) |
+| `Outcome.code` | Why an attempt failed: `rejected` (bad payload), `failed` (handler said false), `threw`, `gaveUp` ([`job.giveUp`](../kscript-job/README.md#the-running-job-and-giving-up)), `unclaimed` (no listed job owns it) or `lost` (a worker died in the last attempt of a [batch](../kscript-job/README.md#many-jobs-at-once) job) |
 
 Write the block at the top level of the entry (a loop is fine), because a function cannot see a queue block.
 
@@ -72,7 +72,8 @@ Write the block at the top level of the entry (a loop is fine), because a functi
 
 | Attempt | What happens |
 | --- | --- |
-| Failure before the last | Retried after the queue's `backoff` |
+| Failure before the last | Retried after the queue's `backoff`, or the next of its [`waits`](../kscript-queue/README.md#queue-blocks) |
+| `job.giveUp`, or the next try is later than `retryFor` | As the last attempt, and the outcome is `deadLettered` also without a target |
 | Last attempt (`retries`) with `deadLetter:` | The payload moves to the dead-letter queue as `kdead1:<JSON>` and the original is acknowledged |
 | Last attempt without a target | The queue keeps the job in its failed list, with the reason beside it |
 

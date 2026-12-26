@@ -31,23 +31,105 @@ from compiler_range import satisfies
 PACKAGES = {p.name: p for tree in ("libraries", "providers") for p in (ROOT / tree).glob("kscript-*")}
 # Make a disappeared fence or a new example that needs a fixture visible in CI.
 INVENTORY = {
-    0: "debug docs ide lsp mcp oidc service worker",
-    1: "backups cache caddy chrome clock collections csv docs-site fly json "
-       "kubernetes lets-encrypt mailpit mariadb markdown mask meilisearch "
-       "middleware mysql net nginx policy postgres query random redis-provider "
-       "router run rustfs search service-plan session shared socket static-site "
-       "storage style systemd test valkey website xml zip",
-    2: "convert crypto html invoice latex math money openapi process providers "
-       "redis release schedule search-server settings test-app timezone view word",
-    3: "bucket database desktop docker i18n job sql terminal web",
-    4: "graph http pdf",
-    5: "ai calendar migration server",
-    6: "io mail orm",
-    7: "document queue",
-    8: "client",
-    9: "component",
-    10: "auth",
-    12: "routes",
+    "ai": 5,
+    "auth": 10,
+    "backups": 1,
+    "bucket": 3,
+    "cache": 1,
+    "caddy": 1,
+    "calendar": 5,
+    "chrome": 1,
+    "client": 8,
+    "clock": 1,
+    "collections": 1,
+    "color": 1,
+    "component": 9,
+    "convert": 2,
+    "country": 1,
+    "crypto": 2,
+    "csv": 1,
+    "database": 3,
+    "debug": 0,
+    "desktop": 3,
+    "docker": 3,
+    "docs": 0,
+    "docs-site": 1,
+    "document": 7,
+    "fly": 1,
+    "graph": 6,
+    "html": 2,
+    "http": 4,
+    "i18n": 3,
+    "ide": 0,
+    "invoice": 2,
+    "io": 6,
+    "job": 4,
+    "json": 1,
+    "kubernetes": 1,
+    "latex": 2,
+    "lets-encrypt": 1,
+    "lsp": 0,
+    "mail": 6,
+    "mailpit": 1,
+    "mariadb": 1,
+    "markdown": 3,
+    "mask": 1,
+    "math": 2,
+    "mcp": 0,
+    "meilisearch": 1,
+    "middleware": 1,
+    "migration": 5,
+    "money": 2,
+    "mysql": 1,
+    "net": 1,
+    "nginx": 1,
+    "oidc": 0,
+    "openapi": 2,
+    "orm": 9,
+    "pdf": 4,
+    "policy": 1,
+    "postgres": 1,
+    "process": 2,
+    "providers": 2,
+    "query": 1,
+    "queue": 8,
+    "random": 1,
+    "redis": 2,
+    "redis-provider": 1,
+    "release": 2,
+    "router": 1,
+    "routes": 12,
+    "run": 1,
+    "rustfs": 1,
+    "schedule": 2,
+    "search": 1,
+    "search-server": 2,
+    "server": 5,
+    "service": 0,
+    "service-plan": 1,
+    "session": 1,
+    "settings": 2,
+    "shared": 1,
+    "socket": 1,
+    "sql": 3,
+    "static-site": 1,
+    "storage": 1,
+    "style": 1,
+    "systemd": 1,
+    "terminal": 3,
+    "test": 1,
+    "test-app": 2,
+    "timezone": 2,
+    "units": 1,
+    "url": 3,
+    "valkey": 1,
+    "view": 2,
+    "web": 3,
+    "website": 1,
+    "word": 2,
+    "worker": 0,
+    "xml": 1,
+    "zip": 1,
 }
 # What the model says to each example of kscript/ai.
 SAID = {
@@ -87,11 +169,30 @@ NEEDS_HOST = {
     "search-server:2": "Meilisearch server",
     "socket:1": "upgraded WebSocket connection",
 }
-DELEGATED = set("ai auth bucket client crypto database job mail migration oidc orm queue redis schedule search-server session shared sql worker".split())
+DELEGATED = {
+    "ai",
+    "auth",
+    "bucket",
+    "client",
+    "crypto",
+    "database",
+    "job",
+    "mail",
+    "migration",
+    "oidc",
+    "orm",
+    "queue",
+    "redis",
+    "schedule",
+    "search-server",
+    "session",
+    "shared",
+    "sql",
+    "worker",
+}
 
 
 def inventory():
-    expected = {name: n for n, names in INVENTORY.items() for name in names.split()}
     found, totals = {}, Counter()
     for folder in sorted(PACKAGES.values()):
         package = folder / "kscript.json"
@@ -116,7 +217,7 @@ def inventory():
         found[slug] = len(examples)
         for index, code in enumerate(examples, 1):
             yield f"{slug}:{index}", code, examples[0]
-    assert found == expected, (found, expected)
+    assert found == INVENTORY, (found, INVENTORY)
     print(f"{len(found)} packages, {dict(totals)} fenced examples")
 
 
@@ -233,7 +334,7 @@ def exercise(cli, version, ahead, service, root, case, code, first):
         entry = "probe.test.kscript"
     grants = []
     # A file of kscript db is no program: it asks for nothing.
-    if case.startswith(("ai:", "crypto:", "queue:", "schedule:", "session:", "shared:", "sql:", "orm:", "mail:", "database:2", "database:3")) or case in ("component:9", "job:1", "migration:5", "routes:8"):
+    if case.startswith(("ai:", "crypto:", "queue:", "schedule:", "session:", "shared:", "sql:", "orm:", "mail:", "database:2", "database:3")) or case in ("component:9", "job:1", "job:2", "migration:5", "routes:8"):
         db = app / "data.sqlite"
         config = {"database": str(db)}
         if case.startswith(("ai:", "session:")) or case == "component:9":

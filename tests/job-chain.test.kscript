@@ -1,0 +1,191 @@
+import "kscript/job" as job
+import "kscript/queue" as queue
+import "kscript/worker" as worker
+
+queue Letters {}
+queue First(retries: 2, backoff: 0s) {}
+queue Second(retries: 1, backoff: 0s) {}
+queue Parcels(retries: 5, backoff: 0s, deadLetter: Letters) {}
+queue Patient(retries: 5, waits: [0s, 1h]) {}
+queue Hurried(retries: 5, waits: [1m], retryFor: 30s) {}
+queue Timely(retries: 3, waits: [0s], retryFor: 1h) {}
+
+// An error of the program's own, with a name close to the library's.
+error GiveUp {}
+
+fn note(text: string): bool => queue.enqueue("ran", text) > 0
+
+job Resize(queues: [First]) {
+    n: int
+    fn handle(item: Resize): bool => note("resize {item.n}")
+}
+// Fails until somebody puts a token into "allow".
+job Publish(queues: [Second]) {
+    n: int
+    fn handle(item: Publish): bool {
+        if queue.reserve("allow") == null => return false
+        return note("publish {item.n}")
+    }
+}
+job Charge(queues: [First, Parcels]) {
+    card: string
+    fn handle(item: Charge): bool {
+        return job.giveUp("card declined")
+    }
+}
+job Own(queues: [First]) {
+    n: int
+    fn handle(item: Own): bool {
+        throw GiveUp "not the library's"
+    }
+}
+job Later(queues: [Patient, Hurried, Timely]) {
+    n: int
+    fn handle(item: Later): bool {
+        let now = job.current()
+        return note("try {now?.attempt}/{now?.attempts} {now?.queue} {now?.id}") and now?.attempt == item.n
+    }
+}
+
+fn ran(): list<string> {
+    var seen: list<string> = []
+    for turn in 0..50 {
+        let held = queue.reserve("ran")
+        if held == null => break
+        seen = seen->push(held.payload)
+        let gone = held->ack()
+    }
+    return seen
+}
+
+fn steps(): queue.Prepared => job.chain([Resize->prepare(n: 1), Publish->prepare(n: 2), Resize->prepare(n: 3)])
+
+// ---- A chain ----
+
+// A fake has each step, in order.
+let seen = job.fake()->add(steps())
+assert(seen->count(Resize) == 2 and seen->count(Publish) == 1)
+assert(seen.dispatched->map(fn(item) => item.name) == ["Resize", "Publish", "Resize"])
+
+let id = steps()->send()
+assert(First->waiting()->map(fn(item) => item.job) == ["Resize"] and Second->waiting() == [])
+let turn1 = worker(queue: First, jobs: [Resize], maxIdlePolls: 1) { }
+assert(turn1.status == worker.Status.done)
+assert(Second->waiting()->map(fn(item) => item.job) == ["Publish"] and First->size() == 0)
+assert(ran() == ["resize 1"])
+
+// A step that fails for good stops the rest, and is listed by its own name.
+let turn2 = worker(queue: Second, jobs: [Publish], maxIdlePolls: 1) { }
+assert(turn2.code == "failed")
+assert(First->size() == 0 and ran() == [])
+let failed = Second->failures()
+assert(failed.length == 1 and failed[0].job == "Publish")
+
+// Running it again goes on from there, once each.
+assert(queue.enqueue("allow", "yes") > 0 and Second->rerun(failed[0].id))
+let turn3 = worker(queue: Second, jobs: [Publish], maxIdlePolls: 1) { }
+assert(turn3.status == worker.Status.done)
+let turn4 = worker(queue: First, jobs: [Resize], maxIdlePolls: 1) { }
+assert(turn4.status == worker.Status.done)
+assert(ran() == ["publish 2", "resize 3"])
+assert(First->size() + Second->size() == 0 and First->failures() == [] and Second->failures() == [])
+
+// Forgetting a failed step leaves nothing of the chain behind.
+let again = steps()->send()
+let turn5 = worker(queue: First, jobs: [Resize], maxIdlePolls: 1) { }
+assert(turn5.status == worker.Status.done)
+let turn6 = worker(queue: Second, jobs: [Publish], maxIdlePolls: 1) { }
+assert(turn6.code == "failed")
+assert(Second->forget(Second->failures()[0].id) and First->size() + Second->size() == 0)
+assert(ran() == ["resize 1"])
+
+// ---- Giving up ----
+
+let card = Charge->dispatch(card: "1")
+let gone = worker(queue: First, jobs: [Charge], maxIdlePolls: 1) { }
+assert(gone.status == worker.Status.deadLettered and gone.code == queue.gaveUp)
+assert(First->size() == 0)
+let why = First->failures()
+assert(why.length == 1 and why[0].attempts == 1 and why[0].job == "Charge")
+assert(why[0].error == "JobGivenUp" and why[0].message == "card declined")
+// It runs again like any failed job.
+assert(First->rerun(why[0].id) and First->size() == 1)
+let turn7 = worker(queue: First, jobs: [Charge], maxIdlePolls: 1) { }
+assert(turn7.code == queue.gaveUp)
+assert(First->forgetAll() == 1)
+
+let parcel = Charge->dispatch(card: "2", on: Parcels)
+let turn8 = worker(queue: Parcels, jobs: [Charge], maxIdlePolls: 1) { }
+assert(turn8.status == worker.Status.deadLettered)
+assert(Parcels->size() == 0 and Parcels->failures()->map(fn(item) => item.deadLettered) == [true])
+
+// An error of the program's own that has the same name is an error like any other.
+let own = Own->dispatch(n: 1)
+let first = worker(queue: First, jobs: [Own], maxIdlePolls: 1) { }
+assert(first.status == worker.Status.retried and first.code == "threw" and First->size() == 1)
+assert(First->clear() == 1)
+
+fn refuse(text: string): queue.Answer {
+    return queue.giveUp("no")
+}
+let plain = queue.enqueue("first", "text")
+assert(queue.work(First, refuse, maxIdlePolls: 1).status == queue.Ended.deadLettered and First->size() == 0)
+assert(First->forgetAll() == 1)
+
+// Without a dead-letter queue the job stays where it is, so its ID and its key hold.
+let once = Charge->dispatch(card: "4", key: "once")
+let turnOnce = worker(queue: First, jobs: [Charge], maxIdlePolls: 1) { }
+assert(turnOnce.status == worker.Status.deadLettered and turnOnce.id == once)
+assert(First->failures()->map(fn(item) => item.id) == [once] and First->failures()[0].attempts == 1)
+assert(Charge->dispatch(card: "4", key: "once") == once and First->size() == 0)
+assert(First->forgetAll() == 1)
+
+// A payload that has no room in a letter is given up all the same.
+let large = queue.enqueue("parcels", "x"->repeat(65500), maxAttempts: 5)
+assert(queue.work(Parcels, refuse, maxIdlePolls: 1).status == queue.Ended.deadLettered)
+assert(Parcels->size() == 0 and queue.failed("parcels") == 1)
+// With it, the letter of the job above.
+assert(Parcels->failures()->map(fn(item) => item.id)->contains(large))
+assert(Parcels->forgetAll() == 2)
+
+// A job of a batch gives up at once too, and the batch ends.
+let both = job.batch("cards", [Charge->prepare(card: "3")])
+let turn9 = worker(queue: First, jobs: [Charge], maxIdlePolls: 1) { }
+assert(turn9.code == queue.gaveUp)
+assert(turn9.status == worker.Status.deadLettered)
+assert(job.progress("cards")?.failed == 1 and job.progress("cards")?.finished == true)
+
+// ---- Waits, the last moment and the running job ----
+
+assert(job.current() == null)
+let patient = Later->dispatch(n: 9)
+let turn10 = worker(queue: Patient, jobs: [Later], maxIdlePolls: 1) { }
+assert(turn10.status == worker.Status.retried)
+let turn11 = worker(queue: Patient, jobs: [Later], maxIdlePolls: 1) { }
+assert(turn11.status == worker.Status.retried)
+// The second wait is an hour, so the job is not due.
+let turn12 = worker(queue: Patient, jobs: [Later], maxIdlePolls: 1) { }
+assert(turn12.status == worker.Status.idle)
+assert(Patient->counts().delayed == 1 and job.current() == null)
+assert(ran() == ["try 1/5 patient {patient}", "try 2/5 patient {patient}"])
+assert(Patient->clear() == 1)
+
+// The next try would start after `retryFor`, so there is none.
+let late = Later->dispatch(n: 9, on: Hurried)
+let turn13 = worker(queue: Hurried, jobs: [Later], maxIdlePolls: 1) { }
+assert(turn13.status == worker.Status.deadLettered)
+assert(Hurried->size() == 0 and Hurried->failures()->map(fn(item) => item.attempts) == [1])
+assert(queue.failed("ks-since-{late}") == 0)
+
+// In time it is tried again, and a job that succeeds leaves nothing behind.
+let timely = Later->dispatch(n: 2, on: Timely)
+let turn14 = worker(queue: Timely, jobs: [Later], maxIdlePolls: 1) { }
+assert(turn14.status == worker.Status.retried)
+assert(queue.failed("ks-since-{timely}") == 1)
+let turn15 = worker(queue: Timely, jobs: [Later], maxIdlePolls: 1) { }
+assert(turn15.status == worker.Status.done)
+assert(queue.failed("ks-since-{timely}") == 0 and Timely->failures() == [])
+
+let pair = job.batch("late", [Later->prepare(n: 9, on: Hurried)])
+let turnLate = worker(queue: Hurried, jobs: [Later], maxIdlePolls: 1) { }
+assert(turnLate.status == worker.Status.deadLettered and queue.failed("ks-since-{turnLate.id}") == 0)

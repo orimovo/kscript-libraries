@@ -369,6 +369,28 @@ impl Store for Postgres {
         if added == Err(FULL) { Ok(None) } else { added }
     }
 
+    fn free(&mut self, key: &str) -> Result<bool> {
+        self.remove(
+            Keys::Locks,
+            "DELETE FROM locks WHERE key=$1 AND expires_at>clock_timestamp()",
+            &[&key],
+        )
+    }
+
+    fn left(&mut self, key: &str) -> Result<Option<i64>> {
+        let row = self.tables.single(|step| {
+            step.row(
+                concat!(
+                    "SELECT ",
+                    left!(),
+                    " FROM entries WHERE key=$1 AND expires_at>clock_timestamp()"
+                ),
+                &[&key],
+            )
+        })?;
+        Ok(row.map(|row| row.get(0)))
+    }
+
     fn unlock(&mut self, key: &str, lease: &str) -> Result<bool> {
         self.remove(
             Keys::Locks,
