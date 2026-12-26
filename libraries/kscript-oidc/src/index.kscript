@@ -59,12 +59,17 @@ fn parameter(pairs: list<list<string>>, name: string): string? {
 /// `maxAge` for the most seconds since the person last signed in. `finish`
 /// then fails unless the ID token has a recent `auth_time`. `prompt` is empty
 /// or `login`, and `maxAge` is 0 to 2592000. Anything else throws.
-export fn begin(request: http.Request, returnTo: string = "/", prompt: string = "", maxAge: int? = null): Signin? {
+///
+/// `loginHint` is the address that the provider may fill in, and `locales` the
+/// languages for its pages, such as `"da en"`.
+export fn begin(request: http.Request, returnTo: string = "/", prompt: string = "", maxAge: int? = null, loginHint: string = "", locales: string = ""): Signin? {
     if prompt != "" and prompt != "login" => throw OidcService "Invalid sign-in prompt"
     if maxAge != null and ((maxAge ?? 0) < 0 or (maxAge ?? 0) > 2592000) => throw OidcService "Invalid sign-in age"
     if request.method != "GET" { return null }
     let limit = maxAge == null ? "" : "{maxAge ?? 0}"
-    let reply = service.call(["oidc.begin", returnTo, prompt, limit])
+    var fields = ["oidc.begin", returnTo, prompt, limit]
+    if loginHint != "" or locales != "" { fields = fields->push(loginHint)->push(locales) }
+    let reply = service.call(fields)
     if not reply.ok and reply.code in ["unavailable", "limit"] { return null }
     if not reply.ok or reply.values.length != 3 or not isHex256(reply.values[0]) => throw OidcService "Sign-in could not start"
     let age = reply.values[1]->toInt(0)
@@ -77,6 +82,20 @@ fn ignored(): Finish => {outcome: Outcome.failed, returnTo: "/", cookies: []}
 
 fn finished(outcome: Outcome, returnTo: string): Finish {
     return {outcome: outcome, returnTo: returnTo, cookies: [clearLogin()]}
+}
+
+fn failed(returnTo: string, reason: Reason): Finish {
+    return {outcome: Outcome.failed, returnTo: returnTo, cookies: [clearLogin()], reason: reason}
+}
+
+fn why(word: string): Reason {
+    return match word {
+        "provider" => Reason.provider,
+        "callback" => Reason.callback,
+        "token" => Reason.token,
+        "removed" => Reason.removed,
+        _ => Reason.exchange,
+    }
 }
 
 /// Finish a sign-in on the callback. The session cookie uses `sameSite`,
@@ -101,17 +120,18 @@ export fn finish(request: http.Request, sameSite: http.SameSite = http.SameSite.
     let reply = service.call(["oidc.finish", login, state ?? "", code ?? "", error ?? ""])
     let values = reply.values
     if not reply.ok {
-        if reply.code == "unavailable" { return finished(Outcome.failed, "/") }
+        if reply.code == "unavailable" { return failed("/", Reason.unavailable) }
         throw OidcService "Sign-in could not finish"
     }
     if values.length == 1 and values[0] == "expired" { return stale }
     if values.length == 1 and values[0] == "mismatch" { return ignored() }
     if values.length == 2 and values[0] == "declined" { return finished(Outcome.declined, values[1]) }
-    if values.length == 2 and values[0] == "failed" { return finished(Outcome.failed, values[1]) }
-    if values.length != 8 or values[0] != "signed_in" or not isHex256(values[1]) => throw OidcService "Invalid sign-in result"
+    if values.length == 3 and values[0] == "failed" { return failed(values[1], why(values[2])) }
+    if values.length < 8 or values.length > 9 or values[0] != "signed_in" or not isHex256(values[1]) => throw OidcService "Invalid sign-in result"
     let session = cookie(sessionCookie(), values[1], values[2]->toInt(0), sameSite)
     let authTime: int? = values[7] == "" ? null : values[7]->toInt(0)
-    return {outcome: Outcome.signedIn, returnTo: values[3], cookies: [clearLogin(), session], account: account(values, 4), authTime: authTime}
+    let claims: map = values.length == 9 ? values[8]->parseJson() : {}
+    return {outcome: Outcome.signedIn, returnTo: values[3], cookies: [clearLogin(), session], account: account(values, 4), authTime: authTime, claims: claims}
 }
 
 fn visitor(): Viewer => {csrf: ""}
@@ -127,6 +147,19 @@ export fn viewer(request: http.Request): Viewer {
     let session = secret(request.headers, sessionCookie())
     if session == "" { return visitor() }
     return read(service.call(["oidc.session", session]))
+}
+
+/// The claims of the signed-in person that the provider's `claims` setting names,
+/// as they were at the sign-in. `null` for a visitor. Never key records or grant
+/// anything on a claim that the person can change at the provider.
+export fn claims(request: http.Request): map? {
+    let session = secret(request.headers, sessionCookie())
+    if session == "" { return null }
+    let reply = service.call(["oidc.claims", session])
+    if not reply.ok and reply.code == "credentials" { return null }
+    if not reply.ok or reply.values.length != 1 => throw OidcService "Invalid claims"
+    let found: map = reply.values[0]->parseJson()
+    return found
 }
 
 /// The signed-in account, for a handler or guard that asks for one. `null` for a
