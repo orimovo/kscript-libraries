@@ -426,6 +426,11 @@ export fn takeFiles(self: Scope): Scope {
     return matches(self) ? adding(self, "request", http.accept(self.request)) : self
 }
 
+/// `->timeout(30s)` gives one route longer than five seconds, up to 15 minutes.
+/// The time is written out. The compiler and the service do the rest.
+@internal
+export fn modifyTimeout(self: Scope, time: duration): Scope => self
+
 /// `->bodyLimit(4096)` refuses a larger body with 413 before the handler runs. It counts bytes, for any kind of body.
 @internal
 export fn modifyBodyLimit(self: Scope, bytes: BodyLimit): Scope {
