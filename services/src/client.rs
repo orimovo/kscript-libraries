@@ -173,7 +173,7 @@ impl Client {
         if self.proxy.is_some() {
             return Err("configuration");
         }
-        self.anywhere = Some(web::public);
+        self.anywhere = Some(web::reachable);
         Ok(self)
     }
 

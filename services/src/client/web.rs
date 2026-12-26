@@ -5,13 +5,26 @@ use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use std::{
     error::Error,
     fmt,
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs, UdpSocket},
 };
+
+/// Whether a request to an unlisted origin may go to this address: a public
+/// one that is not this machine's own.
+pub(super) fn reachable(address: IpAddr) -> bool {
+    public(address) && !own(address)
+}
+
+/// Whether an interface of this machine has the address: only then can a
+/// socket be bound to it. A machine that lets every address be bound
+/// (`ip_nonlocal_bind`) has no unlisted origin left.
+fn own(address: IpAddr) -> bool {
+    UdpSocket::bind((address, 0)).is_ok()
+}
 
 /// Whether an address belongs to the public internet. Anything that is not
 /// clearly public is not: this machine, private and local networks, the
 /// addresses of cloud platforms for their own data, and special blocks.
-pub(crate) fn public(address: IpAddr) -> bool {
+fn public(address: IpAddr) -> bool {
     match address {
         IpAddr::V4(v4) => public_v4(v4),
         IpAddr::V6(v6) => public_v6(v6),
@@ -102,6 +115,25 @@ impl Resolve for Public {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_addresses_of_this_machine_are_its_own() {
+        let mut here = vec!["127.0.0.1".parse().unwrap()];
+        // The address this machine would send from. No packet goes out.
+        let socket = UdpSocket::bind("0.0.0.0:0").unwrap();
+        if socket.connect("192.0.2.1:9").is_ok() {
+            here.push(socket.local_addr().unwrap().ip());
+        }
+        for address in here {
+            assert!(own(address), "{address}");
+            assert!(!reachable(address), "{address}");
+        }
+        for address in ["8.8.8.8", "2606:4700:4700::1111"] {
+            let address = address.parse().unwrap();
+            assert!(!own(address), "{address}");
+            assert!(reachable(address), "{address}");
+        }
+    }
 
     #[test]
     fn only_public_addresses_are_public() {

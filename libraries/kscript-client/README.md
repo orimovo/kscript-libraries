@@ -161,7 +161,7 @@ echo "{page.reply.status} {page.url} {page.redirects}"
 - A cookie goes back only to the host and port that set it. `Domain` is not followed.
 - A jar stops sending a cookie once its `Max-Age` or `Expires` has passed.
 - A cookie without `Path` is for the folder of the address that set it. `cookies()` shows its `path` as `""`.
-- Every address of a redirect has to be a granted origin. Another origin gets none of your headers but `Accept`, `Accept-Language` and `User-Agent`.
+- Every address of a redirect has to be a granted origin, or a public one with [`anyPublicOrigin`](../../services/README.md#call-any-public-address). ⚠️ With it, check a URL from a user: it and its redirects can name a listed origin, a private one too. Another origin gets none of your headers but `Accept`, `Accept-Language` and `User-Agent`.
 
 Forms, tries, redirects and cookies need `kscript-services` 0.1.0-rc.33. Check: `python3 -B tests/client_web.py KSCRIPT SERVICE`.
 

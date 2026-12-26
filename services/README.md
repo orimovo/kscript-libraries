@@ -677,11 +677,13 @@ The same program runs with either. Workers and servers that name the same place 
 | Rule for an unlisted origin | |
 | --- | --- |
 | Scheme | HTTPS only |
-| Address | Public. This machine, private and local networks, the addresses of cloud platforms for their own data and special blocks are refused with `denied` |
+| Address | Public. This machine and the addresses of its interfaces, private and local networks, the addresses of cloud platforms for their own data and special blocks are refused with `denied` |
 | Names | Looked up before the connection, which then uses the checked addresses. One refused address refuses the name |
 | Redirects | Never followed by the provider. [`follow`](../libraries/kscript-client/README.md#redirects-and-cookies) asks again, so every address is checked |
 
-Listed `origins` keep their own rules, so list a private API there. The check knows address ranges, not your network: a public address of this machine or its network passes. In an IPv6-only network with DNS64, a name with only IPv4 is refused. It cannot be used with `proxy`, which looks names up itself.
+⚠️ Listed `origins` keep their own rules, private ones too. A URL that comes from a user can name one of them, directly or through a redirect that `follow` takes. Check such a URL in the program before you ask for it.
+
+List a private API in `origins`. The check knows address ranges and the interfaces of this machine, not your network: a public address that leads back to either passes. On a machine with `ip_nonlocal_bind` every unlisted origin is refused. In an IPv6-only network with DNS64, a name with only IPv4 is refused. It cannot be used with `proxy`, which looks names up itself.
 
 ## Send requests through a proxy
 
