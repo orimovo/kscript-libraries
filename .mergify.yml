@@ -1,14 +1,10 @@
 extends: mergify-config
 
-# Up to four pull requests are tested at once, each on a draft that holds main and
-# the pull requests ahead of it, and they merge in order. batch_size stays 1, from
-# mergify-config, so each commit that lands is one that was tested.
+# One pull request is tested at a time, on the pull request itself, as in
+# mergify-config. Do not raise the number: with more than one, a pull request
+# whose own check failed can merge when the check of one behind it passes.
 merge_queue:
-  max_parallel_checks: 4
-  # Without this a pull request whose own check failed merges when the check of
-  # one behind it passes. Mergify removes the option on 2027-03-31 and replaces it
-  # with nothing: set max_parallel_checks back to 1 before then. Mergify may open a
-  # pull request that removes the line: set the 1 in that same pull request.
+  max_parallel_checks: 1
 
 # Stricter than the shared rule: a green pull request does not land by itself.
 # It lands once somebody has read it and set the label, or with `@mergifyio queue`.
