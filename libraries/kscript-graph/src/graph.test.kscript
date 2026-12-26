@@ -576,6 +576,12 @@ fn testLaysOutAGrid() {
         assert((from.x - to.x)->abs() + (from.y - to.y)->abs() == 1)
     }
     assert(graph.layout(graph.fromEdges([])) == [])
+    // Pinned nodes stay where their pins are.
+    let fixed = graph.layout(square, pins: [{node: "a", x: 5, y: 5}, {node: "b", x: 6, y: 5}])
+    assert(fixed->filter(fn(p) => p.node in ["a", "b"])->map(fn(p) => "{p.node} {p.x},{p.y}") == ["a 5,5", "b 6,5"])
+    // A drawing gives each node its column and line.
+    let corner = graph.layout(graph.fromEdges([["a", "b"], ["a", "c"]]), drawing: "a - b\n|\nc")
+    assert(corner->map(fn(p) => "{p.node} {p.x},{p.y}") == ["a 0,0", "b 1,0", "c 0,1"])
     for pins in [[{node: "z", x: 0, y: 0}], [{node: "a", x: 0, y: 0}, {node: "c", x: 0, y: 0}], [{node: "a", x: 0, y: 0}, {node: "b", x: 3, y: 0}], [{node: "a", x: 0, y: 0}, {node: "a", x: 1, y: 0}]] {
         assert(refused(fn() => graph.layout(square, pins: pins)))
     }
