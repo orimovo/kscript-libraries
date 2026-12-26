@@ -17,3 +17,37 @@ export fn near(actual: float, expected: float, tolerance: float) {
 }
 /// Leave this test out and count it as skipped, with the reason why.
 export fn skip(reason: string) { throw TestSkipped(message: reason) }
+
+/// What a script did: its exit code, what it printed and what went to its errors.
+export struct Ran { code: int, output: string, errors: string }
+
+/// One mistake of a file, as `kscript check` reports it.
+export struct Mistake { code: string, message: string, file: string, line: int }
+
+/// Runs a script of this project in a process of its own, with these words and this input. It has the access that this test run was given, and no more. The path is from the folder of the test file.
+export fn run(file: string, input: string = "", args: list<string> = []): Ran => hostTestRun(file, input, args)
+
+/// The mistakes of a file of this project. Nothing of it runs.
+export fn check(file: string): list<Mistake> => hostTestCheck(file)
+
+/// What `echo` printed while the function ran. It is left out of the report.
+export fn output(run: fn()): string {
+    let mark = hostTestMark()
+    run()
+    return hostTestPrinted(mark)
+}
+
+/// Fails the test when the function takes more steps than `steps`, and stops the test when it holds more than `memory` bytes. Both count the same on every machine.
+export fn within(run: fn(), steps: int? = null, memory: int? = null) {
+    let held = hostTestBudget(memory)
+    let before = hostTestSteps()
+    try {
+        run()
+    } catch broken {
+        hostTestRelease(held)
+        throw
+    }
+    let used = before - hostTestSteps()
+    hostTestRelease(held)
+    if steps != null and used > steps => throw TestFailure(message: "Too many steps", expected: steps, actual: used)
+}

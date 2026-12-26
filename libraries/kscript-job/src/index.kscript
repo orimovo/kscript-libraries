@@ -6,8 +6,11 @@ import "kscript/queue" as store
 /// The compiler describes each field of a `job Name(...) { … }` block. The
 /// library only receives these values, never the source.
 export interface FieldType { name: string, nullable: bool, refinement: string?, default: any }
+/// What a listener names with `on:`. `kscript/event` declares them.
+export interface Topic { name: string, fields: map }
 /// A declared job: its name, the queues it may run on, plus the declared field names.
-export interface Spec { name: string, queues: list<store.Queue>, fields: map }
+/// `topic` is the event that it listens to.
+export interface Spec { name: string, queues: list<store.Queue>, fields: map, topic: Topic? }
 /// A job recorded by `fake()` instead of reaching a queue.
 export interface Dispatched { name: string, queue: slug, payload: string, delaySeconds: int }
 export interface Fake { dispatched: list }
@@ -19,15 +22,16 @@ export const maxPayload: int = 8000
 
 /// `job SendDigest(queues: [Reading, Mail]) { title: string  fn handle(item: SendDigest): bool { … } }`
 /// declares the job, the record type `SendDigest` and the queues it may run on. The list holds
-/// one to sixteen distinct queue blocks. The first is the default for `dispatch`.
-export fn block(name: string, queues: list<store.Queue>): Spec {
+/// one to sixteen distinct queue blocks. The first is the default for `dispatch`. `on:` makes
+/// the job a listener of an event of `kscript/event`.
+export fn block(name: string, queues: list<store.Queue>, on: Topic? = null): Spec {
     if queues.length == 0 or queues.length > 16 => throw JobError "A job lists one to sixteen queues"
     var seen = []
     for each in queues {
         if seen->contains(each.name) => throw JobError "A job lists each queue once"
         seen = seen->push(each.name)
     }
-    return {name: name, queues: queues, fields: {}}
+    return {name: name, queues: queues, fields: {}, topic: on}
 }
 
 /// How one run of a job's handler ended. `code` is empty on success, else `rejected` (the
@@ -62,7 +66,7 @@ export fn requiredHandle(self: Spec, item: Self): bool => true
 export fn field(self: Spec, name: string, type: FieldType): Spec {
     if self.fields->has(name) or self.fields->keys().length >= 32 => throw JobError "Duplicate or too many job fields"
     let kind = type.nullable ? type.name + "?" : type.name
-    return {name: self.name, queues: self.queues, fields: self.fields->set(name, kind)}
+    return {name: self.name, queues: self.queues, fields: self.fields->set(name, kind), topic: self.topic}
 }
 
 fn encoded(value: any, depth: int): string {
@@ -191,6 +195,12 @@ export fn prepare(self: Spec, payload: Self, on: Self.queues? = null, delay: dur
     let seconds = wait(delay, at, target.connection ?? "")
     let due = at == null ? null : (calendar.toUnix(at) ?? 0) * 1000
     return {job: self.name, queue: target.name, payload: text, attempts: target.retries, delaySeconds: seconds, key: key, connection: target.connection, due: due}
+}
+
+/// Support for `kscript/event`: what `prepare` gives, from the fields as a map.
+export fn ready(self: Spec, data: map, key: string = ""): store.Prepared {
+    let target = self.queues[0]
+    return {job: self.name, queue: target.name, payload: stored(self, data), attempts: target.retries, delaySeconds: 0, key: key, connection: target.connection}
 }
 
 /// Jobs that run one after another, each only when the one before succeeded. A job that fails

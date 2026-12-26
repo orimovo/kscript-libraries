@@ -1,9 +1,10 @@
 //! The account record, what a person changes on it, and the powers over other
 //! people's accounts that an operator can give to one application.
 use super::{
-    Identity, Life, NO_PASSWORD, Purpose, Reply, address, attempt_key, bound, digest, guests,
-    hash_password, is_token, mailer, own_profile, passkeys, replace_password, revoke,
-    sweep_browsers, token, tokens, validate_new_password, verify_password, with_tokens,
+    Identity, Life, NO_PASSWORD, Purpose, Reply, address, attempt_key, bcrypt_hash, bound, digest,
+    guests,
+    hash_password, is_token, mailer, other_profile, own_profile, passkeys, replace_password, revoke,
+    sweep_browsers, token, tokens, validate_new_password, verify_stored, with_tokens,
 };
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use serde::Deserialize;
@@ -11,6 +12,8 @@ use serde_json::{Map, Value};
 use std::time::Duration;
 
 const VERSION: i32 = 1;
+/// The highest number that an import may keep, far above any old numbering.
+const MAX_ID: i64 = 1_000_000_000_000;
 /// How a session began, where it matters.
 pub(super) const PASSKEY: &str = "passkey";
 const FRESH_SECONDS: i64 = 600;
@@ -497,7 +500,7 @@ impl Identity {
                 self.reserve_attempt(&attempt_key("verify", &address), None)?
                     .ok_or("credentials")?,
             );
-            if !verify_password(password, &hash) {
+            if !verify_stored(password, &hash) {
                 return Err("credentials");
             }
         }
@@ -650,7 +653,7 @@ impl Identity {
                 let hash = if password.is_empty() {
                     NO_PASSWORD.to_owned()
                 } else {
-                    validate_new_password(password)?;
+                    validate_new_password(password, self.password_minimum)?;
                     hash_password(password)?
                 };
                 let verified = match verified.as_str() {
@@ -667,21 +670,46 @@ impl Identity {
                     }
                 })
             }
-            ("import", [email, encoded, name, facts, created, verified]) => {
+            ("import", [email, encoded, name, facts, created, verified, more @ ..]) => {
+                let (keep_old, wanted) = match more {
+                    [] => (false, None),
+                    [keep, id] if keep == "0" || keep == "1" => {
+                        let id = (!id.is_empty())
+                            .then(|| bound(id, 1, MAX_ID))
+                            .transpose()?;
+                        (keep == "1", id)
+                    }
+                    _ => return Err("input"),
+                };
                 let created = past(&self.db, created)?;
                 let verified = past(&self.db, verified)?;
                 // The verifier must never take its memory use from imported
-                // data, so only the provider's own settings are kept.
-                let kept = own_profile(encoded).is_some();
+                // data: only the provider's own settings are kept, and on request
+                // those of another system within fixed bounds.
+                let kept = own_profile(encoded).is_some()
+                    || (keep_old && (other_profile(encoded).is_some() || bcrypt_hash(encoded)));
                 let hash = if kept { encoded } else { NO_PASSWORD };
                 let profile = profile(&[name.clone(), facts.clone()])?;
-                let mut account = self.add(email, hash, &profile, |tx, user| {
+                let email = address(email)?;
+                let mut account = self.change(|tx| {
+                    let made = insert(tx, &email, hash, &profile)?.ok_or("duplicate")?;
+                    let mut user = identifier(&made[0])?;
+                    if let Some(wanted) = wanted {
+                        // The next number is one that nobody has had. A lower one
+                        // may be the number of a deleted account.
+                        if wanted < user {
+                            return Err("input");
+                        }
+                        tx.execute("UPDATE users SET id=?2 WHERE id=?1", params![user, wanted])
+                            .map_err(|_| "storage")?;
+                        user = wanted;
+                    }
                     tx.execute(
                         "UPDATE users SET created_at=?2,verified_at=?3 WHERE id=?1",
                         params![user, created, verified],
                     )
-                    .map(|_| ())
-                    .map_err(|_| "storage")
+                    .map_err(|_| "storage")?;
+                    Ok((find(tx, user)?, vec![]))
                 })?;
                 account.push(u8::from(kept).to_string());
                 Ok(account)
@@ -696,7 +724,7 @@ impl Identity {
             }
             ("setPassword", [id, password]) => {
                 let id = identifier(id)?;
-                validate_new_password(password)?;
+                validate_new_password(password, self.password_minimum)?;
                 let hash = hash_password(password)?;
                 self.change(|tx| {
                     find(tx, id)?;

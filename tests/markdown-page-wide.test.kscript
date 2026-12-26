@@ -1,0 +1,13 @@
+import "kscript/markdown" as markdown
+
+// `page` filled up to the size of its values: 300,000 counted at each use.
+
+let wide = markdown.page("\{\{a}}\n"->repeat(600), values: {a: "x"->repeat(500)})
+assert(wide.html->toString().length == 600 * 501 + 6)
+assert((markdown.page("\{\{a}}\n"->repeat(601), values: {a: "x"->repeat(500)}).title catch => err.type) == "MarkdownError")
+// A keyword of KScript code takes a `span` of its own.
+let coloured = markdown.page("```kscript\n\{\{a}}\n```", values: {a: ("let "->repeat(2000) + "\n")->repeat(4)})
+assert(coloured.html->toString()->countOf("<span class=\"keyword\">let</span>") == 8000)
+assert((markdown.page("```kscript\n\{\{a}}\n```", values: {a: ("let "->repeat(2000) + "\n")->repeat(5)}).title catch => err.type) == "MarkdownError")
+
+echo "markdown-page-wide"

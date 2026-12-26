@@ -15,7 +15,7 @@ fi
 list_packages "$cli" tests/failure_log.py \
   tests/web.py tests/http_policy.py tests/error_answers.py tests/http_answers.py \
   tests/http_requests.py tests/socket_server.py tests/middleware.py tests/typed_input.py \
-  tests/router.py tests/website.py tests/written_sql.py tests/test_app.py
+  tests/router.py tests/website.py tests/written_sql.py tests/test_app.py tests/test_calls.py
 "$runner" -B tests/reload.py "$cli"
 "$runner" -B tests/i18n.py "$cli"
 "$runner" -B tests/localized.py "$cli"

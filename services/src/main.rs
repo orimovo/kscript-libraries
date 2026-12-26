@@ -65,6 +65,9 @@ struct Config {
     #[serde(skip)]
     database_log: String,
     identity: Option<String>,
+    /// The shortest new password, 8 to 15. Only this file sets it.
+    #[serde(rename = "passwordMinimum")]
+    password_minimum: Option<usize>,
     #[serde(rename = "authThrottle", deserialize_with = "auth_throttle")]
     auth_throttle: Option<identity::AuthThrottle>,
     #[serde(rename = "recoveryOutbox")]
@@ -158,6 +161,8 @@ fn object<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(
 }
 
 struct Services {
+    /// What the site of a host says when it starts.
+    notices: Vec<String>,
     database: Option<storage::Storage>,
     databases: BTreeMap<String, storage::Storage>,
     redis_named: BTreeMap<String, redis::Keys>,
@@ -204,7 +209,14 @@ fn config(path: &Path) -> Result<Config, &'static str> {
     if bytes.len() > 65536 {
         return Err("configuration");
     }
-    serde_json::from_slice(&bytes).map_err(|_| "configuration")
+    let settings: Config = serde_json::from_slice(&bytes).map_err(|_| "configuration")?;
+    // Refused here, so that a minimum that is refused is never announced.
+    if let Some(minimum) = settings.password_minimum
+        && (settings.identity.is_none() || !identity::allows_minimum(minimum))
+    {
+        return Err("configuration");
+    }
+    Ok(settings)
 }
 
 impl Services {
@@ -368,7 +380,8 @@ impl Services {
                     .with_recovery_outbox(c.recovery_outbox.as_deref())?
                     .with_accounts(c.accounts, account_mail, c.codes)?
                     .with_passkeys(c.passkeys)?
-                    .with_tokens(c.tokens)
+                    .with_tokens(c.tokens)?
+                    .with_password_minimum(c.password_minimum)
             })
             .transpose()?;
         let oidc = match (c.oidc, &identity) {
@@ -377,7 +390,9 @@ impl Services {
             }
             _ => None,
         };
+        let notices = notices(c.password_minimum);
         Ok(Self {
+            notices,
             databases,
             redis_named,
             jobs_named,
@@ -584,9 +599,10 @@ fn serve(
     services: &mut Services,
 ) -> Result<(), &'static str> {
     let (jobs, next) = mpsc::sync_channel(0);
+    let notices = services.notices.clone();
     thread::Builder::new()
         .spawn(move || {
-            let mut intake = flight::Intake::default();
+            let mut intake = flight::Intake::saying(notices);
             let broken = loop {
                 match wire::read(&mut input) {
                     Ok(Some((fields, data))) => {
@@ -662,6 +678,49 @@ fn check(services: &mut Services, mut output: impl Write) -> Result<(), &'static
     found
 }
 
+/// The lines for the start log of a site.
+fn notices(password_minimum: Option<usize>) -> Vec<String> {
+    password_minimum
+        .map(|minimum| format!("passwordMinimum is {minimum}. The default is 15."))
+        .into_iter()
+        .collect()
+}
+
+/// Keeps what was read, so that it can be read again.
+struct Kept<R>(R, Vec<u8>);
+
+impl<R: Read> Read for Kept<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let count = self.0.read(buffer)?;
+        self.1.extend_from_slice(&buffer[..count]);
+        Ok(count)
+    }
+}
+
+/// A host asks `features` when its site starts, and waits for the lines for the
+/// start log, not for a store. So the stores are opened after the first frame:
+/// `features` is answered from the settings, and any other frame is read again
+/// once they are open. Without a frame they are opened too, so that what is
+/// wrong with them shows.
+fn start(
+    input: impl Read + Send + 'static,
+    mut output: impl Write,
+    settings: Config,
+) -> Result<(), &'static str> {
+    let mut kept = Kept(input, Vec::new());
+    if let Ok(Some((fields, data))) = wire::read(&mut kept)
+        && fields.first().is_some_and(|op| op == "features")
+        && let flight::Job::Answer(reply) =
+            flight::Intake::saying(notices(settings.password_minimum)).accept(fields, data)
+    {
+        wire::write(&mut output, reply.map(|values| (values, None)))?;
+        kept.1.clear();
+    }
+    let mut services = Services::open(settings)?;
+    let Kept(input, first) = kept;
+    serve(io::Cursor::new(first).chain(input), output, &mut services)
+}
+
 fn run() -> Result<(), &'static str> {
     let mut args = std::env::args_os().skip(1);
     let checks = match (args.next(), args.next()) {
@@ -679,11 +738,13 @@ fn run() -> Result<(), &'static str> {
     let visits = &mut settings.visits;
     visits.get_or_insert_with(|| beside("kscript-services-visits.sqlite"));
     settings.database_log = beside("kscript-services-database.log");
-    let mut services = Services::open(settings)?;
-    if checks {
-        return check(&mut services, io::stdout().lock());
+    for notice in notices(settings.password_minimum) {
+        eprintln!("KScript service: {notice}");
     }
-    serve(io::stdin(), io::stdout().lock(), &mut services)
+    if checks {
+        return check(&mut Services::open(settings)?, io::stdout().lock());
+    }
+    start(io::stdin(), io::stdout().lock(), settings)
 }
 
 fn main() {
@@ -702,3 +763,6 @@ mod cancel;
 #[cfg(test)]
 #[path = "../../tests/service_reads.rs"]
 mod reads;
+#[cfg(test)]
+#[path = "../../tests/service_start.rs"]
+mod starts;

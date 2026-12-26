@@ -620,3 +620,21 @@ export fn follow(url: string, headers: list<list<string>>? = null, max: int = 5,
     }
     return Followed(reply: failure("protocol"), url: at, redirects: count, jar: cookies)
 }
+
+/// A reply that a test gives the client for one address. Without a method it answers every one.
+export struct Stub { url: string, status: int, body: string, headers: list<list<string>>, method: string }
+
+/// A call that the fake got.
+export struct Sent { method: string, url: string, body: string, headers: list<list<string>> }
+
+/// The reply for calls to `url`, for `fake`.
+export fn reply(url: string, body: string = "", status: int = 200, headers: list<list<string>> = [], method: http.Method? = null): Stub {
+    let only = method == null ? "" : "{method}"
+    return Stub(url: url, status: status, body: body, headers: headers, method: only)
+}
+
+/// In a test: from here on this case opens no connection. A call gets its reply from the list, and any other call fails the test.
+export fn fake(replies: list<Stub>) { hostTestFake(replies) }
+
+/// In a test: the calls that were made since `fake`.
+export fn sent(): list<Sent> => hostTestSent()
