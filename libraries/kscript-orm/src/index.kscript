@@ -155,14 +155,18 @@ fn amounts(column: string, what: string): string {
     let amount = quoted(column)
     let code = quoted(currencyOf(column))
     let figure = (what == "AVG" ? "SUM" : what) + "(" + amount + ")"
-    return "CAST(" + figure + " AS BIGINT) AS _kscript_value, CAST(COUNT(" + amount + ") AS BIGINT) AS _kscript_count, MIN(" + code + ") AS _kscript_low, MAX(" + code + ") AS _kscript_high"
+    let half = "CASE WHEN " + amount + " IS NULL AND " + code + " IS NOT NULL THEN 1 WHEN " + amount + " IS NOT NULL AND " + code + " IS NULL THEN 1 END"
+    return "CAST(" + figure + " AS BIGINT) AS _kscript_value, CAST(COUNT(" + amount + ") AS BIGINT) AS _kscript_count, MIN(" + code + ") AS _kscript_low, MAX(" + code + ") AS _kscript_high, CAST(COUNT(" + half + ") AS BIGINT) AS _kscript_half"
 }
 
 // Null when no row has a value: there is no currency to give.
 fn summed(what: string, column: string, row: map): money? {
+    let unfit = {type: "Unavailable", message: "A stored row does not fit the model: field " + column, code: "schema_mismatch", path: column, row: null}
+    // A row with half a value is no value, as when it is read.
+    if row["_kscript_half"] != 0 => throw unfit
     if row["_kscript_low"] == null { return null }
     if row["_kscript_low"] != row["_kscript_high"] => throw mixed()
-    let total: money = coined(row["_kscript_value"], row["_kscript_low"]) ?? throw {type: "Unavailable", message: "A stored row does not fit the model: field " + column, code: "schema_mismatch", path: column, row: null}
+    let total: money = coined(row["_kscript_value"], row["_kscript_low"]) ?? throw unfit
     if what != "AVG" { return total }
     let rows: int = row["_kscript_count"]
     return total / rows

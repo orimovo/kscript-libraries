@@ -255,6 +255,22 @@ assert(sql.execute("UPDATE hosts SET price_currency = 'GBP', fee = 1 WHERE shop 
 assert(sql.execute("UPDATE hosts SET fee = NULL, at = 70000 WHERE shop = 2").ok and broken() == "schema_mismatch at")
 assert(sql.execute("UPDATE hosts SET at = 1, address = 'no' WHERE shop = 2").ok and broken() == "schema_mismatch address")
 
+// A figure of money takes no row with half a value, which a read refuses too.
+fn figure(what: int): string {
+    let rows = Host->where(shop: 3)
+    if what == 0 { let n = rows->sum(.fee) catch Unavailable => return "{err.code} {err.path}" }
+    if what == 1 { let n = rows->average(.fee) catch Unavailable => return "{err.code} {err.path}" }
+    if what == 2 { let n = rows->max(.fee) catch Unavailable => return "{err.code} {err.path}" }
+    if what == 3 { let n = rows->sumBy(.shop, .fee) catch Unavailable => return "{err.code} {err.path}" }
+    return "added"
+}
+fn refused(): bool => [0, 1, 2, 3]->map(fn(what) => figure(what)) == ["schema_mismatch fee", "schema_mismatch fee", "schema_mismatch fee", "schema_mismatch fee"]
+// Each row its own fee: one owner holds a fee once.
+assert(sql.execute("UPDATE hosts SET fee = id, fee_currency = 'GBP' WHERE shop = 3").ok and figure(0) == "added" and not refused())
+assert(sql.execute("UPDATE hosts SET fee_currency = NULL WHERE id = $1", params: [made[0].id]).ok and refused())
+assert(sql.execute("UPDATE hosts SET fee = NULL, fee_currency = 'GBP' WHERE id = $1", params: [made[0].id]).ok and refused())
+assert(sql.execute("UPDATE hosts SET fee = id, fee_currency = NULL WHERE shop = 3").ok and refused())
+
 // The statement of `schema` has the two columns of money, both required or both not.
 let made_by_hand = Host->schema("postgres")
 assert(made_by_hand->contains('"price" BIGINT NOT NULL, "price_currency" TEXT NOT NULL') and made_by_hand->contains('"fee" BIGINT, "fee_currency" TEXT,'))
