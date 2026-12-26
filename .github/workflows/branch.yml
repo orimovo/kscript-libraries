@@ -34,7 +34,7 @@ concurrency:
 
 jobs:
   # Never test a commit twice: a push to a branch with a pull request already
-  # starts libraries.yml. Without an answer from GitHub the tests run.
+  # starts quick.yml. Without an answer from GitHub the tests run.
   # The same step is in kscript-lang's branch.yml.
   start:
     runs-on: ubuntu-24.04
@@ -48,7 +48,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
           BRANCH: ${{ github.ref_name }}
-          CI: libraries.yml
+          CI: quick.yml
         run: |
           decide() { echo "run=$1" >> "$GITHUB_OUTPUT"; echo "$2" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; }
           count() {
@@ -323,7 +323,22 @@ jobs:
           ref: ${{ needs.start.outputs.compiler }}
           path: toolchain
           persist-credentials: false
+      # The debug compiler has its own Cargo home so saving its dependencies
+      # cannot prune the desktop toolkit from the window program's cache.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: success() || inputs.carry_on && !cancelled()
+        env:
+          CARGO_HOME: ${{ runner.temp }}/compiler-cargo
+          CARGO_PROFILE_DEV_DEBUG: '0'
+        with:
+          shared-key: desktop-compiler
+          workspaces: toolchain -> target
+          cache-bin: 'false'
+          save-if: false
       - name: Open windows, and pack and open an app
         if: success() || inputs.carry_on && !cancelled()
         shell: bash
+        env:
+          CARGO_HOME: ${{ runner.temp }}/compiler-cargo
+          CARGO_PROFILE_DEV_DEBUG: '0'
         run: bash tools/test_windows.sh "$PLATFORM"

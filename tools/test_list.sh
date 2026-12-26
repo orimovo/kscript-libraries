@@ -9,9 +9,17 @@
 # KSCRIPT_TEST_PART is one part of a list, so that CI can run the parts side by
 # side, here and in kscript-lang. Empty runs all. `rest` has every test that is
 # not named below, also a new one. Use the times from all three jobs to spread the slow tests.
-list_deaths="tests/worker_deaths.py tests/make_files.py tests/client_waits.py tests/ai_slow.py"
+list_deaths="tests/worker_deaths.py tests/make_files.py tests/ai_slow.py"
 # The two image tests share the Meilisearch download.
-list_queues="tests/queue_insight.py tests/queue_ops.py tests/schedule.py tests/shared_state.py tests/worker_command.py tests/workers.py tests/new_projects.py tests/real_images.py tests/search_server.py"
+list_queues="tests/queue_insight.py tests/queue_ops.py tests/schedule.py tests/shared_state.py tests/worker_command.py tests/workers.py tests/real_images.py tests/search_server.py"
+# The ecosystem recorder needs serial runs, so keep the generators apart there.
+if [[ -n "${ECOSYSTEM_OUTPUT:-}" ]]; then
+  list_deaths+=" tests/client_waits.py"
+  list_queues+=" tests/new_projects.py"
+else
+  list_deaths+=" tests/new_projects.py"
+  list_queues+=" tests/client_waits.py tests/readme_examples.py"
+fi
 # Seconds after which a test is a warning in the run.
 list_slow=120
 list_times=""
@@ -69,30 +77,41 @@ list_python() {
 python3() { list_python "$@"; }
 python() { list_python "$@"; }
 
-# Run one long build alongside a group of independent package checks. The
-# ecosystem wrapper reads earlier results before each check, so keep its order.
-list_packages() {
-  local cli=$1 build=$2 test note pid failed=0 built=0
+# Both callbacks receive the same arguments. Join even after a failure and
+# include the time of the background check in the parent's report.
+list_together() {
+  local first=$1 second=$2 note pid failed=0 built=0
   shift 2
-  if [[ -n "${ECOSYSTEM_OUTPUT:-}${KSCRIPT_TEST_PART:-}" ]]; then
-    for test in "$@" "$build"; do list_python -B "$test" "$cli"; done
-    return
-  fi
   note=$(mktemp)
   (
     previous=$list_times
-    list_python -B "$build" "$cli" || exit $?
+    "$second" "$@" || exit $?
     printf '%s' "${list_times#"$previous"}" > "$note"
   ) & pid=$!
-  for test in "$@"; do
-    list_python -B "$test" "$cli" || { failed=$?; break; }
-  done
-  # Join even when a foreground check failed. A subshell keeps its own times.
+  "$first" "$@" || failed=$?
   wait "$pid" || built=$?
   list_times+=$(< "$note")$'\n'
   rm -f "$note"
   if ((failed)); then return "$failed"; fi
   return "$built"
+}
+
+list_group() {
+  local cli=$1 test
+  shift 2
+  for test in "$@"; do list_python -B "$test" "$cli" || return $?; done
+}
+
+list_build() { list_python -B "$2" "$1"; }
+
+# The ecosystem wrapper reads earlier results before each check, so keep its order.
+list_packages() {
+  if [[ -n "${ECOSYSTEM_OUTPUT:-}${KSCRIPT_TEST_PART:-}" ]]; then
+    list_group "$@"
+    list_build "$@"
+  else
+    list_together list_group list_build "$@"
+  fi
 }
 
 # No trap on EXIT: with one, the bash 3.2 of macOS ends a list that it cannot

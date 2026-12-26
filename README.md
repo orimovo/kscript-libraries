@@ -129,8 +129,9 @@ Push the branch and read its run:
 | Run | Starts | Covers |
 | --- | --- | --- |
 | [Branch tests](.github/workflows/branch.yml) | Every push to a branch without an open PR, or `gh workflow run branch.yml --ref BRANCH` | Every check on Linux. A push uses the kscript-lang branch of the same name, or main when there is none. A run by hand uses main, or the branch in `-f compiler=BRANCH` |
-| [KScript libraries](.github/workflows/libraries.yml) | Every PR and merge, or `gh workflow run libraries.yml --ref BRANCH` | Linux, Windows, macOS and ARM64, with the [deciding KScript](#tested-and-released-on-their-own). Only its `ci-ok` lets a PR merge |
-| [Other KScript](.github/workflows/other-kscript.yml) | Every PR and merge | The jobs of Branch tests with the other KScript. Runs every test, also after one failed. Stops nothing |
+| [PR checks](.github/workflows/quick.yml) | Every PR update | Release and API checks, package tests and examples on Linux with the deciding compiler |
+| [KScript libraries](.github/workflows/libraries.yml) | Queue pushes, changes to the queue policy, merge groups, main, or `gh workflow run libraries.yml --ref BRANCH` | Linux, Windows, macOS and ARM64, with the [deciding KScript](#tested-and-released-on-their-own). Only its `ci-ok` lets a PR merge |
+| [Other KScript](.github/workflows/other-kscript.yml) | Queue pushes, changes to the queue policy and main | The jobs of Branch tests with the other KScript. Runs every test, also after one failed. Stops nothing |
 
 `gh run list --branch BRANCH` finds a run and `gh run view RUN_ID --log-failed` shows what failed. An older branch needs these files first, so merge main into it. Both runs use the lists in [tools/test_packages.sh](tools/test_packages.sh) and [tools/test_services.sh](tools/test_services.sh). Add a new check there. The service list runs in three jobs, the parts of [tools/test_list.sh](tools/test_list.sh); a new check is in `rest` unless that file names it. Each run names every test with its time and ends with the ten slowest. Use those times to balance all three parts. Branch tests and Other KScript build the host, catalogue and native service once for the three service jobs. Each job still starts its own stores.
 
@@ -336,4 +337,4 @@ Review the program, arguments, input and required variable names for each plan. 
 
 The [dispatch test](tests/provider_dispatch.py) checks all 17 providers together on Linux using disposable executables. Live deployments, image publishing and cross-provider recovery are outside that test.
 
-Pull requests merge through the Mergify queue. It takes one with the label `ready-to-land`, which whoever read it sets, and waits for the `ci-ok` check (see mergify-config). It tests up to four at once, each on a draft pull request on top of those ahead of it, and merges them in order ([.mergify.yml](.mergify.yml)). ⚠️ A pull request can merge without passing on its draft, when one behind it passes, so `main` can be red until repaired. No version tag or catalogue comes of that: a run on `main` gives them only after every test passed on its commit.
+A reviewer sets `ready-to-land` or comments `@mergifyio queue`. The [Mergify queue](.mergify.yml) takes one candidate at a time after GitHub Actions `ci-quick` passes. A push under `mergify/merge-queue/` starts every platform and service check. Only `ci-ok` on the candidate allows the queue to merge. PRs changing the policy run both stages because Mergify uses the policy on main. Tags and publication still wait for a successful full run on main.

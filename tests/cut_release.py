@@ -178,6 +178,31 @@ class Workflow(unittest.TestCase):
             self.assertEqual(gates, ["ci-ok"] if path.name == "libraries.yml" else [], path.name)
 
 
+class QueueTests(unittest.TestCase):
+    def test_entry_and_merge_are_separate(self):
+        policy = (ROOT / ".mergify.yml").read_text()
+        queue, merge = policy.split("    merge_conditions:\n")
+        self.assertIn("branch_protection_injection_mode: merge", queue)
+        self.assertIn("check-success=@github-actions/ci-quick", queue)
+        self.assertIn("check-success=@github-actions/ci-ok", merge)
+        self.assertIn("max_parallel_checks: 1", merge)
+        self.assertIn("label=ready-to-land", merge)
+        self.assertIn("queue_branch_prefix: mergify/merge-queue/", merge)
+        workflows = ROOT / ".github/workflows"
+        fast = (workflows / "quick.yml").read_text()
+        self.assertIn("  ci-quick:\n    if: always()\n    needs: [checks, tests]", fast)
+        self.assertIn('all(.[]; .result == "success")', fast)
+        self.assertNotIn("continue-on-error", fast)
+        self.assertNotIn(": write", fast)
+        self.assertIn("CI: quick.yml", (workflows / "branch.yml").read_text())
+        full = (workflows / "libraries.yml").read_text()
+        self.assertIn("branches: [main, 'mergify/merge-queue/**']", full)
+        self.assertIn("pull_request:\n    paths: ['.mergify.yml']", full)
+        self.assertIn("  ci-ok:\n    if: always()", full)
+        self.assertIn('all(.[]; .value.result == "success"', full)
+        self.assertIn("branches: [main, 'mergify/merge-queue/**']", (workflows / "other-kscript.yml").read_text())
+
+
 class Released(unittest.TestCase):
     """No version tag and no catalogue unless every test passed on that commit."""
 
