@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "name": "kscript/search-server",
+  "kind": "library",
+  "version": "0.1.0-rc.1",
+  "exports": { ".": "src/index.kscript" },
+  "dependencies": {
+    "kscript/client": {"shared": true},
+    "kscript/http": {"shared": true}
+  },
+  "capabilities": []
+}
