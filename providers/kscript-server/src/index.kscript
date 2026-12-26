@@ -623,6 +623,8 @@ export fn receiver(target: Environment): string {
         "cat > \"$new\" <<'KSCRIPT_POLICY'",
         rules,
         "KSCRIPT_POLICY",
+        "# A sudo that fails stops here, so that it never reads as \"no file there\".",
+        "sudo -v",
         'same() { if sudo test -e "$2" && ! sudo cmp -s "$1" "$2"; then echo "$2 differs. Compare them, and remove it yourself to replace it." >&2; exit 1; fi; }',
         "same " + copied + " " + program,
         'same "$new" ' + file,

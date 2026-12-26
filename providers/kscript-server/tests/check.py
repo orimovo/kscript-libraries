@@ -184,7 +184,8 @@ def stops_before_replacing(text, policy):
         moved = checks.replace("/etc/kscript", f"{root}/etc/kscript").replace("/usr/local/libexec", f"{root}/usr/local/libexec")
         lines = [line for line in moved.splitlines() if not line.startswith("/usr/bin/")]
         # `sudo` runs the command as this account.
-        (beside / "steps.sh").write_text('sudo() { "$@"; }\n' + "\n".join(lines) + "\n")
+        stands = 'sudo() { [ "$1" = -v ] || "$@"; }\n'
+        (beside / "steps.sh").write_text(stands + "\n".join(lines) + "\n")
         wanted = policy_text(text)
         (beside / "receiver.py").write_text("the receiver\n")
         (elsewhere / "receiver.py").write_text("another file\n")
@@ -194,6 +195,10 @@ def stops_before_replacing(text, policy):
 
         assert run().returncode == 0, run()
         assert not installed.exists() and not rules.exists()
+        # A sudo that fails stops the lines, so it never reads as "no file there".
+        (beside / "steps.sh").write_text('sudo() { return 1; }\n' + "\n".join(lines) + "\n")
+        assert run().returncode != 0
+        (beside / "steps.sh").write_text(stands + "\n".join(lines) + "\n")
         installed.write_text("the receiver\n")
         rules.write_text(wanted)
         assert run().returncode == 0, run()
