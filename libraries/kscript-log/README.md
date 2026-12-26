@@ -11,11 +11,11 @@ let db = log.named("db")->with({table: "books"})
 db->warn("slow query", {took: 2s})
 ```
 
-At a terminal it is text:
+At a terminal it is text, with the time in UTC:
 
 ```text
-09:12:03 INFO  book saved id=4 took=12ms
-09:12:03 WARN  [db] slow query table=books took=2s
+09:12:03Z INFO  book saved id=4 took=12ms
+09:12:03Z WARN  [db] slow query table=books took=2s
 ```
 
 Everywhere else each line is one JSON object, for whatever collects it:
@@ -46,7 +46,7 @@ A request that fails is logged by the server itself, as `request failed` with th
 
 | About | Rule |
 | --- | --- |
-| Rights | None. A package that logs needs no `clock` for the time |
+| Rights | None. A package that logs needs none either |
 | Hidden value | Written as `<hidden>`, also inside a list or a struct |
 | Line ends and control characters | Escaped, so no value can start a line of its own or move the cursor |
 | Fields `time`, `level`, `message`, `logger`, `cut` | They are the logger's own. Yours gets an underscore after its name: `{message: err.message}` is written as `message_` |

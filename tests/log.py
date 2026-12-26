@@ -72,7 +72,7 @@ def exercise(cli, root):
             assert all(entry.pop("time").endswith("Z") for entry in entries)
             assert entries == expected, entries
     for found in lines("--log-format", "text"):
-        assert [line[9:] for line in found] == [
+        assert [line[10:] for line in found] == [
             "INFO  book saved id=4 key=<hidden> took=12ms",
             "WARN  [db] slow query table=books took=2s",
             "INFO  [shop] sold count=3",
