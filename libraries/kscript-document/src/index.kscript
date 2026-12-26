@@ -40,30 +40,6 @@ fn tooLarge(unit: string, found: int, limit: int, fix: string): TooLarge {
     throw TooLarge "The document has {found} {unit}, and at most {limit} fit. {fix}" { limit: limit, found: found, unit: unit }
 }
 
-// An accent of its own, then each letter before it and the one letter the two
-// make. Names of files on a Mac come in pieces, and a font often has no shape for
-// them. The lines stand in the order of several accents on one letter, and common
-// letters come first.
-fn accents(): list<string> => [
-    "\u031boơuưOƠUƯ",
-    "\u0327nņcçsşrŗlļtţgģkķCÇGĢKĶLĻNŅRŖSŞTŢ",
-    "\u0326sștțSȘTȚ",
-    "\u0328eęaąiįuųAĄEĘIĮUŲ",
-    "\u0323eẹaạiịoọuụyỵơợưựAẠEẸIỊOỌUỤYỴƠỢƯỰ",
-    "\u0306eĕaăiĭoŏuŭgğаӑеӗжӂийуўạặAĂEĔGĞIĬOŎUŬАӐЕӖЖӁИЙУЎẠẶ",
-    "\u0302eêaâiîoôuûyŷcĉsŝgĝhĥjĵwŵạậẹệọộAÂCĈEÊGĜHĤIÎJĴOÔSŜUÛWŴYŶẠẬẸỆỌỘ",
-    "\u0308eëaäiïoöuüyÿιϊυϋаӓеёжӝзӟиӥоӧуӱчӵыӹэӭіїәӛөӫAÄEËIÏOÖUÜYŸΙΪΥΫІЇАӒЕЁЖӜЗӞИӤОӦУӰЧӴЫӸЭӬӘӚӨӪ",
-    "\u0307eėcċzżgġCĊEĖGĠIİZŻ",
-    "\u030aaåuůAÅUŮ",
-    "\u030boőuűуӳOŐUŰУӲ",
-    "\u030ceěnňcčsšzžrřlľtťdďCČDĎEĚLĽNŇRŘSŠTŤZŽ",
-    "\u0304eēaāiīoōuūиӣуӯAĀEĒIĪOŌUŪИӢУӮ",
-    "\u0300eèaàiìoòuùyỳơờưừâầêềôồăằеѐиѝAÀEÈIÌOÒUÙYỲÂẦÊỀÔỒĂẰƠỜƯỪЕЀИЍ",
-    "\u0301eéaáiíoóuúyýnńcćsśzźrŕlĺơớưứâấêếôốăắϊΐϋΰαάεέηήιίοόυύωώгѓкќAÁCĆEÉIÍLĹNŃOÓRŔSŚUÚYÝZŹÂẤÊẾÔỐĂẮƠỚƯỨΑΆΕΈΗΉΙΊΟΌΥΎΩΏГЃКЌ",
-    "\u0309eẻaảiỉoỏuủyỷơởưửâẩêểôổăẳAẢEẺIỈOỎUỦYỶÂẨÊỂÔỔĂẲƠỞƯỬ",
-    "\u0303eẽaãiĩoõuũyỹnñơỡưữâẫêễôỗăẵAÃEẼIĨNÑOÕUŨYỸÂẪÊỄÔỖĂẴƠỠƯỮ"
-]
-
 fn composed(text: string): string {
     var whole = text
     for line in accents() {
@@ -3757,3 +3733,27 @@ export fn toLatex(self: Document): string {
     out->push("\\end\{document\}")
     return joined(out, "\n") + "\n"
 }
+
+// An accent of its own, then each letter before it and the one letter the two
+// make. Names of files on a Mac come in pieces, and a font often has no shape for
+// them. The lines stand in the order of several accents on one letter, and common
+// letters come first.
+fn accents(): list<string> => [
+    "\u031boơuưOƠUƯ",
+    "\u0327nņcçsşrŗlļtţgģkķCÇGĢKĶLĻNŅRŖSŞTŢ",
+    "\u0326sștțSȘTȚ",
+    "\u0328eęaąiįuųAĄEĘIĮUŲ",
+    "\u0323eẹaạiịoọuụyỵơợưựAẠEẸIỊOỌUỤYỴƠỢƯỰ",
+    "\u0306eĕaăiĭoŏuŭgğаӑеӗжӂийуўạặAĂEĔGĞIĬOŎUŬАӐЕӖЖӁИЙУЎẠẶ",
+    "\u0302eêaâiîoôuûyŷcĉsŝgĝhĥjĵwŵạậẹệọộAÂCĈEÊGĜHĤIÎJĴOÔSŜUÛWŴYŶẠẬẸỆỌỘ",
+    "\u0308eëaäiïoöuüyÿιϊυϋаӓеёжӝзӟиӥоӧуӱчӵыӹэӭіїәӛөӫAÄEËIÏOÖUÜYŸΙΪΥΫІЇАӒЕЁЖӜЗӞИӤОӦУӰЧӴЫӸЭӬӘӚӨӪ",
+    "\u0307eėcċzżgġCĊEĖGĠIİZŻ",
+    "\u030aaåuůAÅUŮ",
+    "\u030boőuűуӳOŐUŰУӲ",
+    "\u030ceěnňcčsšzžrřlľtťdďCČDĎEĚLĽNŇRŘSŠTŤZŽ",
+    "\u0304eēaāiīoōuūиӣуӯAĀEĒIĪOŌUŪИӢУӮ",
+    "\u0300eèaàiìoòuùyỳơờưừâầêềôồăằеѐиѝAÀEÈIÌOÒUÙYỲÂẦÊỀÔỒĂẰƠỜƯỪЕЀИЍ",
+    "\u0301eéaáiíoóuúyýnńcćsśzźrŕlĺơớưứâấêếôốăắϊΐϋΰαάεέηήιίοόυύωώгѓкќAÁCĆEÉIÍLĹNŃOÓRŔSŚUÚYÝZŹÂẤÊẾÔỐĂẮƠỚƯỨΑΆΕΈΗΉΙΊΟΌΥΎΩΏГЃКЌ",
+    "\u0309eẻaảiỉoỏuủyỷơởưửâẩêểôổăẳAẢEẺIỈOỎUỦYỶÂẨÊỂÔỔĂẲƠỞƯỬ",
+    "\u0303eẽaãiĩoõuũyỹnñơỡưữâẫêễôỗăẵAÃEẼIĨNÑOÕUŨYỸÂẪÊỄÔỖĂẴƠỠƯỮ"
+]
