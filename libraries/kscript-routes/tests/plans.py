@@ -63,6 +63,9 @@ def exercise(command, cwd, fixture):
             check(b"POST /missing", 404)
             check(b"POST /echo", 400, headers=b"Content-Type: text/plain\r\n", payload=b"\xff")
             check(b"POST /echo", 413, headers=b"Content-Length: 917505\r\n")
+        elif fixture == "timeout":
+            check(b"GET /report", 200, b"ready")
+            check(b"GET /quick", 200, b"ready")
         elif fixture == "route-groups":
             version = b"X-API-Version: 1\r\n"
             check(b"GET /ping", 200, b"pong")
@@ -496,7 +499,7 @@ def run(kscript, root):
     deps["kscript/routes"]["listen"] = True
     manifest()
 
-    for fixture in ("readme", "site", "denied", "groups", "failures", "responses", "views", "named", "params", "can", "policy", "resource", "wildcard", "json", "forms", "route-groups"):
+    for fixture in ("readme", "site", "denied", "groups", "failures", "responses", "views", "named", "params", "can", "policy", "resource", "wildcard", "json", "forms", "timeout", "route-groups"):
         if fixture == "route-groups":
             entry = app / "main.kscript"
             shutil.copytree(PACKAGE.parents[1] / "examples" / fixture, app, dirs_exist_ok=True)
