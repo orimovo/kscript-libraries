@@ -33,7 +33,7 @@ export migration addOwner {
 }
 ```
 
-The block name is free. Columns are `id`, `string(name, length: 255)`, `text`, `integer`, `bigInteger`, `boolean`, `float`, `foreignId(name, references: table)`, `timestamps` and `softDeletes`. Modifiers follow a column: `->nullable()`, `->unique()`, `->index()` and `->default(literal)`. Columns are `NOT NULL` unless nullable. `timestamps` adds nullable text columns, because the SQL provider returns timestamps only as text. `softDeletes` adds `deleted_at`. An [orm](../kscript-orm/README.md#time-stamps-and-soft-deletes) model fills both.
+The block name is free. Columns are `id`, `string(name, length: 255)`, `text`, `integer`, `bigInteger`, `boolean`, `float`, `foreignId(name, references: table)`, `timestamps` and `softDeletes`. Model field types have their own words: `email`, `uuid`, `date`, `datetime`, `json` and `password` (all text columns, as `kscript db make` writes them), and `enum("state", ["draft", "done"])`, which the database checks. A key that is not a number is `string("code", length: 2)` with `primary(["code"])`. Modifiers follow a column: `->nullable()`, `->unique()`, `->index()` and `->default(literal)`. Columns are `NOT NULL` unless nullable. `timestamps` adds nullable text columns, because the SQL provider returns timestamps only as text. `softDeletes` adds `deleted_at`. An [orm](../kscript-orm/README.md#time-stamps-and-soft-deletes) model fills both.
 
 | Step | Where | Effect |
 | --- | --- | --- |

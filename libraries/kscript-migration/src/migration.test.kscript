@@ -157,3 +157,40 @@ fn testAFaultNamesTheMigrationAndTheStep() {
     try { let _ = migration.plan([books(), addPages], "sqlite") } catch MigrationError as why { said = why.message }
     assert(said->contains("addPages") and said->contains("step 2") and said->contains("dropColumn books"))
 }
+
+fn testColumnsNamedAfterTheFieldTypes() {
+    migration makeLoans {
+        create("loans") {
+            id()
+            email("borrower")
+            uuid("copy")
+            password("pin")
+            json("notes")->nullable()
+            date("due")
+            datetime("seen")->nullable()
+            enum("state", ["out", "it's back"])->default("out")
+        }
+    }
+    migration plain {
+        create("loans") {
+            id()
+            text("borrower")
+            text("copy")
+            text("pin")
+            text("notes")->nullable()
+            text("due")
+            text("seen")->nullable()
+            text("state")->default("out")->check("\"state\" IN ('out', 'it''s back')")
+        }
+    }
+    // The same columns as `kscript db make` writes for a model, so `db check` sees no change.
+    assert(migration.replay([makeLoans]) == migration.replay([plain]))
+    for values in [[], ["a\\b"]] {
+        var refused = false
+        try {
+            migration bad { create("bads") { enum("state", values) } }
+            let _ = migration.plan([bad], "sqlite")
+        } catch MigrationError { refused = true }
+        assert(refused)
+    }
+}
