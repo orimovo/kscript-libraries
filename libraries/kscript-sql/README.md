@@ -129,6 +129,17 @@ Everything the function reads and writes is one change, models included. It is s
 
 SQLite lets one writer in at a time. PostgreSQL uses `SERIALIZABLE`. Needs KScript 0.17.0 and `kscript-services` 0.1.0-rc.20.
 
+## Look at the tables
+
+The same calls on SQLite and PostgreSQL. `_kscript_` tables are left out, and an unknown table gives an empty list.
+
+| Call | Gives |
+| --- | --- |
+| `sql.tables()`, `sql.hasTable("books")` | The table names, or whether one is there |
+| `sql.columns("books")` | `name`, `type` (the database's own word), `nullable`, `default`, `key` |
+| `sql.indexes("books")` | `name`, `columns`, `unique` |
+| `sql.references("books")` | `columns`, `table`, `keys` |
+
 ## Migrations
 
 Describe schema changes with blocks instead of SQL strings in [kscript/migration](../kscript-migration/README.md). `sql.dialect()` returns `"sqlite"` or `"postgres"` for its renderer. It tells them apart with `SELECT version()`, so pass the dialect yourself if a PostgreSQL role cannot call it.
