@@ -1311,8 +1311,8 @@ fn invented(item: Model, given: map, depth: int): map {
             continue
         }
         let rule: list? = (item.rules ?? {})->get(name, null)
-        // A pattern, or a choice between several models, is the caller's to meet.
-        if (item.targets ?? {})->has(name) or (rule != null and rule[4] != null) {
+        // A pattern, a shape of JSON or a choice between several models is the caller's to meet.
+        if (item.targets ?? {})->has(name) or kind == Field.json or (rule != null and rule[4] != null) {
             if empty { continue }
             throw ModelError "fake() cannot make up `{name}`. Give it in values"
         }
@@ -1325,8 +1325,10 @@ fn invented(item: Model, given: map, depth: int): map {
 fn linked(item: Model, name: string, depth: int): any {
     for _, entry in item.relations ?? {} {
         let relation: Relation = entry
-        let other = relation.model
-        if relation.kind == "BelongsTo" and relation.by == name and other != null {
+        let target = relation.model
+        if relation.kind == "BelongsTo" and relation.by == name and target != null {
+            // The linked row has the same owner.
+            let other = inherited(item, target)
             let saved: map = create(other, invented(other, {}, depth + 1))
             return saved[other.key]
         }
