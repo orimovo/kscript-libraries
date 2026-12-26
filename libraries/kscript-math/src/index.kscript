@@ -534,3 +534,227 @@ export fn factorialText(n: int): string {
     let first = groups->last()->toString()
     return first + groups->reverse()->skip(1)->map(fn(group) => (100000000000 + group)->toString()->slice(1))->join("")
 }
+
+// Whole numbers of any length
+
+// A number is worked on in parts of seven digits, so that 92,000 products of two
+// parts fit in an int. Its digits, with the minus, are at most 1,000 characters:
+// a product of two such numbers then costs little, whoever sent them.
+
+/// A whole number of up to 1,000 digits, exact. Make one with `math.big`.
+export struct Big {
+    digits: string with { max: 1000, pattern: /^(0|-?[1-9][0-9]*)$/ }
+
+    /// The digits, with a minus below zero.
+    fn text(): string => this.digits
+    /// This number plus `other`.
+    fn plus(other: Big): Big => sum(this.digits, other.digits)
+    /// This number less `other`.
+    fn minus(other: Big): Big => sum(this.digits, negated(other.digits))
+    /// This number times `other`.
+    fn times(other: Big): Big => productOf(this.digits, other.digits)
+    /// How often `other` goes into this number. What is left over is dropped, so the result is rounded towards zero.
+    fn dividedBy(other: Big): Big => divided(this.digits, other.digits, "quotient")
+    /// What `dividedBy` leaves over. It has the sign of this number, as `%` does.
+    fn remainder(other: Big): Big => divided(this.digits, other.digits, "remainder")
+    /// This number times itself: `math.big(2)->power(100)`. `exponent` is 0 or more.
+    fn power(exponent: int): Big => raised(this.digits, exponent)
+    /// -1 when this number is below `other`, 1 when it is above, and 0 when they are equal.
+    fn compare(other: Big): int => order(this.digits, other.digits)
+}
+
+/// A whole number of up to 1,000 digits, a minus counted as one, from an int or its digits: `math.big("12345678901234567890")`.
+export fn big(value: int|string): Big {
+    if value->type() == "int" => return Big(digits: value->toString())
+    let sign = value->startsWith("-") ? "-" : ""
+    let text = sign == "" ? value : value->slice(1)
+    // Leading zeros count, so that a long text is refused before it is read.
+    if value.length > 1000 => throw MathError "A big number has 1,000 digits at most, its minus included" { argument: "value" }
+    if text == "" or not text->containsOnly("0123456789") => throw MathError "A whole number is digits, with a minus in front below zero" { argument: "value" }
+    var start = 0
+    while start < text.length - 1 and text[start] == "0" { start += 1 }
+    let digits = text->slice(start)
+    return Big(digits: digits == "0" ? digits : sign + digits)
+}
+
+fn negated(digits: string): string {
+    if digits == "0" => return digits
+    return digits->startsWith("-") ? digits->slice(1) : "-" + digits
+}
+
+fn unsigned(digits: string): string => digits->startsWith("-") ? digits->slice(1) : digits
+
+// The parts of a number without its sign, the last seven digits first.
+fn partsOf(digits: string): list<int> {
+    let text = unsigned(digits)
+    var parts: list<int> = []
+    var end = text.length
+    while end > 0 {
+        parts->push(text->slice((end - 7)->max(0), end)->toInt())
+        end -= 7
+    }
+    return parts
+}
+
+// The number of the parts. Zeros at the end of the list are dropped.
+fn made(parts: list<int>, negative: bool): Big {
+    var count = parts.length
+    while count > 0 and parts[count - 1] == 0 { count -= 1 }
+    if count == 0 => return Big(digits: "0")
+    let first = parts[count - 1]->toString()
+    if first.length + (count - 1) * 7 + (negative ? 1 : 0) > 1000 => tooLong()
+    let rest = parts->take(count - 1)->reverse()->map(fn(value) => (10000000 + value)->toString()->slice(1))->join("")
+    return Big(digits: (negative ? "-" : "") + first + rest)
+}
+
+fn tooLong() {
+    throw MathError "A big number has 1,000 digits at most, its minus included" { argument: "result" }
+}
+
+// -1, 0 or 1 for two numbers without a sign.
+fn sizes(left: string, right: string): int {
+    if left.length != right.length => return left.length < right.length ? -1 : 1
+    if left == right => return 0
+    return left < right ? -1 : 1
+}
+
+fn order(left: string, right: string): int {
+    let below = left->startsWith("-")
+    if below != right->startsWith("-") => return below ? -1 : 1
+    let size = sizes(unsigned(left), unsigned(right))
+    return below ? -size : size
+}
+
+fn added(left: list<int>, right: list<int>): list<int> {
+    var parts: list<int> = []
+    var carry = 0
+    for index in 0..left.length->max(right.length) {
+        var value = carry
+        if index < left.length { value += left[index] }
+        if index < right.length { value += right[index] }
+        parts->push(value % 10000000)
+        carry = value->divFloor(10000000)
+    }
+    if carry > 0 { parts->push(carry) }
+    return parts
+}
+
+// left - right, where left is not the smaller one.
+fn taken(left: list<int>, right: list<int>): list<int> {
+    var parts: list<int> = []
+    var borrow = 0
+    for index in 0..left.length {
+        var value = left[index] - borrow
+        if index < right.length { value -= right[index] }
+        borrow = value < 0 ? 1 : 0
+        parts->push(value + borrow * 10000000)
+    }
+    return parts
+}
+
+fn sum(left: string, right: string): Big {
+    let below = left->startsWith("-")
+    if below == right->startsWith("-") => return made(added(partsOf(left), partsOf(right)), below)
+    if sizes(unsigned(left), unsigned(right)) >= 0 => return made(taken(partsOf(left), partsOf(right)), below)
+    return made(taken(partsOf(right), partsOf(left)), not below)
+}
+
+fn productOf(left: string, right: string): Big {
+    if left == "0" or right == "0" => return Big(digits: "0")
+    // A product is at least this long, so no time goes into one that does not fit.
+    if unsigned(left).length + unsigned(right).length - 1 > 1000 => tooLong()
+    let first = partsOf(left)
+    let second = partsOf(right)
+    var sums: list<int> = []
+    for index in 0..(first.length + second.length) { sums->push(0) }
+    for i in 0..first.length {
+        for j in 0..second.length { sums[i + j] += first[i] * second[j] }
+    }
+    var carry = 0
+    for index in 0..sums.length {
+        let value = sums[index] + carry
+        sums[index] = value % 10000000
+        carry = value->divFloor(10000000)
+    }
+    return made(sums, left->startsWith("-") != right->startsWith("-"))
+}
+
+fn raised(digits: string, exponent: int): Big {
+    if exponent < 0 => throw MathError "A whole number has no power below 0" { argument: "exponent" }
+    var result = Big(digits: "1")
+    var factor = Big(digits: digits)
+    var left = exponent
+    while left > 0 {
+        if left % 2 == 1 { result = productOf(result.digits, factor.digits) }
+        left = left->divFloor(2)
+        if left > 0 { factor = productOf(factor.digits, factor.digits) }
+    }
+    return result
+}
+
+// The part at a place, or 0 outside the number.
+fn partAt(parts: list<int>, place: int): int => place >= 0 and place < parts.length ? parts[place] : 0
+
+// Long division, one part of the answer at a time. A float of the first parts
+// guesses each one, at most one away from it.
+fn divided(left: string, right: string, wanted: string): Big {
+    if right == "0" => throw MathError "No number is divided by 0" { argument: "other" }
+    let below = left->startsWith("-")
+    let top = partsOf(left)
+    let bottom = partsOf(right)
+    let width = bottom.length
+    let base = 10000000.0
+    let lead = (partAt(bottom, width - 1) * base + partAt(bottom, width - 2)) * base + partAt(bottom, width - 3)
+    var rest: list<int> = []
+    var answer: list<int> = []
+    for step in 0..top.length {
+        // The rest times 10,000,000, plus the next part from the top.
+        var next = [top[top.length - 1 - step]]
+        for value in rest { next->push(value) }
+        rest = next
+        let near = ((partAt(rest, width) * base + partAt(rest, width - 1)) * base + partAt(rest, width - 2)) * base + partAt(rest, width - 3)
+        var guess = (near / lead)->floor()->min(9999999)
+        var product = timesSmall(bottom, guess)
+        while smaller(rest, product) {
+            guess -= 1
+            product = taken(product, bottom)
+        }
+        rest = trimmed(taken(rest, product))
+        while not smaller(rest, bottom) {
+            guess += 1
+            rest = trimmed(taken(rest, bottom))
+        }
+        answer->push(guess)
+    }
+    if wanted == "remainder" => return made(rest, below)
+    return made(answer->reverse(), below != right->startsWith("-"))
+}
+
+fn timesSmall(parts: list<int>, factor: int): list<int> {
+    var result: list<int> = []
+    var carry = 0
+    for value in parts {
+        let product = value * factor + carry
+        result->push(product % 10000000)
+        carry = product->divFloor(10000000)
+    }
+    if carry > 0 { result->push(carry) }
+    return result
+}
+
+fn trimmed(parts: list<int>): list<int> {
+    var count = parts.length
+    while count > 0 and parts[count - 1] == 0 { count -= 1 }
+    return parts->take(count)
+}
+
+fn smaller(left: list<int>, right: list<int>): bool {
+    var place = left.length->max(right.length) - 1
+    while place >= 0 {
+        let first = partAt(left, place)
+        let second = partAt(right, place)
+        if first != second => return first < second
+        place -= 1
+    }
+    return false
+}

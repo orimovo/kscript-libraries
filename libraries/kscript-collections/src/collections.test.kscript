@@ -37,3 +37,87 @@ fn testNumbers() {
     assert(12->bitOr(10) == 14)
     assert(9223372036854775807->bitAnd(5) == 5)
 }
+
+fn testNameCases() {
+    let name = "parse HTMLParser-v2 of user_id's XML"
+    assert(name->snakeCase() == "parse_html_parser_v2_of_user_ids_xml")
+    assert("HTMLParser"->kebabCase() == "html-parser")
+    assert("user_id"->camelCase() == "userId")
+    assert("the XMLHttpRequest"->pascalCase() == "TheXmlHttpRequest")
+    assert("sha256Sum"->snakeCase() == "sha256_sum")
+    // A plural s stays with the run of capitals before it.
+    assert("userIDs"->snakeCase() == "user_ids")
+    assert("getURLsNow"->kebabCase() == "get-urls-now")
+    assert("APIs_2"->camelCase() == "apis2")
+    assert("ASet"->snakeCase() == "a_set")
+    assert("Crème Brûlée"->kebabCase() == "crème-brûlée")
+    assert("ÉTÉChaud"->snakeCase() == "été_chaud")
+    assert("日本 語"->snakeCase() == "日本_語")
+    assert("  --  "->camelCase() == "")
+    assert(""->pascalCase() == "")
+}
+
+fn testPicks() {
+    assert([1, 2, 3]->combinations(2) == [[1, 2], [1, 3], [2, 3]])
+    assert([1, 2, 3, 4]->combinations(3).length == 4)
+    assert((0..20)->map(fn(i) => i)->combinations(3).length == 1140)
+    assert([1, 2]->combinations(0) == [[]])
+    assert([1, 2]->combinations(2) == [[1, 2]])
+    assert([1, 2]->combinations(3) == [])
+    assert([1, 1]->combinations(1) == [[1], [1]])
+    assert(refused(fn() => [1]->combinations(-1)))
+}
+
+fn testOrders() {
+    assert([1, 2, 3]->permutations() == [[1, 2, 3], [1, 3, 2], [2, 1, 3], [2, 3, 1], [3, 1, 2], [3, 2, 1]])
+    assert(["b", "a"]->permutations() == [["b", "a"], ["a", "b"]])
+    assert([]->permutations() == [[]])
+    assert([7]->permutations() == [[7]])
+    assert([1, 2, 3, 4, 5]->permutations().length == 120)
+}
+
+fn testDeepMerge() {
+    let base = {db: {host: "a", pool: {size: 5, idle: 1}}, tags: [1, 2], name: "x"}
+    let more = {db: {port: 1, pool: {size: 9}}, tags: [3], name: {first: "y"}}
+    assert(base->deepMerge(more) == {db: {host: "a", port: 1, pool: {size: 9, idle: 1}}, tags: [3], name: {first: "y"}})
+    assert(base.db.pool.size == 5)
+    assert({a: {b: 1}}->deepMerge({a: null}) == {a: null})
+    assert({a: null}->deepMerge({a: {b: 1}}) == {a: {b: 1}})
+    assert({}->deepMerge({}) == {})
+}
+
+fn testPercentile() {
+    let times = [40, 10, 30, 20]
+    assert(times->percentile(0) == 10)
+    assert(times->percentile(50) == 25)
+    assert(times->percentile(100) == 40)
+    assert(times->percentile(90) == 37)
+    assert([1.5, 2.5]->percentile(50) == 2.0)
+    assert([7]->percentile(99.9) == 7)
+    assert([]->percentile(50) == null)
+    assert(times == [40, 10, 30, 20])
+    assert(refused(fn() => times->percentile(101)))
+    assert(refused(fn() => times->percentile(-1)))
+}
+
+fn testLazy() {
+    var seen: list<int> = []
+    let squares = collections.numbers(0, 1000000000)->filter(fn(n) => n % 2 == 0)->map(fn(n) => n * n)
+    assert(squares->take(3) == [0, 4, 16])
+    assert(squares->first() == 0)
+    assert(collections.numbers(5, 8)->toList() == [5, 6, 7])
+    assert(collections.numbers(8, 5)->toList() == [])
+    assert(collections.lazy([5, 6, 7])->map(fn(n) => n + 1)->filter(fn(n) => n > 6)->toList() == [7, 8])
+    assert(collections.lazy([])->first() == null)
+    assert(collections.lazy([1, 2])->take(0) == [])
+    assert(collections.lazy([1, 2])->take(9) == [1, 2])
+}
+
+fn refused(call: function): bool {
+    try {
+        call()
+    } catch {
+        return true
+    }
+    return false
+}

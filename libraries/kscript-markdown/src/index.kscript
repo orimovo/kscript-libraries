@@ -216,7 +216,8 @@ fn destination(url: string): bool {
     let names = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-"
     // A fragment names a heading in any script.
     if url->startsWith("#") {
-        for char in [" ", "\t", "\u000c", '"', "'", "<", ">", "\\", "`", "%"] {
+        // The last two stand for a value of `page`, which is never part of an address.
+        for char in [" ", "\t", "\u000c", '"', "'", "<", ">", "\\", "`", "%", "\u{E000}", "\u{E001}"] {
             if url->contains(char) { return false }
         }
         return true
@@ -1311,10 +1312,14 @@ fn weigh(text: string): int {
     if marks > 20000 or text->countOf("(") + text->countOf("%") > 20000 => return 800001
     var size = escapedSize(text) + 40 * marks + 20 * text->countOf("\n")
     for mark in ["*", "_", "~"] { size += 10 * text->countOf(mark) }
-    // Each keyword of KScript code sits in a `span`.
-    if text->contains("kscript") {
-        for word in ["export", "import", "fn", "let", "var", "if", "else", "for", "in", "while", "return", "echo"] { size += 30 * text->countOf(word) }
-    }
+    if text->contains("kscript") { size += keywordSize(text) }
+    return size
+}
+
+// Each keyword of KScript code sits in a `span`.
+fn keywordSize(text: string): int {
+    var size = 0
+    for word in ["export", "import", "fn", "let", "var", "if", "else", "for", "in", "while", "return", "echo"] { size += 30 * text->countOf(word) }
     return size
 }
 
@@ -1835,12 +1840,14 @@ export struct MarkdownPage { meta: map, title: string, html: view.Html }
 
 /// Reads a Markdown file that may start with front matter: YAML between two lines of `---`. `meta` is empty without it.
 /// `values` fills `{{name}}` in the text and in code. A value is always shown as text: it is no Markdown and never part of an address.
+/// Values count at each use: at most 9,999 uses and 300,000 bytes of them, and the limits of lines hold for the text with its values.
 /// The other options are those of `html`. Throws MarkdownError as `html` does, also for front matter that is no list of `key: value` lines, and Yaml for front matter that cannot be read.
 export fn page(source: string, values: map = {}, headingIds: bool = false, ownHosts: list<string>? = null, tableClass: string? = null, math: bool = false, most: int = 65536, anyLinks: bool = false): MarkdownPage {
     if source.length > most + 8192 => throw MarkdownError "Expected at most {most} characters after 8192 of front matter"
     let parts = parted(source->replace("\r\n", "\n"))
     let meta = frontMatter(parts[0])
     let marked = holes(parts[1], values)
+    bounded(marked.text, marked.values)
     let options = Options(headingIds: headingIds, ownHosts: ownHosts, tableClass: tableClass, math: math, anyLinks: anyLinks, values: marked.values)
     let body = drawn(marked.text, options, most)
     let given: any = meta->get("title", null)
@@ -1857,21 +1864,19 @@ fn parted(source: string): list<string> {
     let text = source->startsWith("\ufeff") ? source->slice(1) : source
     if not text->startsWith("---\n") => return ["", text]
     let rest = text->slice(4)
-    var at = 0
-    while at < rest.length {
-        let line = rest->slice(at)->before("\n")
-        if line->trim() in ["---", "..."] and (line->startsWith("-") or line->startsWith(".")) {
-            return [rest->slice(0, at), rest->slice((at + line.length + 1)->min(rest.length))]
-        }
-        at += line.length + 1
-        if at > 8192 { break }
+    // Found in one pass: a copy for each line costs more with every line.
+    let close = rest->find(/(^|\n)(---|\.\.\.)[^\S\n]*(\n|$)/)
+    if close != null {
+        let at = close.text->startsWith("\n") ? close.start + 1 : close.start
+        if at <= 8192 => return [rest->slice(0, at), rest->slice(close.end)]
     }
     return ["", text]
 }
 
 fn frontMatter(block: string): map {
     if block->trim() == "" => return {}
-    let meta: any = block->convert(from: yaml)
+    // The block starts on the second line of the file, which an error names.
+    let meta: any = ("\n" + block)->convert(from: yaml)
     if meta->type() != "map" => throw MarkdownError "Expected front matter of key and value lines"
     return meta
 }
@@ -1893,6 +1898,26 @@ fn holes(source: string, values: map): Holes {
         found->push("{value}"->replace(open, "")->replace(close, ""))
     }
     return {text: text, values: found}
+}
+
+// The limits of a text hold for it with its values written out. A view that
+// grows past what a run holds ends the run, and that cannot be caught.
+fn bounded(text: string, values: list<string>) {
+    var uses = 0
+    var added = 0
+    let code = text->contains("kscript")
+    for at in 0..values.length {
+        let count = text->countOf("\u{E000}{at}\u{E001}")
+        uses += count
+        added += count * (escapedSize(values[at]) + 20 * values[at]->countOf("\n") + (code ? keywordSize(values[at]) : 0))
+    }
+    if uses > 9999 => throw MarkdownError "Expected at most 9999 uses of values"
+    if added > 300000 or added > 0 and text.length > 65536 and weigh(text) + added > 800000 => throw MarkdownError "Expected at most 300000 bytes of values, counted at each use"
+    let written = fill(text, values)
+    if written->countOf("\n") >= 10000 => throw MarkdownError "Expected at most 10000 lines with the values"
+    for line in written->split("\n") {
+        if line.length > 9999 => throw MarkdownError "Expected at most 9999 characters in a line with its values"
+    }
 }
 
 fn fill(text: string, values: list<string>): string {
@@ -1921,3 +1946,67 @@ fn filled(line: Line, values: list<string>): Line {
 
 /// Renders doc comment text with render.
 export fn docblock(source: string): string => render(source)
+
+/// Text as Markdown that shows it as typed: no mark in it works, and each line stays a line.
+export fn escape(text: string): string {
+    let lines = text->replace("\r\n", "\n")->replace("\r", "\n")->split("\n")->map(fn(line) => line->trim()->replace(/[!-\/:-@\[-`{-~]/, fn(mark) => "\\" + mark.text))
+    var out = ""
+    for at in 0..lines.length {
+        out += lines[at]
+        if at + 1 < lines.length {
+            // A backslash at the end of a line breaks it inside a paragraph.
+            out += lines[at] != "" and lines[at + 1] != "" ? "\\\n" : "\n"
+        }
+    }
+    return out
+}
+
+// What `highlight` marks in each language. Comments and strings come first, so
+// that a word inside them is not marked again.
+fn marksOf(code: string, language: string): list => match {javascript: "js", ts: "js", typescript: "js", shell: "sh", bash: "sh", python: "py"}->get(language) ?? language {
+    "kscript" => code->findAll(/\/\/[^\n]*|\/\*[\s\S]*?(\*\/|$)|"(\\.|[^"\\\n])*"|'(\\.|[^'\\\n])*'|\b(any|async|await|break|case|catch|const|continue|echo|else|enum|error|export|false|finally|fn|for|if|import|in|interface|let|match|not|null|or|and|return|struct|throw|true|try|type|var|view|while)\b|\b\d[\w.]*/),
+    "js" => code->findAll(/\/\/[^\n]*|\/\*[\s\S]*?(\*\/|$)|"(\\.|[^"\\\n])*"|'(\\.|[^'\\\n])*'|`(\\[\s\S]|[^`\\])*`|\b(async|await|break|case|catch|class|const|continue|default|delete|else|export|extends|false|finally|for|from|function|if|import|in|instanceof|interface|let|new|null|of|return|static|switch|this|throw|true|try|type|typeof|undefined|var|void|while|yield)\b|\b\d[\w.]*/),
+    "json" => code->findAll(/"(\\.|[^"\\\n])*"|\b(true|false|null)\b|\b\d[\w.+-]*/),
+    "sql" => code->findAll(/--[^\n]*|\/\*[\s\S]*?(\*\/|$)|'(''|[^'])*'|"[^"\n]*"|\b(add|all|alter|and|as|asc|begin|between|by|case|check|column|commit|constraint|create|default|delete|desc|distinct|drop|else|end|exists|foreign|from|full|group|having|in|index|inner|insert|into|is|join|key|left|like|limit|not|null|offset|on|or|order|outer|primary|references|returning|right|rollback|select|set|table|then|union|unique|update|values|view|when|where|with)\b|\b\d[\w.]*/i),
+    "sh" => code->findAll(/[^\s"']#|#[^\n]*|"(\\[\s\S]|[^"\\])*"|'[^']*'|\b(case|do|done|echo|elif|else|esac|exit|export|fi|for|function|if|in|local|return|set|then|until|while)\b|\b\d[\w.]*/),
+    "py" => code->findAll(/#[^\n]*|"""[\s\S]*?("""|$)|'''[\s\S]*?('''|$)|"(\\.|[^"\\\n])*"|'(\\.|[^'\\\n])*'|\b(and|as|assert|async|await|break|class|continue|def|del|elif|else|except|False|finally|for|from|global|if|import|in|is|lambda|None|nonlocal|not|or|pass|raise|return|True|try|while|with|yield)\b|\b\d[\w.]*/),
+    any => [],
+}
+
+fn markKind(text: string): string {
+    if text->startsWith("//") or text->startsWith("/*") or text->startsWith("--") or text->startsWith("#") => return "comment"
+    if text->endsWith("#") and text.length == 2 => return "text"
+    let first = text->slice(0, 1)
+    if first == '"' or first == "'" or first == "`" => return "string"
+    return "0123456789"->contains(first) ? "number" : "keyword"
+}
+
+view Marked(pieces: list<Piece>) {
+    ```html
+    <k:for piece in pieces><k:if (piece.kind == "text")>{piece.text}<k:else /><span class="{piece.kind}">{piece.text}</span></k:if></k:for>
+    ```
+}
+
+view Highlighted(language: string, pieces: list<Piece>) {
+    ```html
+    <pre><k:if (language == "")><code>{Marked(pieces)}</code><k:else /><code class="language-{language}">{Marked(pieces)}</code></k:if></pre>
+    ```
+}
+
+/// Source code as markup a view takes, with `keyword`, `string`, `number` and `comment` spans. It knows kscript, js, ts, json,
+/// sql, sh and python; another language is shown with no spans. Throws MarkdownError from 20,000 characters or 5,000 marks.
+export fn highlight(code: string, language: string): view.Html {
+    if code.length > 19999 => throw MarkdownError "Expected at most 19,999 characters of code"
+    let name = language->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789+#-") ? language : ""
+    let marks = marksOf(code, name)
+    if marks.length > 4999 => throw MarkdownError "Expected shorter code: this has more than 4,999 marks"
+    var pieces: list<Piece> = []
+    var at = 0
+    for mark in marks {
+        if mark.start > at { pieces = pieces->push(Piece(kind: "text", text: code->slice(at, mark.start))) }
+        pieces = pieces->push(Piece(kind: markKind(mark.text), text: mark.text))
+        at = mark.end
+    }
+    if at < code.length { pieces = pieces->push(Piece(kind: "text", text: code->slice(at))) }
+    return Highlighted(name, pieces)
+}

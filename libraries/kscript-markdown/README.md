@@ -19,6 +19,8 @@ Save as `main.kscript`, run `kscript lock main.kscript`, review the graph and ru
 | `md.page(text, values, …)` | A [page with front matter](#pages-with-front-matter): `{meta, title, html}` |
 | `md.sections(text, math, most)` | The top-level headings as `{level, id, text}`, with the anchors `headingIds: true` writes. `text` is plain |
 | `md.render(text, headingIds, most, anyLinks, keepHtml)` | The same markup as a `string` |
+| `md.escape(text)` | Markdown that shows the text as typed, line by line. Use it for what a person typed inside Markdown of your own |
+| `md.highlight(code, language)` | Source code as markup with [coloured parts](#source-code) |
 | `md.blocks(text, anyAddress, extras)` | The text as values, for a program that draws it itself: `list<Block>` |
 
 | Option | Effect |
@@ -34,6 +36,17 @@ Save as `main.kscript`, run `kscript lock main.kscript`, review the graph and ru
 A `Block` has a `kind` (`heading`, `text`, `bullets`, `numbers`, `item`, `quote`, `code`, `rule` or `table`) and a `depth`: what a list, item or quote holds comes right after it, one deeper. Its words are `spans`, each with a `text`, a `style` (`b`, `i`, `s`, `c`, or `p` for a picture) and a `url`. A table has `rows` of `cells`, and the side of each column in `label`. [kscript/document](../kscript-document/README.md) is made with it. `anyAddress: true` keeps every address, so check each `url` yourself then. `extras: true` reads formulas and footnotes too: `$x$` is a span with the style `$`, `$$x$$` one with `$$` or, on its own lines, a `code` block with that label, and `^[a note]` a span whose words are in `note`.
 
 Every tag is written in a typed view, so the compiler escapes each value and `kscript/view` checks each URL again.
+
+## Source code
+
+```kscript
+import "kscript/markdown" as md
+
+echo md.highlight("let n = 2 // twice", "kscript")->toString()
+echo md.render("Note: " + md.escape("*not* bold"))   // <p>Note: *not* bold</p>
+```
+
+`highlight` puts each keyword, string, number and comment in a `span` of that class name; your style sheet gives the colours. It knows `kscript`, `js` (`ts`), `json`, `sql`, `sh` (`bash`) and `python`. Another language is shown with no spans. It marks by the look of the words and does not parse the code. At most 19,999 characters and 4,999 marks, else `MarkdownError`.
 
 ## Pages with front matter
 
@@ -63,6 +76,7 @@ echo page.html
 
 * `values` fills `{{name}}` in the text and in code. A name without a value stays as typed.
 * A value is shown as text. It is no Markdown and never part of an address, so a link with `{{name}}` in it is shown as typed.
+* Values count at each use: at most 9,999 uses and 300,000 bytes, and the limits of lines hold for the text with its values. Past that, `MarkdownError`.
 * A layout is your own view: pick it with `match page.meta.layout`.
 
 ## Maths

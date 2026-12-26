@@ -69,13 +69,14 @@ INVENTORY = {
     "kubernetes": 1,
     "latex": 2,
     "lets-encrypt": 1,
+    "log": 2,
     "lsp": 0,
     "mail": 6,
     "mailpit": 1,
     "mariadb": 1,
-    "markdown": 4,
-    "mask": 1,
-    "math": 2,
+    "markdown": 5,
+    "mask": 2,
+    "math": 4,
     "mcp": 0,
     "meilisearch": 1,
     "middleware": 1,
@@ -329,7 +330,7 @@ def exercise(cli, version, ahead, service, root, case, code, first):
     entry = "main.kscript"
     if case in {"test:1", "chrome:1"}:
         entry = "math.test.kscript" if case == "test:1" else "chrome.test.kscript"
-    elif case in ("ai:5", "mail:5"):
+    elif case in ("ai:5", "mail:5", "log:2", "random:2"):
         entry = "asserts.test.kscript"
     elif case in {"auth:1", "html:1", "release:1", "web:2"}:
         # Compile the original excerpt as application code first. Only the
@@ -424,7 +425,7 @@ def exercise(cli, version, ahead, service, root, case, code, first):
         # The catalogue under test names no window program, and nobody gave one.
         run("run", entry, "--locked", denied=("KS_WINDOW" if case.startswith("desktop:") else "KS_GRANT",))
         print(f"Checked {case} and verified grant denial ({NEEDS_HOST[case]})")
-    elif case in {"test:1", "chrome:1"}:
+    elif case in {"test:1", "chrome:1", "log:2", "random:2"}:
         run("test", entry)
     elif case == "web:2":
         run("test", entry)

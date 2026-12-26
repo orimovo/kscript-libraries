@@ -54,6 +54,7 @@ The [notebook walkthrough](examples/notebook/README.md) builds an API with a pri
 | Language models: answers, checked values and tools | [ai](libraries/kscript-ai/README.md) |
 | Managed workers, interval schedules, retries, and failed jobs with their reasons | [queue](libraries/kscript-queue/README.md) |
 | Jobs and functions at calendar times in a time zone | [schedule](libraries/kscript-schedule/README.md) |
+| Log lines with fields, as text or JSON, for the KScript after 0.18.0 | [log](libraries/kscript-log/README.md) |
 | Typed jobs, queue blocks, workers and batches, `job Name(queues: [Q]) { fields }` | [job](libraries/kscript-job/README.md), [worker](libraries/kscript-worker/README.md) |
 | Typed HTML views, `view Name(book: Book) { … }`, and the document around a page | [view](libraries/kscript-view/README.md) |
 | Live parts of a page: a component keeps its own values, runs actions, searches while you type and takes files, with no JavaScript to write | [component](libraries/kscript-component/README.md) |
@@ -226,7 +227,7 @@ It does not change package versions. Bump them in a pull request. The KScript re
 | [kscript/router](libraries/kscript-router/README.md) | Typed routes, groups, path parameters and method selection | None |
 | [kscript/calendar](libraries/kscript-calendar/README.md) | Read, write, move and compare dates, with patterns, UTC offsets and cron schedules | None |
 | [kscript/clock](libraries/kscript-clock/README.md) | The time now, today, and whether a date is past or to come | None |
-| [kscript/random](libraries/kscript-random/README.md) | Secure random numbers and new ids, also time-ordered | None |
+| [kscript/random](libraries/kscript-random/README.md) | Secure random numbers, picks, shuffles, tokens and new ids, also time-ordered | None |
 | [kscript/money](libraries/kscript-money/README.md) | Read, share and convert money, currencies, account and card numbers | None |
 | [kscript/url](libraries/kscript-url/README.md) | Check and tidy web addresses, domain names and paths | None |
 | [kscript/country](libraries/kscript-country/README.md) | Countries, languages and telephone numbers | None |
@@ -245,7 +246,7 @@ It does not change package versions. Bump them in a pull request. The KScript re
 | [kscript/graph](libraries/kscript-graph/README.md) | Typed graphs from blocks, records or grids: routes, orders, loops, trees, and Mermaid and DOT text | None |
 | [kscript/mask](libraries/kscript-mask/README.md) | `Mask`, `Run`, mask literals, grid matching and captures | None |
 | [kscript/collections](libraries/kscript-collections/README.md) | Fold, find and sort lists, pad and trim text, percent-encode, code points and bit operations | None |
-| [kscript/math](libraries/kscript-math/README.md) | Angles, logarithms, roots, rounding to decimal places, divisors and factorials, with the same digits on every system | None |
+| [kscript/math](libraries/kscript-math/README.md) | Angles, logarithms, roots, rounding to decimal places, divisors, factorials and whole numbers of up to 1,000 digits, with the same digits on every system | None |
 | [kscript/process](libraries/kscript-process/README.md) | `run` returns a `Result` with exit code and UTF-8 streams | One trusted executable with `--exec` |
 | [kscript/net](libraries/kscript-net/README.md) | `line` and `exchange` for bounded text over TCP | One private or loopback IP and port with `--connect` |
 | [kscript/redis](libraries/kscript-redis/README.md) | Values, counters and lists in Redis or Valkey, with a password and TLS | `kscript-services` with a [`redis` address](libraries/kscript-redis/README.md#address) |

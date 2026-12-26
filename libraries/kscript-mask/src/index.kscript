@@ -23,8 +23,8 @@ fn checkGrid(layers: list, limit: int) {
     }
 }
 
-fn readText(source: string, drawing: bool): list {
-    if source.length > 8192 => throw MaskError "Drawing exceeds 8192 characters"
+fn readText(source: string, drawing: bool, most: int = 8192): list {
+    if source.length > most => throw MaskError "Text is too long for a drawing or grid"
     let lines = source->replace("\r\n", "\n")->replace("\r", "\n")->lines()
     var indent = 0
     if drawing {
@@ -54,8 +54,25 @@ fn readText(source: string, drawing: bool): list {
     return layers
 }
 
-fn grid(input: string|list): list {
-    if input->type() == "string" { return readText(input, false) }
+// Fills the short rows of each layer up to the longest row of all.
+fn padded(layers: list, value: string, limit: int): list {
+    var width = 0
+    var rows = 0
+    for layer in layers {
+        if layer->type() != "list" => return layers
+        for row in layer {
+            if row->type() != "list" => return layers
+            width = width->max(row.length)
+            rows += 1
+        }
+    }
+    if rows * width > limit => throw MaskError "Cell limit exceeded"
+    return layers->map(fn(layer) => layer->map(fn(row) => row.length == width ? row : (0..width)->map(fn(at) => at < row.length ? row[at] : value)))
+}
+
+fn grid(input: string|list, most: int): list {
+    // A row of text can end with `\r\n`, so two characters a cell are read.
+    if input->type() == "string" { return readText(input, false, most: most * 2) }
     if input.length <= 0 => throw MaskError "Empty input"
     if input[0]->type() != "list" { return [[input]] }
     if input[0].length <= 0 => throw MaskError "Empty first row"
@@ -402,10 +419,16 @@ fn findRuns(data: list, pattern: map, rotated: bool, repeated: bool, blank: any)
     return matches
 }
 
-/// Find matches of one or more patterns in a grid or text. Limits input size and allows at most 32 patterns.
-export fn find(input: string|list, pattern: map|list, rotated: bool = false, repeated: bool = false, blank: any = null): list {
-    let data = grid(input)
-    checkGrid(data, 4096)
+/// Find matches of one or more patterns in a grid or text, and allows at most 32 patterns. A grid has at most 4,096
+/// cells; `most` takes a bigger one, up to 40,000. `pad` fills rows that are shorter than the longest.
+export fn find(input: string|list, pattern: map|list, rotated: bool = false, repeated: bool = false, blank: any = null, pad: string? = null, most: int = 4096): list {
+    if most < 1 or most > 40000 => throw MaskError "Expected 1 to 40,000 cells"
+    var data = grid(input, most)
+    if pad != null {
+        checkCell(pad)
+        data = padded(data, pad, most)
+    }
+    checkGrid(data, most)
     if blank != null { checkCell(blank) }
     let patterns = pattern->type() == "list" ? pattern : [pattern]
     if patterns.length <= 0 or patterns.length > 32 => throw MaskError "Expected 1 to 32 patterns"
@@ -418,4 +441,47 @@ export fn find(input: string|list, pattern: map|list, rotated: bool = false, rep
         results = results->push(matches)
     }
     return results->flatten()
+}
+
+fn drawing(kind: string, width: int, height: int, taken: function): Mask {
+    if width < 1 or height < 1 or width > 256 or height > 256 or width * height > 256 => throw MaskError "A shape is drawn on at most 256 cells"
+    let rows = (0..height)->map(fn(y) => (0..width)->map(fn(x) => taken(x, y) ? "#" : ".")->join(""))
+    let text = rows->join("\n")
+    return define(kind, text, text->contains(".") ? {".": any()} : null)
+}
+
+/// A straight row of `length` cells. With `rotated`, `find` also reads it down.
+export fn line(length: int): Mask => drawing("Line", length, 1, fn(x, y) => true)
+
+/// A slanting row of `length` cells, up to 16. With `rotated`, `find` reads both ways of slanting.
+export fn diagonal(length: int): Mask => drawing("Diagonal", length, length, fn(x, y) => x == y)
+
+/// The edge of a rectangle, or all of it with `filled`.
+export fn rectangle(width: int, height: int, filled: bool = false): Mask => drawing("Rectangle", width, height, fn(x, y) => filled or x == 0 or y == 0 or x == width - 1 or y == height - 1)
+
+/// The edge of a square of `side` cells, up to 16, or all of it with `filled`.
+export fn square(side: int, filled: bool = false): Mask => drawing("Square", side, side, fn(x, y) => filled or x == 0 or y == 0 or x == side - 1 or y == side - 1)
+
+/// A square standing on a corner, `radius` cells from its middle to each corner, up to 7.
+export fn diamond(radius: int): Mask => drawing("Diamond", radius * 2 + 1, radius * 2 + 1, fn(x, y) => (x - radius)->abs() + (y - radius)->abs() == radius)
+
+/// A ring of cells `radius` from its middle, up to 7.
+export fn circle(radius: int): Mask => drawing("Circle", radius * 2 + 1, radius * 2 + 1, fn(x, y) => ring((x - radius) * (x - radius) + (y - radius) * (y - radius), radius))
+
+// Whether a distance, given as its square, rounds to the radius.
+fn ring(square: int, radius: int): bool => 4 * square >= (2 * radius - 1) * (2 * radius - 1) and 4 * square < (2 * radius + 1) * (2 * radius + 1)
+
+/// The grid of a list of points such as `{{column: 2, row: 0}}`, with "#" at each point and " " elsewhere, for `find`.
+export fn plot(points: list): list {
+    var width = 1
+    var height = 1
+    var taken = {}
+    for point in points {
+        if point.column < 0 or point.row < 0 => throw MaskError "Expected columns and rows that are not negative"
+        width = width->max(point.column + 1)
+        height = height->max(point.row + 1)
+        taken["{point.column},{point.row}"] = true
+    }
+    if width * height > 40000 => throw MaskError "The points span more than 40,000 cells"
+    return (0..height)->map(fn(y) => (0..width)->map(fn(x) => taken->has("{x},{y}") ? "#" : " "))
 }

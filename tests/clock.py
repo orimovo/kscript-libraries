@@ -2,6 +2,7 @@
 application, on the VM and as a standalone program, with no right, lock or flag:
 python3 -B tests/clock.py /path/to/kscript."""
 
+import base64
 import json
 import os
 from pathlib import Path
@@ -28,6 +29,10 @@ IDS = '''import "kscript/random" as random
 echo random.between(1, 6)
 echo random.uuid()
 echo random.uuid7()
+echo random.token(16)
+echo random.hexToken(16)
+echo random.pick([4, 5])
+echo random.shuffle([1, 2, 3])->sum()
 '''
 MAIN = '''import "./stamp.kscript" as stamp
 
@@ -74,6 +79,10 @@ def main():
         def drawn(lines, _):
             assert 1 <= int(lines[0]) <= 6, lines
             assert re.fullmatch(UUID % "4", lines[1]) and re.fullmatch(UUID % "7", lines[2]), lines
+            # Written again it is the same text, so its last sign holds no bits of its own.
+            token = base64.urlsafe_b64decode(lines[3] + "==")
+            assert len(token) == 16 and base64.urlsafe_b64encode(token) == lines[3].encode() + b"==", lines
+            assert len(bytes.fromhex(lines[4])) == 16 and lines[5] in ("4", "5") and lines[6] == "6", lines
 
         def stamped(lines, began):
             stamp, key, fraction = lines[0].split()

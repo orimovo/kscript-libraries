@@ -1,7 +1,7 @@
 /// Reasons a CSV decode or encode can fail: bad quoting, bad line break, a control character, uneven column counts or a size limit.
 export enum Error { quote, lineBreak, character, columns, limit }
 /// Characters that can stand between the cells of a row.
-export enum Separator { comma, semicolon, tab, pipe }
+export enum Separator { comma, semicolon, tab, pipe, space }
 /// Result of decode: the parsed rows, or an empty list with an error, the line it is on and a message for people.
 export interface Decoded { rows: list<list<string>>, error: Error?, line?: int, message?: string }
 /// Result of encode: the CSV text, or empty text with an error, the row it is in (the first is 1) and a message for people.
@@ -17,6 +17,7 @@ fn markOf(separator: Separator): string => match separator {
     Separator.semicolon => ";"
     Separator.tab => "\t"
     Separator.pipe => "|"
+    Separator.space => " "
 }
 
 fn size(text: string): int => text->toBytes().length
@@ -45,8 +46,12 @@ fn window(data: bytes, at: int): string {
     return ""
 }
 
-/// Names the separator that the first line uses most, outside quotes. Without any it is the comma.
-export fn separatorOf(text: string): Separator {
+// Whether a line is two or more numbers with only spaces between them.
+fn numberRow(line: string): bool => line->trim()->matches(/^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?( +[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?)+$/)
+
+/// Names the separator that the first line uses most, outside quotes, and else the comma. With `spaces: true`
+/// it is `space` when there is none and the first or second line is numbers with spaces between them.
+export fn separatorOf(text: string, spaces: bool = false): Separator {
     var best = Separator.comma
     var most = 0
     // A doubled or closing quote only adds an empty piece in between.
@@ -61,6 +66,7 @@ export fn separatorOf(text: string): Separator {
             best = each
         }
     }
+    if spaces and most == 0 and (numberRow(line) or numberRow(text->slice(line.length + 1)->before("\n"))) => return Separator.space
     return best
 }
 
@@ -68,7 +74,20 @@ fn invalid(error: Error, line: int, message: string): Decoded => {rows: [], erro
 fn tooLarge(line: int): Decoded => invalid(Error.limit, line, "the rows up to here take more than 1 MiB")
 fn bareReturn(line: int): Decoded => invalid(Error.lineBreak, line, "a carriage return without a line feed")
 
-/// Parses CSV text into rows of fields. A blank line in a table of several columns is skipped. Rows of different lengths are an error unless uneven is set. The result carries an Error and its line instead of throwing. Only what one value can hold bounds the table: 10,000 rows, 10,000 fields in a row and 1 MiB.
+// Runs of spaces outside quotes count as one, and those at the ends of a line
+// as none. A quoted part is matched first, so what it holds stays.
+fn spaced(text: string): string {
+    return text->replace(/("[^"]*")|^(\uFEFF?) +| +(\r?)$| +/m, fn(m) => m.captures[1] ?? m.captures[2] ?? m.captures[3] ?? " ")
+}
+
+/// Whether the first row names its columns: false when it holds a number or a name twice, and for no rows.
+export fn hasHeader(rows: list<list<string>>): bool {
+    if rows.length == 0 => return false
+    let names = rows[0]->filter(fn(cell) => cell != "")
+    return names->unique().length == names.length and names->filter(fn(cell) => cell->matches(/^ *[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)? *$/)).length == 0
+}
+
+/// Parses CSV text into rows of fields. With `separator: space`, runs of spaces part the cells. A blank line in a table of several columns is skipped. Rows of different lengths are an error unless uneven is set. The result carries an Error and its line instead of throwing. Only what one value can hold bounds the table: 10,000 rows, 10,000 fields in a row and 1 MiB.
 export fn decode(text: string, separator: Separator = comma, uneven: bool = false): Decoded {
     let mark = markOf(separator)
     let joint = '"' + mark + '"'
@@ -93,7 +112,7 @@ export fn decode(text: string, separator: Separator = comma, uneven: bool = fals
 
     let bad = control(text)
     if bad != null { return invalid(Error.character, text->slice(0, bad)->countOf("\n") + 1, "a control character") }
-    let bytes = text->toBytes()
+    let bytes = (separator == Separator.space ? spaced(text) : text)->toBytes()
     var at = text->startsWith("\ufeff") ? 3 : 0
     while at < bytes.length or row.length > 0 or cell != "" or closed or inside {
         let ended = at == bytes.length
@@ -234,10 +253,10 @@ export fn encode(rows: list<list<string>>, separator: Separator = comma): Encode
         if row.length != rows[0].length { return unwritten(Error.columns, number, "{row.length} instead of {rows[0].length} cells") }
         var line = row->join(mark)
         // Quote a lone empty field so it survives even in the last row.
-        if line == "" or line->contains('"') or line->contains("\n") or line->contains("\r") or line->countOf(mark) >= row.length {
+        if line == "" or line->contains('"') or line->contains("\n") or line->contains("\r") or line->countOf(mark) >= row.length or (mark == " " and "" in row) {
             // Every quote inside a cell is doubled, and a cell gets two.
             if total + size(line) + line->countOf('"') + 3 * row.length > maxBytes() { return unwritten(Error.limit, number, "the text up to here is more than 1 MiB") }
-            line = row->map(fn(cell) => quoted(cell, mark, row.length == 1))->join(mark)
+            line = row->map(fn(cell) => quoted(cell, mark, row.length == 1 or mark == " "))->join(mark)
         }
         // Each line break, and each item of the list of lines, takes 2.
         total += size(line) + 2

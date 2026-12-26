@@ -36,7 +36,7 @@ assert(html->contains("\{\{missing}}") == false and html->contains("&#123;&#123;
 assert(not html->contains("<a ") and not html->contains("<script") and not html->contains("<em>"))
 
 // Also at the end of an address that would be a link without it.
-for text in ["[a](/x/\{\{id}})", "<https://example.org/\{\{id}}>", "[a][r]\n\n[r]: /y/\{\{id}}", "![p](\{\{id}})"] {
+for text in ["[a](/x/\{\{id}})", "<https://example.org/\{\{id}}>", "[a][r]\n\n[r]: /y/\{\{id}}", "![p](\{\{id}})", "[a](#x\{\{id}})", "[a](#\{\{id}})", "[a][r]\n\n[r]: #x\{\{id}}", "[m](mailto:a\{\{id}}@b.co)"] {
     let out = markdown.page(text, values: {id: "\" onclick=\"x"})->get("html")->toString()
     assert(not out->contains("href=") and not out->contains("src="))
 }
@@ -58,5 +58,8 @@ assert((markdown.page("---\n- a\n---\n").title catch => err.type) == "MarkdownEr
 assert((markdown.page("---\nplain words\n---\n").title catch => err.type) == "Yaml")
 assert((markdown.page("x", values: {a: [1]}).title catch => err.type) == "MarkdownError")
 assert((markdown.page("x"->repeat(20), most: 10).title catch => err.type) == "MarkdownError")
+
+// The line of a fault in the front matter is the line of the file.
+assert((markdown.page("---\na: 1\nb: [\n---\nx").title catch => "{err.line}") == "3")
 
 echo "markdown-page"
