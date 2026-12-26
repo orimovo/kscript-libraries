@@ -6,7 +6,7 @@ Optional source packages for [KScript](https://github.com/orimovo/kscript-lang).
 | --- | --- |
 | [kscript/bucket](libraries/kscript-bucket/README.md) | Files on S3 or a server like it: read, write, list, copy, move, signed links |
 | [kscript/run](libraries/kscript-run/README.md) | Named environments, startup steps, reloads and managed services |
-| [kscript/console](libraries/kscript-console/README.md) | Tables, Markdown and DONE or FAIL steps in a terminal |
+| [kscript/console](libraries/kscript-console/README.md) | Tables, Markdown, DONE or FAIL steps and timing in a terminal |
 | [kscript/convert](libraries/kscript-convert/README.md) | Read and write JSON, YAML and CSV as lists and maps, with the line of an error |
 | [kscript/mcp](libraries/kscript-mcp/src/index.kscript) | The assistant server of `kscript mcp`: search and read the docs, look names up, check, format and run code |
 | [kscript/lsp](libraries/kscript-lsp/src/index.kscript) | Language server capabilities, signatures, navigation, refactors, tokens and editor replies |
