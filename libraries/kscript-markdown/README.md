@@ -175,7 +175,7 @@ let block: view.Html = view.unsafeRaw(about)
 | Blocks | 10,000. Each list, item, quote and paragraph is one, so the longest list has 4,999 items |
 | The values of `blocks` | 1,040,000 bytes. A block takes about 90 on top of its words, and a change of the look or address about 30 |
 | Marks of emphasis | 10,000 outside code blocks. `*`, `**`, `_`, `__`, `~` and `~~` are one each, and with `extras` `==` and `^`, also in footnotes |
-| Footnotes and abbreviations | 1,000 and 100. Their words, counted at each use, add at most 300,000 characters to a page. The names of the abbreviations hold at most 1,000 bytes together, marks counted twice |
+| Footnotes and abbreviations | 1,000 and 100. Their words, counted at each use, add at most 300,000 characters to a page. The names of the abbreviations make one pattern: about 800 characters together always fit |
 
 Marks take time. The hardest text of full size takes about 35 million of the 50 million steps that one run has, which took 0.7 seconds in a request on a Mac. One of 8,000 characters takes at most 7 million steps. Set such a limit for text from strangers, above all where a page shows several.
 

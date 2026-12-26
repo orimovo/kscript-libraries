@@ -18,6 +18,8 @@
 | An entity could make an abbreviation that was not counted | Abbreviations are found before entities are read | `testEntities…` |
 | 100 abbreviations used up the steps of a run | One pattern finds them all | `testManyAbbreviations…` |
 | A text could take any class of the site | `md-` before every class from the text | `testClasses…` |
+| A `\|` in a table cell was counted as written and drawn as `|` | The counts read a table as it is drawn | `testAn…BehindAnEscapedBar…`, `testAFootnoteBehind…` |
+| Long abbreviation names gave the engine's own error | `MarkdownError` | `testAbbreviationsTooMany…` |
 
 The footnote line of `tests/documents-limits.test.kscript` went past the step limit on this branch (`tests/documents.py` failed, as did `documents-extras`, which ran no test). The marks of `more` are now looked up once, and both pass.
 

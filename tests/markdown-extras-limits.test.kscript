@@ -70,3 +70,19 @@ fn testAbbreviationNamesWithMarks() {
     let names = (0..100)->map(fn(i) => "*[{i}" + "."->repeat(7) + "]: y")->join("\n")
     assert(refused(names + "\n\nx"))
 }
+
+// A cell is drawn without the `\` of a `\|`.
+fn testAnAbbreviationBehindAnEscapedBarIsCounted() {
+    let source = "*[a|b]: " + "w"->repeat(1900) + "\n\n|h|\n|-|\n" + "|a\\|b|\n"->repeat(700)
+    assert(refused(source) and refusedByBlocks(source))
+}
+
+fn testAFootnoteBehindAnEscapedBarIsCounted() {
+    let source = "x[^a|b]\n\n|h|\n|-|\n" + "|[^a\\|b]|\n"->repeat(300) + "\n[^a|b]: " + "w"->repeat(1100)
+    assert(refused(source) and refusedByBlocks(source))
+}
+
+fn testAbbreviationsTooManyForOnePatternAreRefused() {
+    let names = (0..100)->map(fn(i) => "*[abcdef{100 + i}]: y")->join("\n")
+    assert(refused(names + "\n\nx") and refusedByBlocks(names + "\n\nx"))
+}

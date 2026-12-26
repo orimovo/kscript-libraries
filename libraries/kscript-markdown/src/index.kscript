@@ -1862,7 +1862,7 @@ fn blocksOf(lines: list<string>, options: Options): Page {
             for at in 0..kinds.length {
                 if kinds[at] == "code" or kinds[at] == "html" or not texts[at]->contains("[^") { continue }
                 // A part has at most 9,999 characters, so a list of its uses fits.
-                for part in portions(texts[at]) {
+                for part in portions(asDrawn(kinds[at], texts[at])) {
                     for use in part->replace(/`[^`]*`/, " ")->findAll(/\[\^[^\]\[ \t\n]{1,64}\]/) {
                         let name = use.text->slice(2, use.text.length - 1)->lower()
                         let words = notes->get(name, null)
@@ -1876,9 +1876,9 @@ fn blocksOf(lines: list<string>, options: Options): Page {
     if short.length > 0 {
         // The longest first, so that the longer of two names wins.
         let pattern = short->keys()->sortBy(fn(name) => 0 - name.length)->map(fn(name) => name->escapeRegex())->join("|")
-        // A pattern holds 1,024 bytes.
-        if pattern->toBytes().length + pattern->countOf("/") > 1000 => throw MarkdownError "Expected abbreviation names of at most 1000 bytes together, marks counted twice"
-        find = pattern->toRegex()
+        // A pattern of the engine has limits of bytes and of places, and its
+        // own error is not one of this package.
+        try { find = pattern->toRegex() } catch Type { throw MarkdownError "Expected shorter or fewer abbreviations: their names are too long together" }
     }
     let read = Options(headingIds: options.headingIds, ownHosts: options.ownHosts, tableClass: options.tableClass, anyAddress: options.anyAddress, extras: options.extras, math: options.math, refs: refs, anyLinks: options.anyLinks, keepHtml: options.keepHtml, more: options.more, notes: numbered, short: short, find: find)
     return Page(kinds: kinds, depths: depths, texts: texts, labels: labels, loose: loose, ids: {}, options: read, classes: classes)
@@ -2071,8 +2071,12 @@ fn parse(source: string, options: Options, most: int = 65536): Page {
     // counted so often, with the addresses and abbreviations inside them.
     var added = 0
     var said: list<string> = []
+    var drawn = ""
+    if page.options.notes.length > 0 or page.options.short.length > 0 {
+        drawn = (0..page.kinds.length)->map(fn(at) => asDrawn(page.kinds[at], page.texts[at]))->join("\u0000")
+    }
     if page.options.notes.length > 0 {
-        let shown = page.texts->join("\u0000")->lower()
+        let shown = drawn->lower()
         for name, note in page.options.notes {
             let uses = shown->countOf("[^" + name + "]")
             added += uses * noteSize(note[1])
@@ -2087,7 +2091,7 @@ fn parse(source: string, options: Options, most: int = 65536): Page {
         added += links
     }
     if page.options.short.length > 0 {
-        let shown = page.texts->join("\u0000") + "\u0000" + noted
+        let shown = drawn + "\u0000" + noted
         for name, words in page.options.short { added += shown->countOf(name) * (escapedSize(words) + 30) }
     }
     if added > 300000 => throw MarkdownError "Expected at most 300000 characters of footnotes, abbreviations and addresses on the page"
@@ -2105,6 +2109,13 @@ fn parse(source: string, options: Options, most: int = 65536): Page {
         if marks > 10000 => throw MarkdownError "Expected at most 10000 marks of emphasis outside code"
     }
     return page
+}
+
+// The text of a part as it is read: a cell of a table without the `\` of a
+// `\|`. What is counted is what is drawn.
+fn asDrawn(kind: string, text: string): string {
+    if kind != "table" or not text->contains("\\|") => return text
+    return text->split("\n")->map(fn(line) => cells(line)->join("\u0000"))->join("\n")
 }
 
 // How many marks of emphasis a text has. A double mark such as `**` is one.
