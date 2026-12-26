@@ -65,6 +65,16 @@ same("Bad[^j].\n\n[^j]: [a](javascript:x) <b>", "<p>Bad<sup>1</sup>.</p><section
 let linked = markdown.render("A[^1].\n\n[^1]: note", headingIds: true, extras: true)
 assert(linked->contains("<sup><a href=\"#fn-1\">1</a></sup>") and linked->contains("<li id=\"fn-1\">note</li>"))
 
+// A heading takes no id that a footnote has.
+let named = markdown.render("# fn 1\n\nA[^1].\n\n[^1]: note", headingIds: true, extras: true)
+assert(named->countOf(" id=\"fn-1\"") == 1 and named->countOf(" id=\"fn-1-1\"") == 1)
+// A link holds no link: the number inside one is not another.
+let inside = markdown.render("[see[^1]](/a)\n\n[^1]: note", headingIds: true, extras: true)
+assert(inside->countOf("<a ") == 1 and inside->contains("<sup>1</sup></a>"))
+// A name in code is no use of it, however the code is marked.
+let coded = markdown.render("``a ` [^b]`` then[^a] then[^b]\n\n[^a]: first\n[^b]: second", headingIds: true, extras: true)
+assert(coded->contains("<li id=\"fn-1\">first</li><li id=\"fn-2\">second</li>"))
+
 // Abbreviations, as whole words.
 same("HTML and HTMLX, not html.\n\n*[HTML]: Hyper \"Text\"", "<p><abbr title=\"Hyper &quot;Text&quot;\">HTML</abbr> and HTMLX, not html.</p>")
 

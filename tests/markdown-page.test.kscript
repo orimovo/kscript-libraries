@@ -59,6 +59,10 @@ assert((markdown.page("---\nplain words\n---\n").title catch => err.type) == "Ya
 assert((markdown.page("x", values: {a: [1]}).title catch => err.type) == "MarkdownError")
 assert((markdown.page("x"->repeat(20), most: 10).title catch => err.type) == "MarkdownError")
 
+// A heading with a value has the value in its anchor, not a mark in its place.
+let greeted = markdown.page("# Hello \{\{who}}", values: {who: "Ann"}, headingIds: true).html->toString()
+assert(greeted == "<h1 id=\"hello-ann\">Hello Ann</h1>")
+
 // The line of a fault in the front matter is the line of the file.
 assert((markdown.page("---\na: 1\nb: [\n---\nx").title catch => "{err.line}") == "3")
 

@@ -608,6 +608,31 @@ fn escapeAt(chars: list<string>, at: int): Found {
     return escaped(chars, at) ? Found(kind: "literal", text: chars[at + 1], end: at + 2) : Found(end: at + 1)
 }
 
+// The text without its code spans, read as `scan` reads them.
+fn uncoded(text: string): string {
+    if not text->contains("`") => return text
+    let chars: list<string> = text->chars()
+    let last = ticks(chars)
+    var out = ""
+    var from = 0
+    var at = 0
+    while at < chars.length {
+        if chars[at] == "\\" {
+            at += 2
+        } else if chars[at] == "`" {
+            let found = codeAt(chars, at, last)
+            if found.kind == "code" {
+                out += chars->slice(from, at)->join("") + " "
+                from = found.end
+            }
+            at = found.end
+        } else {
+            at += 1
+        }
+    }
+    return out + chars->slice(from)->join("")
+}
+
 // Code ends at the next run of as many backticks.
 fn codeAt(chars: list<string>, at: int, lastTicks: map): Found {
     var end = at
@@ -948,6 +973,7 @@ fn scan(text: string, options: Options): list<Piece> {
         } else if kind == "label" {
             for i in open + 1..spans.length {
                 if spans[i].kind in ["link", "away", "fragment"] { spans[i] = none }
+                if spans[i].kind == "fn" { spans[i] = Piece(kind: "fn", text: spans[i].text, title: spans[i].title) }
             }
             spans[open] = anchor(found.url, found.title, spans.length, options)
             spans->push(none)
@@ -1876,7 +1902,7 @@ fn blocksOf(lines: list<string>, options: Options): Page {
                 if kinds[at] == "code" or kinds[at] == "html" or not texts[at]->contains("[^") { continue }
                 // A part has at most 9,999 characters, so a list of its uses fits.
                 for part in portions(asDrawn(kinds[at], texts[at])) {
-                    for use in part->replace(/`[^`]*`/, " ")->findAll(/\[\^[^\]\[ \t\n]{1,64}\]/) {
+                    for use in uncoded(part)->findAll(/\[\^[^\]\[ \t\n]{1,64}\]/) {
                         let name = use.text->slice(2, use.text.length - 1)->lower()
                         let words = notes->get(name, null)
                         if words != null and not numbered->has(name) { numbered = numbered->set(name, [numbered.length + 1, words]) }
@@ -2039,13 +2065,18 @@ fn contents(page: Page): Contents {
     var sections: list<Section> = []
     var ids: map = {}
     var seen: map = {}
+    // The ids of the footnotes are taken.
+    if page.options.headingIds {
+        for name, note in page.options.notes { seen = seen->set("fn-{note[0]}", true) }
+    }
     var suffixes: map = {}
     for at in headings {
         let block = blockAt(page, at)
         let custom = customId(block.text)
         var title = ""
         for part in portions(titled(block, page)) { title += spoken(page.options.more ? read(part, page.options).spans : scan(part, page.options), 0) }
-        title = title->replace("\n", " ")
+        // The anchor and the list of contents have the value, not its mark.
+        title = fill(title, page.options.values)->replace("\n", " ")
         let base = custom != "" ? custom : slug(title)
         var id = base
         var next: int = suffixes->get(base, 1)
