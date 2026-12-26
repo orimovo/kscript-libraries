@@ -187,3 +187,12 @@ fn testABoxOnALargePageStaysInAReply() {
     let source = table + "\n::: aside\nx\n:::\n"
     assert(source.length < 65536 and refused(source))
 }
+
+// A definition line that `extras` take out can take a backtick with it: what
+// was code is then links, and nothing was added.
+fn testAPageThatExtrasChangeWithoutAddingStaysInAReply() {
+    let paragraph = "*[XY]: `\n" + ("[r] "->repeat(2000) + "\n") + "`\n\n"
+    let table = "|a"->repeat(8) + "|\n" + "|:-:"->repeat(8) + "|\n" + ("|"->repeat(9) + "\n")->repeat(1100)
+    let source = paragraph->repeat(4) + "[r]: #" + "🦉"->repeat(8) + " 't'\n\n" + table
+    assert(source.length < 65536 and markdown.render(source)->toBytes().length < 400000 and refused(source))
+}
