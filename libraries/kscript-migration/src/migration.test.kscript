@@ -145,3 +145,76 @@ fn testHandBuiltMigrationsAreRevalidated() {
     }], "sqlite") catch => null
     assert(unknownStep == null)
 }
+
+fn testAFaultNamesTheMigrationAndTheStep() {
+    migration addPages {
+        table("books") {
+            integer("width")
+            dropColumn("missing")
+        }
+    }
+    var said = ""
+    try { let _ = migration.plan([books(), addPages], "sqlite") } catch MigrationError as why { said = why.message }
+    assert(said->contains("addPages") and said->contains("step 2") and said->contains("dropColumn books"))
+}
+
+fn testColumnsNamedAfterTheFieldTypes() {
+    migration makeLoans {
+        create("loans") {
+            id()
+            email("borrower")
+            uuid("copy")
+            password("pin")
+            json("notes")->nullable()
+            date("due")
+            datetime("seen")->nullable()
+            enum("state", ["out", "it's back"])->default("out")
+        }
+    }
+    migration plain {
+        create("loans") {
+            id()
+            text("borrower")
+            text("copy")
+            text("pin")
+            text("notes")->nullable()
+            text("due")
+            text("seen")->nullable()
+            text("state")->default("out")->check("\"state\" IN ('out', 'it''s back')")
+        }
+    }
+    // The same columns as `kscript db make` writes for a model, so `db check` sees no change.
+    assert(migration.replay([makeLoans]) == migration.replay([plain]))
+    for values in [[], ["a\\b"]] {
+        var refused = false
+        try {
+            migration bad { create("bads") { enum("state", values) } }
+            let _ = migration.plan([bad], "sqlite")
+        } catch MigrationError { refused = true }
+        assert(refused)
+    }
+}
+
+fn testAMigrationNamesASeeder() {
+    migration books { create("books") { id() } }
+    migration titles { seed("titles") }
+    assert(migration.seeded(titles) == "titles")
+    assert(migration.seeded(books) == null)
+    for dialect in ["sqlite", "postgres"] {
+        let plan = migration.plan([books, titles], dialect)
+        // It can be undone, and another seeder is another plan.
+        assert(plan[1].up.length == 1 and plan[1].down == plan[1].up)
+    }
+    assert(migration.replay([books, titles]) == migration.replay([books]))
+    for bad in [1, 2, 3] {
+        var refused = false
+        try {
+            migration first { seed("titles") }
+            migration mixed { seed("titles"); create("more") { id() } }
+            migration spelled { seed("Titles; DROP TABLE books") }
+            let list = bad == 1 ? [first] : bad == 2 ? [books, mixed] : [books, spelled]
+            let _ = migration.plan(list, "sqlite")
+        } catch MigrationError { refused = true }
+        assert(refused)
+    }
+}

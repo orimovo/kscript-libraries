@@ -17,7 +17,7 @@ echo calendar.formatDateTime(calendar.toUtc(local)) ?? throw Date "Invalid local
 | I want to | Write |
 | --- | --- |
 | Move a time | `add(meeting, 1h30m)`, `add(meeting, -2h)` |
-| Move a date | `addDays(day, 7)`, `addMonths(day, 1)`, a year is `addMonths(day, 12)` |
+| Move a date | `addDays(day, 7)`, `addMonths(day, 1)`, `addSpan(day, "5y10mo")` |
 | Measure | `timeBetween`, `daysBetween`, `monthsBetween`, `yearsBetween`, each `(start, end)` |
 | Find the ends of a period | `firstDay(day, month)`, `lastDay(day, quarter)`, `startOf(now, week)`, `endOf(now, year)` |
 | Write for people | `formatDateAs(day, "ddd d MMM yyyy")`, `formatDateTimeAs(now, "HH:mm")` |
@@ -47,6 +47,26 @@ Invalid text, impossible field values and out-of-range results return `null`. Fo
 - `add(value, by)` moves a `DateTime` by a duration and keeps its offset. A time holds whole seconds, so the result drops any part of a second.
 - `timeBetween(start, end)` is an exact duration and takes offsets into account. `monthsBetween` and `yearsBetween` count whole ones the way a birthday does: 31 January to 28 February is 0 months. All are negative when `end` is earlier.
 - `atOffset(value, offsetMinutes)` preserves the instant and adjusts the date and time. `toUtc(value)` selects zero minutes. Parsing checks the local date, so `0001-01-01T00:00:00+00:01` parses successfully but converting it to UTC returns `null`. There are no named zones, daylight saving rules or leap seconds.
+
+## Years and months
+
+A `Span` is a length of time that a duration cannot hold, such as `5y10mo`.
+
+```kscript
+import "kscript/calendar" as calendar
+
+const warranty: calendar.Span = "2y6mo"
+let bought = calendar.parseDate("2024-08-31")
+echo calendar.formatDate(calendar.addSpan(bought, warranty)) // 2027-02-28
+echo calendar.spanBetween(bought, calendar.parseDate("2026-10-03")) // 2y1mo3d
+```
+
+| Rule | |
+| --- | --- |
+| Parts | `y`, `mo`, `w`, `d`, in that order, each once. `-` in front goes back: `-1y3d` |
+| Order | Years and months move first, clamping the day. Then weeks and days |
+| Wrong text | `5m`, `10mo5y` or `1.5y` is refused where it is written |
+| `spanBetween(start, end)` | Years, months and days, and `0d` for one day. `addSpan(start, …)` of it gives `end` |
 
 ## Periods
 

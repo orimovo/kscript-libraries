@@ -8,7 +8,9 @@ import "kscript/service" as service
 ///   configuration  the address cannot be used
 ///   wrong_type     the key holds something else, or bytes that are not text
 ///   limit          too large, too many, or no memory left on the server
-///   denied         no `redis` in kscript-services.json, or not allowed for this user or key
+///   denied         no `redis` in kscript-services.json, or not allowed for this user or key,
+///                  or scripts are off
+///   script         Redis refused the script of `run`, or it raised an error
 ///   failed         anything else
 export error RedisError { code: string }
 
@@ -35,6 +37,8 @@ fn trouble(code: string): Trouble {
     if code == "encoding" => return {code: "wrong_type", message: "This key holds bytes that are not text"}
     if code == "full" => return {code: "limit", message: "Redis has no memory left"}
     if code in ["limit", "frame"] => return {code: "limit", message: "Too large. A value has at most 1000000 bytes, and an answer about as many"}
+    if code == "scripts_off" => return {code: "denied", message: "Scripts are off. Only kscript-services.json turns them on: \"scripts\": true in `redis`"}
+    if code == "script_failed" => return {code: "script", message: "Redis did not run the script to its end. Try it with redis-cli --eval"}
     if code == "permission" => return {code: "denied", message: "This Redis user may not do that. Check its permissions"}
     if code == "denied" => return {code: code, message: "Set {place}. No key may begin with \{kscript_"}
     return {code: "failed", message: "Redis did not do this. It needs kscript-services 0.1.0-rc.21 or newer"}
@@ -135,4 +139,19 @@ export fn takeFirst(key: Key): string? => maybe(["redis.takeFirst", "{key}"])
 @throws(RedisError)
 export fn items(key: Key, from: Position = 0, limit: PageSize = 100): list<string> {
     return asked(["redis.items", "{key}", "{from}", "{limit}"])
+}
+
+/// Runs a Lua script of your own as one step: no other client comes between its commands. It gets
+/// `keys` as `KEYS` and `args` as `ARGV`, and returns text, a whole number, null or a list.
+///
+/// ⚠️ Off unless `redis` in kscript-services.json has `"scripts": true`, because a script reaches
+/// every key of the database, also those of queues, limits and locks. The script is written in the
+/// program, and what changes goes into `args`.
+///
+/// ```kscript fragment
+/// let left = redis.run("return redis.call('DECRBY', KEYS[1], ARGV[1])", keys: ["stock"], args: ["2"])
+/// ```
+@throws(RedisError)
+export fn run(script: written string, keys: list<Key> = [], args: list<string> = []): any {
+    return one([["redis.run", script, "{keys.length}"], keys->map(fn(key) => "{key}"), args]->flatten())->parseJson()
 }
