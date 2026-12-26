@@ -12,7 +12,8 @@ export type LateSeconds with [int] { min: 0, max: 2592000 }
 /// One thing to do at calendar times or at an interval. `job` and `call` make it.
 export interface Task {
     name: slug, queue: slug, payload: string, attempts: queues.Attempts, run?: fn(): any,
-    everySeconds: int, cron: string, zone: string, lateSeconds: LateSeconds, overlap: bool, leaseSeconds: queues.LeaseSeconds
+    everySeconds: int, cron: string, zone: string, lateSeconds: LateSeconds, overlap: bool, leaseSeconds: queues.LeaseSeconds,
+    connection?: string
 }
 
 /// Why a task did not fire. `none` means that it did.
@@ -35,6 +36,9 @@ fn whole(span: duration, least: int, most: int): int {
     return seconds
 }
 
+// The fields of a call about a queue, behind the name of its store when it has one.
+fn routed(connection: string, fields: list<string>): list<string> => connection == "" ? fields : [["queue.on", connection], fields]->flatten()
+
 fn asked(fields: list<string>): service.Reply {
     let reply = service.call(fields)
     if not reply.ok and reply.code == "operation" => throw ScheduleError "This kscript-services is too old for calendar times" { needs: "0.1.0-rc.17" }
@@ -43,7 +47,9 @@ fn asked(fields: list<string>): service.Reply {
 
 fn need(reply: service.Reply) {
     if reply.ok => return
-    let why = reply.code == "denied" ? "Set `jobs` in kscript-services.json" : "The store did not do this: {reply.code}. Run kscript-services check, which says what to change"
+    var why = "The store did not do this: {reply.code}. Run kscript-services check, which says what to change"
+    if reply.code == "denied" { why = "Set `jobs` in kscript-services.json" }
+    if reply.code == "no_connection" { why = "`jobsNamed` in kscript-services.json has no connection with this name" }
     throw ScheduleError(message: why, code: reply.code)
 }
 
@@ -56,7 +62,7 @@ fn numbers(fields: list<string>, count: int): list<int> {
     return values
 }
 
-fn generation(name: slug): int => numbers(["queue.generation", "{name}"], 1)[0]
+fn generation(name: slug, connection: string): int => numbers(routed(connection, ["queue.generation", "{name}"]), 1)[0]
 
 // The ID of a job or the token of a hold. An empty one comes with the reason.
 interface Taken { value: string, reason: string }
@@ -92,9 +98,9 @@ fn planned(cron: string, zone: string): string {
 /// ```
 @throws(calendar.CronError, timezone.ZoneError)
 export fn job(item: queues.Prepared, (cron: string | every: duration), zone: string = "UTC", late: duration = 1h, overlap: bool = false, name: slug? = null): Task {
-    if item.key != "" or item.delaySeconds != 0 => throw ScheduleError "A scheduled job cannot have a key or a delay"
+    if item.key != "" or item.delaySeconds != 0 or item.due != null => throw ScheduleError "A scheduled job cannot have a key or a delay"
     return {
-        name: name ?? item.job->lower(), queue: item.queue, payload: item.payload, attempts: item.attempts,
+        name: name ?? item.job->lower(), queue: item.queue, payload: item.payload, attempts: item.attempts, connection: item.connection,
         everySeconds: every == null ? 0 : whole(every, 1, 2592000), cron: cron == null ? "" : planned(cron, zone), zone: zone,
         lateSeconds: whole(late, 0, 2592000), overlap: overlap, leaseSeconds: 60
     }
@@ -136,12 +142,12 @@ fn receipt(self: Task, taken: Taken): Line {
 fn fire(self: Task): Line {
     let place = ["{self.queue}", "{self.name}"]
     if self.everySeconds > 0 {
-        let taken = take([["queue.tick"], place, [self.payload, "{self.everySeconds}", "{self.attempts}", "{generation(self.queue)}"]]->flatten())
+        let taken = take(routed(self.connection ?? "", [["queue.tick"], place, [self.payload, "{self.everySeconds}", "{self.attempts}", "{generation(self.queue, self.connection ?? "")}"]]->flatten()))
         // The store does not say whether it waits for the time or for the last job.
         return taken.reason == "skipped" ? line(self, Reason.idle) : receipt(self, taken)
     }
     // The first call for a task records the present as its cursor, so nothing from before is due.
-    let known = numbers([["queue.cronState"], place]->flatten(), 3)
+    let known = numbers(routed(self.connection ?? "", [["queue.cronState"], place]->flatten()), 3)
     let now = known[0]
     let cursor = known[1]
     if known[2] > 0 => return line(self, Reason.taken)
@@ -150,14 +156,14 @@ fn fire(self: Task): Line {
     let tick = timezone.lastCron(self.cron, self.zone, now->divFloor(1000), cursor->max(oldest)->divFloor(1000))
     if tick == null => return line(self, Reason.idle)
     let ticks = ["{cursor}", "{tick * 1000}"]
-    let current = "{generation(self.queue)}"
+    let current = "{generation(self.queue, self.connection ?? "")}"
     let run = self.run
-    if run == null => return receipt(self, take([["queue.cronFire"], place, [self.payload, "{self.attempts}"], ticks, [self.overlap ? "1" : "0", current]]->flatten()))
-    let held = take([["queue.cronHold"], place, ticks, ["{self.leaseSeconds}", current]]->flatten())
+    if run == null => return receipt(self, take(routed(self.connection ?? "", [["queue.cronFire"], place, [self.payload, "{self.attempts}"], ticks, [self.overlap ? "1" : "0", current]]->flatten())))
+    let held = take(routed(self.connection ?? "", [["queue.cronHold"], place, ticks, ["{self.leaseSeconds}", current]]->flatten()))
     if held.reason != "" => return line(self, refused(held.reason))
     try { let result = run() } catch err { return line(self, Reason.threw, null, queues.thrown(err).error ?? "") }
     // Zero when it took longer than its lease and another scheduler has the tick now.
-    let kept = numbers([["queue.cronDone"], place, [held.value, "{tick * 1000}"]]->flatten(), 1)
+    let kept = numbers(routed(self.connection ?? "", [["queue.cronDone"], place, [held.value, "{tick * 1000}"]]->flatten()), 1)
     return line(self, Reason.none)
 }
 
@@ -183,7 +189,7 @@ interface Round { fired: int, stopped: bool }
 
 fn round(tasks: list<Task>, pollMilliseconds: queues.PollMilliseconds, maxTicks: queues.PollLimit, report?: fn(Line): any): Round {
     check(tasks)
-    let current = generation(desk())
+    let current = generation(desk(), "")
     // When each task can be due next, in seconds of the store's clock. It is asked about only then.
     var due: map = {}
     var fired = 0
@@ -241,7 +247,7 @@ fn told(result: Line) {
 // When the time of an interval is over, in seconds, and zero when it never started. Null when an
 // older kscript-services cannot say.
 fn intervalEnd(self: Task): int? {
-    let reply = service.call(["queue.intervalEnd", "{self.queue}", "{self.name}"])
+    let reply = service.call(routed(self.connection ?? "", ["queue.intervalEnd", "{self.queue}", "{self.name}"]))
     if reply.code == "missing" => return 0
     if reply.code == "operation" => return null
     need(reply)
@@ -262,7 +268,7 @@ fn listed(self: Task, now: int): string {
 // Leaves the task's times alone: the next one comes as if nobody had asked.
 fn now(self: Task): Line {
     let run = self.run
-    if run == null => return line(self, Reason.none, queues.enqueue(self.queue, self.payload, 0, self.attempts))
+    if run == null => return line(self, Reason.none, queues.enqueue(self.queue, self.payload, 0, self.attempts, connection: self.connection ?? ""))
     try { let result = run() } catch err { return line(self, Reason.threw, null, queues.thrown(err).error ?? "") }
     return line(self, Reason.none)
 }

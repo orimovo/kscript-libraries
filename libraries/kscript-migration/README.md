@@ -33,7 +33,7 @@ export migration addOwner {
 }
 ```
 
-The block name is free. Columns are `id`, `string(name, length: 255)`, `text`, `integer`, `bigInteger`, `boolean`, `float`, `foreignId(name, references: table)`, `timestamps` and `softDeletes`. Modifiers follow a column: `->nullable()`, `->unique()`, `->index()` and `->default(literal)`. Columns are `NOT NULL` unless nullable. `timestamps` adds nullable text columns, because the SQL provider returns timestamps only as text. `softDeletes` adds `deleted_at`. An [orm](../kscript-orm/README.md#time-stamps-and-soft-deletes) model fills both.
+The block name is free. Columns are `id`, `string(name, length: 255)`, `text`, `integer`, `bigInteger`, `boolean`, `float`, `foreignId(name, references: table)`, `timestamps` and `softDeletes`. Model field types have their own words: `email`, `uuid`, `date`, `datetime`, `json` and `password` (all text columns, as `kscript db make` writes them), and `enum("state", ["draft", "done"])`, which the database checks. A key that is not a number is `string("code", length: 2)` with `primary(["code"])`. Modifiers follow a column: `->nullable()`, `->unique()`, `->index()` and `->default(literal)`. Columns are `NOT NULL` unless nullable. `timestamps` adds nullable text columns, because the SQL provider returns timestamps only as text. `softDeletes` adds `deleted_at`. An [orm](../kscript-orm/README.md#time-stamps-and-soft-deletes) model fills both.
 
 | Step | Where | Effect |
 | --- | --- | --- |
@@ -43,6 +43,7 @@ The block name is free. Columns are `id`, `string(name, length: 255)`, `text`, `
 | `numberKey(table, key: "id")` | migration | PostgreSQL numbers the rows of a table that an older migration made. New rows go on after the highest key. SQLite does so already |
 | `addReference(table, column, to: table, onDelete: "restrict")` | migration | A foreign key and an index for a column that is there. It fails when a row points to nothing. |
 | `statement("UPDATE books SET …")` | migration | SQL of your own, one statement. Needs `down()` |
+| `seed("2_titles")` | migration | Runs the [seeder](../kscript-database/README.md#move-data-in-a-migration) of that file here. The only step of its migration, never the first migration |
 | `up() { … }` and `down() { … }` | migration | Explicit directions. Required when `up` drops anything |
 
 Without `down()`, the plan reverses `create`, `table` additions, and renames in the opposite order. A migration that drops data must say how to go back. Dropped data cannot be restored.
@@ -150,7 +151,7 @@ In an application, import each file and call it, for example `import "./migratio
 
 ## Safety
 
-Table and column names must be lowercase words of at most 63 letters, digits or `_`. `_kscript_` and `sqlite_` prefixes are refused, and every name is quoted. Defaults take only numbers, booleans and text, which are escaped. A bad name or a misplaced step throws before any SQL is sent. A migration built by hand as a map is checked again when the plan renders: unknown types, lengths outside 1–65535, and defaults that are not short text, numbers or booleans throw. Text defaults cannot contain a backslash or NUL. The package needs no host access. Only `sql.dialect()` and the run functions reach the database, with the grants of `kscript/sql`.
+Table and column names must be lowercase words of at most 63 letters, digits or `_`. `_kscript_` and `sqlite_` prefixes are refused, and every name is quoted. Defaults take only numbers, booleans and text, which are escaped. A bad name or a misplaced step throws before any SQL is sent. A fault in a plan names the migration and the number of its step, such as `Migration addPages, step 2, dropColumn books missing`. A migration built by hand as a map is checked again when the plan renders: unknown types, lengths outside 1–65535, and defaults that are not short text, numbers or booleans throw. Text defaults cannot contain a backslash or NUL. The package needs no host access. Only `sql.dialect()` and the run functions reach the database, with the grants of `kscript/sql`.
 
 For a tool: `migration.replay(list)` gives the tables that a list makes, and `migration.losses(list, from, to)` what a run would delete, with a query for each that finds a row when there is something to lose.
 

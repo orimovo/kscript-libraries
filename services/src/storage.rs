@@ -8,6 +8,7 @@ mod sqlite;
 
 use crate::flight::Flight;
 use open::{Control, Open};
+use std::collections::VecDeque;
 use std::path::Path;
 use std::slice::Iter;
 use std::sync::Arc;
@@ -28,12 +29,41 @@ const UNDONE: [&str; 3] = ["refused", "dry", "failed"];
 const MAX_PARAMS: usize = 256;
 const MAX_SQL: usize = 65536;
 const CACHE_SIZE: usize = 64;
+/// The statements that `sql.sent` gives, and how much of each.
+const KEPT: usize = 100;
+const KEPT_CHARS: usize = 300;
 type Result<T> = std::result::Result<T, &'static str>;
 
 pub struct Storage {
     backend: Backend,
     /// `atomic` in kscript/sql began it and nothing has ended it yet.
     open: Option<Open>,
+    sent: Sent,
+}
+
+/// What this worker has sent to the database, so that a test can count the
+/// queries of a page. Statement texts only, never their values.
+#[derive(Default)]
+struct Sent {
+    count: u64,
+    last: VecDeque<String>,
+}
+
+impl Sent {
+    fn keep(&mut self, statement: &Statement) {
+        self.count += 1;
+        if self.last.len() == KEPT {
+            self.last.pop_front();
+        }
+        self.last
+            .push_back(statement.text.chars().take(KEPT_CHARS).collect());
+    }
+
+    fn reply(&self) -> Vec<String> {
+        std::iter::once(self.count.to_string())
+            .chain(self.last.iter().cloned())
+            .collect()
+    }
 }
 
 enum Backend {
@@ -66,6 +96,7 @@ impl Storage {
         Ok(Self {
             backend,
             open: None,
+            sent: Sent::default(),
         })
     }
 
@@ -107,6 +138,13 @@ impl Storage {
     }
 
     pub fn run(&mut self, fields: &[String], flight: Option<&Arc<Flight>>) -> Result<Vec<String>> {
+        // It reads this worker's memory, so it needs no database.
+        if fields.first().is_some_and(|op| op == "sql.sent") {
+            return match fields.len() {
+                1 => Ok(self.sent.reply()),
+                _ => Err(INVALID),
+            };
+        }
         let request = Request::parse(fields)?;
         if let Backend::Closed(path) = &self.backend {
             if let Request::Adopt(copy) = request {
@@ -129,6 +167,11 @@ impl Storage {
             Request::Adopt(_) => return Err("adopted"),
             request => request,
         };
+        match &request {
+            Request::Query(s) | Request::Execute(s) | Request::Returning(s) => self.sent.keep(s),
+            Request::Transaction(batch) => batch.iter().for_each(|s| self.sent.keep(s)),
+            _ => {}
+        }
         if let Some(open) = &mut self.open {
             // Its own history belongs to no other transaction.
             if matches!(request, Request::Migrations(_)) {
