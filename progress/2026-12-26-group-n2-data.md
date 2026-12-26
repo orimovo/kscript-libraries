@@ -6,3 +6,4 @@
 | 09-114, 15-121 | Already built: `kscript db seed [NAME]` and `fresh --seed` | `tests/database_command.py` (`seeders`, `confirmed`) |
 | 09-097 | Columns named after field types (`email`, `uuid`, `date`, `datetime`, `json`, `password`, `enum`); text keys through `primary`. A `handle` field stays `text` (the name is taken by the compiler) | `libraries/kscript-migration/src/migration.test.kscript` |
 | 09-090, 09-091 | `sql.tables`, `hasTable`, `columns`, `indexes`, `references` on both databases | `tests/storage-tables.test.kscript` |
+| 09-109 | A migration names a seeder, `seed("2_titles")`, and one `db migrate` runs it at its place, once | `tests/database_command.py` `stepped` (SQLite and PostgreSQL), `migration.test.kscript` |
