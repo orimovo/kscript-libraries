@@ -956,12 +956,15 @@ impl Oidc {
     // The claims that the settings name, as the signed token has them. One that
     // would pass the limit is left out.
     fn named_claims(&self, claims: &Map<String, Value>) -> String {
-        let (mut kept, mut size) = (Map::new(), 0);
+        // Counted as it is written: the limit is on the bytes that are kept.
+        // The braces are two, and the first claim has no comma.
+        let (mut kept, mut size) = (Map::new(), 1);
         for name in &self.settings.claims {
             let Some(value) = claims.get(name).filter(|value| readable(value, 1)) else {
                 continue;
             };
-            let more = name.len() + value.to_string().len();
+            // Its quoted name, a colon, its value and a comma.
+            let more = Value::from(name.as_str()).to_string().len() + value.to_string().len() + 2;
             if size + more <= MAX_CLAIMS {
                 size += more;
                 kept.insert(name.clone(), value.clone());

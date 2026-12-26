@@ -1076,3 +1076,32 @@ fn a_claim_that_the_application_cannot_read_is_left_out() {
     assert_eq!(names, ["level", "picture", "within"]);
 }
 
+
+#[test]
+fn the_kept_claims_stay_within_the_documented_bytes_as_they_are_written() {
+    let provider = Provider::start();
+    let mut db = Connection::open_in_memory().unwrap();
+    let names: Vec<String> = (10..26).map(|number| format!("claim{number}")).collect();
+    let settings: Settings = serde_json::from_value(json!({
+        "issuer": provider.issuer,
+        "clientId": "site",
+        "clientSecret": "fixture secret:+",
+        "redirectUri": "https://site.test/auth/callback",
+        "claims": names,
+    }))
+    .unwrap();
+    let mut client = Oidc::open(settings, &db).unwrap();
+    let started = start(&mut client, &mut db, "/");
+    let mut claims = provider.id_claims(&started.nonce);
+    for name in &names {
+        // Names and values alone add up to the limit, so only the marks
+        // around them are left to pass it.
+        claims[name] = json!("x".repeat(247));
+    }
+    provider.answer(200, &provider.signer.token("JWT", &claims));
+    let reply = finish(&mut client, &mut db, &started);
+    assert_eq!(reply[0], "signed_in");
+    assert!(reply[8].len() <= 4096, "{}", reply[8].len());
+    let kept: Value = serde_json::from_str(&reply[8]).unwrap();
+    assert!(!kept.as_object().unwrap().is_empty());
+}
