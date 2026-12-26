@@ -1,0 +1,218 @@
+"""Run with python3 -B tests/rooms.py /path/to/kscript /path/to/kscript-services.
+
+Two server processes share one store. Sockets of both are in one room, keep a
+value, leave, close and die. Loopback only.
+"""
+
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import time
+
+from provider_store import Store
+from shared_state import listening, run
+from socket_server import closed, handshake, text, write
+
+
+LIBRARIES = Path(__file__).resolve().parents[1] / "libraries"
+SUFFIX = ".exe" if os.name == "nt" else ""
+# Where a member list is exactly full: 7,299 entries of 137 bytes and one more.
+FULL = 7299
+
+MAIN = """import "kscript/socket" as socket
+import "kscript/shared" as shared
+import "kscript/rooms" as rooms
+
+fn joined(room: string, id: int, name: string): string {
+    try {
+        return "joined {rooms.join(room, id, name)}"
+    } catch {
+        return "refused"
+    }
+}
+
+fn sent(room: string, message: string): string {
+    try {
+        return "reached {rooms.send(room, message)}"
+    } catch {
+        return "refused"
+    }
+}
+
+let event = rooms.receive()
+if event.kind == "http" {
+    let request = socket.upgrade(event)
+    if request == null {
+        socket.refuse(404)
+    } else {
+        let params = socket.route(request, "/s/:name")
+        let id = socket.accept()
+        if id != null and params != null { rooms.join("lobby", id, params.name) }
+    }
+} else if event.kind == "message" {
+    let id = event.socket
+    let data = event.data
+    if data->startsWith("say ") {
+        socket.send(id, sent("lobby", data->slice(4)))
+    } else if data == "who" {
+        socket.send(id, rooms.members("lobby")->toJson())
+    } else if data->startsWith("big ") {
+        try {
+            socket.send(id, "kept {rooms.keep(id, "x"->repeat(data->slice(4)->toInt()))}")
+        } catch {
+            socket.send(id, "refused")
+        }
+    } else if data->startsWith("keep ") {
+        socket.send(id, "kept {rooms.keep(id, data->slice(5))}")
+    } else if data == "kept" {
+        socket.send(id, "is {rooms.kept(id) ?? "nothing"}")
+    } else if data == "leave" {
+        socket.send(id, "left {rooms.leave("lobby", id)}")
+    } else if data->startsWith("seed ") {
+        var list = []
+        for i in 0..data->slice(5)->toInt() { list = list->push(["1", "x"->repeat(128)]) }
+        shared.put("kscript.rooms.room:big", list->toJson(), ttl: 1m)
+        socket.send(id, joined("big", id, "y"->repeat(128)))
+    } else if data == "flood" {
+        shared.put("kscript.rooms.room:flood", [["2", "slow"]]->toJson(), ttl: 1m)
+        shared.put("kscript.rooms.socket:2", "\\{}", ttl: 1m)
+        var reached = 0
+        for i in 0..101 { reached += rooms.send("flood", "m") }
+        socket.send(id, "reached {reached}")
+    } else if data == "long" {
+        socket.send(id, sent("nobody", "x"->repeat(65536)))
+        socket.send(id, sent("nobody", "x"->repeat(65537)))
+        socket.send(id, sent("r"->repeat(200), "x"))
+        socket.send(id, sent("r"->repeat(201), "x"))
+        socket.send(id, joined("lobby", id, "n"->repeat(129)))
+        socket.send(id, joined("", id, "n"))
+    }
+}
+"""
+
+
+def ask(stream, message):
+    write(stream, message)
+    return text(stream)
+
+
+def connect(address, name):
+    stream, status = handshake(address, f"/s/{name}")
+    assert status == 101, status
+    return stream
+
+
+def eventually(check):
+    deadline = time.monotonic() + 15
+    while not check():
+        assert time.monotonic() < deadline
+        time.sleep(0.2)
+
+
+def now():
+    return int(time.time() * 1000)
+
+
+def left(store, holding):
+    """Milliseconds that each entry with this piece of value still lasts."""
+    return [int(row[0]) - now() for row in store.rows(f"SELECT expires_at FROM entries WHERE value LIKE '%{holding}%'")]
+
+
+def exercise(cli, provider, root):
+    env = dict(os.environ, KSCRIPT_HOME=str(root / "home"), KSCRIPT_ENV="prod")
+    app = root / "app"
+    app.mkdir()
+    deps = {}
+    for name in ("socket", "shared", "service", "rooms"):
+        shutil.copytree(LIBRARIES / f"kscript-{name}", app / f"kscript-{name}")
+        deps[f"kscript/{name}"] = {"path": f"kscript-{name}"}
+    deps["kscript/socket"]["listen"] = True
+    source = app / "main.kscript"
+    source.write_text(MAIN, encoding="utf-8")
+
+    def manifest():
+        (app / "kscript.json").write_text(json.dumps({"schemaVersion": 1, "dependencies": deps}), encoding="utf-8")
+
+    # Rooms need both rights: to answer sockets and to use the shared store.
+    for rights in ({"listen": True}, {"service": True}):
+        deps["kscript/shared"]["service"] = True
+        deps["kscript/rooms"] = {"path": "kscript-rooms", **rights}
+        manifest()
+        run([cli, "lock", source], app, env, "KS_GRANT")
+    deps["kscript/rooms"] = {"path": "kscript-rooms", "listen": True, "service": True}
+    manifest()
+    run([cli, "lock", source], app, env)
+
+    private = root / "private"
+    private.mkdir(mode=0o700)
+    service = Path(shutil.copy2(provider, private / ("kscript-services" + SUFFIX)))
+    config = private / "kscript-services.json"
+    config.touch(mode=0o600)
+    store = Store(private, "shared").write(config)
+    flags = ["--serve", "--workers", "4", "--listen", "127.0.0.1:0", "--service", str(service)]
+    command = [cli, "run", source, *flags, "--locked"]
+    # The second server is the built program.
+    binary = root / ("server" + SUFFIX)
+    run([cli, "build", source, "--out", binary, "--locked"], app, env)
+    with listening(command, app, env) as one:
+        ann = connect(("127.0.0.1", one), "ann")
+        with listening([str(binary), *flags], app, env) as two:
+            bob = connect(("127.0.0.1", two), "bob")
+            eventually(lambda: ask(ann, "who") == '["ann","bob"]')
+            # This server's member has it at once, the other's with its next beat.
+            write(ann, "say hello")
+            assert [text(ann), text(ann)] == ["hello", "reached 2"]
+            assert text(bob) == "hello"
+            assert ask(ann, "keep seven") == "kept true"
+            assert ask(ann, "kept") == "is seven"
+            assert ask(bob, "kept") == "is nothing"
+            # Nothing lasts over a minute, and a beat renews a socket's record and value.
+            assert all(0 < each <= 60000 for each in left(store, ""))
+            store.rows("UPDATE entries SET expires_at = expires_at - 30000")
+            eventually(lambda: all(each > 45000 for each in left(store, '"beats"') + left(store, "seven")))
+            # Every tenth beat renews the room.
+            store.rows("""UPDATE entries SET value = json_set(value, '$.beats', 9) WHERE value LIKE '%"beats"%'""")
+            eventually(lambda: left(store, '"bob"]')[0] > 45000)
+            # Leaving.
+            assert ask(bob, "leave") == "left true"
+            assert ask(bob, "leave") == "left false"
+            assert ask(ann, "who") == '["ann"]'
+            # A visitor who closes is gone at once.
+            eve = connect(("127.0.0.1", two), "eve")
+            eventually(lambda: ask(ann, "who") == '["ann","eve"]')
+            assert ask(eve, "keep eight") == "kept true"
+            eve.close()
+            eventually(lambda: ask(ann, "who") == '["ann"]')
+            # What it kept stays for 10 seconds, for the close event.
+            eventually(lambda: all(each <= 10000 for each in left(store, "eight")))
+            assert left(store, "eight")
+            cat = connect(("127.0.0.1", two), "cat")
+            eventually(lambda: ask(ann, "who") == '["ann","cat"]')
+        # The second server died. Its record runs out, as it would within a minute.
+        store.rows("""UPDATE entries SET expires_at = 0 WHERE value LIKE '%"lobby":"cat"%'""")
+        write(ann, "say again")
+        assert [text(ann), text(ann)] == ["again", "reached 1"]
+        assert not store.rows("""SELECT 1 FROM entries WHERE value LIKE '%"cat"]%'""")
+        cat.close()
+        bob.close()
+
+        # Each limit, filled up to it.
+        assert ask(ann, "long") == "reached 0"
+        assert [text(ann) for _ in range(5)] == ["refused", "reached 0", "refused", "refused", "refused"]
+        assert ask(ann, f"seed {FULL - 1}") == "joined true"
+        assert ask(ann, f"seed {FULL}") == "refused"
+        assert ask(ann, "flood") == "reached 100"
+        assert ask(ann, "big 1000000") == "kept true"
+        assert ask(ann, "big 1000001") == "refused"
+        ann.close()
+    store.drop()
+    print("rooms: two servers, one store")
+
+
+if __name__ == "__main__":
+    cli, provider = (str(Path(each).resolve()) for each in sys.argv[1:3])
+    with tempfile.TemporaryDirectory() as folder:
+        exercise(cli, provider, Path(folder).resolve())

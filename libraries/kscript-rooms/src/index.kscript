@@ -1,0 +1,223 @@
+// Rooms of sockets and values of one socket, held in the shared store, so that
+// they work across several servers. A socket's server renews them with one
+// repeating timer, so they go by themselves when a server dies.
+import "kscript/shared" as shared
+import "kscript/socket" as socket
+
+// The timer, its beat, and how long anything lasts without one.
+fn beatKey(): string => "kscript.rooms"
+fn beatEvery(): int => 2000
+fn lasts(): duration => 60s
+fn mostMail(): int => 100
+fn mostBytes(): int => 1000000
+
+fn recordKey(id: int): string => "kscript.rooms.socket:{id}"
+fn keptKey(id: int): string => "kscript.rooms.kept:{id}"
+fn mailKey(id: int): string => "kscript.rooms.mail:{id}"
+fn roomKey(room: string): string => "kscript.rooms.room:{room}"
+
+fn named(what: string, text: string, most: int) {
+    if text == "" or text.length > most => throw RoomsError "A {what} is 1 to {most} characters"
+}
+
+// Null when another server holds the key for longer than the wait.
+fn turn(key: string): shared.Lease? => shared.lock(key, ttl: 5s, wait: 2s)
+
+fn read(key: string, empty: any): any {
+    let text = shared.get(key)
+    return text == null ? empty : text->parseJson()
+}
+
+// What one socket holds: its rooms with the name it has in each.
+fn record(id: int): map? => read(recordKey(id), null)
+
+// Changes a socket's record while no other server can.
+fn changeRecord(id: int, change: fn(map): map) {
+    let held = turn(recordKey(id))
+    if held == null => throw RoomsError "The socket is busy"
+    try {
+        held->save(recordKey(id), change(record(id) ?? {rooms: {}, kept: false, beats: 0})->toJson(), ttl: lasts())
+    } finally {
+        held->unlock()
+    }
+}
+
+// A room is a list of [socket, name]. The socket is text, as JSON numbers
+// this large lose their last digits elsewhere.
+fn entries(room: string): list => read(roomKey(room), [])
+
+fn changeRoom(room: string, change: fn(list): list) {
+    let held = turn(roomKey(room))
+    if held == null => throw RoomsError "The room is busy"
+    try {
+        let found = change(entries(room))
+        if found.length == 0 {
+            shared.forget(roomKey(room))
+        } else {
+            let text = found->toJson()
+            if found.length > 10000 or text->toBytes().length > mostBytes() {
+                throw RoomsError "The room is full: its member list is one value of the shared store, at most 1,000,000 bytes and within the store's maxBytes"
+            }
+            held->save(roomKey(room), text, ttl: lasts())
+        }
+    } finally {
+        held->unlock()
+    }
+}
+
+fn holds(list: list, id: int): bool => list->filter(fn(entry) => entry[0] == "{id}").length > 0
+
+fn without(list: list, ids: list): list => list->filter(fn(entry) => not (entry[0] in ids))
+
+fn beating(id: int): bool => socket.repeat(id, beatKey(), beatEvery())
+
+/// Puts a socket of this server in a room under a name. False when the socket
+/// is gone. A room name that a visitor sends gives no right by itself: check
+/// that this visitor may join it first.
+///
+/// ```kscript fragment
+/// if room in ["lobby", "help"] { rooms.join(room, event.socket, "guest") }
+/// ```
+export fn join(room: string, id: int, name: string): bool {
+    named("room name", room, 200)
+    named("member name", name, 128)
+    if not beating(id) => return false
+    changeRecord(id, fn(mine) => mine->set("rooms", mine.rooms->set(room, name)))
+    changeRoom(room, fn(list) => without(list, ["{id}"])->push(["{id}", name]))
+    return true
+}
+
+/// Takes a socket out of a room. False when it was not in it.
+export fn leave(room: string, id: int): bool {
+    named("room name", room, 200)
+    if record(id) != null {
+        changeRecord(id, fn(mine) => mine->set("rooms", mine.rooms->remove(room)))
+    }
+    if not holds(entries(room), id) => return false
+    changeRoom(room, fn(list) => without(list, ["{id}"]))
+    return true
+}
+
+// Leaves a text for a socket of another server, which its next beat hands over.
+// False when its mailbox is full.
+fn post(id: int, text: string): bool {
+    let held = turn(mailKey(id))
+    if held == null => return false
+    try {
+        let mail: list = read(mailKey(id), [])
+        let more = mail->push(text)->toJson()
+        if mail.length >= mostMail() or more->toBytes().length > mostBytes() => return false
+        return held->save(mailKey(id), more, ttl: lasts())
+    } finally {
+        held->unlock()
+    }
+}
+
+/// Sends a text of up to 65,536 characters to everyone in a room and returns how
+/// many it reached or is waiting for. Members of this server get it at once,
+/// members of another within 2 seconds. Those that are gone leave the room.
+export fn send(room: string, text: string): int {
+    named("room name", room, 200)
+    if text.length > 65536 => throw RoomsError "A text for a room is at most 65,536 characters"
+    var reached = 0
+    var gone = []
+    for entry in entries(room) {
+        let id = entry[0]->toInt()
+        if socket.send(id, text) {
+            reached += 1
+        } else if shared.get(recordKey(id)) == null {
+            gone = gone->push(entry[0])
+        } else if post(id, text) {
+            reached += 1
+        }
+    }
+    if gone.length > 0 => changeRoom(room, fn(list) => without(list, gone))
+    return reached
+}
+
+/// The names in a room, each once.
+export fn members(room: string): list<string> {
+    named("room name", room, 200)
+    var names: list<string> = []
+    for entry in entries(room) {
+        if not (entry[1] in names) and shared.get(recordKey(entry[0]->toInt())) != null {
+            names = names->push(entry[1])
+        }
+    }
+    return names
+}
+
+/// Keeps a text of up to 1,000,000 bytes with a socket of this server, for its
+/// later events. False when the socket is gone.
+export fn keep(id: int, text: string): bool {
+    if not beating(id) => return false
+    changeRecord(id, fn(mine) {
+        shared.put(keptKey(id), text, ttl: lasts())
+        return mine->set("kept", true)
+    })
+    return true
+}
+
+/// What `keep` stored for this socket, or null. It can still be read in the
+/// socket's `close` event, and goes 10 seconds after it.
+export fn kept(id: int): string? => shared.get(keptKey(id))
+
+fn renew(key: string, ttl: duration) {
+    let text = shared.get(key)
+    if text != null => shared.put(key, text, ttl: ttl)
+}
+
+// Renews what the socket holds and hands over what waits for it. The record is
+// renewed each time, the rooms every tenth time.
+fn beat(id: int) {
+    if record(id) == null => return
+    changeRecord(id, fn(mine) => mine->set("beats", mine.beats + 1))
+    let held = record(id)
+    if held == null => return
+    if held.kept => renew(keptKey(id), lasts())
+    if held.beats % 10 == 0 {
+        for room, _ in held.rooms {
+            if holds(entries(room), id) => changeRoom(room, fn(list) => list)
+        }
+    }
+    if shared.get(mailKey(id)) == null => return
+    let lease = turn(mailKey(id))
+    if lease == null => return
+    var mail = []
+    try {
+        mail = read(mailKey(id), [])
+        shared.forget(mailKey(id))
+    } finally {
+        lease->unlock()
+    }
+    for text in mail { socket.send(id, text) }
+}
+
+fn closed(id: int) {
+    let held = record(id)
+    if held == null => return
+    shared.forget(recordKey(id))
+    shared.forget(mailKey(id))
+    if held.kept => renew(keptKey(id), 10s)
+    for room, _ in held.rooms {
+        changeRoom(room, fn(list) => without(list, ["{id}"]))
+    }
+}
+
+/// `socket.receive()` with the rooms looked after: use it in its place. An event
+/// of kind `rooms` is the timer that does that, and needs nothing from you. A
+/// `close` event has left its rooms already.
+export fn receive(): socket.Event {
+    let event = socket.receive()
+    if event.kind == "timer" and event.key == beatKey() {
+        // A busy or unreachable store must not end the socket: the next beat tries again.
+        try {
+            beat(event.socket)
+        } catch RoomsError {
+        } catch SharedError {
+        }
+        return {kind: "rooms", socket: event.socket, data: "", code: 0, peer: false, head: "", key: ""}
+    }
+    if event.kind == "close" => closed(event.socket)
+    return event
+}
