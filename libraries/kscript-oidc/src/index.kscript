@@ -129,22 +129,59 @@ export fn viewer(request: http.Request): Viewer {
     return read(service.call(["oidc.session", session]))
 }
 
-/// The signed-in account, for a handler or guard that asks for one. `null` for a visitor.
-export fn provide(request: http.Request): Account? => viewer(request).account
+/// The signed-in account, for a handler or guard that asks for one. `null` for a
+/// visitor. On anything but GET and HEAD the request also has to prove that it is
+/// yours, as for `post`: one field `csrf`, or the header `X-CSRF-Token`, with the
+/// token of `viewer`, from your own origin. Without that it is `null`, so a
+/// handler that needs a user answers 401 before it runs. A form with files over
+/// 1 MiB is not read yet here: send the header.
+export fn provide(request: http.Request): Account? {
+    if request.method in ["GET", "HEAD"] { return viewer(request).account }
+    let session = secret(request.headers, sessionCookie())
+    if session == "" { return null }
+    // `site` is `http.origin` of kscript.json, and empty for another host.
+    let origin = request.site ?? "https://" + request.headers->get("host", "")->lower()
+    let csrf = proof(request)
+    if not isHex256(csrf) or not ownOrigin(request, origin) { return null }
+    return read(service.call(["oidc.post", session, csrf])).account
+}
 
-// A form post from this origin. A page sent with `Referrer-Policy: no-referrer`
+// The proof that came with a write. Two of them are none.
+fn proof(request: http.Request): string {
+    var held: list<string> = []
+    for part in request.parts ?? [] {
+        if part.name === "csrf" { held = held->push(part.text ?? "") }
+    }
+    let kind: string = request.headers->get("content-type", "")
+    // A form has fewer fields. Decoding more would only cost memory.
+    if kind->before(";")->trim()->lower() == "application/x-www-form-urlencoded" and
+        request.body.length - request.body->replace("&", "").length <= 1000 {
+        let form = query.decode(request.body, form: true)
+        if form.error != null { return "" }
+        for pair in form.pairs {
+            if pair[0] === "csrf" { held = held->push(pair[1]) }
+        }
+    }
+    let sent: string = request.headers->get("x-csrf-token", "")
+    if held.length > 1 or (held.length == 1 and sent != "" and held[0] !== sent) { return "" }
+    return held.length == 1 ? held[0] : sent
+}
+
+// A request from this origin. A page sent with `Referrer-Policy: no-referrer`
 // posts `Origin: null`. Only the browser can set `Sec-Fetch-Site`, so
 // `same-origin` there vouches for such a post.
-fn ownPost(request: http.Request, origin: string): bool {
+fn ownOrigin(request: http.Request, origin: string): bool {
     let headers = request.headers
     let host: string = headers->get("host", "")
-    if request.method != "POST" or host == "" or not origin->startsWith("https://") { return false }
+    if host == "" or not origin->startsWith("https://") { return false }
     if "https://" + host->lower() !== origin { return false }
     let site: string = headers->get("sec-fetch-site", "")
     let sent: string = headers->get("origin", "")
     if sent === origin { return site === "" or site === "same-origin" }
     return sent === "null" and site === "same-origin"
 }
+
+fn ownPost(request: http.Request, origin: string): bool => request.method == "POST" and ownOrigin(request, origin)
 
 /// Check a form post: same origin, a session and its CSRF token. A visitor or a
 /// failed check has no `account`, so answer 403.

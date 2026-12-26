@@ -111,6 +111,14 @@ def exercise(cli, provider, root):
     threading.Thread(target=idp.serve_forever, daemon=True).start()
 
     source = (EXAMPLE / "main.kscript").read_text(encoding="utf-8")
+    # A handler that only asks for the account, for what `provide` gives a write.
+    assert source.count("routes {\n") == 1
+    source = source.replace("routes {\n", """fn me(user: oidc.Account): web.Response => routes.text(user.subject)
+
+routes {
+    get("/me", me)
+    post("/me", me)
+""")
     commands = programs(cli, root / "site", "site", source,
                         "oidc service web query router http html middleware policy json routes shared component view",
                         "shared oidc", listening="routes")
@@ -213,6 +221,25 @@ def exercise(cli, provider, root):
             # What a browser sends from a page with `Referrer-Policy: no-referrer`.
             request(path, cookie, form, Origin="null", **{"Sec-Fetch-Site": "same-origin"})
             assert request("/", cookie)[0] == signed_out
+
+            # A handler that asks for the account gets one on a write only with
+            # the proof of the form, from this origin.
+            cookie = session()
+            proof = token(cookie)
+            form = urlencode({"csrf": proof})
+            assert request("/me", cookie)[0] == "player-1"
+            assert request("/me", cookie, form, **post)[0] == "player-1"
+            assert request("/me", cookie, "", **post, **{"X-CSRF-Token": proof})[0] == "player-1"
+            foreign = {"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"}
+            for body, headers in (("", post), (urlencode({"csrf": "0" * 64}), post), (form + "&" + form, post),
+                                  (form, {**post, "X-CSRF-Token": "0" * 64}), (form, {}),
+                                  (form, {**post, "Origin": ORIGIN + ".bad"})):
+                request("/me", cookie, body, expected=401, **headers)
+            # `routes` refuses a write of another site before any handler.
+            for headers in (foreign, {**post, "Sec-Fetch-Site": "same-site"}):
+                request("/me", cookie, form, expected=403, **headers)
+            request("/me", "", form, expected=401, **post)
+            assert request("/", cookie)[0] != signed_out
 
             cookie = session()
             now = int(time.time())

@@ -17,12 +17,25 @@ The [example site](../../examples/oidc-site/main.kscript) has every route.
 | --- | --- |
 | `begin(request, returnTo, prompt, maxAge)` | `GET /auth/login`. Send `cookies` and move to `location`. `prompt` and `maxAge` ask for a [step-up](#step-up-sign-in) |
 | `finish(request, sameSite)` | `GET /auth/callback`. Send `cookies`, then `landing(returnTo)`. `authTime` is the provider's last sign-in |
-| `viewer(request)` / `provide(request)` | The signed-in account and the CSRF token |
+| `viewer(request)` | The signed-in account and the CSRF token |
+| `provide(request)` | The account a handler asks for with `user: oidc.Account`. [A write needs the token](#a-handler-that-asks-for-the-account) |
 | `post(request, origin, csrf)` | Check a form post. No `account` means 403 |
 | `logout(request, origin, csrf)` | `POST /auth/logout`. Null means 403 |
 | `notice(request)` | `POST /auth/account-deleted` (`application/secevent+jwt`) |
 | `question(request)` | `POST /auth/data-export` (`application/jwt`) |
 | `revoke(subject)` | End every session of an account |
+
+## A handler that asks for the account
+
+`fn save(user: oidc.Account, input: Note)` answers 401 unless somebody is signed in. On anything but GET and HEAD the request also has to carry the token of `viewer(request)`, as one form field `csrf` or the header `X-CSRF-Token`, and come from your own origin. You write no check of your own.
+
+```html
+<form method="post" action="/notes">
+  <input type="hidden" name="csrf" value="{{@csrf}}">
+</form>
+```
+
+⚠️ Since 0.1.0-rc.5. Before, such a handler also ran for a form without the token. Add the field to each form that posts to one.
 
 ## Step-up sign-in
 
