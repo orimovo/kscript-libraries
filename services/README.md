@@ -88,7 +88,7 @@ A program reaches them by name only. Every address stands here, never in a progr
 | A password | In the address. The file is readable by its owner only |
 | TLS | The certificate authorities of the system. `databaseCa` and `jobsCa` are for the main ones |
 | Refused at the start | A file written as in another setting. A PostgreSQL database with the host, port, user and database name of another one. ⚠️ Another spelling of the same file or host is not noticed |
-| ⚠️ A server that is down | Every PostgreSQL database and job store is connected at the start. One that cannot be reached stops the whole service from starting, and one that hangs a connection later ends it. Redis servers are connected at first use |
+| ⚠️ A server that is down | Every PostgreSQL database and job store is connected when the first request arrives, after at most 10 seconds for one that never answers. One that cannot be reached stops the whole service from starting, and one that hangs a connection later ends it. Redis servers are connected at first use. From 0.1.0-rc.38 the start log of a site does not wait for them |
 | A name that is not here | The call fails, and nothing goes to the main connection |
 | ⚠️ Transactions | `->atomic()` and `parallel` do not work on a named database. Both are refused |
 
