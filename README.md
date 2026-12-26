@@ -210,6 +210,7 @@ It does not change package versions. Bump them in a pull request. The compiler v
 | [kscript/calendar](libraries/kscript-calendar/README.md) | Read, write, move and compare dates, with patterns, UTC offsets and cron schedules | None |
 | [kscript/clock](libraries/kscript-clock/README.md) | The time now, today, and whether a date is past or to come | None |
 | [kscript/random](libraries/kscript-random/README.md) | Secure random numbers and new ids, also time-ordered | None |
+| [kscript/money](libraries/kscript-money/README.md) | Read, share and convert money, currencies, account and card numbers | None |
 | [kscript/timezone](libraries/kscript-timezone/README.md) | Offsets of every IANA time zone from 2000 to 2040, and cron lines that follow summer time | None |
 | [kscript/csv](libraries/kscript-csv/README.md) | CSV reading and writing with quoted fields and a choice of separator | None |
 | [kscript/document](libraries/kscript-document/README.md) | A document from parts, written as HTML, Markdown, LaTeX or text | None |
