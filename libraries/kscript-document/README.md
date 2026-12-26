@@ -57,7 +57,7 @@ Each gives a document, so every call below works on it, and every format takes i
 | `->text("…", align: center)` | A paragraph. A list mixes text with the words below |
 | `->markdown('**{name}** saw it', {name: "Ann"})` | [Markdown](#markdown) with values |
 | `->list(["a", "b"], style: numbers, start: 3)` | A list with `bullets`, `numbers`, `letters` or `roman`. An entry can be a part with its own lists |
-| `->table(head, rows, align:, widths:, caption:, id:)` | A table. Numbers stand on the right without asking. `foot: 1` puts the last row below a line, for a total. `document.cell("Total", across: 2)` takes two columns (Markdown has no such cell and leaves the second empty). `lines: grid` or `none`, and `size: 9` for the text of this table |
+| `->table(head, rows, align:, widths:, caption:, id:)` | A table. Numbers stand on the right without asking. `foot: 1` puts the last row below a line, for a total. `document.wideCell("Total", across: 2)` takes two columns (Markdown has no such cell and leaves the second empty). `lines: grid` or `none`, and `size: 9` for the text of this table |
 | `->formula('\frac{a}{b}', id: "half")` | A formula on its own line. With an `id` it has a number |
 | `->picture(data, alt: "An owl", caption:, width: 0.5, id:)` | A PNG or JPEG file from its bytes. `width` is a share of the text width |
 | `->quote("Hoo", by: "An owl")` | A quote |

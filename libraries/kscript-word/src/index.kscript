@@ -231,7 +231,7 @@ fn tableXml(table: document.Table, frame: Frame, look: Look): string {
             // The style draws a line under the head, which a table without lines takes back.
             let under = table.lines == document.TableLines.none and row == 0 ? '<w:bottom w:val="nil"/>' : edge == "" ? "" : border(edge, 4)
             if under != "" { cell = cell->replace("</w:tcPr>", "<w:tcBorders>" + under + "</w:tcBorders></w:tcPr>") }
-            line += cell + paragraph(row == 0 ? "TableHead" : "TableText", abouts[c], spansXml(document.cellWords(table, row, c), inside)) + "</w:tc>"
+            line += cell + paragraph(row == 0 ? "TableHead" : "TableText", abouts[c], spansXml(document.cell(table, row, c), inside)) + "</w:tc>"
         }
         line += "</w:tr>"
         bytes = fits(bytes, line)

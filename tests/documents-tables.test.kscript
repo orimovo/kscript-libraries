@@ -12,7 +12,7 @@ fn refused(make: fn(): document.Document): bool {
 
 fn bare(): document.Document => document.new(titleBlock: false)
 
-let rows = [["Owl", "Tawny", 3], ["Rook", "Common", 41], [document.cell("Total", across: 2), 44]]
+let rows = [["Owl", "Tawny", 3], ["Rook", "Common", 41], [document.wideCell("Total", across: 2), 44]]
 let doc = bare()->table(["Bird", "Kind", "Seen"], rows, foot: 1)
 let html = doc->toHtml(fragment: true)
 has(html, "<td colspan=\"2\">Total</td><td class=\"right\">44</td>")
@@ -24,12 +24,12 @@ has(doc->toLatex(), "\\multicolumn\{2\}\{l\}")
 has(doc->toText(), "Total           44")
 
 // A head can span, and a column of numbers stays one below a spanned cell.
-let headed = bare()->table([document.cell("Birds of the night", across: 2)], [["Owl", 3]], widths: [1, 1])
+let headed = bare()->table([document.wideCell("Birds of the night", across: 2)], [["Owl", 3]], widths: [1, 1])
 has(headed->toHtml(fragment: true), "<th colspan=\"2\">Birds of the night</th>")
 has(headed->toLatex(), "\\multicolumn\{2\}")
 has(headed->toHtml(fragment: true), "<td class=\"right\">3</td>")
 // A cell can hold pieces of text.
-has(bare()->table(["a", "b"], [[document.cell(["see ", document.bold("this")], across: 2)]])->toMarkdown(), "| see **this** | |")
+has(bare()->table(["a", "b"], [[document.wideCell(["see ", document.bold("this")], across: 2)]])->toMarkdown(), "| see **this** | |")
 
 // Lines and the size of the text of one table.
 let grid = bare()->table(["a", "b"], [["1", "2"], ["3", "4"]], lines: grid, size: 9)
@@ -48,17 +48,17 @@ has(usual->toText(), "a  b\n-  -\n1  2")
 has(usual->toLatex(), "\\toprule")
 
 // What does not fit a table names a mistake.
-assert(refused(fn() => bare()->table(["a", "b"], [[document.cell("x", across: 3)]])))
-assert(refused(fn() => bare()->table(["a", "b"], [[document.cell("x", across: 2), "y"]])))
-assert(refused(fn() => bare()->table(["a", "b"], [["x", document.cell("y", across: 2)]])))
-assert(refused(fn() => bare()->table(["a", "b"], [[document.cell("x", across: 0), "y"]])))
-assert(refused(fn() => bare()->table(["a", "b"], [[document.cell("x", across: -1), "y", "z"]])))
+assert(refused(fn() => bare()->table(["a", "b"], [[document.wideCell("x", across: 3)]])))
+assert(refused(fn() => bare()->table(["a", "b"], [[document.wideCell("x", across: 2), "y"]])))
+assert(refused(fn() => bare()->table(["a", "b"], [["x", document.wideCell("y", across: 2)]])))
+assert(refused(fn() => bare()->table(["a", "b"], [[document.wideCell("x", across: 0), "y"]])))
+assert(refused(fn() => bare()->table(["a", "b"], [[document.wideCell("x", across: -1), "y", "z"]])))
 assert(refused(fn() => bare()->table(["a", "b"], [["1", "2"]], size: 3)))
 assert(refused(fn() => bare()->table(["a", "b"], [["1", "2"]], size: 73)))
 assert(not refused(fn() => bare()->table(["a", "b"], [["1", "2"]], size: 4)))
 assert(not refused(fn() => bare()->table(["a", "b"], [["1", "2"]], size: 72)))
 // The most columns in one cell.
 let wide = 0..50
-assert(not refused(fn() => bare()->table(wide->map(fn(n) => "{n}"), [[document.cell("all", across: 50)]])))
-assert(refused(fn() => bare()->table(wide->map(fn(n) => "{n}"), [[document.cell("all", across: 51)]])))
+assert(not refused(fn() => bare()->table(wide->map(fn(n) => "{n}"), [[document.wideCell("all", across: 50)]])))
+assert(refused(fn() => bare()->table(wide->map(fn(n) => "{n}"), [[document.wideCell("all", across: 51)]])))
 echo "documents-tables"

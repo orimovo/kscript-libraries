@@ -595,7 +595,7 @@ export fn table(self: Document, head: list, rows: list, align: list<Align>? = nu
         var c = 0
         for given in row {
             let across = acrossOf(given, at)
-            let value = wideCell(given) ? given->get("words") : given
+            let value = isWide(given) ? given->get("words") : given
             let words = scalar(value)
             if words != null {
                 let clean = plain(words)
@@ -639,15 +639,15 @@ export fn table(self: Document, head: list, rows: list, align: list<Align>? = nu
 
 /// A cell of `table` over `across` columns, such as the word Total before a sum. It takes what a cell takes.
 @example {
-    let doc = document.new()->table(["Bird", "Kind", "Seen"], [[document.cell("Total", across: 2), 44]])
+    let doc = document.new()->table(["Bird", "Kind", "Seen"], [[document.wideCell("Total", across: 2), 44]])
     assert(doc->toHtml(fragment: true)->contains('<td colspan="2">Total</td>'))
 }
-export fn cell(words: string|list, across: int = 1): Cell => Cell(words: spansOf(words), across: across)
+export fn wideCell(words: string|list, across: int = 1): Cell => Cell(words: spansOf(words), across: across)
 
-fn wideCell(value: any): bool => value->type() == "map" and value->get("across", null) != null
+fn isWide(value: any): bool => value->type() == "map" and value->get("across", null) != null
 
 fn acrossOf(value: any, at: int): int {
-    if not wideCell(value) => return 1
+    if not isWide(value) => return 1
     let across: int = value->get("across")
     if across < 1 or across > 50 { wrong(at, "a cell is from 1 to 50 columns wide, not {across}") }
     return across
@@ -659,7 +659,7 @@ export fn spanAt(table: Table, at: int): int => table.spans->get("{at}", 1)
 
 /// The words of one cell. The head is row 0.
 @internal
-export fn cellWords(table: Table, row: int, column: int): list<Span> {
+export fn cell(table: Table, row: int, column: int): list<Span> {
     let at = row * table.columns + column
     let marked: list<Span>? = table.marked->get("{at}", null)
     let words = table.cells[at]
@@ -2436,7 +2436,7 @@ fn wordsInColumns(columns: list<Column>): int {
 fn wordsInTable(table: Table): int {
     var count = wordCount(prose(table.caption))
     for row in 0..table.cells.length->divFloor(table.columns) {
-        for column in 0..table.columns { count += wordCount(prose(cellWords(table, row, column))) }
+        for column in 0..table.columns { count += wordCount(prose(cell(table, row, column))) }
     }
     return count
 }
@@ -2918,7 +2918,7 @@ fn tableHtml(table: Table, look: Look): string {
             if across == 0 { continue }
             let tag = row == 0 ? "th" : "td"
             let wide = across == 1 ? "" : ' colspan="' + "{across}" + '"'
-            line += "<{tag}{wide}{sides[column]}>" + spansHtml(cellWords(table, row, column)) + "</{tag}>"
+            line += "<{tag}{wide}{sides[column]}>" + spansHtml(cell(table, row, column)) + "</{tag}>"
         }
         line += row == 0 ? "</tr></thead><{last == 0 ? "tfoot" : "tbody"}>" : row == last ? "</tr></tbody><tfoot>" : "</tr>"
         bytes = fits(bytes, line)
@@ -3206,7 +3206,7 @@ fn tableMd(table: Table, look: Look): string {
     var bytes = 0
     for row in 0..table.cells.length->divFloor(table.columns) {
         var line = "|"
-        for column in 0..table.columns { line += " " + spansMd(cellWords(table, row, column)->map(inCell), look, " ") + " |" }
+        for column in 0..table.columns { line += " " + spansMd(cell(table, row, column)->map(inCell), look, " ") + " |" }
         bytes = fits(bytes, line)
         out->push(line->replace("|  |", "| |"))
         if row == 0 { out->push("|" + table.align->chars()->map(fn(side) => side == "r" ? " --: |" : side == "c" ? " :-: |" : " --- |")->join("")) }
@@ -3374,7 +3374,7 @@ fn tableText(table: Table, look: Look, width: int): string {
     var widths: list<int> = table.align->chars()->map(fn(side) => 1)
     for row in 0..rows {
         for column in 0..table.columns {
-            let words = spansText(cellWords(table, row, column))->replace("\n", " ")
+            let words = spansText(cell(table, row, column))->replace("\n", " ")
             cells->push(words)
             if words.length > widths[column] and spanAt(table, row * table.columns + column) == 1 { widths[column] = words.length }
         }
@@ -3609,7 +3609,7 @@ fn tableTex(table: Table, look: Look): string {
         for column in 0..table.columns {
             let across = spanAt(table, row * table.columns + column)
             if across == 0 { continue }
-            let made = (row == 0 ? "\\bfseries " : "\{\}") + flatTex(cellWords(table, row, column), look)
+            let made = (row == 0 ? "\\bfseries " : "\{\}") + flatTex(cell(table, row, column), look)
             cells->push(across == 1 ? made : "\\multicolumn\{" + "{across}" + "\}\{" + (column == 0 ? bar : "") + columnTex(table, sides, column, across) + bar + "\}\{" + made + "\}")
         }
         var line = cells->join(" & ") + " \\\\"
