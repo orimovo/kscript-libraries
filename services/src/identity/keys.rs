@@ -204,19 +204,29 @@ fn armour(label: &str, der: &[u8]) -> String {
 }
 
 fn private_key(text: &str, curve: &'static EcdsaSigningAlgorithm) -> Result<Private, &'static str> {
-    let (label, bytes) = pem(text)?;
+    let (label, mut bytes) = pem(text)?;
+    let key = decoded_private(&label, &bytes, curve);
+    bytes.fill(0);
+    key
+}
+
+fn decoded_private(
+    label: &str,
+    bytes: &[u8],
+    curve: &'static EcdsaSigningAlgorithm,
+) -> Result<Private, &'static str> {
     let random = SystemRandom::new();
-    let key = match label.as_str() {
-        "PRIVATE KEY" => EcdsaKeyPair::from_pkcs8(curve, &bytes, &random)
+    let key = match label {
+        "PRIVATE KEY" => EcdsaKeyPair::from_pkcs8(curve, bytes, &random)
             .map(|pair| Private::Ec(Box::new(pair)))
-            .or_else(|_| RsaKeyPair::from_pkcs8(&bytes).map(|pair| Private::Rsa(Box::new(pair))))
+            .or_else(|_| RsaKeyPair::from_pkcs8(bytes).map(|pair| Private::Rsa(Box::new(pair))))
             .map_err(|_| "input"),
-        "RSA PRIVATE KEY" => RsaKeyPair::from_der(&bytes)
+        "RSA PRIVATE KEY" => RsaKeyPair::from_der(bytes)
             .map(|pair| Private::Rsa(Box::new(pair)))
             .map_err(|_| "input"),
         // What `openssl ecparam -genkey` writes.
         "EC PRIVATE KEY" => {
-            let mut outer = Der(&bytes);
+            let mut outer = Der(bytes);
             let mut key = Der(outer.take(SEQUENCE)?);
             outer.end()?;
             if key.take(INTEGER)? != [1] {

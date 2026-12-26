@@ -17,7 +17,9 @@ pub(super) fn crypto(fields: &[String]) -> Reply {
         [op] if op == "crypto.encryptionKey" => {
             let mut bytes = [0u8; 32];
             getrandom::fill(&mut bytes).map_err(|_| "random")?;
-            Ok(vec![URL_SAFE_NO_PAD.encode(bytes)])
+            let key = URL_SAFE_NO_PAD.encode(bytes);
+            bytes.fill(0);
+            Ok(vec![key])
         }
         [op, key, context, text] if op == "crypto.encrypt" => {
             Ok(vec![encrypt(key, context, text)?])
@@ -34,13 +36,11 @@ pub(super) fn crypto(fields: &[String]) -> Reply {
 }
 
 fn key_of(text: &str) -> Result<LessSafeKey, &'static str> {
-    let bytes: [u8; 32] = URL_SAFE_NO_PAD
-        .decode(text)
-        .ok()
-        .and_then(|bytes| bytes.try_into().ok())
-        .ok_or("input")?;
-    let key = UnboundKey::new(&AES_256_GCM, &bytes).map_err(|_| "crypto")?;
-    Ok(LessSafeKey::new(key))
+    let mut bytes = URL_SAFE_NO_PAD.decode(text).map_err(|_| "input")?;
+    // It refuses every length but 32 bytes.
+    let key = UnboundKey::new(&AES_256_GCM, &bytes);
+    bytes.fill(0);
+    Ok(LessSafeKey::new(key.map_err(|_| "input")?))
 }
 
 fn encrypt(key: &str, context: &str, text: &str) -> Result<String, &'static str> {
