@@ -26,7 +26,10 @@ orm Box(table: "h1") { id: orm.Id, name: string, items: orm.HasMany<Item>(by: .b
 orm Item { id: orm.Id, box_id: Box.Id }
 orm Crate(table: "l1") { id: orm.Id, name: string, tags: orm.ManyToMany<Tag> }
 
-let plan = [database.tables([Author, Book, Tag, Note, Post, Span, Video, Clip, Comment, Club, Person, Seat, Topic, Entry, Reply, Box, Item, Crate, Job, Draft])]
+// Field names that a query could take for its own.
+orm Alias { id: orm.Id, k: int, n: int, title: string }
+
+let plan = [database.tables([Alias, Author, Book, Tag, Note, Post, Span, Video, Clip, Comment, Club, Person, Seat, Topic, Entry, Reply, Box, Item, Crate, Job, Draft])]
 assert(database.migrate(plan) == 1)
 
 let ada = Author->create(name: "Ada")
@@ -349,6 +352,16 @@ fn refusedOwner(rows: orm.Model, to: string): bool {
 }
 assert(refusedOwner(Draft->anyOwner(), "user-1") and refusedOwner(Draft, "user-1"))
 assert(refusedOwner(guest, "") and refusedOwner(guest, "guest-1") and refusedOwner(Job->where(rank: 1), "user-1"))
+
+// The order is that of the named field, also for a field called `k` or `n`.
+let c = Alias->create(k: 3, n: 1, title: "c")
+let a = Alias->create(k: 1, n: 3, title: "a")
+let b = Alias->create(k: 2, n: 2, title: "b")
+let d = Alias->create(k: 4, n: 1, title: "d")
+let e = Alias->create(k: 5, n: 1, title: "e")
+assert(Alias->orderBy(.k)->pluck(.title, limit: 2) == ["a", "b"])
+assert(Alias->orderBy(.n)->pluck(.title, limit: 2) == ["c", "d"])
+assert(Alias->countBy(.n)->map(fn(group) => group.key) == [1, 2, 3])
 
 assert(sql.rollback(migration.plan(plan, sql.dialect())).ok)
 echo "storage passed"
