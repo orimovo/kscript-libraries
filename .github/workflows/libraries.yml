@@ -45,31 +45,31 @@ jobs:
             echo "::error::Main moved after the release preview, or this is not main. Run Cut release again."
             exit 1
           fi
-      # What is published was tested with the main of kscript-lang, never with a branch.
+      # What is published was chosen by tools/compilers.py, never by a branch.
       - name: Refuse another compiler for a run that can publish
         if: inputs.compiler != '' && (github.ref == 'refs/heads/main' || inputs.stable_editor || inputs.release_sha != '')
         run: |
           echo "::error::Only the test run of a branch can use another compiler."
           exit 1
-      # kscript-lang main is already gated by its own CI. Resolve it once so
-      # every job in this run builds and filters against the same commit.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          repository: orimovo/kscript-lang
-          ref: ${{ inputs.compiler || 'main' }}
-          path: compiler
-          persist-credentials: false
-      - id: compiler
-        working-directory: compiler
-        run: |
-          set -euo pipefail
-          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          echo "version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])')" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          # The catalog/ tags, for the comparison of exported functions.
+          # The catalog/ tags, for the comparison of exported functions, and the
+          # version tags: a published library never drops out of the catalogue.
           fetch-depth: 0
           persist-credentials: false
+      # The newest release of KScript decides, or main while
+      # needs-newer-kscript.txt names that release. Resolved once, so that every
+      # job in this run builds and filters against the same commit. Jobs build it
+      # from source: a released program would read the catalogue beside it in
+      # place of the one under test. other-kscript.yml tests the other side.
+      - id: compiler
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASKED: ${{ inputs.compiler }}
+        run: |
+          set -euo pipefail
+          python3 -B tools/compilers.py gate --compiler "$ASKED" | tee -a "$GITHUB_OUTPUT" > "$RUNNER_TEMP/compiler"
+          echo "Tested with kscript-lang $(tr '\n' ' ' < "$RUNNER_TEMP/compiler")" | tee -a "$GITHUB_STEP_SUMMARY"
       - run: test -z "$(git ls-files '*.vsix')"
       - run: python3 -B tests/api_check.py
       # An old call must not build and do something else. On main too: a tag
@@ -80,6 +80,7 @@ jobs:
       - run: python3 -B tests/programs.py
       - run: python3 -B tests/compiler_range.py
       - run: python3 -B tests/orm_sql.py
+      - run: python3 -B tests/compilers.py
       - id: list
         run: |
           packages=$(python3 -B tools/builds.py --list)
@@ -331,7 +332,7 @@ jobs:
         run: >-
           cargo test --locked --features host,mcp,lsp,debug --test it --
           debug:: mcp:: lsp:: process:: connect:: io::
-      - name: Build the host from kscript-lang main
+      - name: Build the host
         working-directory: toolchain
         run: cargo build --locked --release --features host,debug,ide,mcp,fast-build --bins
       - name: Test packages on VM and standalone executables
@@ -387,7 +388,7 @@ jobs:
         with:
           name: native-linux-x64
           path: target/native
-      - name: Build the host from kscript-lang main
+      - name: Build the host
         working-directory: toolchain
         run: cargo build --locked --release --features host,debug,ide,mcp,fast-build --bins
       - name: Test the packaged service and an application with a private PostgreSQL socket
@@ -428,9 +429,8 @@ jobs:
           python3 -B examples/relay/check.py toolchain/target/release/kscript target/native/kscript-services-linux-x64
 
   # What the web libraries cost a deployed application: instructions to start and
-  # for each request, and memory. kscript-lang measures the same against the same
-  # baseline, but only once a catalogue is published. Then it is too late: the
-  # raise fails, and every later library waits behind it.
+  # for each request, and memory, against the baseline of the compiler that this
+  # run is tested with.
   cost:
     needs: [discover, catalog]
     env:
