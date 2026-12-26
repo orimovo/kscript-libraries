@@ -60,7 +60,7 @@ INVENTORY = {
     "graph": 6,
     "html": 2,
     "http": 4,
-    "i18n": 3,
+    "i18n": 4,
     "ide": 0,
     "invoice": 2,
     "io": 6,
