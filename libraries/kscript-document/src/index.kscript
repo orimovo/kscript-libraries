@@ -134,6 +134,10 @@ fn scalar(value: any): string? {
 fn spanOf(value: map, style: string, to: string, part: int): Span {
     if [value->get("text", null), value->get("style", null), value->get("to", null)]->filter(fn(field) => field->type() == "string").length < 3 { wrong(part, "a piece of text has to be text, a number, or made with document.bold and its like") }
     let own: string = value->get("style")
+    if own == "@" {
+        let keys: string = value->get("to")
+        return citation(keys->split(" "), part)
+    }
     var marks = style
     for mark in (own == "$" ? "" : own)->chars() {
         if not "bism^_"->contains(mark) { wrong(part, "the style '{own}' is not one of b, i, s, m, ^ and _") }
@@ -759,7 +763,8 @@ export fn add(self: Document, part: Document, down: int = 0): Document {
     for page in part.pages {
         pages->push(down == 0 ? page : Page(parts: page.parts->map(fn(made) => shifted(made, down, next(self)))))
     }
-    return Document(pages: pages, place: self.place + part.place, count: count, bytes: bytes, levels: part.levels > self.levels ? part.levels : self.levels, settings: self.settings)
+    let all = Document(pages: pages, place: self.place + part.place, count: count, bytes: bytes, levels: part.levels > self.levels ? part.levels : self.levels, settings: self.settings)
+    return sourced(all, part.settings.sources, next(self))
 }
 
 fn lowerHeading(spans: list<Span>, level: int, id: string, counted: bool, down: int, at: int): Part {
@@ -775,7 +780,7 @@ fn shifted(made: Part, down: int, at: int): Part => match made {
 // Markdown
 
 // The values of a text's slots, and the marks that stand for `\\{` and `\\}` in it.
-struct Slots { values: map?, open: string, close: string, at: int }
+struct Slots { values: map?, open: string, close: string, at: int, cites: bool }
 
 fn slotName(name: string): bool => name != "" and name->containsOnly(LETTERS + DIGITS + "_") and LETTERS->contains(name->slice(0, 1))
 
@@ -791,10 +796,39 @@ fn braces(text: string, slots: Slots, code: bool): string {
     return text->replace(slots.open, code ? "\\\{" : "\{")->replace(slots.close, code ? "\\\}" : "\}")
 }
 
-// Text as written, with `[#id]` as a reference.
+// The keys of `@a; @b`, or none when it is something else.
+fn keysOf(inner: string): list<string> {
+    let names = inner->split(";")->map(fn(name) => name->trim())
+    for name in names {
+        if not name->startsWith("@") or not knownKey(name->slice(1)) => return []
+    }
+    return names->map(fn(name) => name->slice(1))
+}
+
+// Text as written, with `[#id]` as a reference and, with sources, `[@key]` as a citation.
 fn wordsIn(text: string, style: string, to: string, slots: Slots): list<Span> {
     let whole = braces(text, slots, false)
-    if to != "" or not whole->contains("[#") => return whole == "" ? [] : [spanFrom(whole, style, to)]
+    if to != "" => return whole == "" ? [] : [spanFrom(whole, style, to)]
+    if not slots.cites or not whole->contains("[@") => return referencesIn(whole, style)
+    let pieces = whole->split("[@")
+    var spans: list<Span> = []
+    var held = pieces[0]
+    for piece in pieces->skip(1) {
+        let keys: list<string> = piece->contains("]") ? keysOf("@" + piece->before("]")) : []
+        if keys.length == 0 {
+            held += "[@" + piece
+            continue
+        }
+        for span in referencesIn(held, style) { spans->push(span) }
+        spans->push(citation(keys, slots.at))
+        held = piece->after("]")
+    }
+    for span in referencesIn(held, style) { spans->push(span) }
+    return spans
+}
+
+fn referencesIn(whole: string, style: string): list<Span> {
+    if not whole->contains("[#") => return whole == "" ? [] : [spanFrom(whole, style, "")]
     let pieces = whole->split("[#")
     var spans: list<Span> = pieces[0] == "" ? [] : [spanFrom(pieces[0], style, "")]
     for piece in pieces->skip(1) {
@@ -968,12 +1002,13 @@ fn inFormulas(spans: list<md.Span>): int => spans->filter(fn(span) => span.style
 
 /// Markdown as parts. `\{name\}` in it takes the value `name`: text, a number, a list of pieces, or for a picture its bytes.
 /// A value is data: nothing in it is read as Markdown. Without `values`, braces are plain text.
+/// With `sources`, `[@key]` or `[@a; @b]` cites them, and `references` writes the list.
 /// `[#id]` is a reference to the part with that id, `^[words]` a footnote and `$x^2$` a formula. `$$` around one puts it on its own line, where `\label\{id\}` at the end gives it a number. `down` lowers the headings by that many levels.
 @example {
     let doc = document.new()->markdown("**\{who\}** saw \{count\} owls.", {who: "Ann *B*", count: 3})
     assert(doc->toMarkdown() == "**Ann \\*B\\*** saw 3 owls.\n")
 }
-export fn markdown(self: Document, source: string, values: map? = null, down: int = 0): Document {
+export fn markdown(self: Document, source: string, values: map? = null, down: int = 0, sources: list<Source>? = null): Document {
     let at = next(self)
     for name in (values ?? {})->keys() {
         if not source->contains("\{" + name + "\}") { wrong(at, "the text has no place for the value '{name}'. Write \{{name}\} where it goes, or leave it out") }
@@ -983,14 +1018,578 @@ export fn markdown(self: Document, source: string, values: map? = null, down: in
         if not source->contains(char) { spare->push(char) }
     }
     if spare.length < 3 { wrong(at, "the text has too many characters for private use. Take them out") }
-    let slots = Slots(values: values, open: spare[0], close: spare[1], at: at)
+    let slots = Slots(values: values, open: spare[0], close: spare[1], at: at, cites: sources != null)
     let ready = values == null ? source : source->replace("\\\\", spare[2])->replace("\\\{", spare[0])->replace("\\\}", spare[1])->replace(spare[2], "\\\\")
     var blocks: list<md.Block> = []
     try { blocks = md.blocks(ready, anyAddress: true, extras: true) } catch problem { wrong(at, problem.message) }
     let letters = blocks->map(fn(block) => block.label == "$$" ? block.text.length : inFormulas(block.spans) + block.rows->map(fn(row) => row.cells->map(fn(cell) => inFormulas(cell.spans))->sum())->sum())->sum()
     if letters > MOST_FORMULAS { tooLarge("letters in formulas", letters, MOST_FORMULAS, "Write the rest as a second document.") }
-    if down == 0 => return converted(self, blocks, 0, blocks.length, slots)
-    return add(self, converted(within(self), blocks, 0, blocks.length, slots), down: down)
+    let doc = sourced(self, sources ?? [], at)
+    if down == 0 => return converted(doc, blocks, 0, blocks.length, slots)
+    return add(doc, converted(within(doc), blocks, 0, blocks.length, slots), down: down)
+}
+
+// Citations and the list of what they cite. A citation is a span with the style
+// `@` and the keys in `to`. `settled` writes the words, so no format knows of it.
+
+/// The most sources of one document, and characters of one BibTeX text.
+@internal
+export const MOST_SOURCES: int = 1000
+@internal
+export const MOST_BIBTEX: int = 200000
+@internal
+export const MOST_CITED: int = 20
+
+fn knownKey(key: string): bool => key != "" and key.length <= 64 and (LETTERS + DIGITS)->contains(key->slice(0, 1)) and key->containsOnly(LETTERS + DIGITS + "-_.:/+")
+
+fn citation(keys: list, part: int): Span {
+    if keys.length == 0 or keys.length > MOST_CITED { wrong(part, "a citation names from 1 to {MOST_CITED} sources, not {keys.length}") }
+    for key in keys {
+        if key->type() != "string" or not knownKey(key) { wrong(part, "the key '{key}' is not the key of a source. It has up to 64 letters, digits, - _ . : / or +") }
+    }
+    return spanFrom("", "@", keys->join(" "))
+}
+
+/// A citation inside a text: `["As shown ", document.cite("miller2020"), "."]`. It takes a key or a list of keys.
+@example {
+    let owls = document.Source(key: "miller", title: "Owls", authors: ["Miller, Ann"], year: "2020")
+    let doc = document.new()->text(["Seen before ", document.cite("miller"), "."])->references(sources: [owls])
+    assert(doc->toText()->startsWith("Seen before [1]."))
+}
+export fn cite(keys: string|list): list<Span> => [citation(keys->type() == "list" ? keys : [keys], 0)]
+
+// Both lists, each key once. Two different sources of one key are an error.
+fn joinedSources(held: list<Source>, more: list<Source>, part: int): list<Source> {
+    if more.length == 0 => return held
+    var all = held
+    var found: map = {}
+    for source in held { found[source.key] = source->toJson() }
+    for source in more {
+        if not knownKey(source.key) { wrong(part, "the key '{source.key}' of a source has to be up to 64 letters, digits, - _ . : / or +, and start with a letter or digit") }
+        if source.title->isBlank() { wrong(part, "the source '{source.key}' needs a title") }
+        let written = source->toJson()
+        if found->has(source.key) {
+            if found->get(source.key) != written { wrong(part, "two different sources have the key '{source.key}'. Give one of them another") }
+            continue
+        }
+        if all.length >= MOST_SOURCES { tooLarge("sources", all.length + 1, MOST_SOURCES, "Cite fewer works in one document.") }
+        found[source.key] = written
+        all->push(source)
+    }
+    return all
+}
+
+fn sourced(self: Document, sources: list<Source>, part: int): Document {
+    if sources.length == 0 => return self
+    let settings: Settings = self.settings->set("sources", joinedSources(self.settings.sources, sources, part))
+    return Document(pages: self.pages, place: self.place, count: self.count, bytes: self.bytes, levels: self.levels, settings: settings)
+}
+
+/// The list of the sources that the document cites, here, under a heading. `style: authorYear` writes citations as `(Miller 2020)`
+/// and sorts the list by author. Else they are numbers in the order of the text. `title: ""` leaves the heading out.
+@example {
+    let works = document.bibtex("@book\{m, author = \{Miller, Ann\}, title = \{Owls\}, year = 2020\}")
+    let doc = document.new()->markdown("Owls hunt at night [@m].", sources: works)->references(style: document.ReferenceStyle.authorYear)
+    assert(doc->toText()->startsWith("Owls hunt at night (Miller 2020)."))
+}
+export fn references(self: Document, sources: list<Source>? = null, style: ReferenceStyle = numbered, title: string = "References"): Document {
+    var doc = sourced(self, sources ?? [], next(self))
+    let words = plain(title)->replace("\n", " ")->trim()
+    if words != "" { doc = heading(doc, words, id: "reference-list", numbered: false) }
+    // A list that `settled` fills. The start says in which style.
+    return put(doc, Part.items(items: [], style: ListStyle.numbers, start: style == ReferenceStyle.authorYear ? -2 : -1), 2000)
+}
+
+// The text of a cell, a note or a paragraph, in the order it is read.
+fn keysIn(spans: list<Span>): list<string> {
+    var keys: list<string> = []
+    for span in spans {
+        if span.style == "@" {
+            for key in span.to->split(" ") { keys->push(key) }
+        }
+        let note: list<Span> = span->get("note", [])
+        for piece in note {
+            if piece.style == "@" {
+                for key in piece.to->split(" ") { keys->push(key) }
+            }
+        }
+    }
+    return keys
+}
+
+fn citedIn(parts: list<Part>): list<string> {
+    var keys: list<string> = []
+    for made in parts {
+        let found: list<string> = match made {
+            Part.heading(spans, any, any, any, any) => keysIn(spans),
+            Part.text(spans, any) => keysIn(spans),
+            Part.items(items, any, any) => citedInItems(items),
+            Part.quote(inner, by) => citedInQuote(inner, by),
+            Part.columns(columns) => citedInColumns(columns),
+            Part.table(table) => citedInTable(table),
+            Part.picture(picture) => keysIn(picture.caption),
+            any => []
+        }
+        for key in found { keys->push(key) }
+    }
+    return keys
+}
+
+fn citedInItems(items: list<Item>): list<string> {
+    var keys: list<string> = []
+    for item in items {
+        for key in keysIn(item.spans) { keys->push(key) }
+        for key in citedIn(item.parts) { keys->push(key) }
+    }
+    return keys
+}
+
+fn citedInQuote(parts: list<Part>, by: list<Span>): list<string> {
+    var keys = citedIn(parts)
+    for key in keysIn(by) { keys->push(key) }
+    return keys
+}
+
+fn citedInColumns(columns: list<Column>): list<string> {
+    var keys: list<string> = []
+    for column in columns {
+        for key in citedIn(column.parts) { keys->push(key) }
+    }
+    return keys
+}
+
+fn citedInTable(table: Table): list<string> {
+    var keys = keysIn(table.caption)
+    if table.marked.length > 0 {
+        for place in 0..table.cells.length {
+            let spans: list<Span> = table.marked->get("{place}", [])
+            for key in keysIn(spans) { keys->push(key) }
+        }
+    }
+    return keys
+}
+
+// `words` has the label of each key: a number, or an author and a year.
+struct Cited { words: map, byAuthor: bool, to: string, list: list<Part> }
+
+fn citedWords(spans: list<Span>, cited: Cited): list<Span> => spans->map(fn(span) => wordedSpan(span, cited))
+
+fn wordedSpan(span: Span, cited: Cited): Span {
+    if span.style == "@" {
+        let labels: list<string> = span.to->split(" ")->map(fn(key) => cited.words->get(key))
+        let text = cited.byAuthor ? "(" + labels->join("; ") + ")" : "[" + labels->join(", ") + "]"
+        return spanFrom(text, "", cited.to)
+    }
+    let note: list<Span>? = span->get("note", null)
+    if note == null => return span
+    let written: Span = {text: span.text, style: span.style, to: span.to, note: citedWords(note, cited)}
+    return written
+}
+
+fn wordedParts(parts: list<Part>, cited: Cited): list<Part> {
+    var out: list<Part> = []
+    for made in parts {
+        if listAt(made) < 0 {
+            for one in cited.list { out->push(one) }
+        } else {
+            out->push(wordedPart(made, cited))
+        }
+    }
+    return out
+}
+
+fn wordedPart(made: Part, cited: Cited): Part => match made {
+    Part.heading(spans, level, id, number, counted) => Part.heading(spans: citedWords(spans, cited), level: level, id: id, number: number, counted: counted),
+    Part.text(spans, align) => Part.text(spans: citedWords(spans, cited), align: align),
+    Part.items(items, style, start) => Part.items(items: items->map(fn(item) => Item(spans: citedWords(item.spans, cited), parts: wordedParts(item.parts, cited))), style: style, start: start),
+    Part.quote(parts, by) => Part.quote(parts: wordedParts(parts, cited), by: citedWords(by, cited)),
+    Part.columns(columns) => Part.columns(columns: columns->map(fn(column) => Column(share: column.share, parts: wordedParts(column.parts, cited)))),
+    Part.table(table) => Part.table(table: wordedTable(table, cited)),
+    Part.picture(picture) => Part.picture(picture: picture->set("caption", citedWords(picture.caption, cited))),
+    any => made
+}
+
+fn wordedTable(table: Table, cited: Cited): Table {
+    var marked = table.marked
+    for place, spans in table.marked {
+        let held: list<Span> = spans
+        marked = marked->set(place, citedWords(held, cited))
+    }
+    return table->set("marked", marked)->set("caption", citedWords(table.caption, cited))
+}
+
+// The start of a list that `references` left to be filled, or 0 for any other part.
+fn listAt(made: Part): int {
+    let start: int = match made {
+        Part.items(any, any, start) => start,
+        any => 0
+    }
+    return start < 0 ? start : 0
+}
+
+fn listStyle(parts: list<Part>): int {
+    for made in parts {
+        let found = listAt(made)
+        if found != 0 => return found
+    }
+    return 0
+}
+
+// `Miller, Ann` and `Ann Miller` are both Miller. A name that ends in a comma
+// stands for itself, such as `World Health Organization,`.
+fn surname(name: string): string => name->contains(",") ? name->before(",")->trim() : name->trim()->split(" ")->last()
+
+fn named(name: string): string => name->trim()->endsWith(",") ? name->trim()->slice(0, name->trim().length - 1) : name->trim()
+
+// `others` at the end, as BibTeX writes it, stands for the names that are left out.
+fn byWhom(source: Source): string {
+    let names = source.authors->map(fn(name) => surname(name))
+    if names.length == 0 => return source.title
+    if names.length == 1 => return names[0]
+    if names.length == 2 and names[1] != "others" => return names[0] + " and " + names[1]
+    return names[0] + " et al."
+}
+
+fn authorsOf(source: Source): string {
+    var names = source.authors->map(fn(name) => named(name))
+    let more = names.length > 1 and names->last() == "others"
+    if more { names = names->take(names.length - 1) }
+    if names.length < 2 => return names->join("") + (more ? " et al." : "")
+    let between = names->filter(fn(name) => name->contains(",")).length > 0 ? "; " : ", "
+    if more => return names->join(between) + " et al."
+    return names->take(names.length - 1)->join(between) + " and " + names->last()
+}
+
+fn sentence(text: string): string => text->endsWith(".") or text->endsWith("?") or text->endsWith("!") ? text + " " : text + ". "
+
+// One entry of the list. `year` has the letter that tells two of one year apart.
+fn entry(source: Source, year: string, byAuthor: bool): Item {
+    var spans: list<Span> = []
+    let authors = authorsOf(source)
+    if byAuthor {
+        spans->push(spanFrom(authors == "" ? "" : authors + " ", "", ""))
+        spans->push(spanFrom("({year}). ", "", ""))
+    } else if authors != "" {
+        spans->push(spanFrom(sentence(authors), "", ""))
+    }
+    let title = plain(source.title)->replace("\n", " ")
+    spans->push(spanFrom(title, source.journal == "" ? "i" : "", ""))
+    spans->push(spanFrom(title->endsWith(".") or title->endsWith("?") or title->endsWith("!") ? " " : ". ", "", ""))
+    if source.journal != "" {
+        spans->push(spanFrom(plain(source.journal), "i", ""))
+        spans->push(spanFrom(source.publisher == "" and (byAuthor or source.year == "") ? ". " : ", ", "", ""))
+    }
+    let rest = [source.publisher, byAuthor ? "" : source.year]->filter(fn(word) => word != "")->join(", ")
+    if rest != "" { spans->push(spanFrom(sentence(plain(rest)), "", "")) }
+    if source.url != "" {
+        let to = source.url->startsWith("https://") or source.url->startsWith("http://") ? address(source.url) : ""
+        spans->push(spanFrom(plain(source.url), "", to))
+    }
+    return Item(spans: spans->filter(fn(span) => span.text != ""), parts: [])
+}
+
+// The pages with each citation written as words, and each list filled.
+fn citedPages(doc: Document): list<Page> {
+    let sources = doc.settings.sources
+    var all: list<Part> = []
+    for page in doc.pages {
+        for made in page.parts { all->push(made) }
+    }
+    let keys = citedIn(all)
+    let style = listStyle(all)
+    if keys.length == 0 and style == 0 => return doc.pages
+    var held: map = {}
+    for source in sources { held[source.key] = source }
+    var first: list<Source> = []
+    var seen: map = {}
+    for key in keys {
+        if seen->has(key) { continue }
+        if not held->has(key) { wrong(0, "no source has the key '{key}'. Pass it to markdown or references, or take out the citation") }
+        seen[key] = true
+        first->push(held->get(key))
+    }
+    let byAuthor = style == -2
+    var ordered = first
+    if byAuthor {
+        ordered = first->sortBy(fn(source) => "{byWhom(source)->lower()}\u0001{source.year}\u0001{source.title->lower()}\u0001{source.key}")
+    }
+    // The same authors in the same year are 2020a, 2020b, in the order of the list.
+    var count: map = {}
+    for source in ordered {
+        let label = "{byWhom(source)}\u0001{source.year}"
+        count[label] = count->get(label, 0) + 1
+    }
+    var used: map = {}
+    var words: map = {}
+    var items: list<Item> = []
+    var number = 0
+    for source in ordered {
+        number += 1
+        var year = source.year == "" ? "n.d." : plain(source.year)
+        let label = "{byWhom(source)}\u0001{source.year}"
+        if byAuthor and count->get(label) > 1 {
+            let at: int = used->get(label, 0)
+            used[label] = at + 1
+            if at >= 26 { wrong(0, "more than 26 sources of {byWhom(source)} have the year {year}") }
+            year += "abcdefghijklmnopqrstuvwxyz"->slice(at, at + 1)
+        }
+        words[source.key] = byAuthor ? "{plain(byWhom(source))} {year}" : "{number}"
+        items->push(entry(source, year, byAuthor))
+    }
+    let list: list<Part> = items.length == 0 ? [] : [Part.items(items: items, style: byAuthor ? ListStyle.bullets : ListStyle.numbers, start: 1)]
+    let linked = all->filter(fn(made) => isReferenceHeading(made)).length > 0
+    let cited = Cited(words: words, byAuthor: byAuthor, to: linked ? "#reference-list" : "", list: list)
+    // With two lists, the first one is where the citations lead.
+    var pages: list<Page> = []
+    var named = false
+    for page in doc.pages {
+        var parts: list<Part> = []
+        for made in wordedParts(page.parts, cited) {
+            parts->push(named and isReferenceHeading(made) ? unnamed(made) : made)
+            named = named or isReferenceHeading(made)
+        }
+        pages->push(Page(parts: parts))
+    }
+    return pages
+}
+
+fn unnamed(made: Part): Part => match made {
+    Part.heading(spans, level, any, number, counted) => Part.heading(spans: spans, level: level, id: "", number: number, counted: counted),
+    any => made
+}
+
+fn isReferenceHeading(made: Part): bool => match made {
+    Part.heading(any, any, id, any, any) => id == "reference-list",
+    any => false
+}
+
+// BibTeX
+
+fn accented(text: string): string {
+    if not text->contains("\\") => return text
+    let marks = {"\"": "aäeëiïoöuüAÄEËOÖUÜ", "'": "aáeéiíoóuúyýcćnńsśzźAÁEÉIÍOÓUÚ", "`": "aàeèiìoòuùEÈ", "^": "aâeêiîoôuû", "~": "nñaãoõNÑ", "c": "cçsşCÇ", "v": "cčsšzžrřeěCČSŠZŽ"}
+    var out = text
+    for mark, letters in marks {
+        if not out->contains("\\" + mark) { continue }
+        let pairs: string = letters
+        var at = 0
+        while at < pairs.length {
+            let plainLetter = pairs->slice(at, at + 1)
+            let made = pairs->slice(at + 1, at + 2)
+            out = out->replace("\\" + mark + "\{" + plainLetter + "\}", made)
+            // `\ca` is a command of its own, so a letter as a mark needs its braces.
+            if mark != "c" and mark != "v" { out = out->replace("\\" + mark + plainLetter, made) }
+            at += 2
+        }
+    }
+    for command, made in {"\\ss": "ß", "\\aa": "å", "\\AA": "Å", "\\ae": "æ", "\\o": "ø", "\\O": "Ø", "\\&": "&", "\\%": "%", "\\_": "_", "\\#": "#", "\\$": "$"} {
+        out = out->replace(command + "\{\}", made)->replace(command, made)
+    }
+    return out
+}
+
+// A value without the braces that keep capitals, and with its line ends as spaces.
+fn tidied(value: string): string {
+    var text = accented(value)->replace("\{", "")->replace("\}", "")->replace("---", "—")->replace("--", "–")->replace("~", " ")
+    text = text->replace("\r", " ")->replace("\n", " ")->replace("\t", " ")
+    while text->contains("  ") { text = text->replace("  ", " ") }
+    return text->trim()
+}
+
+// `Ann Miller and {Lake Society}`: an `and` inside braces is part of a name.
+fn authorList(value: string): list<string> {
+    var names: list<string> = []
+    var held = ""
+    for word in value->replace("\n", " ")->replace("\t", " ")->split(" ") {
+        if word->lower() == "and" and held->countOf("\{") == held->countOf("\}") {
+            names->push(held)
+            held = ""
+            continue
+        }
+        if word != "" { held += held == "" ? word : " " + word }
+    }
+    names->push(held)
+    return names->filter(fn(name) => name != "")->map(fn(name) => name->startsWith("\{") and name->endsWith("\}") and not name->contains(",") ? tidied(name) + "," : tidied(name))
+}
+
+fn bibWrong(line: int, problem: string): string {
+    throw DocumentError "BibTeX line {line}: {problem}" { part: 0 }
+}
+
+fn sourceOf(kind: string, key: string, fields: map, line: int): Source {
+    let title = tidied(fields->get("title", ""))
+    if title == "" { bibWrong(line, "the entry '{key}' has no title") }
+    let written: string = fields->get("author", fields->get("editor", ""))
+    if written.length > 8000 { bibWrong(line, "the entry '{key}' has more than 8,000 characters of authors. Name the first ones and end with `and others`") }
+    let authors = authorList(written)
+    let year = tidied(fields->get("year", fields->get("date", "")->slice(0, 4)))
+    let journal = tidied(fields->get("journal", fields->get("journaltitle", fields->get("booktitle", ""))))
+    let publisher = tidied(fields->get("publisher", fields->get("school", fields->get("institution", ""))))
+    var url: string = fields->get("url", "")->trim()
+    if url == "" and fields->has("doi") {
+        let doi: string = fields->get("doi")->trim()
+        url = doi->startsWith("http") ? doi : "https://doi.org/" + doi
+    }
+    return Source(key: key, title: title, authors: authors, year: year, journal: journal, publisher: publisher, url: url->replace("\\_", "_")->replace("\\%", "%"))
+}
+
+/// The sources of a BibTeX text, such as a `.bib` file, for `markdown` and `references`. It reads entries with
+/// their authors, title, year, journal or book, publisher, `url` or `doi`, and `@string`. Throws DocumentError with the line.
+@example {
+    let works = document.bibtex("@article\{owl, author = \{Miller, Ann and Joe Brown\}, title = \{Owls\}, journal = \{Birds\}, year = 2020\}")
+    assert(works[0].authors == ["Miller, Ann", "Joe Brown"] and works[0].journal == "Birds")
+}
+export fn bibtex(source: string): list<Source> {
+    if source.length > MOST_BIBTEX { tooLarge("characters of BibTeX", source.length, MOST_BIBTEX, "Keep the works that you cite.") }
+    var found: list<Source> = []
+    var keys: map = {}
+    var strings: map = {}
+    // Where the reader stands: out, type, open, key, name, equals, value, braced, quoted, word, after, skip.
+    var state = "out"
+    var held = ""
+    var kind = ""
+    var key = ""
+    var name = ""
+    var value = ""
+    var fields: map = {}
+    var depth = 0
+    var close = "\}"
+    var line = 1
+    var started = 1
+    var from = 0
+    while from < source.length {
+        for char in source->slice(from, from + 8000)->chars() {
+            if char == "\n" { line += 1 }
+            let space = char == " " or char == "\n" or char == "\t" or char == "\r"
+            if state == "out" {
+                if char == "@" {
+                    state = "type"
+                    held = ""
+                    started = line
+                }
+                continue
+            }
+            if state == "braced" or state == "quoted" or state == "skip" {
+                if char == "\{" { depth += 1 }
+                if char == "\}" {
+                    if depth == 0 {
+                        if state == "quoted" { bibWrong(line, "a closing brace has no opening one") }
+                        if state == "skip" {
+                            state = "out"
+                            continue
+                        }
+                        value += held
+                        held = ""
+                        state = "after"
+                        continue
+                    }
+                    depth -= 1
+                }
+                if state == "quoted" and char == "\"" and depth == 0 and not held->endsWith("\\") {
+                    value += held
+                    held = ""
+                    state = "after"
+                    continue
+                }
+                if state != "skip" { held += char }
+                continue
+            }
+            if state == "word" {
+                if not space and char != "," and char != close and char != "#" {
+                    held += char
+                    continue
+                }
+                value += strings->get(held->lower(), held)
+                held = ""
+                state = "after"
+            }
+            if space {
+                if state == "type" and held != "" { state = "open" }
+                if state == "key" and held != "" { key = held }
+                if state == "name" and held != "" { state = "equals" }
+                continue
+            }
+            if state == "type" or state == "open" {
+                if char == "\{" or char == "(" {
+                    close = char == "(" ? ")" : "\}"
+                    kind = held->lower()
+                    held = ""
+                    key = ""
+                    fields = {}
+                    depth = 0
+                    state = kind == "comment" or kind == "preamble" ? "skip" : kind == "string" ? "name" : "key"
+                } else if state == "type" {
+                    held += char
+                } else {
+                    // `@` in text outside an entry, such as an address.
+                    state = "out"
+                }
+                continue
+            }
+            if state == "key" {
+                if char == "," {
+                    key = held->trim()
+                    held = ""
+                    state = "name"
+                } else if char == close {
+                    bibWrong(line, "the entry '{held}' has no fields")
+                } else {
+                    if key != "" { bibWrong(line, "a space stands inside the key '{key}'") }
+                    held += char
+                }
+                continue
+            }
+            if state == "name" or state == "equals" {
+                if char == "=" {
+                    name = held->lower()
+                    held = ""
+                    value = ""
+                    state = "value"
+                } else if char == close and held == "" {
+                    state = "after"
+                } else if state == "equals" or not (LETTERS + DIGITS + "-_:")->contains(char) {
+                    bibWrong(line, "a field is written as name = \{value\}")
+                } else {
+                    held += char
+                    continue
+                }
+                if state != "after" { continue }
+            }
+            if state == "value" {
+                depth = 0
+                if char == "\{" { state = "braced" } else if char == "\"" { state = "quoted" } else if char == "," or char == close or char == "#" {
+                    bibWrong(line, "the field '{name}' has no value")
+                } else {
+                    held = char
+                    state = "word"
+                }
+                continue
+            }
+            // After a value, or the last comma of an entry.
+            if char == "#" {
+                state = "value"
+                continue
+            }
+            if char != "," and char != close { bibWrong(line, "a comma or \} has to follow the field '{name}'") }
+            if name != "" {
+                if kind == "string" { strings[name] = value } else { fields[name] = value }
+                name = ""
+            }
+            state = "name"
+            if char == close {
+                state = "out"
+                if kind == "string" { continue }
+                if not knownKey(key) { bibWrong(started, "the key '{key->slice(0, 64)}' has to be up to 64 letters, digits, - _ . : / or +") }
+                if keys->has(key) { bibWrong(started, "the key '{key}' is used twice") }
+                if found.length >= MOST_SOURCES { tooLarge("sources", found.length + 1, MOST_SOURCES, "Keep the works that you cite.") }
+                keys[key] = true
+                found->push(sourceOf(kind, key, fields, started))
+            }
+        }
+        from += 8000
+    }
+    if state != "out" and state != "type" and state != "open" { bibWrong(started, "the entry that starts here has no end. Look for a missing \} or quote") }
+    return found
 }
 
 // LaTeX
@@ -2048,10 +2647,11 @@ fn turnOf(made: Part): string => match made {
 /// Throws DocumentError for a skipped heading level, an id used twice and a reference to an id that is not there.
 export fn settled(doc: Document): Settled {
     let settings = doc.settings
+    let cited = citedPages(doc)
     var marks: list<Mark> = []
     var places: list<int> = []
     var at = 0
-    for page in doc.pages {
+    for page in cited {
         for made in page.parts {
             at += 1
             for found in gathered([made]) {
@@ -2114,7 +2714,7 @@ export fn settled(doc: Document): Settled {
     var notes: list<Note> = []
     var last = settings.titlePage or not settings.titleBlock or settings.title == "" ? "break" : ""
     at = 0
-    for page in doc.pages {
+    for page in cited {
         var parts: list<Part> = []
         for made in page.parts {
             at += 1

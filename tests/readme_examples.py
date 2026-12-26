@@ -54,7 +54,7 @@ INVENTORY = {
     "docker": 3,
     "docs": 0,
     "docs-site": 1,
-    "document": 7,
+    "document": 8,
     "fly": 1,
     "graph": 6,
     "html": 2,
