@@ -820,8 +820,16 @@ fn values_counters_and_lists_keep_what_they_are_given() {
     for op in ["redis.get", "redis.timeLeft", "redis.takeFirst"] {
         assert!(ask(&[op, odd]).unwrap().is_empty());
     }
-    assert_eq!(ask(&["redis.set", "lock", "1", "50", "1"]).unwrap(), ["1"]);
-    assert_eq!(ask(&["redis.set", "lock", "2", "50", "1"]).unwrap(), ["0"]);
+    // Held for a minute, so that a slow machine cannot lose it between two calls.
+    assert_eq!(
+        ask(&["redis.set", "lock", "1", "60000", "1"]).unwrap(),
+        ["1"]
+    );
+    assert_eq!(
+        ask(&["redis.set", "lock", "2", "60000", "1"]).unwrap(),
+        ["0"]
+    );
+    assert_eq!(ask(&["redis.expire", "lock", "50"]).unwrap(), ["1"]);
     thread::sleep(Duration::from_millis(80));
     assert_eq!(ask(&["redis.set", "lock", "2", "50", "1"]).unwrap(), ["1"]);
 
