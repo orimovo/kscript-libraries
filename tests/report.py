@@ -149,7 +149,8 @@ def checked(got):
     assert all(headers["authorization"] == "Bearer k" and headers["content-type"] == "application/json" for headers, _ in hooks), hooks
     # Neither the hidden field of the error nor the secret of an old DSN goes out.
     for path, headers, body in got:
-        assert b"4111" not in body and "old" not in str(headers), (path, body)
+        # The whole card number and its name: four digits alone can stand in a time or an ID.
+        assert b"4111-1111" not in body and b"card" not in body and "old" not in str(headers), (path, body)
 
 
 def kept(state):
