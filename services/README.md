@@ -213,7 +213,9 @@ A worker runs one check at a time, so the limit is one fewer than the workers th
 
 Servers that share an identity file share the count of running checks, and each holds to the limit of its own workers.
 
-Every refused sign-in takes the same work: one check of each kind of hash that is held. Each further kind makes refusals slower.
+Every refused sign-in takes the same work: one check of our own kind of hash and one of each imported kind that is held.
+
+⚠️ Import as few kinds as you can. Each one makes every refused sign-in slower, and many costly kinds can stop sign-ins.
 
 The memory for password checks grows with the limit: each check of an imported hash may use up to 64 MiB.
 

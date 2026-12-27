@@ -1404,6 +1404,11 @@ fn every_refusal_takes_the_same_work() {
             "d@example.test",
             made_elsewhere(argon2::Algorithm::Argon2id, 8192, 1, phrase()),
         ),
+        // Our settings with a salt of another length.
+        (
+            "e@example.test",
+            made_elsewhere(argon2::Algorithm::Argon2id, 19_456, 2, phrase()),
+        ),
     ];
     for (email, hash) in &held {
         kept(&store, &mut auth, email, hash);
@@ -1432,6 +1437,50 @@ fn every_refusal_takes_the_same_work() {
     for (email, _) in &held {
         assert!(call(&mut auth, &["auth.login", email, phrase(), "60"]).is_ok());
     }
+}
+
+#[test]
+fn an_imported_hash_of_our_settings_alone_takes_the_same_work() {
+    let store = Store::new();
+    let mut auth = store.all();
+    let hash = made_elsewhere(argon2::Algorithm::Argon2id, 19_456, 2, phrase());
+    kept(&store, &mut auth, JO, &hash);
+    let mut checks = |email: &str| {
+        super::CHECKED.take();
+        assert_eq!(
+            call(&mut auth, &["auth.login", email, other_phrase(), "60"]),
+            Err("credentials")
+        );
+        super::CHECKED.take()
+    };
+    let unknown = checks("nobody@example.test");
+    assert_eq!(unknown.len(), 1, "{unknown:?}");
+    assert_eq!(checks(JO), unknown);
+}
+
+#[test]
+fn a_right_password_refused_for_its_length_takes_the_same_work() {
+    let store = Store::new();
+    let mut auth = store.all();
+    let long = phrase().repeat(5);
+    assert!(long.len() > 72);
+    kept(&store, &mut auth, JO, &made_by_bcrypt(4, short_phrase()));
+    kept(&store, &mut auth, ALEX, &made_by_bcrypt(5, &long));
+    let mut checks = |email: &str, password: &str| {
+        super::CHECKED.take();
+        assert_eq!(
+            call(&mut auth, &["auth.login", email, password, "60"]),
+            Err("credentials")
+        );
+        let mut checks = super::CHECKED.take();
+        checks.sort();
+        checks
+    };
+    // The first one also measures each kind.
+    checks("first@example.test", other_phrase());
+    let unknown = checks("nobody@example.test", other_phrase());
+    assert_eq!(checks(JO, short_phrase()), unknown);
+    assert_eq!(checks(ALEX, &long), unknown);
 }
 
 #[test]

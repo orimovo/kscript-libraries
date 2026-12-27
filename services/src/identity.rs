@@ -318,8 +318,8 @@ fn work_of(hash: &str) -> &str {
     }
 }
 
-/// How a hash of our own settings starts.
-#[cfg(test)]
+/// How a hash of our own settings starts. An imported one with these settings
+/// but another salt or output length starts so too, and takes as long.
 const OWN_KIND: &str = "$argon2id$v=19$m=19456,t=2,p=1$";
 // The checks that this thread made, so a test can compare them.
 #[cfg(test)]
@@ -329,9 +329,7 @@ thread_local! {
 
 /// Checks `password` against the hash of the account, if there is one. Every
 /// refusal does the same work: one check of our own kind and one of each kind
-/// in `held`. The check of the account's hash takes the place of the one of its
-/// kind, and `held` has a hash for each of the others. The checks run one after
-/// another, so they need the memory of one.
+/// in `held`.
 fn check_alike(
     password: &str,
     stored: Option<&str>,
@@ -340,7 +338,19 @@ fn check_alike(
     if stored.is_some_and(|hash| verify_stored(password, hash)) {
         return Ok(true);
     }
-    if stored.is_none_or(|hash| own_profile(hash).is_none()) {
+    check_rest(password, stored, held)?;
+    Ok(false)
+}
+
+/// The checks of a refusal beside the one of the account's hash, which takes
+/// the place of the one of its kind. `held` has a hash for each of the others.
+/// The checks run one after another, so they need the memory of one.
+fn check_rest(
+    password: &str,
+    stored: Option<&str>,
+    held: &[(String, String)],
+) -> Result<(), &'static str> {
+    if stored.is_none_or(|hash| work_of(hash) != OWN_KIND) {
         hash_password(password)?;
     }
     for (kind, other) in held {
@@ -348,7 +358,7 @@ fn check_alike(
             verify_stored(password, other);
         }
     }
-    Ok(false)
+    Ok(())
 }
 
 fn own_profile(encoded: &str) -> Option<PasswordHash<'_>> {
@@ -1112,6 +1122,8 @@ impl Identity {
             // Only an imported account can be here: its password is too short,
             // or bcrypt did not read all of it, so it is not taken over. Its owner
             // chooses a new password through the mailbox. The attempt stays counted.
+            // It is a refusal, so it takes the work of one.
+            check_rest(password, Some(&hash), &held)?;
             if self.outbox.is_some() {
                 codes::unseen(self.mail_reset(None, &address))?;
             }
