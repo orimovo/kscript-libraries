@@ -566,7 +566,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [deaths, generators, queues, rest]
+        part: [1, 2, 3, 4, 5, 6]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -604,7 +604,7 @@ jobs:
         run: |
           set -euo pipefail
           relay=""
-          if [[ "$KSCRIPT_TEST_PART" == deaths ]]; then
+          if [[ "$KSCRIPT_TEST_PART" == 1 ]]; then
             chmod 700 target/native/kscript-services-linux-x64
             (
               unset KSCRIPT_CATALOG STABLE_EDITOR COMPILER_VERSION KSCRIPT_TEST_PART
