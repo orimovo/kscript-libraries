@@ -85,7 +85,7 @@ echo graph.path(roads, "London", "Bath", by: .distance, where: fn(road) => not r
 | Records | `fromRecords(records)`. Pass `nodes: names` for nodes without edges, or to type the nodes. A field named `weight` must hold a number |
 | A grid | `fromGrid(grid, open: ".")`, shown below |
 
-All of them build two-way graphs. Pass `directed` to `fromEdges` and `fromRecords` for one-way edges. A node is text, a number, a boolean or a record. Two records with the same fields are the same node.
+All of them build two-way graphs. Pass `directed` to `fromEdges` and `fromRecords` for one-way edges. A node is text, a number, a boolean or a record. Two records with the same fields are the same node, and a record as text, such as a key of `distances`, lists its fields by name.
 
 A variable needs no type. Written out, the first type is that of the nodes and the second that of the edges.
 

@@ -45,9 +45,18 @@ fn refuse(message: string, line: int? = null, node: any = null, closest: any = n
     throw GraphError(message: message, node: node, closest: closest, loop: loop, line: line)
 }
 
+// A map as a node is written by the names of its fields, so the order they were written in does not matter.
+fn byName(value: any): any {
+    if value->type() == "list" { return value->map(byName) }
+    if value->type() != "map" => return value
+    var found = {}
+    for name in value->keys()->sortBy(fn(key) => key) { found = found->set(name, byName(value[name])) }
+    return found
+}
+
 // A node as an error names it. Quotes tell the text '1' from the number 1.
 fn named(node: any): string {
-    let shown = node->toString()
+    let shown = byName(node)->toString()
     let short = shown.length > 60 ? shown->slice(0, 60) + "..." : shown
     return node->type() == "string" ? "'" + short + "'" : short
 }
@@ -65,7 +74,7 @@ fn keyOf(node: any, line: int? = null): string {
     if kind == "map" {
         // A short key for the cell of a grid saves a fifth of the room a large grid takes.
         if node.length == 2 and node->get("row")->type() == "int" and node->get("column")->type() == "int" { return "{node.row},{node.column}" }
-        return node->toJson()
+        return byName(node)->toJson()
     }
     if kind in ["null", "list", "function", "bytes"] { refuse("A node cannot be a {kind}", line: line, node: node) }
     return "'" + node->toString()
@@ -262,12 +271,12 @@ fn slotOf<N, E>(self: Graph<N, E>, node: any): int {
 
 // The node whose text needs the fewest edits, when that is at most a third of its letters.
 fn closest(node: any, nodes: list): any {
-    let wanted = node->toString()->lower()->chars()
+    let wanted = byName(node)->toString()->lower()->chars()
     if wanted.length > 60 { return null }
     var best: any = null
     var fewest = (wanted.length + 2)->divFloor(3) + 1
     for other in nodes {
-        let text = other->toString()
+        let text = byName(other)->toString()
         if text.length - wanted.length >= fewest or wanted.length - text.length >= fewest { continue }
         let letters = text->lower()->chars()
         var above = (0..=wanted.length)->map(fn(i) => i)
@@ -852,7 +861,7 @@ export fn distances<N, E>(self: Graph<N, E>, from: N, by?: fn(E): any, where?: f
     for i in 0..net.count {
         if found.spot[i] != -2 { continue }
         if within != null { if found.best[i] > within { continue } }
-        let key = self.nodes[i]->toString()
+        let key = byName(self.nodes[i])->toString()
         // A map with text keys cannot hold both the number 1 and the text '1'.
         if result->has(key) { refuse("Two nodes are both written {key}, so distances cannot name them apart", node: self.nodes[i]) }
         result[key] = found.best[i]
@@ -1700,7 +1709,7 @@ export fn text<N, E>(self: Graph<N, E>, as: Format = block): string {
     let mermaid = as == Format.mermaid
     var out = mermaid ? "graph LR" : self.directed ? 'digraph {' : 'graph {'
     for a in 0..self.nodes.length {
-        let label = self.nodes[a]->toString()
+        let label = byName(self.nodes[a])->toString()
         out += mermaid ? "\n  n{a}[\"{mermaidText(label)}\"]" : "\n  n{a} [label=\"{dotText(label)}\"]"
     }
     let arrow = mermaid ? (self.directed ? "-->" : "---") : self.directed ? "->" : "--"
@@ -2348,7 +2357,7 @@ export fn svg<N, E>(self: Graph<N, E>, at: list<Place<N>>? = null, title: string
     var halves: list<int> = []
     var widest = 40
     for node in self.nodes {
-        let text = node->toString()
+        let text = byName(node)->toString()
         let half = (text.length->min(40) * 4 + 12)->max(20)
         labels->push(drawable(text))
         halves->push(half)
