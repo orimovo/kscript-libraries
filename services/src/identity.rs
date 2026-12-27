@@ -963,16 +963,18 @@ impl Identity {
             // One refusal also writes a mail. Hide the time that takes.
             return Ok((self.outbox.is_some().then_some(REFUSED), held));
         }
+        // Of nobody: it is only there to be timed.
+        let nobody = token()?;
         if !self.costs.contains_key("") {
             let start = Instant::now();
-            hash_password("no password of anybody")?;
+            hash_password(&nobody)?;
             self.costs.insert(String::new(), start.elapsed());
         }
         let mut all = self.costs[""];
         for (kind, hash) in &held {
             all += *self.costs.entry(kind.clone()).or_insert_with(|| {
                 let start = Instant::now();
-                verify_stored("no password of anybody", hash);
+                verify_stored(&nobody, hash);
                 start.elapsed()
             });
         }

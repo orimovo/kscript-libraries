@@ -1375,14 +1375,18 @@ fn a_refusal_waits_only_after_a_password_was_checked() {
         assert!(call(&mut auth, &["auth.login", ALEX, other_phrase(), "60"]).is_err());
     }
     // An empty password, a bad address and a throttled address check nothing,
-    // so nothing has to be hidden and nothing holds the provider.
+    // so nothing has to be hidden and nothing holds the provider. A check
+    // would be seen, and a wait would take over a minute.
+    auth.costs.insert(String::new(), Duration::from_secs(60));
+    super::CHECKED.take();
     for (email, password) in [(JO, ""), ("no address", phrase()), (ALEX, phrase())] {
         let start = Instant::now();
         assert_eq!(
             call(&mut auth, &["auth.login", email, password, "60"]),
             Err("credentials")
         );
-        assert!(start.elapsed() < Duration::from_millis(100), "{email}");
+        assert!(start.elapsed() < Duration::from_secs(30), "{email}");
+        assert!(super::CHECKED.take().is_empty(), "{email}");
     }
 }
 
