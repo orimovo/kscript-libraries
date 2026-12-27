@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -89,7 +90,7 @@ class Workflow(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
         self.assertIn('"$RELEASE_SHA" != "$GITHUB_SHA"', workflow)
         tag = workflow.split("\n  tag:\n")[1].split("\n  publish:\n")[0]
-        self.assertIn("needs: [libraries, services, relay, cost, host, desktop, programs, versions, companion-linux]", tag)
+        self.assertIn("needs: [libraries, compiler-tests, linux-packages, services, cost, host, desktop, desktop-intel-window, desktop-intel-host, desktop-intel, programs, versions, companion-linux]", tag)
         self.assertIn("inputs.release_sha == github.sha", tag)
         self.assertIn("github.ref == 'refs/heads/main'", tag)
 
@@ -101,15 +102,16 @@ class Workflow(unittest.TestCase):
         # out other systems, costs and the release itself. Add a new
         # job to branch.yml or, when it does not belong there, to this list.
         self.assertEqual(jobs["required"] - jobs["branch"], {
-            "discover", "build", "catalog", "programs", "versions", "companions", "relay", "cost",
-            "host", "ci-ok", "tag", "publish", "companion-linux-build"})
+            "discover", "build", "catalog", "programs", "versions", "companions", "cost",
+            "desktop-intel", "desktop-intel-window", "desktop-intel-host",
+            "host", "ci-ok", "tag", "publish", "companion-linux-build", "compiler-tests", "linux-packages"})
         for job in ("libraries", "services", "desktop"):
             # The service tests run the host that `host` builds for them.
-            names = [job] + (["host"] if job == "services" else [])
+            names = [job] + {"services": ["host"], "libraries": ["compiler-tests", "linux-packages"]}.get(job, [])
             code = re.sub(r"(?m)^ *#.*$", "", required)
             section = " ".join(" ".join(re.search(rf"(?ms)^  {name}:$(.*?)(?=^  [\w-]+:$|\Z)", code)[1].split()) + " - "
                                for name in names)
-            commands = set(re.findall(r"(?:cargo (?:test|build|clippy)|bash tools/\w+\.sh) .*?(?= - | \(| \w+: |$)", section))
+            commands = set(re.findall(r"(?:cargo (?:test|build|clippy)|bash tools/\w+\.sh) .*?(?= - | \(| \w+: | \|\| |$)", section))
             self.assertGreaterEqual(len(commands), 2, job)
             for command in commands:
                 command = command.replace("target/native/kscript-services-linux-x64", "target/native/release/kscript-services")
@@ -123,16 +125,77 @@ class Workflow(unittest.TestCase):
         self.assertIn("bash tools/companions.sh build", job("companion-linux-build"))
         self.assertIn("bash tools/companions.sh test", job("companion-linux"))
         for gate in ("tag", "ci-ok"):
-            self.assertIn("companion-linux", re.search(r"needs: \[(.*?)\]", job(gate))[1].split(", "))
-        for consumer in ("services", "relay"):
-            self.assertIn("companion-linux-build", re.search(r"needs: \[(.*?)\]", job(consumer))[1].split(", "))
-            self.assertIn("name: native-linux-x64", job(consumer))
+            required = re.search(r"needs: \[(.*?)\]", job(gate))[1].split(", ")
+            self.assertIn("companion-linux", required)
+            self.assertIn("services", required)
+        services = job("services")
+        self.assertIn("companion-linux-build", re.search(r"needs: \[(.*?)\]", services)[1].split(", "))
+        self.assertIn("name: native-linux-x64", services)
+        self.assertIn("part: [deaths, queues, rest]", services)
+        self.assertIn("python3 -B examples/relay/check.py toolchain/target/release/kscript "
+                      "target/native/kscript-services-linux-x64", services)
+        self.assertIn("KSCRIPT_TEST_PART: ${{ matrix.part }}", services)
+        self.assertNotIn("continue-on-error", services)
+
+    def test_relay_runs_once_and_both_failures_block_the_job(self):
+        workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
+        services = workflow.split("\n  services:\n")[1].split("\n  cost:\n")[0]
+        script = textwrap.dedent(services.split("        run: |\n")[1].split("\n\n")[0])
+        # Each side waits for the other to start. A serial run would time out.
+        for part, worker, relay in (("deaths", 0, 0), ("deaths", 3, 0), ("deaths", 0, 5),
+                                    ("queues", 0, 0), ("rest", 0, 0)):
+            with self.subTest(part=part, worker=worker, relay=relay), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                for name in ("target/native", "tools", "examples/relay"):
+                    (root / name).mkdir(parents=True)
+                (root / "target/native/kscript-services-linux-x64").touch()
+                (root / "tools/test_services.sh").write_text("""
+                    touch worker
+                    if [[ "$KSCRIPT_TEST_PART" == deaths ]]; then
+                        until [[ -f relay ]]; do (( SECONDS < 3 )) || exit 9; sleep 0.01; done
+                    fi
+                    exit "$WORKER"
+                """)
+                (root / "examples/relay/check.py").write_text(textwrap.dedent("""
+                    import os, pathlib, time
+                    pathlib.Path("relay").touch()
+                    assert "KSCRIPT_CATALOG" not in os.environ
+                    started = time.monotonic()
+                    while not pathlib.Path("worker").exists():
+                        assert time.monotonic() - started < 3
+                        time.sleep(0.01)
+                    raise SystemExit(int(os.environ["RELAY"]))
+                """))
+                env = dict(os.environ, KSCRIPT_TEST_PART=part, KSCRIPT_CATALOG="catalog",
+                           WORKER=str(worker), RELAY=str(relay))
+                result = subprocess.run(["bash", "-c", script], cwd=root, env=env, timeout=5)
+                self.assertEqual(result.returncode, worker or relay)
+                self.assertTrue((root / "worker").exists())
+                self.assertEqual((root / "relay").exists(), part == "deaths")
 
     def test_a_host_handed_on_is_of_the_compiler_under_test(self):
         workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
         names = re.findall(r"(?m)^ +name: (host-.+)$", workflow)
         # Its upload and the two jobs that take it. Never `native-`, which a release collects.
         self.assertEqual(names, ["host-linux-x64-${{ needs.discover.outputs.compiler }}"] * 3)
+
+    def test_compiler_and_package_checks_cover_all_three_platforms(self):
+        workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
+        def job(name):
+            return re.search(rf"(?ms)^  {name}:$(.*?)(?=^  [\w-]+:$|\Z)", workflow)[1]
+        self.assertIn("os: [ubuntu-24.04, macos-15, windows-2022]", job("compiler-tests"))
+        self.assertIn("cargo test --locked", job("compiler-tests"))
+        self.assertIn("os: [macos-15, windows-2022]", job("libraries"))
+        self.assertIn("runs-on: ubuntu-24.04", job("linux-packages"))
+        self.assertIn("needs: [discover, catalog, host]", job("linux-packages"))
+        self.assertIn("name: host-linux-x64-", job("linux-packages"))
+        self.assertNotIn("cargo build", job("linux-packages"))
+        self.assertIn("BROWSERS: chromium,firefox,webkit", job("linux-packages"))
+        for name in ("compiler-tests", "libraries", "linux-packages"):
+            self.assertIn("name: library-catalog", job(name))
+            self.assertIn("needs.discover.outputs.compiler", job(name))
+        for name in ("libraries", "linux-packages"):
+            self.assertIn("bash tools/test_packages.sh", job(name))
 
     def test_companions_cache_each_cargo_target_separately(self):
         # rust-cache prunes a target to the dependencies of one workspace at a time.
@@ -234,6 +297,24 @@ class Released(unittest.TestCase):
         for name in self.publishers:
             with self.subTest(name):
                 self.assertEqual(self.tests - self.before(name), set())
+
+    def test_intel_windows_run_with_both_native_builds_before_packaging(self):
+        self.assertEqual(self.needs("desktop-intel"), {"discover", "desktop-intel-host", "desktop-intel-window"})
+        self.assertIn("desktop-intel", self.needs("programs"))
+        for build in ("desktop-intel-window", "desktop-intel-host"):
+            self.assertEqual(self.needs(build), {"discover"})
+        for name in ("desktop-intel", "desktop-intel-window", "desktop-intel-host"):
+            self.assertIn("runs-on: macos-15-intel", self.jobs[name])
+        self.assertIn("PLATFORM: macos-x64", self.jobs["desktop-intel-window"])
+        self.assertIn("shared-key: ${{ env.WINDOW_CACHE }}", self.jobs["desktop"])
+        self.assertIn("WINDOW_CACHE: macos-x64-window-desktop", self.jobs["desktop-intel-window"])
+        self.assertIn("*window-build", self.jobs["desktop-intel-window"])
+        self.assertIn("*window-upload", self.jobs["desktop-intel-window"])
+        for name in ("desktop-intel-host", "desktop-intel"):
+            self.assertIn("*desktop-source", self.jobs[name])
+            self.assertIn("name: desktop-host-macos-x64-${{ needs.discover.outputs.compiler }}", self.jobs[name])
+        self.assertIn("name: native-desktop-macos-x64", self.jobs["desktop-intel"])
+        self.assertIn("bash tools/test_windows.sh macos-x64 --prebuilt", self.jobs["desktop-intel"])
 
     def test_the_required_check_waits_for_the_same_tests(self):
         self.assertEqual(self.needs("ci-ok"), self.tests)

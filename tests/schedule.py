@@ -319,6 +319,68 @@ def exercise(cli, provider, root, address, native):
         assert ask("resume", native) == ["true false"]
         store.drop()
 
+        def cleaned():
+            return sorted(text for (text,) in store.rows("SELECT payload FROM jobs WHERE name='cleaned'"))
+
+        # A function that never ends takes no turn from the others.
+        store = Store(place).write(config)
+        # The first look records the present.
+        assert once("stuck", native)[0] == 0
+        store.rewind(61)
+        code, _, named = once("stuck", native)
+        assert code != 0 and named == [("stuck", "--steps")], (code, named)
+        # Keep this store for the retry. While its 20 s lease expires, use
+        # fresh stores for the independent step and heartbeat tests below.
+        stuck = store
+        stack.callback(stuck.drop)
+        retry_at = time.monotonic() + 21
+
+        # Each function starts with all the steps of a run.
+        store = Store(place).write(config)
+        assert once("busy", native)[0] == 0
+        store.rewind(61)
+        code, seen, named = once("busy", native)
+        assert code == 0 and named == [] and seen == {"one", "two", "three"}, (code, seen, named)
+        assert cleaned() == ["one", "three", "two"], cleaned()
+        store.drop()
+
+        # A task's lease is also its time, also for one that only waits.
+        store = Store(place).write(config)
+        assert once("waits", native)[0] == 0
+        store.rewind(61)
+
+        def beats():
+            return int(store.rows("SELECT count(*) FROM jobs WHERE name='beats'")[0][0])
+
+        with subprocess.Popen(timed("waits", native), cwd=root / "waits", env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as first:
+            try:
+                time.sleep(9)
+                # Its hold is over, so another scheduler may start it. The first one has stopped.
+                stopped = beats()
+                time.sleep(3)
+                assert stopped > 0 and beats() == stopped, (stopped, beats())
+                output, errors = first.communicate(timeout=120)
+            finally:
+                first.kill()
+        code, _, named = ended(first.returncode, output, errors)
+        assert code != 0 and named == [("stuck", "lease")], (code, named)
+        # The others run in the same `once`, also the one that needs longer than the stopped one had. A
+        # built program ends with the task that it stopped.
+        assert native or cleaned() == ["first", "patient", "second"], cleaned()
+        # `once` gives it one turn, though its hold ended with its time.
+        assert beats() == stopped, (stopped, beats())
+        # As the timer starts it again.
+        code, _, named = once("waits", native)
+        assert code != 0 and named == [("stuck", "lease")], (code, named)
+        assert cleaned() == ["first", "patient", "second"], cleaned()
+        store.drop()
+
+        # As a timer starts it, when the hold of the endless one is over.
+        time.sleep(max(0, retry_at - time.monotonic()))
+        store = stuck.write(config)
+        code, _, named = once("stuck", native)
+        assert code != 0 and named == [("stuck", "--steps")] and cleaned() == ["first", "second"], (code, named, cleaned())
+
         # The loop has seen a minute begin, does each thing once and ends when it is told to.
         while time.time() < begun - begun % 60 + 63:
             time.sleep(0.1)
@@ -333,62 +395,6 @@ def exercise(cli, provider, root, address, native):
         assert ask("loop", native, other) == ["0"]
         assert ask("resume", native, other) == ["true false"]
         looped.drop()
-
-    def cleaned():
-        return sorted(text for (text,) in store.rows("SELECT payload FROM jobs WHERE name='cleaned'"))
-
-    # A function that never ends takes no turn from the others.
-    store = Store(place).write(config)
-    # The first look records the present.
-    assert once("stuck", native)[0] == 0
-    store.rewind(61)
-    code, _, named = once("stuck", native)
-    assert code != 0 and named == [("stuck", "--steps")], (code, named)
-    # As a timer starts it, when the hold of the endless one is over.
-    time.sleep(21)
-    code, _, named = once("stuck", native)
-    assert code != 0 and named == [("stuck", "--steps")] and cleaned() == ["first", "second"], (code, named, cleaned())
-    store.drop()
-
-    # Each function starts with all the steps of a run.
-    store = Store(place).write(config)
-    assert once("busy", native)[0] == 0
-    store.rewind(61)
-    code, seen, named = once("busy", native)
-    assert code == 0 and named == [] and seen == {"one", "two", "three"}, (code, seen, named)
-    assert cleaned() == ["one", "three", "two"], cleaned()
-    store.drop()
-
-    # A task's lease is also its time, also for one that only waits.
-    store = Store(place).write(config)
-    assert once("waits", native)[0] == 0
-    store.rewind(61)
-
-    def beats():
-        return int(store.rows("SELECT count(*) FROM jobs WHERE name='beats'")[0][0])
-
-    with subprocess.Popen(timed("waits", native), cwd=root / "waits", env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as first:
-        try:
-            time.sleep(9)
-            # Its hold is over, so another scheduler may start it. The first one has stopped.
-            stopped = beats()
-            time.sleep(3)
-            assert stopped > 0 and beats() == stopped, (stopped, beats())
-            output, errors = first.communicate(timeout=120)
-        finally:
-            first.kill()
-    code, _, named = ended(first.returncode, output, errors)
-    assert code != 0 and named == [("stuck", "lease")], (code, named)
-    # The others run in the same `once`, also the one that needs longer than the stopped one had. A
-    # built program ends with the task that it stopped.
-    assert native or cleaned() == ["first", "patient", "second"], cleaned()
-    # `once` gives it one turn, though its hold ended with its time.
-    assert beats() == stopped, (stopped, beats())
-    # As the timer starts it again.
-    code, _, named = once("waits", native)
-    assert code != 0 and named == [("stuck", "lease")], (code, named)
-    assert cleaned() == ["first", "patient", "second"], cleaned()
-    store.drop()
 
     # An older provider needs no second round.
     if native and os.name != "nt" and not address:
