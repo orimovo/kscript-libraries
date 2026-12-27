@@ -1,0 +1,39 @@
+// tests/i18n.py in KScript.
+import "./harness.kscript" as harness
+
+fn main(scratch: string) {
+    let app = harness.App(scratch: scratch, entry: "main.test.kscript")
+    let data = harness.data()
+    harness.write("kscript.json", {schemaVersion: 1, dependencies: {"kscript/i18n": {path: "kscript-i18n"}}}->toJson())
+    fn probe(script: string) {
+        harness.write("main.test.kscript", data["import"] + script + "\n")
+    }
+
+    // Exercise the same test cases with a package import on both backends.
+    let source = harness.read("kscript-i18n/src/i18n.test.kscript")
+    let names = harness.testNames(source, /^fn (test\w+)\(\)/m)
+    let header = "import \"./index.kscript\" as i18n\n"
+    let cases = source->startsWith(header) ? source->after("\n") : source
+    probe(cases + names->map(fn(name) => "\n{name}()")->join("") + "\necho \"passed\"")
+    harness.cli(app, "lock")
+    harness.localWithoutGrants(app, "kscript/i18n")
+    harness.cli(app, "check")
+    harness.prints(app, "passed")
+    harness.build(app, "standalone", "passed")
+
+    for call in data["invalid"] {
+        probe("echo " + call)
+        harness.cli(app, "check")
+        harness.cli(app, "run", error: "KS_THROW")
+    }
+    for row in data["refused"] {
+        probe("echo " + row[0])
+        harness.cli(app, "check", error: row[1])
+    }
+    probe("let places = \"1234567890123456\".length\necho i18n.number(1, \"en\", decimals: places)")
+    harness.cli(app, "check")
+    harness.cli(app, "run", error: "KS_REFINEMENT")
+    probe("echo i18n.pageLanguage(\"/\", [\"en\"])")
+    harness.drifts(app, "kscript-i18n/src/index.kscript")
+    echo "{names.length} i18n cases passed, {data["invalid"].length} invalid configurations rejected"
+}

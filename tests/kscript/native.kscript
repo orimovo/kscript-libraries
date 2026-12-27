@@ -1,0 +1,21 @@
+// Runs the programs a test built, each granted by name. See run.sh.
+//   kscript native.kscript --read SCRATCH --exec NAME=SCRATCH/bin/NAME ...
+import "kscript/io" as io
+import "kscript/process" as process
+
+fn main() {
+    var count = 0
+    for file in io.list("built").items {
+        let built = io.readText(file.name)->parseJson()
+        let seconds: int = built["seconds"]
+        let done = process.run([], program: built["name"], env: built["env"], timeout: seconds * 1s)
+        if built["output"] == null {
+            if done.code == 0 or not done.errors->contains("KS_THROW") => throw CheckFailed "{built["name"]}: {done.code} {done.errors}"
+        } else if done.code != 0 or done.output != built["output"] + "\n" {
+            throw CheckFailed "{built["name"]}: {done.code} {done.output} {done.errors}"
+        }
+        count += 1
+    }
+    if count == 0 => throw CheckFailed "no program was built"
+    echo "{count} built programs passed"
+}
