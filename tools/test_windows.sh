@@ -3,6 +3,7 @@
 # compiler in toolchain/. Needs RUNNER_OS. The windows close by themselves.
 # Nothing is installed.
 #   bash tools/test_windows.sh linux-x64
+# Intel CI uses --build-only and --prebuilt on separate runners.
 set -euo pipefail
 runner=(python3)
 ext=""
@@ -29,8 +30,13 @@ case "$RUNNER_OS" in
   Windows) runner=(python); ext=.exe ;;
 esac
 export PYTHONUTF8=1
-cargo build --locked --features host,fast-build,lsp --bin kscript --manifest-path toolchain/Cargo.toml
 cli="toolchain/target/debug/kscript$ext"
+if [[ "${2:-}" == --prebuilt ]]; then
+  chmod +x "$cli"
+else
+  cargo build --locked --features host,fast-build,lsp --bin kscript --manifest-path toolchain/Cargo.toml
+  if [[ "${2:-}" == --build-only ]]; then exit 0; fi
+fi
 window="target-artifacts/kscript-desktop-$1$ext"
 # Artifacts and copies can lose it.
 chmod +x "$window"

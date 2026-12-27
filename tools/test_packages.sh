@@ -10,36 +10,44 @@ if [[ "$RUNNER_OS" == Windows ]]; then
   runner=python
   cli=$cli.exe
 fi
-# failure_log builds a native executable. Each site has its own temporary
-# project, config directory and loopback port.
-list_packages "$cli" tests/failure_log.py \
-  tests/web.py tests/http_policy.py tests/error_answers.py tests/http_answers.py \
-  tests/http_requests.py tests/socket_server.py tests/middleware.py tests/typed_input.py \
-  tests/router.py tests/website.py tests/written_sql.py tests/test_app.py tests/test_calls.py
-"$runner" -B tests/reload.py "$cli"
-"$runner" -B tests/i18n.py "$cli"
-"$runner" -B tests/localized.py "$cli"
-"$runner" -B examples/calendar/check.py "$cli"
-"$runner" -B tests/clock.py "$cli"
-"$runner" -B tests/timezone.py "$cli"
-"$runner" -B tests/log.py "$cli"
-"$runner" -B examples/codecs/check.py "$cli"
-"$runner" -B examples/deploy/check.py "$cli"
-"$runner" -B tests/graph.py "$cli"
-"$runner" -B tests/mask.py "$cli"
-"$runner" -B tests/collection_helpers.py "$cli"
-"$runner" -B tests/math_functions.py "$cli"
-"$runner" -B tests/xml.py "$cli"
-"$runner" -B tests/window.py "$cli"
-"$runner" -B tests/desktop_samples.py "$cli"
-"$runner" -B tests/terminal.py "$cli"
-"$runner" -B tests/console.py "$cli"
-"$runner" -B tests/settings.py "$cli"
-list_packages "$cli" tests/static_files.py tests/io_files.py tests/app_folders.py tests/process_run.py
-"$runner" -B tests/file_answers.py "$cli"
-"$runner" -B tests/file_uploads.py "$cli"
-list_packages "$cli" tests/documents.py tests/live.py tests/providers.py tests/docker.py tests/latex.py
-list_packages "$cli" tests/docs.py tests/office.py tests/debug.py
+
+sites=(tests/failure_log.py tests/web.py tests/http_policy.py tests/error_answers.py tests/http_answers.py
+  tests/http_requests.py tests/socket_server.py tests/middleware.py tests/typed_input.py
+  tests/router.py tests/website.py tests/written_sql.py tests/test_app.py tests/test_calls.py)
+reload=tests/reload.py
+basic=(tests/i18n.py tests/localized.py examples/calendar/check.py tests/clock.py tests/timezone.py
+  tests/log.py examples/codecs/check.py examples/deploy/check.py tests/graph.py tests/mask.py
+  tests/collection_helpers.py tests/math_functions.py tests/xml.py tests/window.py tests/desktop_samples.py
+  tests/terminal.py tests/console.py tests/settings.py)
+static=tests/static_files.py
+folders=(tests/io_files.py tests/app_folders.py tests/process_run.py)
+answers=(tests/file_answers.py tests/file_uploads.py)
+documents=(tests/documents.py tests/live.py tests/providers.py tests/docker.py tests/latex.py)
+manuals=(tests/docs.py tests/office.py tests/debug.py)
+
+checks() {
+  local script
+  for script in "$@"; do "$runner" -B "$script" "$cli" || return $?; done
+}
+
+if [[ "$RUNNER_OS" == Windows && -z "${ECOSYSTEM_OUTPUT:-}${KSCRIPT_TEST_PART:-}" ]]; then
+  # Four independent groups on one runner. Each has its own temporary
+  # projects, config and loopback ports. The native build in failure_log
+  # takes about as long as all the other sites and basic checks together.
+  web_checks() { list_packages "$cli" "${sites[@]}" "${basic[@]}"; }
+  transfers() { checks "$reload" "$static" "${answers[@]}"; }
+  local_files() { checks "${folders[@]}" "${documents[@]}" "${manuals[@]}"; }
+  file_checks() { list_together transfers local_files; }
+  list_together web_checks file_checks
+else
+  # Preserve the recorder's serial order and the existing pairs elsewhere.
+  list_packages "$cli" "${sites[@]}"
+  checks "$reload" "${basic[@]}"
+  list_packages "$cli" "$static" "${folders[@]}"
+  checks "${answers[@]}"
+  list_packages "$cli" "${documents[@]}"
+  list_packages "$cli" "${manuals[@]}"
+fi
 "$runner" -B tests/ide/grammar.py "$cli"
 "$runner" -B tests/ide/check.py "$cli" --editor
 "$runner" -B tests/test_list.py

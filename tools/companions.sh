@@ -40,7 +40,17 @@ fi
 if [[ ${1:-all} == build ]]; then exit 0; fi
 
 for tool in services registry; do
-  cargo test --locked --release --manifest-path "$tool/Cargo.toml" --target-dir "target/$tool"
+  tests=(cargo test --locked --release --manifest-path "$tool/Cargo.toml" --target-dir "target/$tool")
+  if [[ "$PLATFORM" == macos-x64 && "$tool" == services ]]; then
+    # Measure the slowest hash and the refusal on an idle runner. Concurrent
+    # password tests can stall only the reference measurement on Intel.
+    timing=identity::accounts_tests::the_wait_is_longer_than_the_slowest_hash_held_takes_here
+    "${tests[@]}" -- --exact "$timing" | tee target/refusal-test.log
+    grep -Fq "test result: ok. 1 passed" target/refusal-test.log
+    "${tests[@]}" -- --exact --skip "$timing"
+  else
+    "${tests[@]}"
+  fi
 done
 if [[ "$PLATFORM" == linux-x64 ]]; then
   export CARGO_TARGET_DIR="$PWD/target/services"

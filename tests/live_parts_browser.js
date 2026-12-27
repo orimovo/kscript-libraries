@@ -267,9 +267,38 @@ module.exports = ({ origin, open, done, until, loads, text, component, focused, 
     // Playwright's WebKit does not tell of a file that a script leads to. Safari saves it.
     const saves = (page, name) => {
         page.led = 0;
-        page.on("request", request => { if (request.url().endsWith("/file") && request.isNavigationRequest()) page.led++; });
-        return name === "webkit" ? until(() => page.led > 0, "the way to the file")
-            : page.waitForEvent("download").then(file => assert.equal(file.suggestedFilename(), "sales.csv"));
+        const file = request => request.url() === origin + "/file" && request.isNavigationRequest();
+        page.on("request", request => { if (file(request)) page.led++; });
+        if (name !== "webkit") return page.waitForEvent("download").then(item => assert.equal(item.suggestedFilename(), "sales.csv"));
+        // The handoff to a download cancels WebKit's provisional navigation.
+        // Starting the next load on the request alone can strand that load.
+        let handed;
+        const settled = request => { if (file(request)) handed = request; };
+        page.on("requestfailed", settled);
+        page.on("requestfinished", settled);
+        return until(() => handed, "the handoff to the file").then(async () => {
+            if (handed.failure() || page.url() !== origin + "/file") return;
+            // WebKit on Linux sometimes displays the CSV in a generated
+            // styled <pre>. Prove the attachment contains no markup and
+            // that its sandbox blocked exactly that browser-added style.
+            const response = await handed.response();
+            assert.equal(response.status(), 200);
+            const headers = response.headers();
+            assert.equal(headers["content-disposition"], 'attachment; filename="sales.csv"');
+            assert.equal(headers["content-type"], "text/csv; charset=utf-8");
+            assert.equal(headers["content-security-policy"], "default-src 'none'; sandbox");
+            assert.equal(headers["x-content-type-options"], "nosniff");
+            assert.deepEqual(await response.body(), Buffer.from("tea,2\n"));
+            if (page.faults.length) {
+                const { message, page: url, source } = page.faults[0];
+                assert.equal(url, origin + "/file");
+                assert.equal(source.url, url);
+                assert.equal(source.line, 0);
+                assert.equal(source.column, 0);
+                assert.equal(message, "Refused to apply a stylesheet because its hash, its nonce, or 'unsafe-inline' appears in neither the style-src directive nor the default-src directive of the Content Security Policy.");
+                page.faults.shift();
+            }
+        });
     };
 
     // WebKit may still be on its way to that file, which stops the first try. The
