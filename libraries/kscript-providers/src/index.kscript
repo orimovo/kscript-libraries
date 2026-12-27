@@ -111,7 +111,7 @@ fn checkVariable(name: string) {
 }
 
 fn checkHealth(health: map) {
-    if health->keys() != ["every", "path", "timeout", "tries"] => throw Validation "Unexpected health check fields"
+    if health->keys()->sortBy(fn(key) => key) != ["every", "path", "timeout", "tries"] => throw Validation "Unexpected health check fields"
     let path = health.path
     if not (path->type() == "string" and path.length <= 240 and path->startsWith("/")) => throw Validation "Expected an absolute health path of at most 240 characters"
     if path != "/" {
@@ -137,7 +137,7 @@ fn checked(plan: Setup): Setup {
     if not (plan.services.length <= 32 and plan.required.length <= 64) => throw Validation "Expected up to 32 services and 64 requirements"
     for name, spec in plan.services {
         checkService(name)
-        if not (spec->type() == "map" and spec->keys() == ["image"]) => throw Validation "Expected a service with only an image field"
+        if not (spec->type() == "map" and spec->keys()->sortBy(fn(key) => key) == ["image"]) => throw Validation "Expected a service with only an image field"
         checkImage(spec.image)
     }
     for name in plan.required => checkVariable(name)

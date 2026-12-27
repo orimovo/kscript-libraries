@@ -163,7 +163,7 @@ for body in ["price=1.50&seats=7&ids=1.0&ids=2&lent=on&code=4111", "price=1.50&s
     let typed = ticket(body)
     assert(typed->old("price") == "1.50" and typed->chosen("ids", "1.0") and typed->chosen("lent", "true") and typed->chosen("lent", "on"))
     // `hidden` holds whatever a caller lists in `keep`.
-    assert(typed->old("code") == "" and typed.shown->keys() == ["ids", "lent", "price", "seats"])
+    assert(typed->old("code") == "" and typed.shown->keys()->sortBy(fn(key) => key) == ["ids", "lent", "price", "seats"])
 }
 assert(web.fill({lent: true})->chosen("lent", "on") and not web.fill({lent: false})->chosen("lent", "on"))
 // A refused form keeps what may be shown, and nothing else.
@@ -192,7 +192,7 @@ fn recovery(body: string): web.Form {
 }
 for body in ["name=Ada&codes=4711&notes=a", "name=Ada&codes=4711&codes=4712&notes=a", "name=Ada&codes=47&notes=a"] {
     let sent = recovery(body)
-    assert(sent.shown->keys() == ["name", "notes"] and sent->old("codes") == "" and not sent->chosen("codes", "4711"))
+    assert(sent.shown->keys()->sortBy(fn(key) => key) == ["name", "notes"] and sent->old("codes") == "" and not sent->chosen("codes", "4711"))
 }
 let backups: Recovery = {name: "Ada", codes: ["4711"], notes: ["a"]}
 assert(web.fill(backups).shown == {name: "Ada", notes: ["a"]})

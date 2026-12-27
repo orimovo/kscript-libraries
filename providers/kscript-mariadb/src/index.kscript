@@ -5,7 +5,7 @@ export interface Environment {
 }
 
 fn checked(target: Environment): Environment {
-    if target->keys() != ["database", "image", "name", "passwordEnv", "port", "user"] => throw Validation "Unexpected service provider fields"
+    if target->keys()->sortBy(fn(key) => key) != ["database", "image", "name", "passwordEnv", "port", "user"] => throw Validation "Unexpected service provider fields"
     plan.check(target)
     plan.database(target.database, target.user, target.passwordEnv)
     if target.passwordEnv == "MARIADB_ROOT_PASSWORD" => throw Validation "The application cannot use the root password variable"

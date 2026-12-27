@@ -726,8 +726,8 @@ export fn schema(self: Model, dialect: string): string {
     var parts = []
     // A constraint of the table stands after every column.
     var lasting = []
-    for name, value in item.fields {
-        let kind: Field = value
+    for name in byName(item.fields) {
+        let kind: Field = item.fields[name]
         let column = quoted(name)
         if isTarget(item, name) {
             let models = modelsOf(item, name)
@@ -773,6 +773,9 @@ fn declared(item: Model): Model {
     }
     return item
 }
+
+// The SQL of a model lists by name, whatever order the fields were declared in: a migration that ran is compared by its text.
+fn byName(named: map): list<string> => named->keys()->sortBy(fn(name) => name)
 
 fn setColumns(item: Model, names: list): list<string> => names->map(fn(name) => columnsOf(item, name))->flatten()
 
@@ -820,8 +823,8 @@ export fn layout(self: Model): list<Table> {
         if names.length > 1 and not emails(names)->isEmpty() { folded = folded->push({columns: names, lower: emails(names), unique: false}) }
     }
     var columns = []
-    for name, value in item.fields {
-        let kind: Field = value
+    for name in byName(item.fields) {
+        let kind: Field = item.fields[name]
         if isTarget(item, name) {
             let type = name + "_type"
             // No foreign key: the ID can belong to several tables.
@@ -858,8 +861,8 @@ export fn layout(self: Model): list<Table> {
         })
     }
     var tables: list<Table> = [{name: item.table, keys: [item.key], unique: plain(sets), indexes: plain(indexes), lowered: folded, columns: columns}]
-    for name, value in item.relations ?? {} {
-        let relation: Relation = value
+    for name in byName(item.relations ?? {}) {
+        let relation: Relation = (item.relations ?? {})[name]
         if relation.kind != "ManyToMany" or relation.through != null { continue }
         let target = partner(relation)
         let to = relation.to ?? ""
@@ -1872,7 +1875,7 @@ export fn dirty(self: Model, record: Self): list<string> {
     let every = (item.stamps ?? {})->has("deleted") ? item->set("trash", "with") : item
     let kept = only(every, keyValue(item, record[item.key])) ?? throw NotFound "No row with this key"
     let times = (item.stamps ?? {})->values()
-    return item.fields->keys()->filter(fn(name) => not (name in times) and opened(record[name]) != opened(kept[name]))
+    return byName(item.fields)->filter(fn(name) => not (name in times) and opened(record[name]) != opened(kept[name]))
 }
 
 /// The stored row of this record again, or null when it is gone: `let now = Book->fresh(book)`.
@@ -2546,8 +2549,8 @@ export fn linkSchema(self: Model, dialect: string): list<string> {
     let item = unfiltered(self)
     if dialect != "sqlite" and dialect != "postgres" => throw ModelError "Unknown dialect"
     var statements = []
-    for name, value in item.relations ?? {} {
-        let relation: Relation = value
+    for name in byName(item.relations ?? {}) {
+        let relation: Relation = (item.relations ?? {})[name]
         if relation.kind != "ManyToMany" or relation.through != null { continue }
         let table = linkTable(item, relation)
         let target = partner(relation)

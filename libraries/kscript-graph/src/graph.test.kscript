@@ -462,6 +462,10 @@ fn testGrid() {
     let heights = [[1, 2, 9], [1], [1, 1, 1]]
     let hill = graph.fromGrid(heights, by: fn(from, to) => (heights[from.row][from.column] - heights[to.row][to.column])->abs())
     assert(hill.nodes.length == 7 and graph.distances(hill, graph.cell(0, 2))["\{column: 2, row: 2}"] == 8)
+    // A node is the same whatever order its fields are written in, and its text goes by name.
+    let pairs = graph.fromEdges([[{b: 1, a: 2}, {a: 3, b: 4}], [{a: 2, b: 1}, {b: 6, a: 5}]])
+    assert(pairs.nodes.length == 3)
+    assert(graph.distances(pairs, {a: 2, b: 1})->keys()->sortBy(fn(key) => key) == ["\{a: 2, b: 1}", "\{a: 3, b: 4}", "\{a: 5, b: 6}"])
     assert(graph.fromGrid([]).nodes == [] and graph.fromGrid(["##"], open: ".").nodes == [])
     assert(failure(fn() => graph.fromGrid(["..", 3]))?.line == 2)
     assert(failure(fn() => graph.fromGrid([".."], by: fn(from, to) => null)) != null)

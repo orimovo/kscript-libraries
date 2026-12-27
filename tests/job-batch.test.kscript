@@ -6,6 +6,7 @@ queue Letters {}
 queue Imports(retries: 2, backoff: 0s, lease: 30s, deadLetter: Letters) {}
 queue Bare(retries: 1, backoff: 0s) {}
 queue Reports {}
+queue Tallies {}
 
 job Import(queues: [Imports, Bare]) {
     file: int,
@@ -24,6 +25,11 @@ job Report(queues: [Reports]) {
         let trace = queue.enqueue("reported", item.batch)
         return true
     }
+}
+
+job Tally(queues: [Tallies]) {
+    counts: map
+    fn handle(item: Tally): bool => true
 }
 
 fn drained(name: string): list<string> {
@@ -375,3 +381,7 @@ assert(drained("ran") == ["12", "13"] and job.progress("seen")?.finished == true
 assert(Import->dispatch(file: 24, outcome: "ok", on: Bare) > 0)
 for turn in 0..2 { assert(job.fake()->collect(Bare)->count(Import) == 1) }
 assert(worker(queue: Bare, jobs: [Import], maxIdlePolls: 1) { }.status == worker.Status.done and drained("ran") == ["24"])
+
+// Equal jobs are one batch, however the keys of a value in them were written.
+let tallied = job.batch("tally", [Tally->prepare(counts: {b: 1, a: {d: 2, c: 3}})])
+assert(job.batch("tally", [Tally->prepare(counts: {a: {c: 3, d: 2}, b: 1})]) == tallied)
