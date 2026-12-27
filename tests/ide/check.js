@@ -55,7 +55,11 @@ const results = [];
 const token = { onCancellationRequested: noop };
 const controller = {
   createRunProfile(_title, _kind, cb) { registered.test = cb; },
-  createTestItem(id, label, uri) { return { id, label, uri }; },
+  createTestItem(id, label, uri) {
+    const children = new Map();
+    children.replace = items => { children.clear(); items.forEach(item => children.set(item.id, item)); };
+    return { id, label, uri, children };
+  },
   items: Object.assign(tests, {
     add(item) { tests.set(item.id, item); },
     replace(items) { tests.clear(); items.forEach(item => this.add(item)); },
@@ -78,6 +82,7 @@ const watching = new Map();
 const published = new Map();
 const workspace = {
   isTrusted: false, textDocuments: [doc],
+  fs: { readFile: async uri => fs.readFileSync(uri.fsPath) },
   getConfiguration: () => ({ get: key => key === 'project.auto' ? auto : configured }),
   getWorkspaceFolder: () => ({ uri: fileUri(root) }),
   asRelativePath: uri => path.basename(uri.fsPath),
@@ -579,16 +584,23 @@ async function exercise() {
 
   fs.writeFileSync(suite.fsPath, 'fn testPass() { assert(true) }\nfn testFail() { assert(false) }');
   await registered['kscript.runTests']();
+  const failed = 'testFail — KS_ASSERT — Execution failed';
   assert.deepEqual(results, [
-    ['output', 'PASS testPass\r\n'], ['output', 'FAIL testFail\r\n'],
-    ['failed', ['testFail — KS_ASSERT — Execution failed']],
+    ['output', 'PASS testPass\r\n'], ['passed', 'testPass'],
+    ['output', 'FAIL testFail\r\n'], ['failed', [failed]],
+    ['failed', [failed]],
   ]);
+  const [listed] = tests.values();
+  assert.deepEqual([...listed.children.values()].map(t => [t.label, t.range.start]), [['testPass', 0], ['testFail', 1]]);
+  results.length = 0;
+  await registered.test({ include: [[...listed.children.values()][1]] }, token);
+  assert.deepEqual(results, [['output', 'FAIL testFail\r\n'], ['failed', [failed]]]);
   results.length = 0;
   await registered.test({ exclude: [...tests.values()] }, token);
   assert.deepEqual(results, []);
   api.window.activeTextEditor = { document: { ...doc, uri: suite } };
   await registered['kscript.runTest'](suite, 'testPass');
-  assert.deepEqual(results, [['output', 'PASS testPass\r\n'], ['passed', 'sample.test.kscript']]);
+  assert.deepEqual(results, [['output', 'PASS testPass\r\n'], ['passed', 'testPass']]);
   results.length = 0;
   fs.writeFileSync(suite.fsPath, 'assert(true)');
   api.window.activeTextEditor = { document: { ...doc, uri: suite } };

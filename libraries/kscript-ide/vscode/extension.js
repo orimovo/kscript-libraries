@@ -166,7 +166,10 @@ async function activate(context) {
     else status.hide();
   }
   visible();
-  registerTests(context, invoke, activeFile);
+  registerTests(context, invoke, activeFile, async uri => {
+    const key = uri.toString();
+    if (server && documents.has(key)) return server.request('kscript/tests', { textDocument: { uri: key } });
+  });
   const docs = registerDocs(context, executable);
   const formatBlocks = blockFormatter(vscode);
   async function formatDocument(doc, options, token) {
