@@ -6,7 +6,7 @@ export interface Environment {
 }
 
 fn checked(target: Environment): Environment {
-    if target->keys() != ["bucket", "console", "image", "keyEnv", "name", "port", "secretEnv"] => throw Validation "Unexpected storage provider fields"
+    if target->keys()->sortBy(fn(key) => key) != ["bucket", "console", "image", "keyEnv", "name", "port", "secretEnv"] => throw Validation "Unexpected storage provider fields"
     plan.check(target)
     plan.variable(target.keyEnv)
     plan.variable(target.secretEnv)
