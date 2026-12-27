@@ -264,12 +264,11 @@ fi
         self.assertIn("name: service-tests-${{ needs.service-build.outputs.attempt }}", services)
 
     def test_each_part_of_the_service_tests_has_a_job(self):
-        lists = (ROOT / "tools/test_list.sh").read_text()
-        parts = {*re.findall(r'(?m)^list_(\w+)="tests/', lists), "rest"}
-        self.assertEqual(len(parts), 4)
+        from service_parts import WORKERS
+        parts = [str(i) for i in range(1, WORKERS + 1)]
         branch = (ROOT / ".github/workflows/branch.yml").read_text()
         matrix = re.search(r"(?m)^        part: \[(.*)\]$", branch)[1]
-        self.assertEqual(set(matrix.split(", ")), parts)
+        self.assertCountEqual(matrix.split(", "), parts)
         full = (ROOT / ".github/workflows/libraries.yml").read_text()
         config = (ROOT / ".scurry/services.yml").read_text()
         indices = re.search(r"(?m)^        index: \[(.*)\]$", full)[1]

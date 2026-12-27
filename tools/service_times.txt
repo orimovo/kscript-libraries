@@ -1,0 +1,99 @@
+4 libraries/kscript-convert/tests/check.py
+6 libraries/kscript-routes/tests/plans.py
+1 libraries/kscript-run/tests/plans.py
+1 libraries/kscript-service-plan/tests/plans.py
+1 providers/kscript-backups/tests/plans.py
+0 providers/kscript-docs-site/tests/check.py
+0 providers/kscript-fly/tests/plans.py
+1 providers/kscript-kubernetes/tests/plans.py
+1 providers/kscript-server/tests/check.py --native
+3 providers/kscript-server/tests/stack.py
+1 providers/kscript-static-site/tests/check.py
+0 providers/kscript-systemd/tests/check.py --native
+15 tests/accounts.py
+0 tests/adapter_integrity.py
+12 tests/ai.py
+1 tests/ai_config.py
+8 tests/ai_errors.py
+23 tests/ai_slow.py
+4 tests/application.py
+2 tests/atomic.py
+1 tests/board.py
+3 tests/browser_auth.py
+3 tests/bucket.py
+1 tests/claim_race.py
+7 tests/client_files.py
+21 tests/client_waits.py
+20 tests/client_web.py
+1 tests/crypto.py
+60 tests/database_command.py
+13 tests/delivery.py
+0 tests/deploy_steps.py
+3 tests/destinations.py
+2 tests/events.py
+3 tests/form_asks.py
+3 tests/fullstack.py
+2 tests/identity.py
+4 tests/issues_web.py
+7 tests/job_blocks.py
+0 tests/library_examples.py
+12 tests/mail.py
+2 tests/mail_modes.py
+30 tests/mail_smtp.py
+8 tests/make_auth.py
+227 tests/make_files.py
+0 tests/migration.py
+0 tests/named_database.py
+168 tests/new_projects.py
+1 tests/oidc.py
+2 tests/openapi.py
+2 tests/orm_queries.py
+4 tests/passkeys.py
+30 tests/portable.py
+3 tests/provider_dispatch.py
+4 tests/queue_connections.py
+61 tests/queue_insight.py
+3 tests/queue_ops.py
+26 tests/readme_examples.py
+86 tests/real_images.py
+13 tests/redis.py
+10 tests/report.py
+42 tests/rooms.py
+60 tests/schedule.py
+4 tests/search_server.py --real
+1 tests/service_reads.py
+1 tests/sessions.py
+52 tests/shared_state.py
+6 tests/signed_in.py
+2 tests/signed_links.py
+1 tests/storage.py
+1 tests/storage.py --entry storage-atomic.test.kscript
+2 tests/storage.py --entry storage-changes.test.kscript
+1 tests/storage.py --entry storage-checked.test.kscript
+1 tests/storage.py --entry storage-claim.test.kscript --nested-loops
+1 tests/storage.py --entry storage-dates.test.kscript
+1 tests/storage.py --entry storage-email.test.kscript
+2 tests/storage.py --entry storage-everyday.test.kscript
+2 tests/storage.py --entry storage-fake.test.kscript
+2 tests/storage.py --entry storage-fields.test.kscript
+1 tests/storage.py --entry storage-hooks.test.kscript
+2 tests/storage.py --entry storage-many.test.kscript
+0 tests/storage.py --entry storage-model.test.kscript
+2 tests/storage.py --entry storage-native.test.kscript
+1 tests/storage.py --entry storage-plans.test.kscript
+9 tests/storage.py --entry storage-queries.test.kscript
+2 tests/storage.py --entry storage-relations.test.kscript
+1 tests/storage.py --entry storage-search.test.kscript
+1 tests/storage.py --entry storage-stamps.test.kscript
+2 tests/storage.py --entry storage-tables.test.kscript
+1 tests/storage.py --entry storage-targets.test.kscript
+1 tests/storage.py --entry storage-where.test.kscript
+1 tests/test_app.py
+0 tests/view_page.py
+0 tests/view_render.py
+1 tests/visits.py
+2 tests/webstack.py
+1 tests/window.py
+0 tests/worker_command.py
+118 tests/worker_deaths.py
+15 tests/workers.py
