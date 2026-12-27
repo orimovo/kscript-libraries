@@ -178,7 +178,13 @@ fn a_guest_signs_in_once() {
     put(&mut auth, &visitor.0, "theme", "dark").unwrap();
     post(&mut auth, "auth.requestRecovery", &visitor, &[JO]).unwrap();
     let code = store.code("password-reset-v1");
-    post(&mut auth, "auth.resetPassword", &visitor, &[&code, other_phrase()]).unwrap();
+    post(
+        &mut auth,
+        "auth.resetPassword",
+        &visitor,
+        &[&code, other_phrase()],
+    )
+    .unwrap();
     assert_eq!(
         call(&mut auth, &["auth.browser", &visitor.0]),
         Err("credentials")
@@ -715,7 +721,10 @@ fn an_operator_limits_how_long_tokens_last() {
         let before = now();
         let made = call(&mut auth, &args).unwrap();
         let end = made[2].parse::<i64>().unwrap() / 1000;
-        assert!((before + most..=now() + most).contains(&end), "{asked}: {end}");
+        assert!(
+            (before + most..=now() + most).contains(&end),
+            "{asked}: {end}"
+        );
     }
 }
 
@@ -727,7 +736,10 @@ fn a_token_by_password_is_counted_as_a_sign_in() {
     let session = sign_in(&mut auth, JO, phrase(), "");
     for n in 0..5 {
         let wrong = if n % 2 == 0 {
-            call(&mut auth, &["auth.token.login", JO, other_phrase(), "cli", ""])
+            call(
+                &mut auth,
+                &["auth.token.login", JO, other_phrase(), "cli", ""],
+            )
         } else {
             post(
                 &mut auth,

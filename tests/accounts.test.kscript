@@ -26,7 +26,7 @@ assert(accounts->find(99) == null and accounts->findAddress(none) == null and ac
 
 let guest = accounts->create(sam, name: "Sam", verified: true)
 let other = guest?.id ?? 0
-assert(auth.verified(guest) and not auth.verified(made) and not auth.verified(null))
+assert(guest?.verifiedAt != null and made?.verifiedAt == null)
 assert(auth.login(sam, "") == null and auth.login(sam, "!") == null)
 assert(accounts->count() == 2)
 let first = accounts->list(limit: 1)
@@ -45,9 +45,9 @@ let now = accounts->find(id)
 assert(now?.name == "Jo B" and now?.facts?.plan == "pro" and now?.facts?.city == "Örebro")
 assert(not accounts->update(id, facts: {"Not allowed": "x"}) and not accounts->update(99, name: "x"))
 
-assert(accounts->markVerified(id) and auth.verified(accounts->find(id)))
+assert(accounts->markVerified(id) and accounts->find(id)?.verifiedAt != null)
 assert(not accounts->setAddress(id, sam))
-assert(accounts->setAddress(id, none) and not auth.verified(accounts->find(id)))
+assert(accounts->setAddress(id, none) and accounts->find(id)?.verifiedAt == null)
 assert(accounts->setAddress(id, jo) and not accounts->setAddress(99, none))
 
 let bearer = auth.login(jo, password)?.token ?? ""
@@ -98,6 +98,9 @@ assert(accounts->importAccount("slow@example.test", bcrypt->replace("$10$", "$13
 
 let gone = accounts->delete(id)
 assert(gone?.subject == subject and accounts->find(id) == null and accounts->delete(id) == null)
+let went = accounts->deleted()
+assert(went.length == 1 and went[0].subject == subject and accounts->deleted(after: went[0].position)->isEmpty())
+assert(accounts->findSubjects([subject, guest?.subject ?? ""])->map(fn(one) => one.name) == ["Sam"])
 assert(not auth.browser(visit(headers->set("cookie", cookie->before(";")))).identity->isSignedIn())
 let again = auth.register(jo, password, "Jo", {plan: "free"})
 assert(again?.subject != subject and again?.id != id and again?.facts?.plan == "free")

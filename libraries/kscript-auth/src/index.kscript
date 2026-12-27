@@ -935,7 +935,7 @@ export fn accounts(key: string): Accounts {
 }
 
 /// What an import made. Without a password the person signs in with a mailed link, or resets it.
-export interface Imported { user: User, hasPassword: bool }
+export interface Imported { user: Account, hasPassword: bool }
 
 // Every operation checks the key and the power in the provider. A refusal there
 // is a mistake in the setup, so it stops the program.
@@ -943,33 +943,71 @@ fn owned(key: string, operation: string, args: list<string>): service.Reply {
     var fields = ["auth.accounts." + operation, key]
     for arg in args { fields = fields->push(arg) }
     let reply = service.call(fields)
+    if not reply.ok and reply.code == "field" => throw AuthService "Account operation refused: this key does not see the address. Since kscript-services 0.1.0-rc.42 a key sees no account field until accounts.fields names it; add \"email\""
     if not reply.ok and not (reply.code in ["missing", "input", "duplicate"]) => throw AuthService "Account operation refused: {reply.code}"
     return reply
 }
 
-fn one(reply: service.Reply): User? => reply.ok ? record(reply.values) : null
+// The last value names the fields that the key sees.
+fn account(values: list<string>): Account {
+    if values.length != 9 => throw AuthService "Expected an account. Update kscript-services to 0.1.0-rc.42 or later"
+    let id = values[0]->toInt(0)
+    if id <= 0 or not isHex256(values[2]) => throw AuthService "Invalid user identity"
+    let given = values[8]->split(",")
+    var address: email? = null
+    if "email" in given {
+        let held: email = values[1]
+        address = held
+    }
+    return {id: id, subject: values[2], address: address,
+            name: "name" in given ? values[3] : null,
+            facts: "facts" in given ? readFacts(values[4]) : null,
+            createdAt: time(values[5]), updatedAt: time(values[6]), verifiedAt: time(values[7])}
+}
+
+fn one(reply: service.Reply): Account? => reply.ok ? account(reply.values) : null
+
+fn many(reply: service.Reply): list<Account> {
+    if not reply.ok => throw AuthService "Expected a page of accounts"
+    var found: list<Account> = []
+    for row in reply.values->chunk(9) { found = found->push(account(row)) }
+    return found
+}
 
 export struct Accounts {
     key: private string
 
     /// The account with this number.
-    fn find(id: int): User? => one(owned(this.key->reveal(), "find", ["{id}"]))
+    fn find(id: int): Account? => one(owned(this.key->reveal(), "find", ["{id}"]))
 
-    /// The account with this address, in any letter case.
-    fn findAddress(address: email): User? => one(owned(this.key->reveal(), "findAddress", ["{address}"]))
+    /// The account with this address, in any letter case. The key has to see `email`.
+    fn findAddress(address: email): Account? => one(owned(this.key->reveal(), "findAddress", ["{address}"]))
 
-    fn findSubject(subject: string): User? => one(owned(this.key->reveal(), "findSubject", [subject]))
+    fn findSubject(subject: string): Account? => one(owned(this.key->reveal(), "findSubject", [subject]))
+
+    /// The accounts with these subjects, up to 100 at once, such as those of a page of your own rows. A subject without an account is left out.
+    fn findSubjects(subjects: list<string>): list<Account> {
+        if subjects.length == 0 { return [] }
+        if subjects.length > 100 => throw AuthService "Ask for at most 100 subjects at once"
+        return many(owned(this.key->reveal(), "findSubjects", subjects))
+    }
+
+    /// The accounts that were deleted after the position `after`, oldest first, so that you can remove rows of your own. Keep the last `position` for the next call.
+    fn deleted(after: int = 0, limit: PageSize = 50): list<Deleted> {
+        let reply = owned(this.key->reveal(), "deleted", ["{after}", "{limit}"])
+        if not reply.ok or reply.values.length % 3 != 0 => throw AuthService "Expected a list of deleted accounts"
+        var found: list<Deleted> = []
+        for row in reply.values->chunk(3) {
+            found = found->push({position: row[0]->toInt(0), subject: row[1], deletedAt: row[2]->toInt(0)})
+        }
+        return found
+    }
 
     fn count(): int => owned(this.key->reveal(), "count", []).values[0]->toInt()
 
     /// Up to `limit` accounts, oldest first. For the next page pass the last `id` as `after`.
-    fn list(after: int = 0, limit: PageSize = 50): list<User> {
-        let reply = owned(this.key->reveal(), "list", ["{after}", "{limit}"])
-        if not reply.ok => throw AuthService "Expected a page of accounts"
-        var found: list<User> = []
-        for row in reply.values->chunk(8) { found = found->push(record(row)) }
-        return found
-    }
+    fn list(after: int = 0, limit: PageSize = 50): list<Account> =>
+        many(owned(this.key->reveal(), "list", ["{after}", "{limit}"]))
 
     /// Open a browser session for a person that your code identified. Returns the session cookie header, or null for an unknown account or a request from another site.
     fn login(request: BrowserRequest, id: int, ttlSeconds: SessionSeconds = defaultSessionSeconds, sameSite: http.SameSite = http.SameSite.Lax, idleSeconds: IdleSeconds? = null): string? {
@@ -981,7 +1019,7 @@ export struct Accounts {
     }
 
     /// Make an account outside the sign-up form. Without a password the person signs in with a mailed link. Null when the address is taken or a value is not allowed.
-    fn create(address: email, password: string? = null, name: string = "", facts: map? = null, verified: bool = false): User? {
+    fn create(address: email, password: string? = null, name: string = "", facts: map? = null, verified: bool = false): Account? {
         // An empty field of a form is a mistake, not a wish for no password.
         if password == "" { return null }
         return one(owned(this.key->reveal(), "create", ["{address}", password ?? "", name, json(facts), verified ? "1" : "0"]))
@@ -997,8 +1035,8 @@ export struct Accounts {
         if keepOldHash or id != null { fields = fields->push(keepOldHash ? "1" : "0")->push(seconds(id)) }
         let reply = owned(this.key->reveal(), "import", fields)
         if not reply.ok { return null }
-        if reply.values.length != 9 => throw AuthService "Expected an imported account"
-        return {user: record(reply.values->slice(0, 8)), hasPassword: reply.values[8] == "1"}
+        if reply.values.length != 10 => throw AuthService "Expected an imported account"
+        return {user: account(reply.values->slice(0, 9)), hasPassword: reply.values[9] == "1"}
     }
 
     /// Change the name or the facts. What is left out stays, and `facts` replaces all of them.
@@ -1024,5 +1062,5 @@ export struct Accounts {
     fn revokeToken(id: int, tokenId: int): bool => owned(this.key->reveal(), "revokeToken", ["{id}", "{tokenId}"]).ok
 
     /// Delete the account. Returns its last record, so that you can remove rows of your own by `subject`.
-    fn delete(id: int): User? => one(owned(this.key->reveal(), "delete", ["{id}"]))
+    fn delete(id: int): Account? => one(owned(this.key->reveal(), "delete", ["{id}"]))
 }

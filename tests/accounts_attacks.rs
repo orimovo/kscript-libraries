@@ -219,7 +219,12 @@ fn a_clock_that_jumps_back_locks_nobody_out_and_keeps_nothing_alive() {
         Err("credentials")
     );
     assert_eq!(
-        post(&mut auth, "auth.resetPassword", &visitor, &[&reset, other_phrase()]),
+        post(
+            &mut auth,
+            "auth.resetPassword",
+            &visitor,
+            &[&reset, other_phrase()]
+        ),
         Err("credentials")
     );
     assert_eq!(
@@ -236,7 +241,13 @@ fn a_clock_that_jumps_back_locks_nobody_out_and_keeps_nothing_alive() {
     post(&mut auth, "auth.requestRecovery", &visitor, &[JO]).unwrap();
     let reset = store.code("password-reset-v1");
     let other = guest(&mut auth);
-    post(&mut auth, "auth.resetPassword", &other, &[&reset, other_phrase()]).unwrap();
+    post(
+        &mut auth,
+        "auth.resetPassword",
+        &other,
+        &[&reset, other_phrase()],
+    )
+    .unwrap();
     post(&mut auth, "auth.requestCode", &visitor, &["signIn", JO]).unwrap();
     let args = ["signIn", &store.code("sign-in-v1"), "600", ""];
     assert!(post(&mut auth, "auth.redeemCode", &visitor, &args).is_ok());

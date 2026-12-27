@@ -464,17 +464,22 @@ Put the digest in the provider's configuration. Leave out every power that the a
   "identity": "/srv/notebook/data/accounts.sqlite",
   "accounts": {
     "keyDigest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "allow": ["read", "signIn"]
+    "allow": ["read", "signIn"],
+    "fields": ["email", "name"]
   }
 }
 ```
 
 | Power | Allows |
 | --- | --- |
-| `read` | Find, count and list accounts. Never a hash, session or code |
+| `read` | Find, count and list accounts, and list the deleted ones. Never a hash, session or code |
 | `signIn` | Open a browser session for any account, without its password |
 | `manage` | Create, change and delete accounts, set passwords, end sessions, list and end named tokens |
 | `import` | Bring in accounts with an Argon2id hash |
+
+`fields` names what the application sees of an account: `email`, `name`, `facts`, `createdAt`, `updatedAt` and `verifiedAt`. The number and the subject are always given. **Left out, it names none.** From 0.1.0-rc.42; before that a key saw every field. Without `email`, `findAddress` is refused.
+
+`fields` limits what the key reads. It does not limit what `signIn` or `manage` can do: an application with either can act as a person, and a signed-in person sees their whole account. Give those powers only to an application that may see everything.
 
 ⚠️ Keep `accounts.key` in a private folder, mode 0600, and give the application that folder with `--read`. An imported package can send frames to the provider, but it cannot read the file. To replace the key, change the digest and restart.
 
