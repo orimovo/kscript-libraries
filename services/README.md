@@ -198,6 +198,30 @@ To override the defaults, supply both integers in the private provider configura
 
 The database holds up to 16,384 reservations, keyed by a digest of the operation and folded address. Protect these digests as sensitive data. Each new attempt removes up to 128 expired rows. At capacity, new checks and registrations fail closed until space becomes available. Public services should also limit traffic by client and in aggregate at the trusted proxy. The provider cannot identify the originating client. An attacker can spend another person's allowance, and a flood of distinct addresses can fill the shared limit.
 
+### Sign-ins while imported hashes are held
+
+While [imported password hashes](../libraries/kscript-auth/README.md#accounts-of-another-system) remain in the identity file, only a few password checks run at once, so that sign-ins leave a worker free for other requests. A further one is refused at once, and `kscript/auth` answers it with `429` and `Retry-After: 1`. Nothing is checked or counted for it.
+
+A worker runs one check at a time, so the limit is one fewer than the workers that serve. The host tells the provider their number in `KSCRIPT_SERVE_WORKERS`.
+
+| `--workers` | Checks at once |
+| --- | --- |
+| 1 | 1. ⚠️ The limit does not help: there is no other worker to leave free |
+| 2 | 1 |
+| 3 to 32 | One fewer than the workers, such as 3 for 4 |
+| Not known | 1. So it is with a KScript that does not set the variable, and with a value that is not a number from 1 to 32 |
+
+Servers that share an identity file share the count of running checks, and each holds to the limit of its own workers.
+
+Slowest page while 40 sign-ins ran at once beside 10 page loads, on one machine with a release build, not repeated on others:
+
+| Workers | No limit | 1 check at once | 2 checks at once |
+| --- | --- | --- | --- |
+| 2 | 2.0 s | instant | 1.5 s |
+| 4 | 1.0 s | instant | instant |
+
+2 checks on 2 workers refuse nothing, which is why two workers get 1. More than 2 checks at once were not measured.
+
 ## Limit how long tokens last
 
 People make [named tokens](../libraries/kscript-auth/README.md#tokens-for-programs) that last until somebody revokes them. To give each new one an end, add `tokens` to the provider's configuration:

@@ -1,7 +1,9 @@
 //! Accounts, mailed codes and the powers of an application, on the provider's
 //! own frames. Run with
 //! cargo test --locked --manifest-path services/Cargo.toml accounts_tests
-use super::{Access, Identity, Lifetimes, MailSettings, digest, hash_password, token};
+use super::{
+    Access, Identity, Lifetimes, MailSettings, SERVE_WORKERS, digest, hash_password, token, turns,
+};
 use crate::{
     mail::{self, Mailer},
     state::State,
@@ -1406,7 +1408,62 @@ fn the_wait_is_longer_than_the_slowest_hash_held_takes_here() {
 }
 
 #[test]
+fn one_fewer_checks_run_at_once_than_the_workers_that_serve() {
+    for (workers, checks) in [("1", 1), ("2", 1), ("3", 2), ("4", 3), ("04", 3), ("32", 31)] {
+        assert_eq!(turns(Some(workers)), checks, "{workers}");
+    }
+    // Without a usable count it is one.
+    assert_eq!(turns(None), 1);
+    for text in [
+        "", "0", "33", "100", "-4", "+4", " 4", "4 ", "4\n", "4.0", "0x4", "four", "٤",
+        "99999999999999999999",
+    ] {
+        assert_eq!(turns(Some(text)), 1, "{text:?}");
+    }
+}
+
+#[test]
+fn the_worker_count_of_the_host_is_read_from_the_environment() {
+    const EXPECTED: &str = "KSCRIPT_TEST_TURNS";
+    if let Ok(expected) = std::env::var(EXPECTED) {
+        assert_eq!(Store::new().plain().turns.to_string(), expected);
+        return;
+    }
+    // Runs this test again in a process of its own, which has the variable.
+    let name = thread::current().name().unwrap().to_owned();
+    for (workers, checks) in [
+        (None, "1"),
+        (Some(""), "1"),
+        (Some("2"), "1"),
+        (Some("4"), "3"),
+        (Some("33"), "1"),
+    ] {
+        let mut again = std::process::Command::new(std::env::current_exe().unwrap());
+        again
+            .args(["--exact", &name])
+            .env(EXPECTED, checks)
+            .env_remove(SERVE_WORKERS);
+        if let Some(workers) = workers {
+            again.env(SERVE_WORKERS, workers);
+        }
+        let done = again.output().unwrap();
+        let out = String::from_utf8_lossy(&done.stdout);
+        assert!(
+            done.status.success() && out.contains("1 passed"),
+            "{workers:?}: {out}"
+        );
+    }
+}
+
+#[test]
 fn forty_callers_at_once_with_old_hashes_get_a_turn_or_a_quick_refusal() {
+    // As a host with up to two workers leaves it, and as one with four does.
+    for checks in [1, 3] {
+        forty_callers(checks);
+    }
+}
+
+fn forty_callers(checks: i64) {
     let store = Store::new();
     let mut auth = store.all();
     kept(&store, &mut auth, JO, &made_by_bcrypt(4, phrase()));
@@ -1423,7 +1480,14 @@ fn forty_callers_at_once_with_old_hashes_get_a_turn_or_a_quick_refusal() {
             .unwrap()
     };
     let emails = [JO, "nobody@example.test"];
-    let workers: Vec<Identity> = (0..40).map(|_| store.all()).collect();
+    auth.turns = checks;
+    let workers: Vec<Identity> = (0..40)
+        .map(|_| {
+            let mut worker = store.all();
+            worker.turns = checks;
+            worker
+        })
+        .collect();
     let start = std::sync::Barrier::new(workers.len());
     let answers: Vec<_> = std::thread::scope(|scope| {
         let callers: Vec<_> = workers
@@ -1444,15 +1508,16 @@ fn forty_callers_at_once_with_old_hashes_get_a_turn_or_a_quick_refusal() {
     }
     assert!(answers.contains(&Err("busy")));
     assert!(answers.contains(&Err("credentials")));
-    assert_eq!(most(), 1);
+    assert_eq!(most(), checks);
 
-    // Every turn was given back. With the turn held, a known and an
+    // Every turn was given back. With every turn held, a known and an
     // unknown account get the same refusal, and no attempt is counted.
     assert_eq!(store.count("auth_attempts WHERE digest='turn'"), 0);
-    store.sql(
-        "DELETE FROM auth_attempts;
-         INSERT INTO auth_attempts(digest,expires_at) VALUES('turn',unixepoch('subsec')+9)",
-    );
+    store.sql("DELETE FROM auth_attempts");
+    let hold = "INSERT INTO auth_attempts(digest,expires_at) VALUES('turn',unixepoch('subsec')+9)";
+    for _ in 0..checks {
+        store.sql(hold);
+    }
     for email in emails {
         for password in [phrase(), other_phrase()] {
             assert_eq!(
@@ -1461,15 +1526,72 @@ fn forty_callers_at_once_with_old_hashes_get_a_turn_or_a_quick_refusal() {
             );
         }
     }
-    assert_eq!(store.count("auth_attempts"), 1);
+    assert_eq!(store.count("auth_attempts"), checks);
     // A turn that was never given back runs out, and the old hash goes.
     store.sql("UPDATE auth_attempts SET expires_at=0");
     assert!(call(&mut auth, &["auth.login", JO, phrase(), "60"]).is_ok());
     // Without old hashes there are no turns.
-    store.sql(
-        "INSERT INTO auth_attempts(digest,expires_at) VALUES('turn',unixepoch('subsec')+9)",
-    );
+    for _ in 0..checks {
+        store.sql(hold);
+    }
     assert!(call(&mut auth, &["auth.login", JO, phrase(), "60"]).is_ok());
+}
+
+#[test]
+fn each_server_holds_to_the_turns_of_its_own_worker_count() {
+    let store = Store::new();
+    let mut two = store.all();
+    register(&mut two, ALEX);
+    kept(&store, &mut two, JO, &made_by_bcrypt(4, phrase()));
+    let mut four = store.all();
+    four.turns = 3;
+    let held = "auth_attempts WHERE digest='turn'";
+    let hold = || {
+        store.sql(
+            "INSERT INTO auth_attempts(digest,expires_at) VALUES('turn',unixepoch('subsec')+9)",
+        )
+    };
+    let wrong = |auth: &mut Identity| call(auth, &["auth.login", ALEX, other_phrase(), "60"]);
+    hold();
+    assert_eq!(wrong(&mut two), Err("busy"));
+    assert_eq!(wrong(&mut four), Err("credentials"));
+    hold();
+    assert_eq!(wrong(&mut four), Err("credentials"));
+    // The last of three turns was taken and given back.
+    assert_eq!(store.count(held), 2);
+    hold();
+    assert_eq!(wrong(&mut four), Err("busy"));
+    // Turns that ran out free their places.
+    store.sql("UPDATE auth_attempts SET expires_at=0 WHERE digest='turn'");
+    assert_eq!(wrong(&mut two), Err("credentials"));
+    assert_eq!(store.count(held), 0);
+}
+
+#[test]
+fn two_first_sign_ins_at_once_both_succeed_with_two_turns() {
+    let store = Store::new();
+    let mut auth = store.all();
+    let old = made_elsewhere(argon2::Algorithm::Argon2id, 65_536, 4, phrase());
+    kept(&store, &mut auth, JO, &old);
+    let ready = std::sync::Barrier::new(2);
+    let both = [auth, store.all()];
+    thread::scope(|scope| {
+        let ready = &ready;
+        let signing: Vec<_> = both
+            .into_iter()
+            .map(|mut auth| {
+                auth.turns = 2;
+                scope.spawn(move || {
+                    ready.wait();
+                    call(&mut auth, &["auth.login", JO, phrase(), "60"]).map(|_| ())
+                })
+            })
+            .collect();
+        for one in signing {
+            assert_eq!(one.join().unwrap(), Ok(()));
+        }
+    });
+    assert_eq!(store.count("auth_attempts WHERE digest='turn'"), 0);
 }
 
 #[test]

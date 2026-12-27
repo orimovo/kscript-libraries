@@ -57,6 +57,8 @@ pub struct Identity {
     password_minimum: usize,
     /// What a check of each kind of hash takes here. See `refusal_floor`.
     costs: std::collections::HashMap<String, Duration>,
+    /// Password checks that run at once while old hashes are held. See `turns`.
+    turns: i64,
 }
 
 #[derive(serde::Deserialize)]
@@ -603,6 +605,7 @@ impl Identity {
             passkeys: None,
             password_minimum: MINIMUM_PASSWORD,
             costs: Default::default(),
+            turns: turns(std::env::var(SERVE_WORKERS).ok().as_deref()),
             db,
             path: path.into(),
             throttle,
@@ -956,9 +959,9 @@ impl Identity {
         result
     }
 
-    /// While the store holds hashes of another system, only `TURNS` password
-    /// checks run at once, counted across every worker. Any other is refused
-    /// at once with `busy`.
+    /// While the store holds hashes of another system, only `self.turns`
+    /// password checks run at once, counted across every worker. Any other is
+    /// refused at once with `busy`.
     fn take_turn(&mut self) -> Result<i64, &'static str> {
         let tx = self
             .db
@@ -977,7 +980,7 @@ impl Identity {
                  SELECT ?1,unixepoch('subsec')+?2
                  WHERE (SELECT count(*) FROM auth_attempts WHERE digest=?1) < ?3
                  RETURNING id",
-                params![TURN, TURN_SECONDS, TURNS],
+                params![TURN, TURN_SECONDS, self.turns],
                 |row| row.get(0),
             )
             .optional()
@@ -1365,14 +1368,26 @@ const QUEUED: Duration = Duration::from_millis(50);
 const REFUSED: Duration = Duration::from_millis(100);
 /// The most kinds of old hashes that are measured.
 const OLD_KINDS: usize = 64;
-/// Password checks that run at once while old hashes are held.
-const TURNS: i64 = 1;
+/// The number of workers that serve, as the host tells each provider it starts.
+const SERVE_WORKERS: &str = "KSCRIPT_SERVE_WORKERS";
 /// A worker that stopped in its turn loses it after this.
 const TURN_SECONDS: i64 = 10;
 /// What a turn is stored under. No attempt has this digest.
 const TURN: &str = "turn";
 /// The bytes of a password that bcrypt reads.
 const BCRYPT_READS: usize = 72;
+
+/// A worker runs one password check at a time, so one check fewer than the
+/// workers that serve leaves one for other requests. With one or two workers
+/// it is one check. So it is without a count from 1 to 32, such as from a host
+/// that sets none: a larger guess could let sign-ins hold every worker.
+fn turns(workers: Option<&str>) -> i64 {
+    workers
+        .filter(|text| text.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|text| text.parse::<i64>().ok())
+        .filter(|workers| (1..=32).contains(workers))
+        .map_or(1, |workers| (workers - 1).max(1))
+}
 
 fn pad(start: Instant, floor: Duration) {
     std::thread::sleep(floor.saturating_sub(start.elapsed()));

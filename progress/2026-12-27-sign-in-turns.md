@@ -1,0 +1,18 @@
+# Sign-ins take turns while imported hashes are held
+
+27 December 2026. `kscript-services` 0.1.0-rc.39, `kscript/auth` 0.1.0-rc.24. The rule and the measured figures are under [sign-ins while imported hashes are held](../services/README.md#sign-ins-while-imported-hashes-are-held).
+
+| Decision | Reason |
+| --- | --- |
+| Password checks at once are limited | So that sign-ins leave a worker free for other requests |
+| The limit is one fewer than the workers that serve, and at least 1 | A worker runs one check at a time, so a limit of the worker count or more refuses nothing. Any fixed number above 1 does that on a server with two workers |
+| Unknown worker count means 1 | A larger guess could be the worker count or more |
+| The host tells the count in `KSCRIPT_SERVE_WORKERS` | The provider cannot know it. A KScript without it stays at 1, so the compiler range does not change |
+
+| ⚠️ Good to know | |
+| --- | --- |
+| 1 worker | Not helped by any limit |
+| 1 and 2 workers | The limit is 1, as before |
+| Not tested here | That a host sets the variable on each provider it starts while serving, and removes an inherited one. That test belongs in kscript-lang |
+
+Checks: `cargo test --locked --manifest-path services/Cargo.toml accounts_tests`.
