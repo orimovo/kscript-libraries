@@ -3,7 +3,7 @@
 use crate::mail::Mailer;
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier, password_hash::SaltString};
 use hmac::{Hmac, KeyInit, Mac};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use std::{
     path::{Path, PathBuf},
@@ -53,6 +53,12 @@ pub struct Identity {
     guests: guests::Guests,
     tokens: Option<TokenLimits>,
     passkeys: Option<passkeys::Passkeys>,
+    /// The shortest new password, `passwordMinimum` of the settings.
+    password_minimum: usize,
+    /// What a check of each kind of hash takes here. See `refusal_floor`.
+    costs: std::collections::HashMap<String, Duration>,
+    /// Password checks that run at once while old hashes are held. See `turns`.
+    turns: i64,
 }
 
 #[derive(serde::Deserialize)]
@@ -79,6 +85,8 @@ const MIN_IDLE: i64 = 300;
 /// How often a visit is written down for a session with a quiet limit.
 const SEEN_SECONDS: i64 = 60;
 const MINIMUM_PASSWORD: usize = 15;
+/// The lowest that `passwordMinimum` may set for a project.
+const LOWEST_PASSWORD_MINIMUM: usize = 8;
 /// Kept instead of a hash by an account that has no password. No password
 /// verifies against it.
 const NO_PASSWORD: &str = "!";
@@ -106,8 +114,13 @@ fn proof(secret: &str, submitted: &str) -> Result<(), &'static str> {
     }
 }
 
-fn validate_new_password(password: &str) -> Result<(), &'static str> {
-    if password.len() > 1024 || password.chars().count() < MINIMUM_PASSWORD {
+/// Whether a project may set this as its shortest password.
+pub fn allows_minimum(minimum: usize) -> bool {
+    (LOWEST_PASSWORD_MINIMUM..=MINIMUM_PASSWORD).contains(&minimum)
+}
+
+fn validate_new_password(password: &str, minimum: usize) -> Result<(), &'static str> {
+    if password.len() > 1024 || password.chars().count() < minimum {
         return Err("input");
     }
     Ok(())
@@ -201,6 +214,8 @@ fn hash_password(password: &str) -> Result<String, &'static str> {
     if password.is_empty() || password.len() > 1024 {
         return Err("input");
     }
+    #[cfg(test)]
+    CHECKED.with_borrow_mut(|checked| checked.push(OWN_KIND.to_owned()));
     let mut salt = [0u8; 16];
     getrandom::fill(&mut salt).map_err(|_| "random")?;
     let salt = SaltString::encode_b64(&salt).map_err(|_| "crypto")?;
@@ -222,6 +237,128 @@ fn verify_password(password: &str, encoded: &str) -> bool {
     Argon2::default()
         .verify_password(password.as_bytes(), &hash)
         .is_ok()
+}
+
+// Argon2 as another system made it, such as at an import that asked to keep it.
+// The bounds keep one sign-in at 64 MiB and a few passes. Our own settings are
+// not one of these.
+fn other_profile(encoded: &str) -> Option<PasswordHash<'_>> {
+    if encoded.len() > 256 || own_profile(encoded).is_some() {
+        return None;
+    }
+    let hash = PasswordHash::new(encoded).ok()?;
+    let params = argon2::Params::try_from(&hash).ok()?;
+    (matches!(hash.algorithm.as_str(), "argon2id" | "argon2i")
+        && hash.version == Some(19)
+        && params.m_cost() <= 65_536
+        && params.t_cost() <= 4
+        && params.p_cost() <= 4
+        && hash.salt.is_some()
+        && hash
+            .hash
+            .is_some_and(|output| (16..=64).contains(&output.len())))
+    .then_some(hash)
+}
+
+// Ours, or Argon2 of another system.
+fn verify_argon2(password: &str, encoded: &str) -> bool {
+    if verify_password(password, encoded) {
+        return true;
+    }
+    !password.is_empty()
+        && password.len() <= 1024
+        && other_profile(encoded).is_some_and(|hash| {
+            Argon2::default()
+                .verify_password(password.as_bytes(), &hash)
+                .is_ok()
+        })
+}
+
+// A bcrypt hash of another system. Only an import that asked to keep it stores
+// one, and the cost bounds what one sign-in takes. bcrypt reads 72 bytes.
+fn bcrypt_hash(encoded: &str) -> bool {
+    encoded.len() == 60
+        && ["$2a$", "$2b$", "$2y$"]
+            .iter()
+            .any(|version| encoded.starts_with(version))
+        && encoded
+            .parse::<bcrypt::HashParts>()
+            .is_ok_and(|parts| (4..=12).contains(&parts.get_cost()))
+}
+
+// The hash that an account holds: ours, or one kept from another system.
+fn verify_stored(password: &str, encoded: &str) -> bool {
+    #[cfg(test)]
+    CHECKED.with_borrow_mut(|checked| checked.push(work_of(encoded).to_owned()));
+    verify_argon2(password, encoded)
+        || (!password.is_empty()
+            && password.len() <= 1024
+            && bcrypt_hash(encoded)
+            && bcrypt::verify(password, encoded).unwrap_or(false))
+}
+
+// The algorithm and costs of a stored hash of another system: what its time
+// depends on.
+fn kind_of(hash: &str) -> &str {
+    if hash.starts_with("$2") {
+        return hash.get(..7).unwrap_or(hash);
+    }
+    match hash.match_indices('$').nth(3) {
+        Some((end, _)) => &hash[..=end],
+        None => hash,
+    }
+}
+
+// What the time of a check depends on. Versions of bcrypt take the same.
+fn work_of(hash: &str) -> &str {
+    let kind = kind_of(hash);
+    match kind.starts_with("$2") {
+        true => kind.get(4..).unwrap_or(kind),
+        false => kind,
+    }
+}
+
+/// How a hash of our own settings starts. An imported one with these settings
+/// but another salt or output length starts so too, and takes as long.
+const OWN_KIND: &str = "$argon2id$v=19$m=19456,t=2,p=1$";
+// The checks that this thread made, so a test can compare them.
+#[cfg(test)]
+thread_local! {
+    static CHECKED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Checks `password` against the hash of the account, if there is one. Every
+/// refusal does the same work: one check of our own kind and one of each kind
+/// in `held`.
+fn check_alike(
+    password: &str,
+    stored: Option<&str>,
+    held: &[(String, String)],
+) -> Result<bool, &'static str> {
+    if stored.is_some_and(|hash| verify_stored(password, hash)) {
+        return Ok(true);
+    }
+    check_rest(password, stored, held)?;
+    Ok(false)
+}
+
+/// The checks of a refusal beside the one of the account's hash, which takes
+/// the place of the one of its kind. `held` has a hash for each of the others.
+/// The checks run one after another, so they need the memory of one.
+fn check_rest(
+    password: &str,
+    stored: Option<&str>,
+    held: &[(String, String)],
+) -> Result<(), &'static str> {
+    if stored.is_none_or(|hash| work_of(hash) != OWN_KIND) {
+        hash_password(password)?;
+    }
+    for (kind, other) in held {
+        if stored.is_none_or(|hash| work_of(hash) != work_of(kind)) {
+            verify_stored(password, other);
+        }
+    }
+    Ok(())
 }
 
 fn own_profile(encoded: &str) -> Option<PasswordHash<'_>> {
@@ -401,6 +538,9 @@ fn crypto_basic(fields: &[String]) -> Reply {
         [op, password, encoded] if op == "crypto.verifyPassword" => {
             u8::from(verify_password(password, encoded)).to_string()
         }
+        [op, password, encoded] if op == "crypto.verifyOldPassword" => {
+            u8::from(verify_argon2(password, encoded)).to_string()
+        }
         [op] if op == "crypto.randomToken" => token()?,
         [op, text] if op == "crypto.sha256" => digest(text),
         [op, key, message] if op == "crypto.hmacSha256" => {
@@ -456,6 +596,9 @@ fn attempt_key(scope: &str, email: &str) -> String {
     ))
 }
 
+/// The least time of a refusal, and one hash of each kind of another system.
+type RefusalWork = (Option<Duration>, Vec<(String, String)>);
+
 impl Identity {
     pub fn open(path: &str, throttle: AuthThrottle) -> Result<Self, &'static str> {
         if !(1..=100).contains(&throttle.max_attempts)
@@ -486,6 +629,8 @@ impl Identity {
         db.execute_batch(
             "
             CREATE INDEX IF NOT EXISTS session_user ON sessions(user_id);
+            CREATE INDEX IF NOT EXISTS users_old_hash ON users(password_hash)
+                WHERE substr(password_hash,1,31)<>'$argon2id$v=19$m=19456,t=2,p=1$' AND password_hash<>'!';
             CREATE TABLE IF NOT EXISTS browsers (
                 digest TEXT PRIMARY KEY,
                 user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
@@ -517,6 +662,9 @@ impl Identity {
             guests: guests::Guests::open(&db)?,
             tokens: None,
             passkeys: None,
+            password_minimum: MINIMUM_PASSWORD,
+            costs: Default::default(),
+            turns: turns(std::env::var(SERVE_WORKERS).ok().as_deref(), cores()),
             db,
             path: path.into(),
             throttle,
@@ -616,6 +764,18 @@ impl Identity {
 
     /// The operator's longest life of a named token. Without it a token can
     /// last until somebody revokes it.
+    /// A project's own shortest password. It can lower the default, never
+    /// below 8, for imported accounts too.
+    pub fn with_password_minimum(mut self, minimum: Option<usize>) -> Result<Self, &'static str> {
+        if let Some(minimum) = minimum {
+            if !allows_minimum(minimum) {
+                return Err("configuration");
+            }
+            self.password_minimum = minimum;
+        }
+        Ok(self)
+    }
+
     pub fn with_tokens(mut self, limits: Option<TokenLimits>) -> Result<Self, &'static str> {
         if let Some(limits) = &limits {
             limits.check()?;
@@ -734,7 +894,7 @@ impl Identity {
         guest: Option<&str>,
     ) -> Reply {
         let address = address(email)?;
-        validate_new_password(password)?;
+        validate_new_password(password, self.password_minimum)?;
         self.reserve_attempt(&attempt_key("register", &address), guest)?
             .ok_or("duplicate")?;
         let hash = hash_password(password)?;
@@ -773,6 +933,64 @@ impl Identity {
         })
     }
 
+    /// One stored hash of each kind of another system that still waits for its
+    /// first sign-in, by its algorithm and costs. The index gives the next kind
+    /// without reading every account.
+    fn old_kinds(&self) -> Result<Vec<(String, String)>, &'static str> {
+        let mut next = self
+            .db
+            .prepare_cached(
+                "SELECT password_hash FROM users INDEXED BY users_old_hash
+                 WHERE substr(password_hash,1,31)<>'$argon2id$v=19$m=19456,t=2,p=1$' AND password_hash<>'!'
+                 AND password_hash>?1 ORDER BY password_hash LIMIT 1",
+            )
+            .map_err(|_| "storage")?;
+        let mut kinds: Vec<(String, String)> = Vec::new();
+        let mut after = String::new();
+        while kinds.len() < OLD_KINDS {
+            let found: Option<String> = next
+                .query_row([&after], |row| row.get(0))
+                .optional()
+                .map_err(|_| "storage")?;
+            let Some(hash) = found else { break };
+            let kind = kind_of(&hash).to_owned();
+            // After every hash that starts the same way.
+            after = format!("{kind}\u{7f}");
+            if !kinds.iter().any(|(held, _)| work_of(held) == work_of(&kind)) {
+                kinds.push((kind, hash));
+            }
+        }
+        Ok(kinds)
+    }
+
+    /// How long a refused password check takes at least, so that its time does
+    /// not say whose address it was. None while the store holds no hash of
+    /// another system. Each kind held is measured once, and the sum of those
+    /// times sets the floor. Also gives the kinds, for `check_alike`.
+    fn refusal_floor(&mut self) -> Result<RefusalWork, &'static str> {
+        let held = self.old_kinds()?;
+        if held.is_empty() {
+            // One refusal also writes a mail. Hide the time that takes.
+            return Ok((self.outbox.is_some().then_some(REFUSED), held));
+        }
+        // Of nobody: it is only there to be timed.
+        let nobody = token()?;
+        if !self.costs.contains_key("") {
+            let start = Instant::now();
+            hash_password(&nobody)?;
+            self.costs.insert(String::new(), start.elapsed());
+        }
+        let mut all = self.costs[""];
+        for (kind, hash) in &held {
+            all += *self.costs.entry(kind.clone()).or_insert_with(|| {
+                let start = Instant::now();
+                verify_stored(&nobody, hash);
+                start.elapsed()
+            });
+        }
+        Ok((Some(REFUSED.max(all * 3 / 2)), held))
+    }
+
     /// Every way in with a password: a browser, a login for a program, or a
     /// named token. `open` makes the credential in the same transaction.
     fn by_password(
@@ -782,13 +1000,88 @@ impl Identity {
         guest: Option<&str>,
         open: impl FnOnce(&Connection, i64) -> Reply,
     ) -> Reply {
-        let start = Instant::now();
-        let result = self.checked_password(email, password, guest, open);
-        // One refusal also writes a mail. Hide the time that takes.
-        if result == Err("credentials") && self.outbox.is_some() {
-            pad(start, REFUSED);
+        // Set once a password is about to be checked. What is refused before
+        // that says nothing about an account, and nobody waits for it.
+        let mut wait = None;
+        // Asked before the account is looked up and before the attempt is
+        // counted, so a refusal says nothing about the address and costs it
+        // nothing.
+        let turn = match self.old_kinds()?.is_empty() {
+            true => None,
+            false => Some(self.take_turn()?),
+        };
+        let result = self.checked_password(email, password, guest, &mut wait, open);
+        if result == Err("credentials")
+            && let Some((start, floor)) = wait
+        {
+            pad(start, floor);
+        }
+        if let Some(turn) = turn {
+            self.end_turn(turn);
         }
         result
+    }
+
+    /// While the store holds hashes of another system, only `self.turns`
+    /// password checks run at once, counted across every worker. Any other is
+    /// refused at once with `busy`. So is one that waited too long to ask.
+    fn take_turn(&mut self) -> Result<i64, &'static str> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|error| match error.sqlite_error_code() {
+                Some(ErrorCode::DatabaseBusy) => "busy",
+                _ => "storage",
+            })?;
+        // One that ends later than a new turn would was not made by this rule.
+        tx.execute(
+            "DELETE FROM auth_attempts WHERE digest=?1
+             AND (expires_at<=unixepoch('subsec') OR expires_at>unixepoch('subsec')+?2)",
+            params![TURN, TURN_SECONDS],
+        )
+        .map_err(|_| "storage")?;
+        let turn = tx
+            .query_row(
+                "INSERT INTO auth_attempts(digest,expires_at)
+                 SELECT ?1,unixepoch('subsec')+?2
+                 WHERE (SELECT count(*) FROM auth_attempts WHERE digest=?1) < ?3
+                 RETURNING id",
+                params![TURN, TURN_SECONDS, self.turns],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|_| "storage")?;
+        tx.commit().map_err(|_| "storage")?;
+        turn.ok_or("busy")
+    }
+
+    /// The answer is already decided, so a turn that cannot be given back
+    /// is left to run out.
+    fn end_turn(&self, turn: i64) {
+        let _ = self
+            .db
+            .execute("DELETE FROM auth_attempts WHERE id=?1", [turn]);
+    }
+
+    /// Counts an attempt and checks the password of someone already signed
+    /// in. A hash of another system takes a turn first, so that a refusal for
+    /// want of one costs no attempt. Gives the attempt, and whether it matched.
+    fn verify_counted(
+        &mut self,
+        address: &str,
+        password: &str,
+        hash: &str,
+    ) -> Result<(i64, bool), &'static str> {
+        let turn = match own_profile(hash).is_some() || hash == NO_PASSWORD {
+            true => None,
+            false => Some(self.take_turn()?),
+        };
+        let attempt = self.reserve_attempt(&attempt_key("verify", address), None);
+        let verified = matches!(attempt, Ok(Some(_))) && verify_stored(password, hash);
+        if let Some(turn) = turn {
+            self.end_turn(turn);
+        }
+        Ok((attempt?.ok_or("credentials")?, verified))
     }
 
     fn checked_password(
@@ -796,6 +1089,7 @@ impl Identity {
         email: &str,
         password: &str,
         guest: Option<&str>,
+        wait: &mut Option<(Instant, Duration)>,
         open: impl FnOnce(&Connection, i64) -> Reply,
     ) -> Reply {
         if password.is_empty() || password.len() > 1024 {
@@ -804,6 +1098,8 @@ impl Identity {
         let address = address(email).map_err(|_| "credentials")?;
         let key = attempt_key("verify", &address);
         let attempt = self.reserve_attempt(&key, guest)?.ok_or("credentials")?;
+        let (floor, held) = self.refusal_floor()?;
+        *wait = floor.map(|floor| (Instant::now(), floor));
         let user: Option<(i64, String)> = self
             .db
             .query_row(
@@ -813,23 +1109,33 @@ impl Identity {
             )
             .optional()
             .map_err(|_| "storage")?;
-        let Some((id, hash)) = user.filter(|(_, hash)| hash != NO_PASSWORD) else {
-            // Avoid skipping the costly work just because no account matched
-            // or the account has no password.
-            hash_password(password)?;
+        let account = user.filter(|(_, hash)| hash != NO_PASSWORD);
+        // No account, or one without a password, costs what a wrong one does.
+        let stored = account.as_ref().map(|(_, hash)| hash.as_str());
+        let matched = check_alike(password, stored, &held)?;
+        let Some((id, hash)) = account.filter(|_| matched) else {
             return Err("credentials");
         };
-        if !verify_password(password, &hash) {
-            return Err("credentials");
-        }
-        if password.chars().count() < MINIMUM_PASSWORD {
-            // Only an imported account can have one. Its owner chooses a new
-            // password through the mailbox. The attempt stays counted.
+        if password.chars().count() < self.password_minimum
+            || (password.len() > BCRYPT_READS && bcrypt_hash(&hash))
+        {
+            // Only an imported account can be here: its password is too short,
+            // or bcrypt did not read all of it, so it is not taken over. Its owner
+            // chooses a new password through the mailbox. The attempt stays counted.
+            // It is a refusal, so it takes the work of one.
+            check_rest(password, Some(&hash), &held)?;
             if self.outbox.is_some() {
                 codes::unseen(self.mail_reset(None, &address))?;
             }
             return Err("credentials");
         }
+
+        // A hash of another system becomes one of ours at the first sign-in.
+        // Never hold a write lock during Argon2.
+        let renewed = match own_profile(&hash) {
+            None => Some(hash_password(password)?),
+            Some(_) => None,
+        };
 
         let tx = self
             .db
@@ -837,15 +1143,29 @@ impl Identity {
             .map_err(|_| "storage")?;
         // An overlapping password change must also fence off a login which
         // started before revocation. Never hold a write lock during Argon2.
-        let current = tx
+        let current: Option<String> = tx
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM users WHERE id=?1 AND password_hash=?2)",
-                params![id, hash],
-                |row| row.get::<_, bool>(0),
+                "SELECT password_hash FROM users WHERE id=?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|_| "storage")?;
+        if current.as_deref() != Some(hash.as_str()) {
+            drop(tx);
+            // Another first sign-in may have renewed the old hash meanwhile.
+            // Check once more against what is stored now: ours, so never again.
+            if renewed.is_some() && current.is_some_and(|now| own_profile(&now).is_some()) {
+                return self.checked_password(email, password, guest, wait, open);
+            }
+            return Err("credentials");
+        }
+        if let Some(renewed) = renewed {
+            tx.execute(
+                "UPDATE users SET password_hash=?2 WHERE id=?1",
+                params![id, renewed],
             )
             .map_err(|_| "storage")?;
-        if !current {
-            return Err("credentials");
         }
         // AUTOINCREMENT keeps later guesses distinct even if another worker
         // already cleared all earlier records during password verification.
@@ -970,10 +1290,8 @@ impl Identity {
             .optional()
             .map_err(|_| "storage")?
             .ok_or("credentials")?;
-        validate_new_password(password)?;
-        self.reserve_attempt(&attempt_key("verify", &address), None)?
-            .ok_or("credentials")?;
-        if !verify_password(current, &hash) {
+        validate_new_password(password, self.password_minimum)?;
+        if !self.verify_counted(&address, current, &hash)?.1 {
             return Err("credentials");
         }
         let next = hash_password(password)?;
@@ -1004,7 +1322,7 @@ impl Identity {
         // the same write lock as consumption and session invalidation.
         self.guests.require(&self.db, secret)?;
         reset_user(&self.db, &key, self.codes.reset)?;
-        validate_new_password(password)?;
+        validate_new_password(password, self.password_minimum)?;
         let next = hash_password(password)?;
         let tx = self
             .db
@@ -1114,6 +1432,36 @@ impl Identity {
 // Both hide how long a write took. A public endpoint still needs its own limit.
 const QUEUED: Duration = Duration::from_millis(50);
 const REFUSED: Duration = Duration::from_millis(100);
+/// The most kinds of old hashes that are measured.
+const OLD_KINDS: usize = 64;
+/// The number of workers that serve, as the host tells each provider it starts.
+const SERVE_WORKERS: &str = "KSCRIPT_SERVE_WORKERS";
+/// A worker that stopped in its turn loses it after this.
+const TURN_SECONDS: i64 = 10;
+/// What a turn is stored under. No attempt has this digest.
+const TURN: &str = "turn";
+/// The bytes of a password that bcrypt reads.
+const BCRYPT_READS: usize = 72;
+
+/// The processor cores that this process may use. On Linux an affinity mask and
+/// a CPU quota, such as of a container, count. One if the system does not say.
+fn cores() -> usize {
+    std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get)
+}
+
+/// A worker runs one password check at a time, so one check fewer than the
+/// workers that serve leaves one for other requests. No more run than there are
+/// cores, as checks that share a core can take longer than a request has. It is one
+/// check with one or two workers, and without a count from 1 to 32, such as
+/// from a host that sets none: a larger guess could let sign-ins hold every
+/// worker.
+fn turns(workers: Option<&str>, cores: usize) -> i64 {
+    workers
+        .filter(|text| text.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|text| text.parse::<i64>().ok())
+        .filter(|workers| (1..=32).contains(workers))
+        .map_or(1, |workers| (workers - 1).min(cores as i64).max(1))
+}
 
 fn pad(start: Instant, floor: Duration) {
     std::thread::sleep(floor.saturating_sub(start.elapsed()));

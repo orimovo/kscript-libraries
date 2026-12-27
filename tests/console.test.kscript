@@ -1,5 +1,6 @@
 import "kscript/console" as console
 import "kscript/terminal" as terminal
+import "kscript/clock" as clock
 
 struct Product { name: string, price: money, key: hidden string }
 
@@ -79,4 +80,41 @@ fn testLargeTable() {
     assert(console.table(rows).plain->split("\n").length == 5004)
     let over = console.table((0..5001)->map(fn(n) => [n])) catch ConsoleError => null
     assert(over == null)
+}
+
+fn testStopwatchListsTheSlowestPartFirst() {
+    let start = 1000000
+    clock.freeze(start)
+    var watch = console.stopwatch()
+    clock.freeze(start + 100)
+    watch->lap("load")
+    clock.freeze(start + 700)
+    watch->lap("render")
+    clock.freeze(start + 1000)
+    watch->lap("load")
+    assert(watch.laps->map(fn(lap) => [lap.name, lap.ms]) == [["load", 100], ["render", 600], ["load", 300]])
+    let rows = watch->report().plain->split("\n")->filter(fn(row) => row->contains("load") or row->contains("render"))
+    // By total time: render took 600 ms, load 400 ms in two laps.
+    assert(rows.length == 2 and rows[0]->contains("render") and rows[1]->contains("load"))
+    assert(rows[0]->contains("60%") and rows[1]->contains("40%") and rows[1]->contains("300ms"))
+}
+
+fn testStopwatchSavesATraceForATraceViewer() {
+    let start = 1000000
+    clock.freeze(start)
+    var watch = console.stopwatch()
+    clock.freeze(start + 5)
+    watch->lap("load \"a\"")
+    let events: list<map> = watch->trace()->parseJson().traceEvents
+    assert(events.length == 1)
+    // Times are in microseconds, from the start of the stopwatch.
+    assert(events[0] == {name: "load \"a\"", ph: "X", ts: 0, dur: 5000, pid: 1, tid: 1})
+}
+
+fn testStopwatchHoldsOnlySoManyLaps() {
+    var watch = console.stopwatch()
+    for index in 0..10000 { watch->lap("a") }
+    var code = ""
+    try { watch->lap("a") } catch failure { code = "{failure.type}" }
+    assert(code == "ConsoleError")
 }

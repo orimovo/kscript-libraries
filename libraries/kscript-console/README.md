@@ -1,6 +1,6 @@
-# Tables, Markdown and steps in a terminal
+# Tables, Markdown, steps and timing in a terminal
 
-`kscript/console` draws a list of records as a table, shows Markdown with styles and prints what each step of a script did.
+`kscript/console` draws a list of records as a table, shows Markdown with styles, prints what each step of a script did and says where a run spends its time.
 
 ## Table
 
@@ -67,6 +67,43 @@ DONE Add up (0ms)
 ```
 
 Without it, `kscript lock` says `KS_GRANT` and names the line. A step whose function gives nothing is written `console.step("Clean", fn() => clean())`.
+
+## Timing
+
+Where does a run spend its time? Say `lap` after each part.
+
+```kscript
+import "kscript/console" as console
+import "kscript/terminal" as terminal
+
+var watch = console.stopwatch()
+let numbers = [5, 2, 9]
+watch->lap("load")
+echo numbers->sum()
+watch->lap("add up")
+terminal.print(watch->report())
+```
+
+| Call | Does |
+| --- | --- |
+| `watch->lap("load")` | Ends a part: the time since the lap before, or since the start. At most 10,000, more is `ConsoleError` |
+| `watch->report()` | A table of the parts, the slowest first. Laps with one name count together |
+| `watch->trace()` | The laps in the trace event format. Save it with `io.writeText("trace.json", watch->trace())` and open it in [Perfetto](https://ui.perfetto.dev) |
+
+To time each call of a function, without changing its body:
+
+```kscript
+import "kscript/console" as console { timed }
+
+fn total(numbers: list<int>): int->timed("total") => numbers->sum()
+echo total([1, 2, 3])
+```
+
+```text
+6
+```
+
+`TIME total (0ms)` goes to standard error, so what the script prints stays as it is. `timed("page", slow: 500ms)` says only the calls that took that long, which finds a slow page of a site that runs. Times have a whole millisecond.
 
 Colours are left out for a file, a pipe and with `NO_COLOR`, as with [`kscript/terminal`](../kscript-terminal/README.md).
 

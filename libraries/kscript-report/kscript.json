@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "name": "kscript/report",
+  "kind": "library",
+  "version": "0.1.0",
+  "exports": { ".": "src/index.kscript" },
+  "dependencies": {
+    "kscript/calendar": {"shared": true},
+    "kscript/client": {"shared": true},
+    "kscript/http": {"shared": true},
+    "kscript/random": {"shared": true}
+  },
+  "capabilities": []
+}

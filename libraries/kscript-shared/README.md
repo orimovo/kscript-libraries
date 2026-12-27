@@ -32,7 +32,24 @@ if held != null {
 | `free(key)` | Ends a lease whose holder died. True if there was one |
 | `take(key, limit, per, cost)` | Counts and answers in one step: `allowed`, `remaining`, `resetAfter` |
 | `peek(key, limit, per)` | The same without counting |
+| `allowance->headers()` | `RateLimit-Limit`, `-Remaining` and `-Reset` for an answer, and `Retry-After` when refused |
 | `reset(key)` | Clears a key's counts |
+
+## Limit visitors
+
+`request.visitor` is who asks, behind a [trusted proxy](../kscript-http/README.md#deploy-behind-a-reverse-proxy) too. A guard on a group that holds every route limits the whole site.
+
+```text
+fn visitorLimit(request: http.Request): bool => shared.take("site:{request.visitor}", limit: 120, per: 1m).allowed
+
+routes {
+    group("/", use: visitorLimit, failure: http.tooManyRequests) {
+        // every route
+    }
+}
+```
+
+To tell the client what is left, take the limit in the handler and add `->withHeaders(limit->headers())` to its answer.
 
 ## List keys
 

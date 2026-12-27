@@ -1,0 +1,78 @@
+name: PR checks
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quick-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: python3 -B tests/cut_release.py
+      - run: python3 -B tests/releases.py
+      - run: python3 -B tests/test_list.py
+      - run: python3 -B tests/test_package_schedule.py
+      - run: python3 -B tests/test_library_examples.py
+      - run: python3 -B tests/api_check.py
+      - run: python3 -B tools/api_check.py
+      - run: python3 -B tests/builds.py
+      - run: python3 -B tests/catalog.py
+      - run: python3 -B tools/releases.py
+
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: compiler
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B tools/compilers.py gate >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: orimovo/kscript-lang
+          ref: ${{ steps.compiler.outputs.sha }}
+          path: toolchain
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-bin: 'false'
+          shared-key: libraries
+          workspaces: toolchain -> target
+          save-if: false
+      - name: Build the selected compiler for package tests
+        working-directory: toolchain
+        env:
+          CARGO_PROFILE_DEV_DEBUG: '0'
+        run: cargo build --locked --features host,debug,ide,mcp,fast-build --bin kscript
+      - name: Run the package tests and documentation examples
+        run: python3 -B tests/library_examples.py toolchain/target/debug/kscript
+
+  # Entry to the queue only. A skipped or cancelled prerequisite cannot pass.
+  ci-quick:
+    if: always()
+    needs: [checks, tests]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      actions: read
+    steps:
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: jq -e 'length == 2 and all(.[]; .result == "success")' <<< "$NEEDS"
+      - uses: orimovo/mergify-config/ci-ok@eed808d357fdbbe002093b094559f65c8a9fa9c0 # v1
+        with:
+          needs: ${{ toJSON(needs) }}

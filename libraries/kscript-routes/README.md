@@ -562,6 +562,7 @@ routes {
 | Do | How |
 |---|---|
 | Add a header | `routes.text("ok")->withHeader("X-Trace", "a1")` |
+| Add several | `routes.text("ok")->withHeaders(limit->headers())`, such as the [headers of a limit](../kscript-shared/README.md#limit-visitors) |
 | Send another type | `routes.text(rows, type: "text/csv; charset=utf-8")` |
 | Send JSON | `routes.json(value)`, or text that is JSON already |
 | Add a typed cookie | `routes.text("ok")->addCookie({name: "theme", value: "dark", maxAge: 86400})` |

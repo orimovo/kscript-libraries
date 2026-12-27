@@ -3,6 +3,8 @@
   "schemaVersion": 1,
   "dependencies": {
     "kscript/component": { "path": "kscript-component" },
+    "kscript/convert": { "path": "kscript-convert" },
+    "kscript/csv": { "path": "kscript-csv" },
     "kscript/document": { "path": "kscript-document" },
     "kscript/html": { "path": "kscript-html" },
     "kscript/http": { "path": "kscript-http" },

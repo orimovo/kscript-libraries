@@ -111,12 +111,26 @@ def exercise(cli, provider, root):
     threading.Thread(target=idp.serve_forever, daemon=True).start()
 
     source = (EXAMPLE / "main.kscript").read_text(encoding="utf-8")
+    # A handler that only asks for the account, for what `provide` gives a write.
+    assert source.count("routes {\n") == 1
+    source = source.replace("routes {\n", """fn me(user: oidc.Account): web.Response => routes.text(user.subject)
+fn claimed(request: http.Request): web.Response => routes.text((oidc.claims(request) ?? {})->toJson())
+fn why(request: http.Request): web.Response => routes.text("{oidc.finish(request, http.SameSite.Lax).reason ?? oidc.Reason.unavailable}")
+fn hinted(request: http.Request): web.Response => routes.text(oidc.begin(request, loginHint: "ada@site.test", locales: "da")?.location ?? "")
+
+routes {
+    get("/me", me)
+    post("/me", me)
+    get("/claims", claimed)
+    get("/why", why)
+    get("/hinted", hinted)
+""")
     commands = programs(cli, root / "site", "site", source,
                         "oidc service web query router http html middleware policy json routes shared component view",
                         "shared oidc", listening="routes")
     settings = {"identity": str(root / "accounts.sqlite"), "shared": {"path": str(root / "shared.sqlite")}, "oidc": {
         "issuer": idp.issuer, "clientId": CLIENT, "clientSecret": SECRET,
-        "redirectUri": ORIGIN + "/auth/callback", "postLogoutRedirectUri": ORIGIN + "/"}}
+        "redirectUri": ORIGIN + "/auth/callback", "postLogoutRedirectUri": ORIGIN + "/", "claims": ["picture"]}}
     service = configure(provider, root / "provider", settings)
     # A first launch of a fresh copy can be slow enough to miss the request
     # deadline. This one also creates the provider's tables.
@@ -179,7 +193,8 @@ def exercise(cli, provider, root):
     def session():
         value = secrets.token_hex(32)
         with closing(sqlite3.connect(root / "accounts.sqlite")) as database:
-            database.execute("INSERT INTO oidc_sessions VALUES (?,?,?,?,?,?,?)",
+            database.execute("INSERT INTO oidc_sessions (digest, client, issuer, subject, name, email, expires_at)"
+                             " VALUES (?,?,?,?,?,?,?)",
                              (hashlib.sha256(value.encode()).hexdigest(), CLIENT, idp.issuer,
                               "player-1", "Ada", "", int(time.time()) + 600))
             database.commit()
@@ -214,6 +229,25 @@ def exercise(cli, provider, root):
             request(path, cookie, form, Origin="null", **{"Sec-Fetch-Site": "same-origin"})
             assert request("/", cookie)[0] == signed_out
 
+            # A handler that asks for the account gets one on a write only with
+            # the proof of the form, from this origin.
+            cookie = session()
+            proof = token(cookie)
+            form = urlencode({"csrf": proof})
+            assert request("/me", cookie)[0] == "player-1"
+            assert request("/me", cookie, form, **post)[0] == "player-1"
+            assert request("/me", cookie, "", **post, **{"X-CSRF-Token": proof})[0] == "player-1"
+            foreign = {"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"}
+            for body, headers in (("", post), (urlencode({"csrf": "0" * 64}), post), (form + "&" + form, post),
+                                  (form, {**post, "X-CSRF-Token": "0" * 64}), (form, {}),
+                                  (form, {**post, "Origin": ORIGIN + ".bad"})):
+                request("/me", cookie, body, expected=401, **headers)
+            # `routes` refuses a write of another site before any handler.
+            for headers in (foreign, {**post, "Sec-Fetch-Site": "same-site"}):
+                request("/me", cookie, form, expected=403, **headers)
+            request("/me", "", form, expected=401, **post)
+            assert request("/", cookie)[0] != signed_out
+
             cookie = session()
             now = int(time.time())
             subject = {"format": "iss_sub", "iss": idp.issuer, "sub": "player-1"}
@@ -231,7 +265,13 @@ def exercise(cli, provider, root):
             request("/auth/account-deleted", "", notice, "application/secevent+jwt", expected=400)
             assert request("/", cookie)[0] == signed_out
 
-            login, callback = sign_in(f"code-{index}")
+            asked = parse_qs(urlsplit(request("/hinted")[0]).query)
+            assert (asked["login_hint"], asked["ui_locales"]) == (["ada@site.test"], ["da"])
+            # Why a sign-in failed is a fixed word.
+            login, callback = sign_in(f"refused-{index}")
+            assert request("/why?" + callback.split("?")[1] + "&error=server_error", login)[0] == "provider"
+
+            login, callback = sign_in(f"code-{index}", claims={"picture": "ada.png", "hidden": "x"})
             # A callback without this browser's cookie, or with another state,
             # signs nobody in and leaves the sign-in waiting.
             _, cookies = request(callback)
@@ -243,6 +283,8 @@ def exercise(cli, provider, root):
             session_cookie = cookies["__Host-oidc-session"]
             assert "SameSite=Lax" in session_cookie and "Max-Age=2592000" in session_cookie
             cookie = session_cookie.split(";")[0]
+            assert json.loads(request("/claims", cookie)[0]) == {"picture": "ada.png"}
+            assert request("/claims")[0] == "{}"
             _, replay = request(callback, login)
             assert "__Host-oidc-session" not in replay
 

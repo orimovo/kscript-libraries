@@ -34,7 +34,7 @@ CASES = [
     # What the loop writes behind the end is not its own to read.
     ("var turns = 0\nfor line in io.lines('a.txt') {\n    turns += 1\n    io.appendText('a.txt', \"\\n{line}\")\n}\necho turns\nfor line in io.lines('a.txt') { echo line }",
      EDIT, "1\na.txt\na.txt", NAMES),
-    ("// LINES\nfor line in io.lines('old/log') { io.replaceText('old/log', 'x') }", EDIT, "KS_FILE_CHANGED", [*NAMES, "old/log", "old/empty"]),
+    ("// LINES\nvar first = true\nfor line in io.lines('old/log') {\n    if first { io.replaceText('old/log', 'x') }\n    first = false\n}", EDIT, "KS_FILE_CHANGED", [*NAMES, "old/log", "old/empty"]),
     ("// LINES\nfor line in io.lines('old/log') { io.delete('old/log') }", EDIT, "KS_FILE_CHANGED", [*NAMES, "old/empty"]),
     # The longest line has room for the name of its file beside it.
     ("// LONG 1048000\nfor line in io.lines('old/long') { echo line.length }", EDIT, "3\n1048000", [*NAMES, "old/long"]),
@@ -199,7 +199,10 @@ def main():
             for command in commands:
                 data = fill(app, source)
                 before = files(data)
-                done = subprocess.run([*command, *flags], cwd=app, capture_output=True, text=True, timeout=30)
+                try:
+                    done = subprocess.run([*command, *flags], cwd=app, capture_output=True, text=True, timeout=30)
+                except subprocess.TimeoutExpired as error:
+                    raise AssertionError(f"Timed out in file case {index + 1}: {source}") from error
                 if expected.startswith("KS_"):
                     assert done.returncode == 3 and expected in done.stdout + done.stderr, (source, done)
                 else:

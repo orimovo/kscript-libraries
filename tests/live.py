@@ -2,11 +2,14 @@
 
 Run with python3 -B tests/live.py /path/to/kscript. The same requests go to the
 locked VM and to a standalone program. Add --browser for tests/live_browser.js
-with scripts on, off, refused by a strict policy and missing. It needs Node with
-Playwright on its module path; BROWSERS picks from chromium, firefox and webkit.
+with scripts on, off, refused by a strict policy and missing. Use --browser-only
+when the package suite already runs the HTTP and policy tests. Both need Node with
+Playwright on its module path. BROWSERS picks from chromium, firefox and webkit.
+Each selected browser runs at the same time against its own server.
 """
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import html
 import http.client
@@ -484,16 +487,34 @@ def chosen(cli, root):
             assert code(theirs="export fn mine" + body) == "KS_GRANT", (name, body)
 
 
-def browser(address, folder):
-    given = json.dumps(dict(origin="http://%s:%d" % address, folder=str(folder)))
+def browsers(command, cwd, last):
     script = Path(__file__).with_name("live_browser.js")
-    subprocess.run(["node", script], input=given.encode(), check=True, timeout=600)
+
+    def check(name):
+        # Each browser creates and removes files with the same names, including sent.txt.
+        with tempfile.TemporaryDirectory() as folder:
+            kept = Path(folder).resolve()
+            with listening([*command, "--write", kept, "--read", kept, *last], cwd) as (server, address):
+                given = json.dumps(dict(origin="http://%s:%d" % address, folder=str(kept)))
+                try:
+                    subprocess.run(["node", script], input=given.encode(), check=True, timeout=600,
+                                   env={**os.environ, "BROWSERS": name})
+                except subprocess.SubprocessError:
+                    print(name, "server exit code:", server.poll(), flush=True)
+                    server.kill()
+                    print(name, "server said:", server.stderr.read()[-20_000:].decode(errors="replace"), flush=True)
+                    raise
+
+    with ThreadPoolExecutor(3) as pool:
+        list(pool.map(check, os.environ.get("BROWSERS", "chromium").split(",")))
 
 
 def main():
     options = argparse.ArgumentParser()
     options.add_argument("kscript", type=Path)
-    options.add_argument("--browser", action="store_true")
+    mode = options.add_mutually_exclusive_group()
+    mode.add_argument("--browser", action="store_true")
+    mode.add_argument("--browser-only", action="store_true")
     options = options.parse_args()
     cli = options.kscript.resolve()
     assert (PACKAGE / "src/client.kscript").read_text(encoding="utf-8") == written()[0], "Run python3 -B tools/live_client.py"
@@ -506,9 +527,13 @@ def main():
         run([cli, "build", "main.kscript", "--out", exe, "--locked"], app)
         for kind, command, cwd, last in (("vm", [cli, "serve", "main.kscript", "--port", "0"], app, ["--locked"]),
                                          ("built", [exe, "--serve", "--listen", "127.0.0.1:0"], root, [])):
+            if options.browser_only:
+                browsers(command, cwd, last)
+                print(kind, "browser tests passed")
+                continue
             kept = root / ("files-" + kind)
             kept.mkdir()
-            with listening([*command, "--write", kept, "--read", kept, *last], cwd) as (server, address):
+            with listening([*command, "--write", kept, "--read", kept, *last], cwd) as (_, address):
                 site = Site(address)
                 seals(site)
                 policies(site)
@@ -520,15 +545,11 @@ def main():
                 files(site, kept)
                 sent(site, kept)
                 parts(site)
-                if options.browser:
-                    try:
-                        browser(address, kept)
-                    except subprocess.SubprocessError:
-                        print("server exit code:", server.poll(), flush=True)
-                        server.kill()
-                        print("server said:", server.stderr.read()[-20_000:].decode(errors="replace"), flush=True)
-                        raise
+            if options.browser:
+                browsers(command, cwd, last)
             print(kind, "passed")
+        if options.browser_only:
+            return
         renewed(cli, root)
         # With the line of the readme the client also runs on a page that has only links.
         line = project(root, "line", contentSecurityPolicy=[POLICY])

@@ -7,6 +7,9 @@ signatures and certificate requests.
 import argparse
 import base64
 import json
+import time
+import hmac
+import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -110,6 +113,7 @@ def check(kscript, service, root):
         ssl("req", "-in", "request.pem", "-noout", "-verify")
         shown = ssl("req", "-in", "request.pem", "-noout", "-text")
         assert b"DNS:shop.example, DNS:www.shop.example" in shown, shown
+    tokens(script, ssl, app)
     # Keys of other kinds and signatures of other people.
     ssl("genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:1024", "-out", "short.pem")
     ssl("genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048", "-out", "other.pem")
@@ -140,6 +144,82 @@ def check(kscript, service, root):
     text += 'echo "refused"\n'
     assert script(text) == "refused"
     return "keys, signatures and certificate requests agree with openssl"
+
+
+def url(data):
+    return base64.urlsafe_b64encode(data).decode().rstrip("=")
+
+
+def token(claims, sign, **header):
+    signed = url(json.dumps(header).encode()) + "." + url(json.dumps(claims).encode())
+    return signed + "." + sign(signed.encode())
+
+
+def hs256(secret):
+    return lambda signed: url(hmac.new(secret.encode(), signed, hashlib.sha256).digest())
+
+
+def tokens(script, ssl, app):
+    """`readJwt` on tokens that Python and openssl signed."""
+    secret, now = "a-shared-secret-of-enough-length!", int(time.time())
+    public = (app / "rsa.pub").read_text(encoding="utf-8")
+    ec = (app / "ec.pub").read_text(encoding="utf-8")
+
+    def by_rsa(signed):
+        (app / "signed").write_bytes(signed)
+        ssl("dgst", "-sha256", "-sign", "rsa.pem", "-out", "signature", "signed")
+        return url((app / "signature").read_bytes())
+
+    claims = {"sub": "a1", "iss": "https://id.test", "aud": ["shop", "other"], "exp": now + 600}
+    good = token(claims, hs256(secret), alg="HS256", typ="JWT")
+    head, body, mac = good.split(".")
+    rsa = token(claims, by_rsa, alg="RS256")
+    refused = [
+        head + "." + url(json.dumps({**claims, "sub": "a2"}).encode()) + "." + mac,
+        head + "." + body + "." + url(b"0" * 32),
+        head + "." + body + ".", good + "=", good + ".x", head + "." + body, "", "a.b.c",
+        token(claims, lambda signed: "", alg="none"),
+        token(claims, hs256(secret), alg="HS512"),
+        token(claims, hs256(secret), alg="HS256", crit=["x"]),
+        token(claims, hs256(secret + "x"), alg="HS256"),
+        token({**claims, "exp": now - 600}, hs256(secret), alg="HS256"),
+        token({**claims, "exp": str(now + 600)}, hs256(secret), alg="HS256"),
+        token({**claims, "nbf": now + 600}, hs256(secret), alg="HS256"),
+        token([1], hs256(secret), alg="HS256"),
+        token({**claims, "pad": "p" * 9000}, hs256(secret), alg="HS256"),
+    ]
+    text = 'import "kscript/crypto" as crypto\n'
+    text += f'let secret = "{secret}"\nlet public = {quoted(public)}\nlet ec = {quoted(ec)}\n'
+    text += ('fn read(token: string, key: string, how: crypto.JwtAlgorithm = crypto.JwtAlgorithm.hs256): crypto.Jwt? => '
+             'crypto.readJwt(token, key, how)\n'
+             'fn who(found: crypto.Jwt?): string => "{(found?.claims ?? {})->get("sub", "")}"\n'
+             f'let found = read("{good}", secret)\n'
+             f'assert(who(found) == "a1" and found?.expiresAt == {now + 600} and found?.expired == false)\n'
+             f'assert(crypto.readJwt("{good}", secret, crypto.JwtAlgorithm.hs256, issuer: "https://id.test", audience: "other") != null)\n'
+             f'assert(crypto.readJwt("{good}", secret, crypto.JwtAlgorithm.hs256, issuer: "https://id.test/") == null)\n'
+             f'assert(crypto.readJwt("{good}", secret, crypto.JwtAlgorithm.hs256, audience: "sho") == null)\n'
+             f'assert(who(read("{rsa}", public, crypto.JwtAlgorithm.rs256)) == "a1")\n'
+             # A token signed with the public key as a secret does not pass for RS256.
+             f'assert(read("{token(claims, hs256(public), alg="HS256")}", public, crypto.JwtAlgorithm.rs256) == null)\n'
+             f'assert(read("{rsa}", secret) == null)\n')
+    old = token({"exp": now - 600}, hs256(secret), alg="HS256")
+    text += (f'let ended = crypto.readJwt("{old}", secret, crypto.JwtAlgorithm.hs256, allowExpired: true)\n'
+             f'assert(ended?.expired == true and ended?.expiresAt == {now - 600})\n'
+             f'assert(read("{token({}, hs256(secret), alg="HS256")}", secret)?.expired == false)\n')
+    for given in refused:
+        text += f'assert(read("{given}", secret) == null)\n'
+    # A key that cannot be right stops the program, whatever the token says.
+    for number, (key, how) in enumerate((('"short"', "hs256"), ("public", "hs256"), ("ec", "rs256"),
+                                         ("public", "es256"), ("secret", "rs256"))):
+        text += (f'let wrong{number} = "{{crypto.readJwt("{good}", {key}, crypto.JwtAlgorithm.{how})}}" '
+                 f'catch CryptoService => "refused"\nassert(wrong{number} == "refused")\n')
+    # And one that the service itself signed with ES256.
+    signed = url(b'{"alg":"ES256"}') + "." + url(b'{"sub":"a1"}')
+    private = quoted((app / "ec.pem").read_text(encoding="utf-8"))
+    text += (f'let made = "{signed}." + crypto.sign({private}, "{signed}")\n'
+             'assert(who(read(made, ec, crypto.JwtAlgorithm.es256)) == "a1")\n'
+             'echo "tokens"\n')
+    assert script(text) == "tokens"
 
 
 def der(signature):

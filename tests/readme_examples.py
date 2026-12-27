@@ -32,7 +32,7 @@ PACKAGES = {p.name: p for tree in ("libraries", "providers") for p in (ROOT / tr
 # Make a disappeared fence or a new example that needs a fixture visible in CI.
 INVENTORY = {
     "ai": 5,
-    "auth": 10,
+    "auth": 11,
     "backups": 1,
     "bucket": 3,
     "cache": 1,
@@ -44,10 +44,10 @@ INVENTORY = {
     "collections": 1,
     "color": 1,
     "component": 9,
-    "console": 3,
+    "console": 5,
     "convert": 2,
     "country": 1,
-    "crypto": 4,
+    "crypto": 6,
     "csv": 1,
     "database": 3,
     "debug": 0,
@@ -55,7 +55,8 @@ INVENTORY = {
     "docker": 3,
     "docs": 0,
     "docs-site": 1,
-    "document": 8,
+    "document": 9,
+    "event": 1,
     "fly": 1,
     "graph": 6,
     "html": 2,
@@ -63,7 +64,7 @@ INVENTORY = {
     "i18n": 4,
     "ide": 0,
     "invoice": 2,
-    "io": 6,
+    "io": 8,
     "job": 4,
     "json": 1,
     "kubernetes": 1,
@@ -74,7 +75,7 @@ INVENTORY = {
     "mail": 6,
     "mailpit": 1,
     "mariadb": 1,
-    "markdown": 4,
+    "markdown": 6,
     "mask": 2,
     "math": 4,
     "mcp": 0,
@@ -87,7 +88,7 @@ INVENTORY = {
     "nginx": 1,
     "oidc": 0,
     "openapi": 2,
-    "orm": 10,
+    "orm": 12,
     "pdf": 4,
     "policy": 1,
     "postgres": 1,
@@ -99,6 +100,7 @@ INVENTORY = {
     "redis": 2,
     "redis-provider": 1,
     "release": 2,
+    "report": 2,
     "router": 1,
     "rooms": 1,
     "routes": 12,
@@ -114,7 +116,7 @@ INVENTORY = {
     "settings": 2,
     "shared": 1,
     "socket": 1,
-    "sql": 3,
+    "sql": 4,
     "static-site": 1,
     "storage": 1,
     "style": 2,
@@ -156,6 +158,7 @@ NEEDS_HOST = {
     "client:6": "external HTTPS origin",
     "client:7": "external HTTPS origin",
     "client:8": "external HTTPS origin",
+    "report:1": "external HTTPS origin",
     "bucket:1": "S3 server",
     "bucket:2": "S3 server",
     "bucket:3": "S3 server",
@@ -174,12 +177,14 @@ NEEDS_HOST = {
     "socket:1": "upgraded WebSocket connection",
 }
 DELEGATED = {
+    "report",
     "ai",
     "auth",
     "bucket",
     "client",
     "crypto",
     "database",
+    "event",
     "job",
     "mail",
     "migration",
@@ -330,7 +335,7 @@ def exercise(cli, version, ahead, service, root, case, code, first):
     entry = "main.kscript"
     if case in {"test:1", "chrome:1"}:
         entry = "math.test.kscript" if case == "test:1" else "chrome.test.kscript"
-    elif case in ("ai:5", "mail:5", "log:2", "random:2"):
+    elif case in ("ai:5", "mail:5", "sql:4", "log:2", "random:2"):
         entry = "asserts.test.kscript"
     elif case in {"auth:1", "html:1", "release:1", "web:2"}:
         # Compile the original excerpt as application code first. Only the
@@ -339,14 +344,14 @@ def exercise(cli, version, ahead, service, root, case, code, first):
         entry = "probe.test.kscript"
     grants = []
     # A file of kscript db is no program: it asks for nothing.
-    if case.startswith(("ai:", "crypto:", "queue:", "schedule:", "session:", "shared:", "sql:", "orm:", "mail:", "database:2", "database:3")) or case in ("component:9", "job:1", "job:2", "migration:6", "routes:8"):
+    if case.startswith(("ai:", "crypto:", "event:", "queue:", "schedule:", "session:", "shared:", "sql:", "orm:", "mail:", "database:2", "database:3")) or case in ("component:9", "job:1", "job:2", "migration:6", "routes:8"):
         db = app / "data.sqlite"
         config = {"database": str(db)}
         if case.startswith(("ai:", "session:")) or case == "component:9":
             config = {}
         if case.startswith("crypto:"):
             config = {"crypto": True}
-        if case.startswith(("queue:", "job:", "mail:", "schedule:")):
+        if case.startswith(("event:", "queue:", "job:", "mail:", "schedule:")):
             config = {"jobs": str(db)}
         if case.startswith("mail:"):
             config["mail"] = {"from": {"email": "shop@shop.test"}, "allowFrom": ["billing@shop.test"],
@@ -363,7 +368,7 @@ def exercise(cli, version, ahead, service, root, case, code, first):
         folder.mkdir(parents=True)
         (folder / ("first.txt" if case == "storage:1" else "name.txt")).write_text("tea", encoding="utf-8")
         grants = ["--read", data, "--write", data]
-    if case == "io:6":
+    if case in ("io:6", "io:7", "io:8"):
         manifest = json.loads((app / "kscript.json").read_text(encoding="utf-8"))
         (app / "kscript.json").write_text(json.dumps({**manifest, "name": "acme/notes"}), encoding="utf-8")
         grants = ["--app-data"]
@@ -382,6 +387,9 @@ def exercise(cli, version, ahead, service, root, case, code, first):
         for name in ("git", "sort"):
             grants += ["--exec", f"{name}={Path(shutil.which(name)).resolve()}"]
         grants += ["--read", app]
+    if case == "report:2":
+        (app / "logs").mkdir()
+        grants = ["--edit", app / "logs"]
     if case in SAVES:
         data = app / "data"
         data.mkdir()

@@ -1,6 +1,6 @@
 # kscript/markdown
 
-Render a note as an HTML fragment. Declare `"kscript/markdown": {"path": "kscript-markdown"}`, `"kscript/view": {"path": "kscript-view"}` and `"kscript/html": {"path": "kscript-html"}` under the application's `dependencies` after copying this folder, [kscript/view](../kscript-view/README.md) and [kscript/html](../kscript-html/README.md) into the project.
+Render a note as an HTML fragment. Declare `"kscript/markdown": {"path": "kscript-markdown"}`, `"kscript/view": {"path": "kscript-view"}`, `"kscript/html": {"path": "kscript-html"}`, `"kscript/convert": {"path": "kscript-convert"}` and `"kscript/csv": {"path": "kscript-csv"}` under the application's `dependencies` after copying this folder, [kscript/view](../kscript-view/README.md), [kscript/html](../kscript-html/README.md), [kscript/convert](../kscript-convert/README.md) and [kscript/csv](../kscript-csv/README.md) into the project.
 
 ```kscript
 import "kscript/markdown" as md
@@ -15,12 +15,13 @@ Save as `main.kscript`, run `kscript lock main.kscript`, review the graph and ru
 
 | Function | Gives |
 | --- | --- |
-| `md.html(text, headingIds, ownHosts, tableClass, math, most, anyLinks)` | `view.Html`, for a slot of a view. No `unsafeRaw` needed |
-| `md.sections(text, math, most)` | The top-level headings as `{level, id, text}`, with the anchors `headingIds: true` writes. `text` is plain |
-| `md.render(text, headingIds, most, anyLinks, keepHtml)` | The same markup as a `string` |
+| `md.html(text, headingIds, ownHosts, tableClass, math, most, anyLinks, extras)` | `view.Html`, for a slot of a view. No `unsafeRaw` needed |
+| `md.page(text, values, …)` | A [page with front matter](#pages-with-front-matter): `{meta, title, html}` |
+| `md.sections(text, math, most, extras)` | The top-level headings as `{level, id, text}`, with the anchors `headingIds: true` writes. `text` is plain |
+| `md.render(text, headingIds, most, anyLinks, keepHtml, extras)` | The same markup as a `string` |
 | `md.escape(text)` | Markdown that shows the text as typed, line by line. Use it for what a person typed inside Markdown of your own |
 | `md.highlight(code, language)` | Source code as markup with [coloured parts](#source-code) |
-| `md.blocks(text, anyAddress, extras)` | The text as values, for a program that draws it itself: `list<Block>` |
+| `md.blocks(text, anyAddress, extras, more)` | The text as values, for a program that draws it itself: `list<Block>`. `more` reads the [extras](#extras) |
 
 | Option | Effect |
 | --- | --- |
@@ -31,6 +32,7 @@ Save as `main.kscript`, run `kscript lock main.kscript`, review the graph and ru
 | `most: 200000` | Takes a longer text of your own, up to 262,144 characters |
 | `anyLinks: true` | Also links `http://`, `tel:` and [files beside the page](#addresses) |
 | `keepHtml: true` | `render` only: the [HTML in your own text](#html-in-your-own-text) stays HTML |
+| `extras: true` | Reads the [extras](#extras) below |
 
 A `Block` has a `kind` (`heading`, `text`, `bullets`, `numbers`, `item`, `quote`, `code`, `rule` or `table`) and a `depth`: what a list, item or quote holds comes right after it, one deeper. Its words are `spans`, each with a `text`, a `style` (`b`, `i`, `s`, `c`, or `p` for a picture) and a `url`. A table has `rows` of `cells`, and the side of each column in `label`. [kscript/document](../kscript-document/README.md) is made with it. `anyAddress: true` keeps every address, so check each `url` yourself then. `extras: true` reads formulas and footnotes too: `$x$` is a span with the style `$`, `$$x$$` one with `$$` or, on its own lines, a `code` block with that label, and `^[a note]` a span whose words are in `note`.
 
@@ -46,6 +48,66 @@ echo md.render("Note: " + md.escape("*not* bold"))   // <p>Note: *not* bold</p>
 ```
 
 `highlight` puts each keyword, string, number and comment in a `span` of that class name; your style sheet gives the colours. It knows `kscript`, `js` (`ts`), `json`, `sql`, `sh` (`bash`) and `python`. Another language is shown with no spans. It marks by the look of the words and does not parse the code. At most 19,999 characters and 4,999 marks, else `MarkdownError`.
+
+## Pages with front matter
+
+A Markdown file can start with YAML between two lines of `---`. `md.page` reads it.
+
+```kscript
+import "kscript/markdown" as md
+
+let file = ````text
+---
+title: Opening times
+layout: docs
+---
+Open since {{year}}.
+````
+let page = md.page(file, values: {year: 2019})
+echo page.title
+echo page.meta.layout
+echo page.html
+```
+
+| Part | Holds |
+| --- | --- |
+| `meta` | The front matter as a map, empty without it. [kscript/convert](../kscript-convert/README.md) reads it |
+| `title` | `title` of the front matter, else the first top-level heading, else `""` |
+| `html` | The rest, as `md.html` draws it, with the same options |
+
+* `values` fills `{{name}}` in the text and in code. A name without a value stays as typed.
+* A value is shown as text. It is no Markdown and never part of an address, so a link with `{{name}}` in it is shown as typed.
+* Values count at each use: at most 9,999 uses and 300,000 bytes, and the limits of lines hold for the text with its values. Past that, `MarkdownError`.
+* A layout is your own view: pick it with `match page.meta.layout`.
+
+## Extras
+
+```kscript
+import "kscript/markdown" as md
+
+echo md.render("Water is H~2~O -- ==mostly==[^1].\n\n[^1]: Also salt.", extras: true)
+```
+
+It gives `<p>Water is H<sub>2</sub>O – <mark>mostly</mark><sup>1</sup>.</p><section class="footnotes">…`.
+
+| Write | Get |
+| --- | --- |
+| `a -- b`, `1--2`, `x---y` | En and em dashes. `--help` stays |
+| `&copy;`, `&#8364;` | The character: the common names and any numbered one |
+| `==a==` | `<mark>` |
+| `H~2~O`, `x^2^` | `<sub>` and `<sup>`, without a space inside. `~~a~~` still strikes out |
+| `Term`, then lines `: Meaning` | A definition list |
+| `a[^1]`, with `[^1]: words` on a line of its own | A footnote, numbered as first used. With `headingIds: true` the number links to it |
+| `*[HTML]: words` | Each `HTML` in text gets `<abbr title="words">` |
+| `> [!NOTE]`, also `TIP`, `IMPORTANT`, `WARNING`, `CAUTION` | `<blockquote class="md-note">` that says Note |
+| `::: aside` … `:::` | `<div class="md-aside">`, nested too |
+| `## Title {.wide}`, or `{.lead}` ending a paragraph | `class="md-wide"`. Class names only: no other attribute |
+| `a.` or `A)` lists | `<ol type="a">`. A list starts at `a`, and `A.` needs two spaces |
+| `![An owl](/o.png)` as a paragraph | `<figure>` with the description as its caption |
+
+Without `extras` all of this is text, and `~a~` strikes out. Not read: grid tables (use pipe tables), and video players (a view takes no address for `<video>`).
+
+Every class from the text starts with `md-`, so a text from a stranger cannot take a class that your site styles. Style `.md-note`, `.md-aside` and so on.
 
 ## Maths
 
@@ -89,8 +151,8 @@ Items, quotes and lists hold blocks of any kind, each indented as far as the tex
 
 | Text | Result |
 | --- | --- |
-| HTML and entities such as `&copy;` | Shown as typed. Everything is escaped once. `keepHtml` keeps HTML |
-| Footnotes | Shown as typed |
+| HTML and entities such as `&copy;` | Shown as typed. Everything is escaped once. `keepHtml` keeps HTML, `extras` reads entities |
+| Footnotes | Shown as typed, read with [`extras`](#extras) |
 | Link with an address outside the rules below | Shown as typed |
 | Emphasis beside Chinese, Japanese or Korean text | Needs no space around it |
 | `kscript` code | Selected words sit in `span.keyword`, also in quoted text |
@@ -144,7 +206,11 @@ let block: view.Html = view.unsafeRaw(about)
 | One line | 9,999 characters |
 | Blocks | 10,000. Each list, item, quote and paragraph is one, so the longest list has 4,999 items |
 | The values of `blocks` | 1,040,000 bytes. A block takes about 90 on top of its words, and a change of the look or address about 30 |
-| Marks of emphasis | 10,000 outside code blocks. `*`, `**`, `_`, `__`, `~` and `~~` are one each |
+| Marks of emphasis | 10,000 outside code blocks. `*`, `**`, `_`, `__`, `~` and `~~` are one each, and with `extras` `==` and `^`, also in footnotes |
+| Footnotes and abbreviations | 1,000 and 100. The names of the abbreviations make one pattern: about 800 characters together always fit |
+| What `extras` add | 300,000 bytes: footnotes and abbreviations written again, link definitions used in footnotes, picture captions and heading anchors. Any page with `extras` over 1,000,000 bytes is refused too, also when they add nothing, as a reply holds 1 MiB |
+
+A text without `extras` has no limit from them. A long article with all of them is drawn: 251 kB of headings, a list of contents, footnotes, abbreviations and pictures gave a 296 kB page. Give `most: 262144` for an article over 65,536 characters.
 
 Marks take time. The hardest text of full size takes about 35 million of the 50 million steps that one run has, which took 0.7 seconds in a request on a Mac. One of 8,000 characters takes at most 7 million steps. Set such a limit for text from strangers, above all where a page shows several.
 

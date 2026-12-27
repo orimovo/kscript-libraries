@@ -22,9 +22,9 @@ echo "not reached"
 WRITES = 'console.step("Save", fn() => io.writeText("made.txt", "yes"))\necho io.readText("made.txt")\n'
 
 
-def project(app, source, **rights):
+def project(app, source, more=(), **rights):
     """An application with the package and what it needs."""
-    dependencies, pending = {}, ["console", "io"]
+    dependencies, pending = {}, ["console", "io", *more]
     while pending:
         slug = pending.pop()
         if f"kscript/{slug}" in dependencies:
@@ -83,10 +83,35 @@ def rights(kscript):
         assert done.returncode == 0 and "DONE Save" in done.stdout and done.stdout.endswith("yes\n"), done
 
 
-def cases(kscript):
+TIMED = """import "kscript/console" as console { timed }
+fn add(a: int, b: int): int->timed("add") => a + b
+fn say()->timed("say") { echo "inside" }
+fn quick(): int->timed("quick", slow: 1h) => 1
+fn broken(): int->timed("broken") { throw Type "no" }
+say()
+echo add(1, 2) + quick()
+echo broken()
+"""
+
+
+def timed(kscript):
+    """Each call's time goes to standard error, so what the script prints stays."""
     with tempfile.TemporaryDirectory() as folder:
         app = Path(folder)
         project(app, "")
+        (app / "main.kscript").write_text(TIMED, encoding="utf-8")
+        for command in commands(kscript, app):
+            done = call(app, *command)
+            assert done.returncode != 0 and done.stdout.startswith("inside\n4\n"), done
+            said = [re.sub(r"\d+ms|\d+\.\ds", "T", line) for line in done.stderr.splitlines()]
+            assert said[:3] == ["TIME say (T)", "TIME add (T)", "TIME broken (T)"], done
+            assert "quick" not in done.stderr and "TIME" not in done.stdout, done
+
+
+def cases(kscript):
+    with tempfile.TemporaryDirectory() as folder:
+        app = Path(folder)
+        project(app, "", more=["clock"])
         shutil.copy(ROOT / "tests/console.test.kscript", app / "main.test.kscript")
         (app / "main.kscript").unlink()
         locked = call(app, kscript, "lock", "--tests")
@@ -100,6 +125,7 @@ def main():
     cases(kscript)
     steps(kscript)
     rights(kscript)
+    timed(kscript)
     print("console ok")
 
 

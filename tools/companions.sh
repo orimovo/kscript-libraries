@@ -3,26 +3,59 @@
 set -euo pipefail
 ext=""
 if [[ "$RUNNER_OS" == Windows ]]; then ext=.exe; fi
-mkdir target-artifacts
-for tool in services registry; do
-  manifest="$tool/Cargo.toml"
-  build=(cargo build --locked --release --manifest-path "$manifest")
-  built=target/native
+# Linux x64 can ship the Debian binaries to the service tests while
+# Ubuntu runs its own release-profile tests in a separate job. Intel macOS
+# also splits these builds, both on the same native platform.
+case ${1:-all} in
+  all) ;;
+  build|test) [[ "$PLATFORM" == linux-x64 || "$PLATFORM" == macos-x64 ]] || exit 2 ;;
+  *) exit 2 ;;
+esac
+if [[ ${1:-all} != test ]]; then
+  mkdir target-artifacts
+  for tool in services registry; do
+    manifest="$tool/Cargo.toml"
+    build=(cargo build --locked --release --manifest-path "$manifest")
+    # rust-cache cleans each workspace using just its own dependencies.
+    # Keep these paths in step with the workspaces in both workflows.
+    native="target/$tool"
+    built="$native"
+    if [[ "$RUNNER_OS" == Linux ]]; then
+      # The runner's C library is newer than that of many computers. A folder of
+      # its own, so that nothing the runner linked, or a cache kept, goes out.
+      built=target/debian12
+      toolchain="+$RUSTUP_TOOLCHAIN"
+      RUSTUP_TOOLCHAIN='' bash tools/debian12.sh cargo "$toolchain" "${build[@]:1}" --target-dir "$built"
+    else
+      "${build[@]}" --target-dir "$native"
+    fi
+    cp "$built/release/kscript-$tool$ext" "target-artifacts/kscript-$tool-$PLATFORM$ext"
+  done
   if [[ "$RUNNER_OS" == Linux ]]; then
-    # The runner's C library is newer than that of many computers. A folder of
-    # its own, so that nothing the runner linked, or a cache kept, goes out.
-    built=target/debian12
-    RUSTUP_TOOLCHAIN='' bash tools/debian12.sh cargo "+$RUSTUP_TOOLCHAIN" "${build[@]:1}" --target-dir "$built"
-  else
-    "${build[@]}"
+    bash tools/debian12_check.sh "target-artifacts/kscript-services-$PLATFORM" "target-artifacts/kscript-registry-$PLATFORM"
   fi
-  cargo test --locked --release --manifest-path "$manifest"
-  cp "$built/release/kscript-$tool$ext" "target-artifacts/kscript-$tool-$PLATFORM$ext"
-done
-if [[ "$RUNNER_OS" == Linux ]]; then
-  bash tools/debian12_check.sh "target-artifacts/kscript-services-$PLATFORM" "target-artifacts/kscript-registry-$PLATFORM"
+  if [[ "$PLATFORM" == linux-x64 ]]; then
+    python3 -B tests/registry.py "target-artifacts/kscript-registry-$PLATFORM"
+  fi
 fi
+if [[ ${1:-all} == build ]]; then exit 0; fi
+
+for tool in services registry; do
+  tests=(cargo test --locked --release --manifest-path "$tool/Cargo.toml" --target-dir "target/$tool")
+  if [[ "$PLATFORM" == macos-x64 && "$tool" == services ]]; then
+    # Measure the slowest hash and the refusal on an idle runner. Concurrent
+    # password tests can stall only the reference measurement on Intel.
+    mkdir -p target
+    timing=identity::accounts_tests::the_wait_is_longer_than_the_slowest_hash_held_takes_here
+    "${tests[@]}" -- --exact "$timing" | tee target/refusal-test.log
+    grep -Fq "test result: ok. 1 passed" target/refusal-test.log
+    "${tests[@]}" -- --exact --skip "$timing"
+  else
+    "${tests[@]}"
+  fi
+done
 if [[ "$PLATFORM" == linux-x64 ]]; then
+  export CARGO_TARGET_DIR="$PWD/target/services"
   cargo test --locked --release --manifest-path services/Cargo.toml -- --ignored --exact client::tls::https_certificate_validation | tee target/tls-test.log
   grep -F "test result: ok. 1 passed" target/tls-test.log
   cargo test --locked --release --manifest-path services/Cargo.toml -- --ignored --exact storage::pg::tls::postgres_certificate_validation | tee target/pg-tls-test.log
@@ -90,5 +123,4 @@ if [[ "$PLATFORM" == linux-x64 ]]; then
   grep -F "test result: ok. 1 passed" target/redis-tls-test.log
   "${redis[@]}" "${stores[@]}" redis:: jobs:: shared::
   "${redis[@]}" --tls "${stores[@]}" redis:: jobs:: shared::
-  python3 -B tests/registry.py "target-artifacts/kscript-registry-$PLATFORM"
 fi

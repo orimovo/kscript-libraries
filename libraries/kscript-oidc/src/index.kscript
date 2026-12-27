@@ -59,12 +59,17 @@ fn parameter(pairs: list<list<string>>, name: string): string? {
 /// `maxAge` for the most seconds since the person last signed in. `finish`
 /// then fails unless the ID token has a recent `auth_time`. `prompt` is empty
 /// or `login`, and `maxAge` is 0 to 2592000. Anything else throws.
-export fn begin(request: http.Request, returnTo: string = "/", prompt: string = "", maxAge: int? = null): Signin? {
+///
+/// `loginHint` is the address that the provider may fill in, and `locales` the
+/// languages for its pages, such as `"da en"`.
+export fn begin(request: http.Request, returnTo: string = "/", prompt: string = "", maxAge: int? = null, loginHint: string = "", locales: string = ""): Signin? {
     if prompt != "" and prompt != "login" => throw OidcService "Invalid sign-in prompt"
     if maxAge != null and ((maxAge ?? 0) < 0 or (maxAge ?? 0) > 2592000) => throw OidcService "Invalid sign-in age"
     if request.method != "GET" { return null }
     let limit = maxAge == null ? "" : "{maxAge ?? 0}"
-    let reply = service.call(["oidc.begin", returnTo, prompt, limit])
+    var fields = ["oidc.begin", returnTo, prompt, limit]
+    if loginHint != "" or locales != "" { fields = fields->push(loginHint)->push(locales) }
+    let reply = service.call(fields)
     if not reply.ok and reply.code in ["unavailable", "limit"] { return null }
     if not reply.ok or reply.values.length != 3 or not isHex256(reply.values[0]) => throw OidcService "Sign-in could not start"
     let age = reply.values[1]->toInt(0)
@@ -77,6 +82,20 @@ fn ignored(): Finish => {outcome: Outcome.failed, returnTo: "/", cookies: []}
 
 fn finished(outcome: Outcome, returnTo: string): Finish {
     return {outcome: outcome, returnTo: returnTo, cookies: [clearLogin()]}
+}
+
+fn failed(returnTo: string, reason: Reason): Finish {
+    return {outcome: Outcome.failed, returnTo: returnTo, cookies: [clearLogin()], reason: reason}
+}
+
+fn why(word: string): Reason {
+    return match word {
+        "provider" => Reason.provider,
+        "callback" => Reason.callback,
+        "token" => Reason.token,
+        "removed" => Reason.removed,
+        _ => Reason.exchange,
+    }
 }
 
 /// Finish a sign-in on the callback. The session cookie uses `sameSite`,
@@ -101,17 +120,18 @@ export fn finish(request: http.Request, sameSite: http.SameSite = http.SameSite.
     let reply = service.call(["oidc.finish", login, state ?? "", code ?? "", error ?? ""])
     let values = reply.values
     if not reply.ok {
-        if reply.code == "unavailable" { return finished(Outcome.failed, "/") }
+        if reply.code == "unavailable" { return failed("/", Reason.unavailable) }
         throw OidcService "Sign-in could not finish"
     }
     if values.length == 1 and values[0] == "expired" { return stale }
     if values.length == 1 and values[0] == "mismatch" { return ignored() }
     if values.length == 2 and values[0] == "declined" { return finished(Outcome.declined, values[1]) }
-    if values.length == 2 and values[0] == "failed" { return finished(Outcome.failed, values[1]) }
-    if values.length != 8 or values[0] != "signed_in" or not isHex256(values[1]) => throw OidcService "Invalid sign-in result"
+    if values.length == 3 and values[0] == "failed" { return failed(values[1], why(values[2])) }
+    if values.length < 8 or values.length > 9 or values[0] != "signed_in" or not isHex256(values[1]) => throw OidcService "Invalid sign-in result"
     let session = cookie(sessionCookie(), values[1], values[2]->toInt(0), sameSite)
     let authTime: int? = values[7] == "" ? null : values[7]->toInt(0)
-    return {outcome: Outcome.signedIn, returnTo: values[3], cookies: [clearLogin(), session], account: account(values, 4), authTime: authTime}
+    let claims: map = values.length == 9 ? values[8]->parseJson() : {}
+    return {outcome: Outcome.signedIn, returnTo: values[3], cookies: [clearLogin(), session], account: account(values, 4), authTime: authTime, claims: claims}
 }
 
 fn visitor(): Viewer => {csrf: ""}
@@ -129,22 +149,72 @@ export fn viewer(request: http.Request): Viewer {
     return read(service.call(["oidc.session", session]))
 }
 
-/// The signed-in account, for a handler or guard that asks for one. `null` for a visitor.
-export fn provide(request: http.Request): Account? => viewer(request).account
+/// The claims of the signed-in person that the provider's `claims` setting names,
+/// as they were at the sign-in. `null` for a visitor. Never key records or grant
+/// anything on a claim that the person can change at the provider.
+export fn claims(request: http.Request): map? {
+    let session = secret(request.headers, sessionCookie())
+    if session == "" { return null }
+    let reply = service.call(["oidc.claims", session])
+    if not reply.ok and reply.code == "credentials" { return null }
+    if not reply.ok or reply.values.length != 1 => throw OidcService "Invalid claims"
+    let found: map = reply.values[0]->parseJson()
+    return found
+}
 
-// A form post from this origin. A page sent with `Referrer-Policy: no-referrer`
+/// The signed-in account, for a handler or guard that asks for one. `null` for a
+/// visitor. On anything but GET and HEAD the request also has to prove that it is
+/// yours, as for `post`: one field `csrf`, or the header `X-CSRF-Token`, with the
+/// token of `viewer`, from your own origin. Without that it is `null`, so a
+/// handler that needs a user answers 401 before it runs. A form with files over
+/// 1 MiB is not read yet here: send the header.
+export fn provide(request: http.Request): Account? {
+    if request.method in ["GET", "HEAD"] { return viewer(request).account }
+    let session = secret(request.headers, sessionCookie())
+    if session == "" { return null }
+    // `site` is `http.origin` of kscript.json, and empty for another host.
+    let origin = request.site ?? "https://" + request.headers->get("host", "")->lower()
+    let csrf = proof(request)
+    if not isHex256(csrf) or not ownOrigin(request, origin) { return null }
+    return read(service.call(["oidc.post", session, csrf])).account
+}
+
+// The proof that came with a write. Two of them are none.
+fn proof(request: http.Request): string {
+    var held: list<string> = []
+    for part in request.parts ?? [] {
+        if part.name === "csrf" { held = held->push(part.text ?? "") }
+    }
+    let kind: string = request.headers->get("content-type", "")
+    // A form has fewer fields. Decoding more would only cost memory.
+    if kind->before(";")->trim()->lower() == "application/x-www-form-urlencoded" and
+        request.body.length - request.body->replace("&", "").length <= 1000 {
+        let form = query.decode(request.body, form: true)
+        if form.error != null { return "" }
+        for pair in form.pairs {
+            if pair[0] === "csrf" { held = held->push(pair[1]) }
+        }
+    }
+    let sent: string = request.headers->get("x-csrf-token", "")
+    if held.length > 1 or (held.length == 1 and sent != "" and held[0] !== sent) { return "" }
+    return held.length == 1 ? held[0] : sent
+}
+
+// A request from this origin. A page sent with `Referrer-Policy: no-referrer`
 // posts `Origin: null`. Only the browser can set `Sec-Fetch-Site`, so
 // `same-origin` there vouches for such a post.
-fn ownPost(request: http.Request, origin: string): bool {
+fn ownOrigin(request: http.Request, origin: string): bool {
     let headers = request.headers
     let host: string = headers->get("host", "")
-    if request.method != "POST" or host == "" or not origin->startsWith("https://") { return false }
+    if host == "" or not origin->startsWith("https://") { return false }
     if "https://" + host->lower() !== origin { return false }
     let site: string = headers->get("sec-fetch-site", "")
     let sent: string = headers->get("origin", "")
     if sent === origin { return site === "" or site === "same-origin" }
     return sent === "null" and site === "same-origin"
 }
+
+fn ownPost(request: http.Request, origin: string): bool => request.method == "POST" and ownOrigin(request, origin)
 
 /// Check a form post: same origin, a session and its CSRF token. A visitor or a
 /// failed check has no `account`, so answer 403.

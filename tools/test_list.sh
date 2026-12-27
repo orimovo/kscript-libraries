@@ -8,10 +8,22 @@
 #
 # KSCRIPT_TEST_PART is one part of a list, so that CI can run the parts side by
 # side, here and in kscript-lang. Empty runs all. `rest` has every test that is
-# not named below, also a new one. The two long tests of `kscript make` sit in the
-# two shorter parts, so that each part ends in its job's time.
-list_deaths="tests/worker_deaths.py tests/make_files.py"
-list_queues="tests/queue_insight.py tests/queue_ops.py tests/schedule.py tests/shared_state.py tests/worker_command.py tests/workers.py tests/new_projects.py"
+# not named below, also a new one. Use the times from all jobs to spread the slow tests.
+list_deaths="tests/worker_deaths.py tests/ai_slow.py"
+list_generators="tests/database_command.py tests/make_files.py tests/new_projects.py"
+# The two image tests share the Meilisearch download.
+list_queues="tests/queue_insight.py tests/queue_ops.py tests/schedule.py tests/shared_state.py tests/worker_command.py tests/workers.py tests/real_images.py tests/search_server.py"
+# Language compatibility uses three parts and records the original serial list.
+if [[ -n "${ECOSYSTEM_OUTPUT:-}" ]]; then
+  list_generators=""
+  list_deaths+=" tests/make_files.py tests/client_waits.py"
+  list_queues+=" tests/new_projects.py"
+else
+  # Use the relay's idle wait for independent checks. Give the generators
+  # their own runner and PostgreSQL instance, separate from worker restarts.
+  list_deaths+=" tests/portable.py tests/client_web.py"
+  list_queues+=" tests/client_waits.py tests/readme_examples.py"
+fi
 # Seconds after which a test is a warning in the run.
 list_slow=120
 list_times=""
@@ -21,8 +33,8 @@ list_failed=""
 if [[ -n "${KSCRIPT_TEST_CARRY_ON:-}" ]]; then list_failed=$(mktemp); fi
 
 case "${KSCRIPT_TEST_PART:-}" in
-  "" | deaths | queues | rest) ;;
-  *) echo "KSCRIPT_TEST_PART is deaths, queues or rest, not ${KSCRIPT_TEST_PART}" >&2; exit 2 ;;
+  "" | deaths | generators | queues | rest) ;;
+  *) echo "KSCRIPT_TEST_PART is deaths, generators, queues or rest, not ${KSCRIPT_TEST_PART}" >&2; exit 2 ;;
 esac
 
 # kscript-lang's tools/ecosystem.py has a `python3` of its own. It stays in use.
@@ -43,6 +55,7 @@ list_python() {
       *.py | --* | *.kscript)
         name="${name:+$name }$arg"
         case " $list_deaths " in *" $arg "*) part=deaths ;; esac
+        case " $list_generators " in *" $arg "*) part=generators ;; esac
         case " $list_queues " in *" $arg "*) part=queues ;; esac ;;
     esac
   done
@@ -68,6 +81,43 @@ list_python() {
 }
 python3() { list_python "$@"; }
 python() { list_python "$@"; }
+
+# Both callbacks receive the same arguments. Join even after a failure and
+# include the time of the background check in the parent's report.
+list_together() {
+  local first=$1 second=$2 note pid failed=0 built=0
+  shift 2
+  note=$(mktemp)
+  (
+    previous=$list_times
+    "$second" "$@" || exit $?
+    printf '%s' "${list_times#"$previous"}" > "$note"
+  ) & pid=$!
+  "$first" "$@" || failed=$?
+  wait "$pid" || built=$?
+  list_times+=$(< "$note")$'\n'
+  rm -f "$note"
+  if ((failed)); then return "$failed"; fi
+  return "$built"
+}
+
+list_group() {
+  local cli=$1 test
+  shift 2
+  for test in "$@"; do list_python -B "$test" "$cli" || return $?; done
+}
+
+list_build() { list_python -B "$2" "$1"; }
+
+# The ecosystem wrapper reads earlier results before each check, so keep its order.
+list_packages() {
+  if [[ -n "${ECOSYSTEM_OUTPUT:-}${KSCRIPT_TEST_PART:-}" ]]; then
+    list_group "$@"
+    list_build "$@"
+  else
+    list_together list_group list_build "$@"
+  fi
+}
 
 # No trap on EXIT: with one, the bash 3.2 of macOS ends a list that it cannot
 # finish, such as at an unset variable, with success.

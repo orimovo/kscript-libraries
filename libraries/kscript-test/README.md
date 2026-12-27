@@ -40,6 +40,33 @@ fn testMail() {
 | `test.skip("why")` | The test counts as skipped, not as passed |
 | `@only` | Only the marked tests run. `--env ci` and `--locked` refuse it |
 
+## Scripts, output and budgets
+
+⚠️ From KScript 0.18.0.
+
+```text
+fn testReport() {
+    let ran = test.run("report.kscript", input: "Ann\n", args: ["--weekly"])
+    test.equal(ran.code, 0)
+    test.contains(ran.output, "Ann")
+}
+
+fn testSources() { test.equal(test.check("report.kscript"), []) }
+
+fn testBanner() { test.equal(test.output(banner), "KScript\n") }
+
+fn testQuick() { test.within(fn() => load(), steps: 10000, memory: 1000000) }
+```
+
+| Write | It does |
+| --- | --- |
+| `test.run(file, input:, args:)` | Gives `code`, `output` and `errors`. Stops after 60 s, and at 1 MiB of output |
+| `test.check(file)` | Gives each mistake with `code`, `message`, `file` and `line` |
+| `test.output(fn)` | Gives what `echo` printed in the function |
+| `test.within(fn, steps:, memory:)` | Fails above the steps, stops above the bytes. No seconds, so it is the same on every machine |
+
+The script gets the flags of the test run (`--read`, `--service` and so on) and no other. Lock it first, as for `kscript FILE`: `kscript lock report.kscript`. Only the application may call `run` and `check`.
+
 See [assertions](src/index.kscript) and the [package tests](src/assertions.test.kscript). Test code uses the ordinary module and lock rules, with the test file's directory as its application root.
 
 The built-in `assert(condition)` is available only in `.test.kscript` files. The helpers above throw `TestFailure` with a description of the failed comparison. From KScript 0.17.0 the report also shows the expected and the actual value, each cut after 2,000 characters.

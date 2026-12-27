@@ -17,12 +17,19 @@ The [example site](../../examples/oidc-site/main.kscript) has every route.
 | --- | --- |
 | `begin(request, returnTo, prompt, maxAge)` | `GET /auth/login`. Send `cookies` and move to `location`. `prompt` and `maxAge` ask for a [step-up](#step-up-sign-in) |
 | `finish(request, sameSite)` | `GET /auth/callback`. Send `cookies`, then `landing(returnTo)`. `authTime` is the provider's last sign-in |
-| `viewer(request)` / `provide(request)` | The signed-in account and the CSRF token |
+| `viewer(request)` | The signed-in account and the CSRF token |
+| `provide(request)` | The account a handler asks for with `user: oidc.Account`. [A write needs the token](#a-handler-that-asks-for-the-account) |
 | `post(request, origin, csrf)` | Check a form post. No `account` means 403 |
 | `logout(request, origin, csrf)` | `POST /auth/logout`. Null means 403 |
 | `notice(request)` | `POST /auth/account-deleted` (`application/secevent+jwt`) |
 | `question(request)` | `POST /auth/data-export` (`application/jwt`) |
 | `revoke(subject)` | End every session of an account |
+
+## A handler that asks for the account
+
+`fn save(user: oidc.Account, input: Note)` answers 401 unless somebody is signed in. On anything but GET and HEAD the request also has to carry the token of `viewer(request)`, as one form field `csrf` or the header `X-CSRF-Token`, and come from your own origin. You write no check of your own. A form holds it as `<input type="hidden" name="csrf" value="{{@csrf}}">`.
+
+⚠️ Since 0.1.0-rc.5. Before, such a handler also ran for a form without the token. Add the field to each form that posts to one.
 
 ## Step-up sign-in
 
@@ -41,6 +48,29 @@ When either is given, `finish` signs nobody in unless the ID token has a numeric
 2. `authTime` is at or after the moment your app began the step-up.
 
 Treat `authTime` as the provider's claim, never as input from the request. A provider that never sends `auth_time` cannot step up, which fails closed. The [example site](../../examples/oidc-site/main.kscript) shows the safe pattern: only a signed-in person starts, the start time is kept on the server, and the action opens only when the same `subject` finishes with an `authTime` at or after it. It uses `kscript/shared`, and the callback needs the earlier session cookie, so keep it `Lax`.
+
+## Claims, hints and failures
+
+| You want | Do this |
+| --- | --- |
+| A picture, locale, groups or roles | Name them in `claims` of the provider's settings. Read `finish(request).claims`, or `oidc.claims(request)` later |
+| The provider to fill in an address | `oidc.begin(request, "/", loginHint: address)` |
+| The provider's pages in a language | `oidc.begin(request, "/", locales: "da en")` |
+| To know why a sign-in failed | Log `finish(request).reason` |
+
+| `reason` | Meaning |
+| --- | --- |
+| `provider` | The provider answered with an error |
+| `callback` | The answer had no usable code |
+| `exchange` | The code could not be exchanged: the provider was not reached, or it refused |
+| `token` | The ID token did not check out, or a step-up was not met |
+| `removed` | The account was purged |
+| `unavailable` | The provider could not be asked |
+
+- Claims are kept as they were at the sign-in, 4,096 bytes in all. A claim that would pass that is left out. `email` cannot be named: it has its own field.
+- ⚠️ Key records on `subject`, never on a claim that the person can change at the provider.
+- A sign-in has ten minutes to finish.
+- Needs `kscript-services` 0.1.0-rc.37.
 
 ## Cookies
 

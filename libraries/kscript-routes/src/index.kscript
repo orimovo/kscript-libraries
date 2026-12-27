@@ -748,6 +748,18 @@ export fn withHeader(self: web.Response, name: string, value: string): web.Respo
     return adding(self, "headers", headers->set(name, value))
 }
 
+/// Adds several response headers, by their names, such as those of
+/// `shared.take(..)->headers()`. Each is checked as `withHeader` checks it.
+@example {
+    let answer = routes.text("ok")->withHeaders({"X-Trace": "a1", "RateLimit-Limit": 60})
+    assert(answer.headers == {"X-Trace": "a1", "RateLimit-Limit": "60"})
+}
+export fn withHeaders(self: web.Response, headers: map): web.Response {
+    var all: map = self.headers ?? {}
+    for name, value in headers { all = all->set(name, "{value}") }
+    return adding(self, "headers", all)
+}
+
 /// Adds a typed cookie. Call it again for another one.
 export fn addCookie(self: web.Response, cookie: http.Cookie): web.Response {
     let cookies: list<http.Cookie> = self.cookies ?? []

@@ -146,6 +146,34 @@ def rights(test):
     expect(test.run(app, test.kscript, "main.kscript", FLAG), "KS_CALL")
 
 
+# A folder of one run, as the README of kscript/io shows it.
+SCRATCH = """import "kscript/random" as random
+let cache = io.app("cache")
+let scratch = "scratch/{random.uuid()}"
+cache->createFolder(scratch)
+try {
+    cache->write("{scratch}/part.txt", "tea")
+    echo cache->read("{scratch}/part.txt")
+    if END == "throw" { throw Type "stopped" }
+} finally {
+    cache->delete(scratch, all)
+}
+"""
+
+
+def scratch(test):
+    """A folder of one run is gone when the run ends, also after a failure."""
+    for end, expected in (("end", "tea"), ("throw", "KS_ERROR")):
+        manifest = project("acme/notes")
+        manifest["dependencies"]["kscript/random"] = {"path": "kscript-random"}
+        app = test.app(SCRATCH.replace("END", f'"{end}"'), manifest)
+        shutil.copytree(PACKAGE.parent / "kscript-random", app / "kscript-random")
+        done = test.run(app, test.kscript, "main.kscript", FLAG)
+        assert done.stdout.startswith("tea\n") if expected == "tea" else done.returncode != 0, done
+        assert not [path for path in (test.data / "acme/notes/cache").rglob("*") if path.is_file() and path.name != ".kscript-app"], done
+        assert list((test.data / "acme/notes/cache/scratch").iterdir()) == [], done
+
+
 def kinds(test):
     """One of the five. Another one is found before the program runs."""
     def go(source):
@@ -248,6 +276,55 @@ def places(test):
         expect(test.run(app, *program, FLAG, KSCRIPT_APP_DATA=None, **missing), "KS_APP_FOLDER")
 
 
+PERSONAL = """import "kscript/settings" as settings
+settings App {
+    theme: string = "light"
+    perPage: int = 20
+}
+interface Prefs { theme: string, perPage: int }
+fn shown(): string {
+    let saved = io.app("config")->readOrNull("settings.json") ?? '{}'
+    let own: map = saved->parseJson()
+    let prefs: Prefs = App->merge(own)
+    return "{prefs.theme} {prefs.perPage}"
+}
+"""
+
+
+def personal(test):
+    """A person's own file over the project's settings, as the README of kscript/io shows it."""
+    manifest = project("acme/notes", settings={"perPage": 25})
+    manifest["dependencies"]["kscript/settings"] = {"path": "kscript-settings"}
+    # Read, save, read again: the second read takes up the change.
+    source = PERSONAL + 'echo shown()\nio.app("config")->replace("settings.json", \'{"theme":"dark"}\')\necho shown()'
+    app = test.app(source, manifest)
+    shutil.copytree(PACKAGE.parent / "kscript-settings", app / "kscript-settings")
+    for program in ([test.kscript, "main.kscript"], [test.built(app)]):
+        shutil.rmtree(test.data, ignore_errors=True)
+        expect(test.run(app, *program, FLAG), "light 25\ndark 25")
+    write(app, {"main.kscript": IMPORT + PERSONAL + "echo shown()\n"})
+    kept = test.data / "acme/notes/config/settings.json"
+    for text, expected in (
+        ('{"perPage": 50}', "light 50"),
+        ('{}', "light 25"),
+        ('{"nobody": "asked", "read": "/"}', "light 25"),
+        ('{"perPage": "many"}', "KS_TYPE"),
+        ('{"theme": null}', "KS_TYPE"),
+        ('[1]', "KS_TYPE"),
+        ('not json', "KS_TYPE"),
+        ('', "KS_TYPE"),
+    ):
+        kept.write_text(text, encoding="utf-8")
+        expect(test.run(app, test.kscript, "main.kscript", FLAG), expected)
+    # A link to a file somewhere else is not read.
+    if os.name != "nt":
+        other = test.top / "elsewhere.json"
+        other.write_text('{"theme": "theirs"}', encoding="utf-8")
+        kept.unlink()
+        kept.symlink_to(other)
+        expect(test.run(app, test.kscript, "main.kscript", FLAG), "KS_GRANT")
+
+
 def tests(test):
     """Each test file finds nothing there, and leaves nothing behind."""
     case = IMPORT + 'fn testKeeps() {\n    let data = io.app("data")\n    assert(not data->exists("a"))\n    data->write("a", "x")\n    assert(data->read("a") == "x")\n}\n'
@@ -267,7 +344,7 @@ def main():
     kscript = str(Path(sys.argv[1]).resolve())
     with tempfile.TemporaryDirectory() as folder:
         test = Test(kscript, Path(folder).resolve())
-        for part in (calls, rights, kinds, together, names, places, tests):
+        for part in (calls, rights, scratch, kinds, together, names, places, personal, tests):
             part(test)
     print("app folders ok")
 

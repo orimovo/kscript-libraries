@@ -82,7 +82,7 @@ let policy = server.policy(target)
 | --- | --- |
 | `access` | Names of the variables with the host, private key and known hosts: `DEPLOY_HOST`, `DEPLOY_SSH_KEY`, `DEPLOY_KNOWN_HOSTS`. Leave out `host` |
 | `build` | Builds an image from the folder in `DEPLOY_ROOT`, pushes it tagged with `DEPLOY_RELEASE`, and deploys the digest that the registry gave it |
-| `build.entry`, `programs` | A site compiled to `/app/worker`, and programs compiled to `/app/bin/NAME`. `compiler` pins the release archive by SHA-256. Commit the production lock of each entry |
+| `build.entry`, `programs` | A site compiled to `/app/worker`, and programs compiled to `/app/bin/NAME`. `compiler` pins the release archive by SHA-256; its version is `X.Y.Z` or `X.Y.Z-rc.N`. Commit the production lock of each entry |
 | `build.environment` | The environment that the programs are built for. In a `kscript/run` block it is the name of the block |
 | `build.copy`, `folders`, `packages` | Files to copy (`{container path: project path}`), writable folders, Debian packages. `.env*`, `.secrets`, `.git` and `.kscript` never reach the image |
 | `registry` | Names of the login variables, `GHCR_USER` and `GHCR_TOKEN`. The server pulls with its own read-only login in `/etc/kscript/docker`. `pull: true` sends this one instead, for the deployment only. ⚠️ Use that only with a token that cannot push |

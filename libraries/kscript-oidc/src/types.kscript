@@ -2,11 +2,15 @@
 export interface Account { subject: string, name: string, email: string }
 /// How a sign-in ended. `declined` means the person said no at the provider.
 export enum Outcome { signedIn, declined, expired, failed }
+/// Why a sign-in failed, for your log. The provider's own words are never kept.
+export enum Reason { provider, callback, exchange, token, removed, unavailable }
 /// Where to send the browser to sign in, and the cookie that binds the answer to it.
 export interface Signin { location: string, cookies: list<http.Cookie> }
 /// The callback result. `returnTo` is always a path on this site. `authTime` is the
 /// provider's last sign-in time (Unix seconds), always set after a step-up.
-export interface Finish { outcome: Outcome, returnTo: string, cookies: list<http.Cookie>, account?: Account, authTime?: int }
+/// `claims` are the ones that the provider's `claims` setting names, and `reason`
+/// says why a sign-in failed.
+export interface Finish { outcome: Outcome, returnTo: string, cookies: list<http.Cookie>, account?: Account, authTime?: int, claims?: map, reason?: Reason }
 /// The current session. `account` is absent for a visitor and `csrf` is then empty.
 export interface Viewer { account?: Account, csrf: string }
 /// Where to send the browser after signing out, with the cleared cookie.

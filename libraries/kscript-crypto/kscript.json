@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "name": "kscript/crypto",
   "kind": "library",
-  "version": "0.1.0-rc.9",
+  "version": "0.1.0-rc.10",
   "exports": { ".": "src/index.kscript" },
   "parts": ["src/types.kscript"],
   "dependencies": {"kscript/service": {"shared": true}},

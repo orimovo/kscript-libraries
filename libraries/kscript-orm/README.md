@@ -30,6 +30,7 @@ Follow the [SQL setup](../kscript-sql/README.md) first, and give the program ser
 | --- | --- |
 | `id: orm.Id` | The database numbers the row. `create` takes no ID and gives the row back with it |
 | `int`, `float`, `bool`, `string`, `email`, `uuid`, `slug` | A column. A type of your own, or an enum of text, works too |
+| `money`, `handle`, `ip`, `cidr`, `mac`, `semver`, `hex`, `port`, `duration` | See [money and other types](#money-and-other-types) |
 | `price: float?` | May be null |
 | `pages: int = 100` | Used when you leave the field out |
 | `name: string(unique)` | No two rows with the same value |
@@ -53,6 +54,47 @@ An address stays as it was typed, and every other letter case is the same addres
 | Order, `distinct`, `countBy` | As written: the two spellings stand apart |
 
 The table name is the model name in snake case and plural: `BlogPost` is `blog_posts`, `Category` is `categories`. Write `orm Shelf(table: "shelves")` for another one. A key of your own is `key: "code"` in the header, and then `create` takes it.
+
+## Money and other types
+
+```kscript
+import "kscript/orm" as orm
+import "kscript/database" as database
+
+orm Item { id: orm.Id, price: money, server: ip, at: port = 443, wait: duration = "30s" }
+database.migrate([database.tables([Item])])
+
+Item->create(price: GBP12.50, server: "10.0.0.2")
+Item->create(price: GBP3, server: "10.0.0.9", wait: 5m)
+
+echo Item->orderBy(.price)->rows(10)->map(fn(item) => item.price)
+echo Item->sum(.price)
+echo Item->where(price: GBP3)->findBy(server: "10.0.0.9")?.wait
+```
+
+It prints `[GBP3.00, GBP12.50]`, `GBP15.50` and `5m`.
+
+| Type | Columns |
+| --- | --- |
+| `money` | `price`, a whole number of the smallest unit (pence), and `price_currency`, such as `GBP` |
+| `duration` | A whole number of milliseconds |
+| `port` | A whole number |
+| `handle`, `ip`, `cidr`, `mac`, `semver`, `hex` | Text in its standard form, so `==` finds every spelling |
+
+| Money | |
+| --- | --- |
+| `==`, `!=`, `in` | Amount and currency together: `GBP1` is not `EUR1` |
+| `sum`, `average`, `min`, `max`, `sumBy` | Money, or null when no row has a value. `average` rounds as money division does |
+| `orderBy` | By amount |
+| ⚠️ Two currencies | An order or a total over rows of two currencies throws `ModelError` with code `currencies`. Narrow them with `where` |
+| ⚠️ Not for money | `unique` on the field alone (use `unique:`), `distinct`, `countBy`, `ask`, `.price > …`, `rule` |
+
+| Limit | |
+| --- | --- |
+| ⚠️ `ip`, `cidr`, `semver` | No `orderBy`, `min` or `max`: their text would sort `10.0.0.9` after `10.0.0.10`. `distinct` and `countBy` sort them as text |
+| ⚠️ Conditions | `.field == value` works for `handle`, `ip`, `money` and `duration`. For `cidr`, `mac`, `semver`, `hex` and `port` write `where(at: 443)` |
+| ⚠️ Defaults | Write money and durations as text: `wait: duration = "30s"` |
+| `list<money>`, `list<ip>`, … | Kept as JSON text, like other lists |
 
 ## Lists, unique sets and indexes
 
@@ -250,6 +292,44 @@ Book->where(.published > "2026-01-01")->count()
 The column holds the text, `2026-03-01` or `2026-12-25T10:00:00Z`, so it sorts by time. Every read gives the type back, also `max`, `min`, `pluck` and the groups. A value that is no date is refused. A stored text that is no date throws `Type`, and the error names the field and the row.
 
 ⚠️ A `string` column that you turn into `datetime` keeps its old text, so `where`, `orderBy` and `after` compare that raw text for old rows.
+
+## Hooks
+
+A function named in the header runs around every write of one row, so no caller can go round it.
+
+```kscript
+import "kscript/orm" as orm
+import "kscript/database" as database
+
+fn slugged(values: map): map {
+    if values->get("title", null) == null { return values }
+    let title: string = values["title"]
+    return values->set("slug", title->lower()->replace(" ", "-"))
+}
+fn announce(post: map) { echo "new post: {post.slug}" }
+
+orm Post(saving: slugged, created: announce) { id: orm.Id, title: string, slug: string = "" }
+database.migrate([database.tables([Post])])
+echo Post->create(title: "Dune Part Two").slug
+```
+
+It prints `new post: dune-part-two` and `dune-part-two`.
+
+| Hook | Runs | Gets |
+| --- | --- | --- |
+| `creating` | Before `create` | The values. It gives nothing back, or all of them, changed or with more |
+| `saving` | Before `create`, `update`, `save` | The values, or only those being changed |
+| `created`, `saved` | After the row is written | The row |
+| `deleting`, `deleted` | Around `delete` and `forceDelete` | The row |
+
+| Rule | |
+| --- | --- |
+| Refuse a write | Throw in `creating`, `saving` or `deleting`: nothing is written |
+| ⚠️ Taking a value out | Refused with `ModelError` code `hook_field`. To stop a value, throw |
+| One change | Call the write in an `->atomic()` function, and what a hook writes is saved or undone with the row |
+| Values a hook sets | Checked against the type and rules. Not the key, a field with a `pattern` or one that a `rule` line reads |
+| Bulk verbs | `updateAll` and `claim` are refused with a `saving` or `saved` hook, `deleteAll` and `forceDeleteAll` with a `deleting` or `deleted` one |
+| ⚠️ No hook runs for | `touch`, `restore`, `handOver`, and rows the database itself deletes or clears (`cascade`, `setNull`) |
 
 ## Find and filter
 
@@ -476,6 +556,20 @@ It prints `Dune: 1 note, 1 tag` and `Dune by Ada`.
 | Two fields for one model | Name the one you mean: `orm.HasMany<Letter>(by: .reader_id)` |
 | Your own link table | `orm.ManyToMany<Tag>(through: PostTag)`, a model with one `Post.Id` and one `Tag.Id`. You create its rows |
 | ⚠️ Who may see it | A relation returns every linked row. Check access in the application |
+
+### Your own table of users
+
+The accounts stay with [kscript/auth](../kscript-auth/README.md). Give your records a user to join by keeping a model of your own, keyed on `user.subject`:
+
+```text
+orm Member { id: orm.Id, subject: string(unique), email: email, posts: orm.HasMany<Post> }
+orm Post { id: orm.Id, member_id: Member.Id, title: string, member: orm.BelongsTo<Member> }
+
+let me = Member->findBy(subject: user.subject) ?? Member->create(subject: user.subject, email: user.email)
+Post->with([.member])->latest()->rows(20)
+```
+
+⚠️ The address is a copy. Update it at sign-in when it changed.
 
 ## When the other row is deleted
 

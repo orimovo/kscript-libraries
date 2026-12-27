@@ -9,7 +9,7 @@ use base64::{
 };
 use reqwest::Url;
 use ring::signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey};
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -17,7 +17,11 @@ use tokio::runtime::{Builder, Runtime};
 
 type Reply = Result<Vec<String>, &'static str>;
 // Subject, name, email and when the person last authenticated.
-type Identified = (String, String, String, Option<i64>);
+type Identified = (String, String, String, Option<i64>, String);
+/// The most bytes of the claims that a session keeps.
+const MAX_CLAIMS: usize = 4096;
+/// Lists and objects inside one another in a claim. `parseJson` stops at 48.
+const MAX_NESTING: usize = 32;
 
 const LOGIN_SECONDS: i64 = 600;
 const MAX_LOGINS: i64 = 16_384;
@@ -58,6 +62,9 @@ pub struct Settings {
     /// token and key endpoints always stay on the issuer's origin.
     #[serde(default)]
     browser_origins: Vec<String>,
+    /// Further claims of the ID token that the application may read.
+    #[serde(default)]
+    claims: Vec<String>,
 }
 
 fn default_scopes() -> Vec<String> {
@@ -92,6 +99,10 @@ impl Settings {
             && (60..=MAX_SESSION_SECONDS).contains(&self.session_seconds)
             && self.scopes.len() <= 16
             && self.scopes.iter().all(scope)
+            && self.claims.len() <= 16
+            // `email` has its own field, empty when the provider calls it
+            // unverified. It must not come by another door.
+            && self.claims.iter().all(|claim| scope(claim) && claim != "email")
     }
 }
 
@@ -172,6 +183,17 @@ fn clean(value: Option<&Value>, max: usize) -> String {
 
 fn text<'a>(claims: &'a Map<String, Value>, name: &str) -> Option<&'a str> {
     claims.get(name).and_then(Value::as_str)
+}
+
+// Whether `parseJson` takes the value: it keeps every digit of a whole number
+// or fails, and it stops at a depth. One claim must not break every sign-in.
+fn readable(value: &Value, depth: usize) -> bool {
+    match value {
+        Value::Number(number) => number.is_i64() || number.is_f64(),
+        Value::Array(items) => depth < MAX_NESTING && items.iter().all(|v| readable(v, depth + 1)),
+        Value::Object(map) => depth < MAX_NESTING && map.values().all(|v| readable(v, depth + 1)),
+        _ => true,
+    }
 }
 
 fn subject_ok(subject: &str) -> bool {
@@ -372,10 +394,14 @@ impl Oidc {
         ",
         )
         .map_err(|_| "storage")?;
+        // Another worker may be opening the same file, so the columns are read
+        // and added in one transaction that writes.
+        let upgrade = Transaction::new_unchecked(db, TransactionBehavior::Immediate)
+            .map_err(|_| "storage")?;
         // Sign-ins pending from an earlier version gain the defaults: no step-up.
         // Each column is checked on its own, so a store that stopped between the
         // two additions is repaired too.
-        let columns: Vec<String> = db
+        let columns: Vec<String> = upgrade
             .prepare("SELECT name FROM pragma_table_info('oidc_logins')")
             .and_then(|mut q| q.query_map([], |r| r.get(0))?.collect())
             .map_err(|_| "storage")?;
@@ -384,12 +410,24 @@ impl Oidc {
             ("max_age", "INTEGER"),
         ] {
             if !columns.iter().any(|c| c == name) {
-                db.execute_batch(&format!(
+                upgrade.execute_batch(&format!(
                     "ALTER TABLE oidc_logins ADD COLUMN {name} {definition}"
                 ))
                 .map_err(|_| "storage")?;
             }
         }
+        let kept: bool = upgrade
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('oidc_sessions') WHERE name='claims')",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|_| "storage")?;
+        if !kept {
+            upgrade.execute_batch("ALTER TABLE oidc_sessions ADD COLUMN claims TEXT NOT NULL DEFAULT '{}'")
+                .map_err(|_| "storage")?;
+        }
+        upgrade.commit().map_err(|_| "storage")?;
         Ok(Self {
             issuer_origin: issuer.origin().ascii_serialization(),
             settings,
@@ -403,10 +441,14 @@ impl Oidc {
 
     pub fn call(&mut self, fields: &[String], db: &mut Connection) -> Reply {
         match fields {
-            [op, return_to] if op == "oidc.begin" => self.begin(db, return_to, "", ""),
+            [op, return_to] if op == "oidc.begin" => self.begin(db, return_to, "", "", ["", ""]),
             [op, return_to, prompt, max_age] if op == "oidc.begin" => {
-                self.begin(db, return_to, prompt, max_age)
+                self.begin(db, return_to, prompt, max_age, ["", ""])
             }
+            [op, return_to, prompt, max_age, hint, locales] if op == "oidc.begin" => {
+                self.begin(db, return_to, prompt, max_age, [hint, locales])
+            }
+            [op, secret] if op == "oidc.claims" => self.claims(db, secret),
             [op, secret, state, code, error] if op == "oidc.finish" => {
                 self.finish(db, secret, state, code, error)
             }
@@ -617,7 +659,18 @@ impl Oidc {
         return_to: &str,
         prompt: &str,
         max_age: &str,
+        [hint, locales]: [&str; 2],
     ) -> Reply {
+        // Who is likely to sign in, and the languages for the provider's pages.
+        // Only these two can be added: no other parameter is the caller's.
+        let language = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b' ';
+        if hint.len() > 254
+            || hint.chars().any(char::is_control)
+            || locales.len() > 64
+            || !locales.bytes().all(language)
+        {
+            return Err("input");
+        }
         // Anything but the two exact forms is refused before the provider is asked.
         if !matches!(prompt, "" | "login") {
             return Err("input");
@@ -705,6 +758,11 @@ impl Oidc {
             url.query_pairs_mut()
                 .append_pair("max_age", &age.to_string());
         }
+        for (name, value) in [("login_hint", hint), ("ui_locales", locales)] {
+            if !value.is_empty() {
+                url.query_pairs_mut().append_pair(name, value);
+            }
+        }
         Ok(vec![secret, LOGIN_SECONDS.to_string(), url.into()])
     }
 
@@ -759,28 +817,31 @@ impl Oidc {
         if expires <= now()? {
             return expired();
         }
-        let outcome = |status: &str| Ok(vec![status.to_owned(), return_to.clone()]);
+        // Why it failed is one of these fixed words, never text of the provider
+        // or of the address.
+        let failed = |why: &str| {
+            Ok(vec!["failed".to_owned(), return_to.clone(), why.to_owned()])
+        };
+        if error == "access_denied" {
+            return Ok(vec!["declined".to_owned(), return_to.clone()]);
+        }
         if !error.is_empty() {
-            return outcome(if error == "access_denied" {
-                "declined"
-            } else {
-                "failed"
-            });
+            return failed("provider");
         }
         if code.is_empty() || code.len() > 4096 {
-            return outcome("failed");
+            return failed("callback");
         }
         let step = Step {
             prompt_login: prompt == "login",
             max_age,
             started: expires - LOGIN_SECONDS,
         };
-        let Some((subject, name, email, auth_time)) = self
-            .exchange(code, &verifier, &nonce, &step)
-            .unwrap_or(None)
-        else {
-            return outcome("failed");
-        };
+        let (subject, name, email, auth_time, claims) =
+            match self.exchange(code, &verifier, &nonce, &step) {
+                Ok(Some(identified)) => identified,
+                Ok(None) => return failed("token"),
+                Err(_) => return failed("exchange"),
+            };
         let issuer = self.discover()?.issuer.clone();
         let session = token()?;
         let now = now()?;
@@ -803,10 +864,12 @@ impl Oidc {
             )
             .map_err(|_| "storage")?;
         if purged {
-            return outcome("failed");
+            return failed("removed");
         }
         tx.execute(
-            "INSERT INTO oidc_sessions VALUES (?1,?2,?3,?4,?5,?6,?7)",
+            "INSERT INTO oidc_sessions
+             (digest, client, issuer, subject, name, email, expires_at, claims)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
             params![
                 digest(&session),
                 self.settings.client_id,
@@ -814,12 +877,13 @@ impl Oidc {
                 subject,
                 name,
                 email,
-                now + self.settings.session_seconds
+                now + self.settings.session_seconds,
+                claims
             ],
         )
         .map_err(|_| "storage")?;
         tx.commit().map_err(|_| "storage")?;
-        Ok(vec![
+        let mut reply = vec![
             "signed_in".to_owned(),
             session,
             self.settings.session_seconds.to_string(),
@@ -828,7 +892,11 @@ impl Oidc {
             name,
             email,
             auth_time.map(|t| t.to_string()).unwrap_or_default(),
-        ])
+        ];
+        if claims != "{}" {
+            reply.push(claims);
+        }
+        Ok(reply)
     }
 
     // `None` means the provider's answer did not check out.
@@ -870,6 +938,7 @@ impl Oidc {
         let Ok(auth_time) = authenticated(claims, now, step) else {
             return Ok(None);
         };
+        let named = self.named_claims(claims);
         Ok(Some((
             subject.to_owned(),
             clean(claims.get("name"), 200),
@@ -880,7 +949,50 @@ impl Oidc {
                 clean(claims.get("email"), 254)
             },
             auth_time,
+            named,
         )))
+    }
+
+    // The claims that the settings name, as the signed token has them. One that
+    // would pass the limit is left out.
+    fn named_claims(&self, claims: &Map<String, Value>) -> String {
+        // Counted as it is written: the limit is on the bytes that are kept.
+        // The braces are two, and the first claim has no comma.
+        let (mut kept, mut size) = (Map::new(), 1);
+        for name in &self.settings.claims {
+            let Some(value) = claims.get(name).filter(|value| readable(value, 1)) else {
+                continue;
+            };
+            // Its quoted name, a colon, its value and a comma.
+            let more = Value::from(name.as_str()).to_string().len() + value.to_string().len() + 2;
+            if size + more <= MAX_CLAIMS {
+                size += more;
+                kept.insert(name.clone(), value.clone());
+            }
+        }
+        Value::Object(kept).to_string()
+    }
+
+    fn claims(&self, db: &Connection, secret: &str) -> Reply {
+        if !is_token(secret) {
+            return Err("credentials");
+        }
+        let claims: String = db
+            .query_row(
+                "SELECT claims FROM oidc_sessions
+                 WHERE digest=?1 AND expires_at>?2 AND rtrim(issuer,'/')=?3 AND client=?4",
+                params![
+                    digest(secret),
+                    now()?,
+                    self.settings.issuer,
+                    self.settings.client_id
+                ],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|_| "storage")?
+            .ok_or("credentials")?;
+        Ok(vec![claims])
     }
 
     fn session(&self, db: &Connection, secret: &str) -> Reply {

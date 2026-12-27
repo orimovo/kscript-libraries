@@ -241,6 +241,15 @@ echo server.policy(shop)
     bad += ['server.policy(' + beside.format(setting) + ')' for setting in [
         'secretFiles: ["A", "A"]', 'secretFiles: ["PATH"]', 'secretFiles: ["A"], secrets: ["A"]', 'secretFiles: ["A"], variables: ["A"]',
         'secretFiles: ["A"], secrets: ["A_FILE"]', 'secretFiles: ["A/B"]']]
+    # A compiler release is X.Y.Z or a test release X.Y.Z-rc.N, and nothing more.
+    pinned = ('server.recipe(server.Build(repository: "ghcr.io/acme/shop", base: base, entry: "web.kscript", '
+              'compiler: {{version: "{}", sha256: "c"->repeat(64)}}))')
+    for version in ("0.18.0-rc.1", "0.18.0-rc.12", "0.18.0", "0.14.0"):
+        printed = run("echo " + pinned.format(version))
+        assert f"https://github.com/orimovo/kscript-lang/releases/download/v{version}/kscript-linux-x64-dev.zip" in printed, printed
+    bad += [pinned.format(version) for version in (
+        "0.18", "0.18.0.1", "v0.18.0", "0.18.0-rc", "0.18.0-rc.", "0.18.0-rc.x", "0.18.0-rc.1.2", "0.18.0-rc.1-rc.2",
+        "0.18.0-rc.123456", "0.18.0-beta.1", "0.18-rc.1", "0.18.0-rc.1 ", "0.18.0-rc.1\\n", "0.18.0-rc.1/../x")]
     for call in bad:
         run("echo " + call, error="KS_THROW")
     print(f"A container deployment planned {len(steps)} steps on the locked VM and refused {len(bad) + len(wrong) + 1} invalid settings.")

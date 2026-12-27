@@ -447,7 +447,7 @@ fn many_workers_each_get_their_own_jobs() {
             // A row that another worker holds right now is passed over.
             while mine.len() < 80 && ask(jobs, "queue.waiting work").unwrap()[0] != "0" {
                 if let Ok(job) = ask(jobs, "queue.reserve work 60") {
-                    let done = run(jobs, &["queue.ack", &job[0], &job[3]]);
+                    let done = patient(jobs, &["queue.ack", &job[0], &job[3]]);
                     assert_eq!(done.unwrap(), ["1"]);
                     mine.push(job[0].clone());
                 }

@@ -1,0 +1,28 @@
+import "kscript/document" as document
+
+fn source(): string => "Pages 4--6 --- H~2~O x^2^[^1].\n\n> [!NOTE]\n> Mind.\n\n::: box\nIn.\n:::\n\na. one\nb. two\n\nT\n: d\n\n![i](x.png) ==lit==\n\n[^1]: Mostly."
+
+fn testExtrasReadAsParts() {
+    let doc = document.new()->markdown(source()->replace("![i](x.png) ", ""), extras: true)
+    let text = doc->toText()
+    assert(text->contains("4–6 —") and text->contains("H2O") and not text->contains("~") and not text->contains("=="))
+    let html = doc->toHtml(fragment: true)
+    for part in ["<sub>2</sub>", "<sup>2</sup>", "<ol type=\"a\">", "Note", "class=\"note\""] { assert(html->contains(part)) }
+    assert(doc->toLatex()->contains("\\textsubscript"))
+}
+
+fn testMarkdownWithoutExtrasIsUnchanged() {
+    let text = document.new()->markdown("a -- b ~c~")->toMarkdown()
+    assert(text == "a -- b ~~c~~\n")
+}
+
+fn testExtrasKeepRefusingTooMuch() {
+    var refused = false
+    try { let _ = document.new()->markdown("x[^a] "->repeat(400) + "\n\n[^a]: " + "w"->repeat(1000), extras: true) } catch document.DocumentError { refused = true }
+    assert(refused)
+}
+
+testExtrasReadAsParts()
+testMarkdownWithoutExtrasIsUnchanged()
+testExtrasKeepRefusingTooMuch()
+echo "documents-extras"

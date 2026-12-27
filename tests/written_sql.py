@@ -73,13 +73,15 @@ UNMARKED = set("""
     sql.migrate.migrations sql.rollback.migrations sql.status.migrations sql.verify.migrations
 """.split())
 
-# The same types where every text in them is bound or quoted.
+# The same types where every text in them is bound or quoted. A hook of
+# `orm.block` takes a function only, and what it gives back is bound.
 BOUND = set("""
     migration.modifyDefault.value migration.modifyFill.value orm.askExists.except
     orm.askExists.values orm.askFree.except orm.askFree.values orm.delete.id orm.find.id
     orm.link.id orm.link.other orm.model.fields orm.paginate.page orm.unlink.id
     orm.unlink.other orm.update.id orm.restore.id orm.forceDelete.id orm.touch.id sql.execute.params sql.executeReturning.params
     orm.sync.id orm.sync.others orm.toggle.id orm.toggle.other
+    orm.block.created orm.block.creating orm.block.deleted orm.block.deleting orm.block.saved orm.block.saving
     orm.block.index orm.block.unique orm.fromSql.params
     sql.query.params sql.statement.params
 """.split())

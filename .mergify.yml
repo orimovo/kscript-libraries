@@ -1,21 +1,29 @@
 extends: mergify-config
 
-# Up to four pull requests are tested at once, each on a draft that holds main and
-# the pull requests ahead of it, and they merge in order. batch_size stays 1, from
-# mergify-config.
-#
-# A pull request is queued only after `ci-ok` passed on its own branch, but it can
-# merge without passing on its draft: when the check of one behind it, which holds
-# its changes, passes, both merge. What goes out is still tested, because the run
-# on main tags no version and publishes no catalogue unless every test passed on
-# that commit (libraries.yml, held by tests/cut_release.py). Keep that rule, or
-# set the number to 1.
-#
-# It does not protect main: a commit on it can be red, and main can stay red until
-# somebody repairs it. Nor the run by hand with stable_editor, which tags the
-# versions of the commit and tests part of it against the 11.1 catalogue.
+# Override the shared default by name. No in-place or speculative merges.
+# Only the full workflow on the queue commit can supply the merge check.
+queue_rules:
+  - name: default
+    branch_protection_injection_mode: merge
+    queue_conditions:
+      - base~=^(main|master)$
+      - -draft
+      - -conflict
+      - label!=do-not-merge
+      - check-success=@github-actions/ci-quick
+    merge_conditions:
+      - base~=^(main|master)$
+      - -draft
+      - -conflict
+      - label!=do-not-merge
+      - check-success=@github-actions/ci-ok
+    queue_branch_prefix: mergify/merge-queue/
+    merge_method: squash
+    batch_size: 1
+    max_checks_retries: 0
+
 merge_queue:
-  max_parallel_checks: 4
+  max_parallel_checks: 1
 
 # Stricter than the shared rule: a green pull request does not land by itself.
 # It lands once somebody has read it and set the label, or with `@mergifyio queue`.

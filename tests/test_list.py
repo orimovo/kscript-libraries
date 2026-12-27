@@ -21,15 +21,17 @@ class Lists(unittest.TestCase):
         (self.root / "tests").mkdir()
         shutil.copy2(HELPER, self.root / "tools")
         note = "import sys\nwith open('ran', 'a') as file: print(sys.argv[0], file=file)\n"
-        for name in ("worker_deaths", "workers", "other"):
+        for name in ("worker_deaths", "workers", "other", "client_waits", "ai_slow", "real_images", "search_server",
+                     "new_projects", "make_files", "readme_examples", "database_command", "portable", "client_web"):
             (self.root / f"tests/{name}.py").write_text(note, encoding="utf-8")
         (self.root / "tests/bad.py").write_text("raise SystemExit(7)\n", encoding="utf-8")
 
-    def run_list(self, lines, part="", carry="", said=None):
+    def run_list(self, lines, part="", carry="", said=None, ecosystem=""):
         """The exit status of a list with these lines, and the tests that ran."""
         (self.root / "list.sh").write_text(f"set -euo pipefail\nsource tools/test_list.sh\n{lines}\nlist_slowest\n", encoding="utf-8")
         (self.root / "ran").unlink(missing_ok=True)
-        env = {"PATH": os.environ["PATH"], "KSCRIPT_TEST_PART": part, "KSCRIPT_TEST_CARRY_ON": carry}
+        env = {"PATH": os.environ["PATH"], "KSCRIPT_TEST_PART": part, "KSCRIPT_TEST_CARRY_ON": carry,
+               "ECOSYSTEM_OUTPUT": ecosystem}
         done = subprocess.run(["bash", "list.sh"], cwd=self.root, env=env, capture_output=True, timeout=60)
         if said is not None:
             said.append(done.stderr.decode())
@@ -37,15 +39,133 @@ class Lists(unittest.TestCase):
         return done.returncode, ran.read_text(encoding="utf-8").split() if ran.exists() else []
 
     def test_the_parts_together_run_every_test_once(self):
-        names = ["tests/worker_deaths.py", "tests/workers.py", "tests/other.py"]
+        names = ["tests/real_images.py", "tests/other.py", "tests/search_server.py", "tests/client_waits.py",
+                 "tests/ai_slow.py", "tests/worker_deaths.py", "tests/workers.py", "tests/new_projects.py",
+                 "tests/make_files.py", "tests/readme_examples.py", "tests/database_command.py",
+                 "tests/portable.py", "tests/client_web.py"]
         lines = "\n".join(f"python3 -B {name}" for name in names)
-        seen = []
-        for part in ("deaths", "queues", "rest"):
-            code, ran = self.run_list(lines, part)
-            self.assertEqual(code, 0, part)
-            seen += ran
-        self.assertEqual(seen, names)
+        parts = {
+            "deaths": ["tests/ai_slow.py", "tests/worker_deaths.py", "tests/portable.py", "tests/client_web.py"],
+            "generators": ["tests/new_projects.py", "tests/make_files.py", "tests/database_command.py"],
+            "queues": ["tests/real_images.py", "tests/search_server.py", "tests/client_waits.py", "tests/workers.py",
+                       "tests/readme_examples.py"],
+            "rest": ["tests/other.py"],
+        }
+        for part, expected in parts.items():
+            self.assertEqual(self.run_list(lines, part), (0, expected), part)
+        self.assertCountEqual(sum(parts.values(), []), names)
         self.assertEqual(self.run_list(lines), (0, names))
+        # The language repo still calls the original three parts.
+        recorded = []
+        for part in ("deaths", "queues", "rest"):
+            code, ran = self.run_list(lines, part, ecosystem=".")
+            self.assertEqual(code, 0)
+            recorded.extend(ran)
+        self.assertCountEqual(recorded, names)
+
+    def test_ecosystem_keeps_the_two_generators_apart(self):
+        lines = ("python3 -B tests/make_files.py\npython3 -B tests/new_projects.py\n"
+                 "python3 -B tests/client_waits.py\npython3 -B tests/readme_examples.py")
+        self.assertEqual(self.run_list(lines, "deaths", ecosystem="."), (0, ["tests/make_files.py", "tests/client_waits.py"]))
+        self.assertEqual(self.run_list(lines, "queues", ecosystem="."), (0, ["tests/new_projects.py"]))
+        self.assertEqual(self.run_list(lines, "rest", ecosystem="."), (0, ["tests/readme_examples.py"]))
+
+    def test_service_pairs_keep_every_command_and_propagate_failures(self):
+        # Run the actual list after database setup with a recording Python.
+        services = HELPER.with_name("test_services.sh").read_text()
+        tail = services[services.index("python3 -B tests/database_command.py"):services.index('exit "$images"')]
+        stub = """
+cli=host service=provider KSCRIPT_TEST_POSTGRES=socket
+redis=(python3 -B tests/redis_server.py python3 -B)
+list_python3() {
+  local IFS=,
+  echo "$*" >> ran
+  local test=$2
+  if [[ "$test" == tests/redis_server.py ]]; then test=$5; fi
+  if [[ "$test" == tests/database_command.py ]]; then
+    [[ "$KSCRIPT_TEST_POSTGRES" == socket ]] || return 9
+  elif [[ "$test" == tests/make_files.py ]]; then
+    [[ -z "${KSCRIPT_TEST_POSTGRES:-}" && "$5" == socket ]] || return 9
+  fi
+  if [[ "$test" == "$first" || "$test" == "$second" ]]; then
+    touch "$test.started"
+    for ((i=0; i<200; i++)); do
+      if [[ -f "$first.started" && -f "$second.started" ]]; then break; fi
+      sleep 0.01
+    done
+    [[ "$i" -lt 200 ]] || return 8
+  fi
+  [[ "$test" != "$fail" ]] || return 7
+}
+"""
+        def run(part, fail="", ecosystem="", first="", second=""):
+            setup = f"fail={fail} first={first} second={second}\n"
+            return self.run_list(setup + stub + tail, part, ecosystem=ecosystem)
+
+        code, all_args = run("")
+        self.assertEqual(code, 0)
+        combined = []
+        for part in ("deaths", "generators", "queues", "rest"):
+            code, args = run(part)
+            self.assertEqual(code, 0)
+            if part == "generators":
+                self.assertIn("tests/database_command.py", args[0])
+            combined.extend(args)
+        self.assertCountEqual(combined, all_args)
+        for part, left, right in (("generators", "make_files", "new_projects"),
+                                  ("queues", "schedule", "readme_examples"),
+                                  ("queues", "client_waits", "worker_command"), ("rest", "mail_smtp", "rooms")):
+            first, second = f"tests/{left}.py", f"tests/{right}.py"
+            with self.subTest(pair=(left, right)):
+                self.assertEqual(run(part, first=first, second=second)[0], 0)
+                self.assertEqual(run(part, first)[0], 7)
+                self.assertEqual(run(part, second)[0], 7)
+        code, serial = run("queues", ecosystem=".")
+        self.assertEqual(code, 0)
+        self.assertLess(next(i for i, cmd in enumerate(serial) if "tests/schedule.py" in cmd),
+                        next(i for i, cmd in enumerate(serial) if "tests/worker_command.py" in cmd))
+        self.assertNotIn("tests/readme_examples.py", " ".join(serial))
+
+    def test_packages_overlap_and_both_times_are_kept(self):
+        for name, peer in (("build", "web"), ("web", "build")):
+            (self.root / f"tests/{name}.py").write_text(f"""
+from pathlib import Path
+import time
+Path("{name}").touch()
+for _ in range(500):
+    if Path("{peer}").exists():
+        break
+    time.sleep(0.01)
+else:
+    raise SystemExit(8)
+""", encoding="utf-8")
+        said = []
+        self.assertEqual(self.run_list("list_packages cli tests/build.py tests/web.py", said=said), (0, []))
+        slowest = said[0].split("The slowest tests:")[1]
+        for name in ("web", "build"):
+            self.assertIn(f"tests/{name}.py", slowest)
+
+    def test_either_package_can_fail_and_carry_on_still_reports_both(self):
+        for pair in ("bad other", "other bad", "bad bad"):
+            lines = "list_packages cli " + " ".join(f"tests/{name}.py" for name in pair.split())
+            self.assertEqual(self.run_list(lines)[0], 7)
+        said = []
+        lines = "list_packages cli tests/bad.py tests/bad.py tests/other.py"
+        self.assertEqual(self.run_list(lines, carry="1", said=said), (1, ["tests/other.py"]))
+        self.assertEqual(said[0].split("Failed tests:\n")[1].split(), ["tests/bad.py"] * 2)
+        self.assertEqual(self.run_list("ECOSYSTEM_OUTPUT=. list_packages cli tests/other.py tests/workers.py"),
+                         (0, ["tests/workers.py", "tests/other.py"]))
+
+    def test_later_package_groups_keep_earlier_failures_and_times(self):
+        lines = ("list_packages cli tests/bad.py tests/other.py\n"
+                 "list_packages cli tests/workers.py tests/client_waits.py")
+        said = []
+        code, ran = self.run_list(lines, carry="1", said=said)
+        self.assertEqual(code, 1)
+        self.assertCountEqual(ran, ["tests/other.py", "tests/workers.py", "tests/client_waits.py"])
+        times, failures = said[0].split("The slowest tests:\n")[1].split("Failed tests:\n")
+        self.assertCountEqual([line.split()[-1] for line in times.splitlines()], [*ran, "tests/bad.py"])
+        self.assertEqual(failures.split(), ["tests/bad.py"])
 
     def test_a_failure_ends_the_list_with_its_status(self):
         self.assertEqual(self.run_list("python3 -B tests/bad.py\npython3 -B tests/other.py"), (7, []))
@@ -109,6 +229,57 @@ class Windows(unittest.TestCase):
             done = subprocess.run(["bash", "tools/test_windows.sh", "macos-arm64"], cwd=root, env=env,
                                   capture_output=True, timeout=60)
             return done.returncode, (root / "ran").read_text(encoding="utf-8").split()
+
+    def test_intel_build_then_run_uses_the_same_tests_and_one_compiler_build(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "target-artifacts").mkdir()
+            (root / "target-artifacts/kscript-desktop-macos-x64").touch()
+            cargo = root / "cargo"
+            cargo.write_text("#!/bin/sh\necho cargo >> ran\nmkdir -p toolchain/target/debug\ntouch toolchain/target/debug/kscript\n")
+            cargo.chmod(0o755)
+            python = root / "python3"
+            python.write_text('#!/bin/sh\ncase "$2" in tests/*) echo "${2#tests/}" >> ran;; esac\n'
+                              'if [ "$2" = tests/app_files.py ]; then sleep 0.1; touch finished; fi\n'
+                              'if [ "$2" = "$FAIL" ]; then exit 7; fi\n')
+            python.chmod(0o755)
+            env = {"PATH": f"{root}:/usr/bin:/bin", "RUNNER_OS": "macOS"}
+            cmd = ["bash", HELPER.parent / "test_windows.sh", "macos-x64"]
+            self.assertNotEqual(subprocess.run([*cmd, "--prebuilt"], cwd=root, env=env, capture_output=True).returncode, 0)
+            subprocess.run([*cmd, "--build-only"], cwd=root, env=env, check=True)
+            self.assertEqual((root / "ran").read_text().split(), ["cargo"])
+            subprocess.run([*cmd, "--prebuilt"], cwd=root, env=env, check=True)
+            commands = (root / "ran").read_text().split()
+            self.assertCountEqual(commands, ["cargo", *self.TESTS])
+            self.assertEqual([c for c in commands if c != "app_files.py"], ["cargo", *self.TESTS[1:]])
+            for fail in ("tests/app_files.py", "tests/desktop_samples.py"):
+                (root / "finished").unlink()
+                result = subprocess.run([*cmd, "--prebuilt"], cwd=root, env=env | {"FAIL": fail}, timeout=10)
+                self.assertTrue((root / "finished").exists())
+                self.assertEqual(result.returncode, 7)
+            self.assertTrue(os.access(root / "toolchain/target/debug/kscript", os.X_OK))
+
+    def test_intel_window_requires_lint_tests_and_release_before_staging(self):
+        for fail in ("clippy", "test", "build", ""):
+            with self.subTest(fail=fail), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                cargo = root / "cargo"
+                cargo.write_text("""#!/bin/sh
+echo "$1" >> ran
+if [ "$1" = build ]; then
+  mkdir -p target/window/release
+  touch target/window/release/kscript-desktop
+fi
+if [ "$1" = "$FAIL" ]; then exit 7; fi
+""")
+                cargo.chmod(0o755)
+                env = {"PATH": f"{root}:/usr/bin:/bin", "RUNNER_OS": "macOS", "FAIL": fail}
+                result = subprocess.run(["bash", HELPER.parent / "window_program.sh", "macos-x64"],
+                                        cwd=root, env=env, timeout=10)
+                self.assertEqual(result.returncode, 7 if fail else 0)
+                expected = ["clippy", "build"] if fail == "clippy" else ["clippy", "test", "build"]
+                self.assertCountEqual((root / "ran").read_text().split(), expected)
+                self.assertEqual((root / "target-artifacts/kscript-desktop-macos-x64").exists(), not fail)
 
     def test_the_first_failure_ends_it_unless_it_carries_on(self):
         self.assertEqual(self.run_windows("", "app_files.py"), (7, ["app_files.py"]))

@@ -3,6 +3,7 @@
 # compiler in toolchain/. Needs RUNNER_OS. The windows close by themselves.
 # Nothing is installed.
 #   bash tools/test_windows.sh linux-x64
+# Intel CI uses --build-only and --prebuilt on separate runners.
 set -euo pipefail
 runner=(python3)
 ext=""
@@ -29,13 +30,28 @@ case "$RUNNER_OS" in
   Windows) runner=(python); ext=.exe ;;
 esac
 export PYTHONUTF8=1
-cargo build --locked --features host,fast-build,lsp --bin kscript --manifest-path toolchain/Cargo.toml
 cli="toolchain/target/debug/kscript$ext"
+if [[ "${2:-}" == --prebuilt ]]; then
+  chmod +x "$cli"
+else
+  cargo build --locked --features host,fast-build,lsp --bin kscript --manifest-path toolchain/Cargo.toml
+  if [[ "${2:-}" == --build-only ]]; then exit 0; fi
+fi
 window="target-artifacts/kscript-desktop-$1$ext"
 # Artifacts and copies can lose it.
 chmod +x "$window"
 # Which files of a project an app takes. No window opens, so it needs no OpenGL.
-check "${runner[@]}" -B tests/app_files.py "$cli" "$window" toolchain
+files_pid=""
+if [[ "$1" == macos-x64 && "${2:-}" == --prebuilt ]]; then
+  # This suite has a private KSCRIPT_HOME and opens no windows. Keep the
+  # actual windows in sequence so they never compete for focus.
+  "${runner[@]}" -B tests/app_files.py "$cli" "$window" toolchain &
+  files_pid=$!
+  # Also reap it if a foreground command fails under set -e.
+  trap 'wait "$files_pid" || true' EXIT
+else
+  check "${runner[@]}" -B tests/app_files.py "$cli" "$window" toolchain
+fi
 # These computers have no graphics card, and Windows itself only OpenGL 1.1.
 # MSYS2, which the runner brings, has Mesa, which draws without a card.
 if [[ "$RUNNER_OS" == Windows ]]; then
@@ -73,4 +89,8 @@ if [[ "$RUNNER_OS" != Windows ]]; then
   check python3 -B tests/desktop_editor.py "$cli"
 fi
 check "${runner[@]}" -B tests/desktop_samples.py "$cli" "$window"
+if [[ -n "$files_pid" ]]; then
+  trap - EXIT
+  check wait "$files_pid"
+fi
 exit "$failed"

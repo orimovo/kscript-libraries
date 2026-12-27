@@ -10,3 +10,8 @@ export interface Ed25519KeyPair { publicKey: Ed25519PublicKey, privateKey: Ed255
 export enum Hash { sha1, sha256, sha512 }
 /// An ES256 key pair, both as PEM. `privateKey` stays out of output and JSON: `->reveal()` reads it.
 export interface KeyPair { publicKey: string, privateKey: hidden string }
+/// How a signed token of another system is checked. You choose it, never the token.
+export enum JwtAlgorithm { hs256, rs256, es256 }
+/// A signed token (JWT) whose signature holds. `claims` is what it says. `expiresAt` is
+/// its `exp` in Unix seconds, null for a token without an end.
+export interface Jwt { claims: map, expiresAt?: int, expired: bool }

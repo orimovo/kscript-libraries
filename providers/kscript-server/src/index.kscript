@@ -215,11 +215,7 @@ fn checkBuild(build: Build) {
         if pairs(build.copy).length == 0 => throw Deployment "A build needs an entry or files to copy"
     }
     if compiler != null {
-        let numbers = compiler.version->split(".")
-        if numbers.length != 3 => throw Deployment "Use a released compiler version such as 0.14.0"
-        for number in numbers {
-            if not (number.length > 0 and number.length <= 5 and number->containsOnly("0123456789")) => throw Deployment "Use a released compiler version such as 0.14.0"
-        }
+        if not released(compiler.version) => throw Deployment "Use a released compiler version such as 0.14.0"
         if not (compiler.sha256.length == 64 and compiler.sha256->containsOnly("0123456789abcdef")) => throw Deployment "Pin the compiler archive by SHA-256"
     }
     for to, from in pairs(build.copy) {
@@ -587,7 +583,7 @@ export fn policy(target: Environment): string {
 }
 
 // The release whose `remote/receiver.py` belongs to this planner.
-fn release(): string => "server/v0.6.0"
+fn release(): string => "server/v0.6.1"
 
 /// The shell lines that install the receiver on a server, with the policy of the target. Read them,
 /// then run them there. Nothing is run here.
@@ -747,6 +743,17 @@ fn dockerfile(build: Build, spec: Container, reads: list<string>): string {
     }
     if command.length > 0 { lines = lines->push("CMD " + command->toJson()) }
     return lines->join("\n") + "\n"
+}
+
+// A compiler release: X.Y.Z, or a test release X.Y.Z-rc.N.
+fn released(version: string): bool {
+    let parts = version->split("-rc.")
+    let numbers = parts[0]->split(".")
+    if parts.length > 2 or numbers.length != 3 => return false
+    for number in joined(numbers, parts->skip(1)) {
+        if not (number.length > 0 and number.length <= 5 and number->containsOnly("0123456789")) => return false
+    }
+    return true
 }
 
 // Before 0.17.0 a program held nothing of its environment, and a compiler knew

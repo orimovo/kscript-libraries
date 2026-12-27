@@ -69,7 +69,7 @@ command -v redis-server || { sudo apt-get update -q; sudo apt-get install -y --n
 # With a Redis server of its own beside the file and PostgreSQL.
 redis=(python3 -B tests/redis_server.py python3 -B)
 python3 -B tests/redis.py "$cli" "$service"
-for entry in relations many where targets everyday model tables plans atomic changes stamps queries fields checked search fake dates email; do
+for entry in relations many where targets everyday model tables plans atomic changes stamps queries fields checked search fake dates email hooks native; do
   python3 -B tests/storage.py "$cli" "$service" --entry "storage-$entry.test.kscript"
 done
 python3 -B tests/storage.py "$cli" "$service" --entry storage-claim.test.kscript --nested-loops
@@ -88,8 +88,18 @@ python3 -B tests/database_command.py "$cli" "$service"
 python3 -B tests/named_database.py "$cli" "$service"
 postgres=$KSCRIPT_TEST_POSTGRES
 unset KSCRIPT_TEST_POSTGRES
-python3 -B tests/make_files.py "$cli" "$service" "$postgres"
-python3 -B tests/new_projects.py "$cli" "$service"
+# Each generator has a temporary home. Only make_files uses our PostgreSQL
+# socket. new_projects starts a server of its own.
+make_files() { python3 -B tests/make_files.py "$cli" "$service" "$postgres"; }
+new_projects() { python3 -B tests/new_projects.py "$cli" "$service"; }
+# The ecosystem recorder needs each check in its original order.
+parallel_part() { [[ "${KSCRIPT_TEST_PART:-}" == "$1" && -z "${ECOSYSTEM_OUTPUT:-}" ]]; }
+if parallel_part generators; then
+  list_together make_files new_projects
+else
+  make_files
+  new_projects
+fi
 python3 -B tests/identity.py "$cli" "$service"
 python3 -B tests/crypto.py "$cli" "$service"
 python3 -B tests/signed_links.py "$cli" "$service"
@@ -105,12 +115,21 @@ python3 -B tests/oidc.py "$cli" "$service"
 python3 -B tests/portable.py "$cli"
 python3 -B tests/openapi.py "$cli" "$service"
 python3 -B tests/client_files.py "$cli" "$service"
-python3 -B tests/client_waits.py "$cli" "$service"
+client_waits() { python3 -B tests/client_waits.py "$cli" "$service"; }
+if ! parallel_part queues; then client_waits; fi
 python3 -B tests/client_web.py "$cli" "$service"
+python3 -B tests/report.py "$cli" "$service"
 python3 -B tests/bucket.py "$cli" "$service"
 python3 -B tests/mail.py "$cli" "$service"
 python3 -B tests/mail_modes.py "$cli" "$service"
-python3 -B tests/mail_smtp.py "$cli" "$service"
+# The queued mail and room heartbeat checks have independent stores.
+mail_smtp() { python3 -B tests/mail_smtp.py "$cli" "$service"; }
+rooms() { python3 -B tests/rooms.py "$cli" "$service"; }
+if parallel_part rest; then
+  list_together mail_smtp rooms
+else
+  mail_smtp
+fi
 python3 -B tests/ai.py "$cli" "$service"
 python3 -B tests/library_examples.py "$cli" "$service"
 python3 -B tests/ai_slow.py "$cli" "$service"
@@ -121,11 +140,22 @@ python3 -B tests/queue_connections.py "$cli" "$service"
 "${redis[@]}" tests/queue_insight.py "$cli" "$service" "$postgres"
 "${redis[@]}" tests/worker_deaths.py "$cli" "$service" "$postgres"
 "${redis[@]}" tests/workers.py "$cli" "$service" "$postgres"
-"${redis[@]}" tests/schedule.py "$cli" "$service" "$postgres"
-"${redis[@]}" tests/worker_command.py "$cli" "$service" "$postgres"
+# Overlap the real waits with independent fixtures. Keep the two Redis
+# launchers serial so they cannot choose the same unused port.
+readme_examples() { python3 -B tests/readme_examples.py "$cli" "$service"; }
+schedule() { "${redis[@]}" tests/schedule.py "$cli" "$service" "$postgres"; }
+worker_command() { "${redis[@]}" tests/worker_command.py "$cli" "$service" "$postgres"; }
+if parallel_part queues; then
+  list_together schedule readme_examples
+  list_together worker_command client_waits
+else
+  schedule
+  worker_command
+fi
 "${redis[@]}" tests/shared_state.py "$cli" "$service" "$postgres"
-python3 -B tests/rooms.py "$cli" "$service"
+if ! parallel_part rest; then rooms; fi
 python3 -B tests/job_blocks.py "$cli" "$service"
+python3 -B tests/events.py "$cli" "$service"
 python3 -B tests/view_render.py "$cli"
 python3 -B tests/view_page.py "$cli"
 python3 -B tests/webstack.py "$cli" "$service"
@@ -133,7 +163,7 @@ python3 -B tests/application.py "$cli" "$service"
 python3 -B tests/fullstack.py "$cli" "$service"
 python3 -B tests/issues_web.py "$cli" "$service"
 python3 -B tests/board.py "$cli" "$service"
-python3 -B tests/readme_examples.py "$cli" "$service"
+if ! parallel_part queues; then readme_examples; fi
 python3 -B tests/delivery.py "$cli" "$service"
 python3 -B tests/window.py "$cli" "$service"
 exit "$images"

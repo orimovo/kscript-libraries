@@ -142,6 +142,14 @@ echo letter->toText()
 
 One call takes 65,536 characters. `down: 1` lowers its headings. `^[A note]` is a footnote, `$x^2$` a formula, and `[#all]` the number of the part with that id. Contents and page breaks are calls, not Markdown.
 
+`extras: true` also reads the [Markdown extras](../kscript-markdown/README.md#extras): `--` and `---` become dashes, `&copy;` its sign, `H~2~O` and `x^2^` lowered and raised letters, `[^1]` a footnote, `> [!NOTE]` a quote that says Note, and `a.` a lettered list. A `::: box` becomes a quote. Highlighting, classes and abbreviations keep their words only.
+
+```kscript
+import "kscript/document" as document
+
+echo document.new()->markdown("Pages 4--6 --- water is H~2~O[^1].\n\n[^1]: Mostly.", extras: true)->toText()
+```
+
 ## Citations
 
 ```kscript

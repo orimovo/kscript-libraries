@@ -197,6 +197,59 @@ On Windows `config` is in `%APPDATA%\NAME` and the others are in `%LOCALAPPDATA%
 - `KSCRIPT_APP_DATA=/absolute/folder` puts all five below that folder instead. Choose a folder that nobody else can write to.
 - `kscript test --app-data` gives each test file empty ones and deletes them afterwards.
 
+### A scratch folder
+
+For files that are gone afterwards, make a folder of this run in `cache` and delete it in `finally`. It needs no folder of the person, only `--app-data`.
+
+```kscript
+import "kscript/io" as io
+import "kscript/random" as random
+
+let cache = io.app("cache")
+let scratch = "scratch/{random.uuid()}"
+cache->createFolder(scratch)
+try {
+    cache->write("{scratch}/part.txt", "tea")
+    echo cache->read("{scratch}/part.txt")
+} finally {
+    cache->delete(scratch, all)
+}
+```
+
+`"{cache.path}/{scratch}"` is its full path, for a program that you start. A run that is killed leaves its folder. It is in `cache`, so the system or `cache->delete("scratch", all)` removes it.
+
+## Settings a person changes for themselves
+
+Keep the project's values in a [settings block](https://github.com/orimovo/kscript-lang/blob/main/docs/settings.md), and lay the person's own file over them. Read the file again to take up a change.
+
+```kscript
+import "kscript/io" as io
+import "kscript/settings" as settings
+
+settings App {
+    theme: string = "light"
+    perPage: int = 20
+}
+interface Prefs { theme: string, perPage: int }
+
+let folder = io.app("config")
+let saved = folder->readOrNull("settings.json") ?? '{}'
+let own: map = saved->parseJson()
+let prefs: Prefs = App->merge(own)
+echo "{prefs.theme} {prefs.perPage}"
+
+folder->replace("settings.json", own->set("theme", "dark")->toJson())
+```
+
+| The person's file | What you get |
+| --- | --- |
+| None, or `{}` | The project's values |
+| Some of the fields | Theirs for those, the project's for the rest |
+| A key that `Prefs` does not have | Ignored |
+| A wrong type, an empty or a broken file | `Type`. `catch Type` to go on with the project's values |
+
+⚠️ Put no secret and no path in `Prefs`: the person writes the file. It changes values only, never what the program may do. That comes from the flags alone. `replace` swaps the file in one step, so no reader sees half of it.
+
 ## When a call is refused
 
 These stop the script. Use `readTextOrNull` when a file may be missing: another program can delete it after a test with `exists`.

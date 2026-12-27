@@ -1,7 +1,10 @@
 //! Accounts, mailed codes and the powers of an application, on the provider's
 //! own frames. Run with
 //! cargo test --locked --manifest-path services/Cargo.toml accounts_tests
-use super::{Access, Identity, Lifetimes, MailSettings, digest, hash_password, token};
+use super::{
+    Access, Identity, Lifetimes, MailSettings, SERVE_WORKERS, cores, digest, hash_password, token,
+    turns,
+};
 use crate::{
     mail::{self, Mailer},
     state::State,
@@ -1182,6 +1185,634 @@ fn an_application_sets_a_password_under_the_same_rules() {
         app(&store, &mut auth, "create", &[JO, phrase(), "", "{}", "0"]),
         Err("duplicate")
     );
+}
+
+/// A hash of the test password as another system would have made it.
+fn made_elsewhere(algorithm: argon2::Algorithm, m: u32, t: u32, password: &str) -> String {
+    use argon2::password_hash::{PasswordHasher, SaltString};
+    let params = argon2::Params::new(m, t, 1, None).unwrap();
+    let salt = SaltString::encode_b64(b"a salt of the old one").unwrap();
+    argon2::Argon2::new(algorithm, argon2::Version::V0x13, params)
+        .hash_password(password.as_bytes(), &salt)
+        .unwrap()
+        .to_string()
+}
+
+#[test]
+fn an_import_keeps_older_hashes_and_numbers_only_when_asked() {
+    let store = Store::new();
+    let mut auth = store.all();
+    let hash_of = |email: &str| -> String {
+        Connection::open(store.file())
+            .unwrap()
+            .query_row("SELECT password_hash FROM users WHERE address=?1", [email], |r| r.get(0))
+            .unwrap()
+    };
+    let import = |auth: &mut Identity, email: &str, hash: &str, keep: &str, id: &str| {
+        app(&store, auth, "import", &[email, hash, "", "{}", "", "", keep, id])
+    };
+    let old = made_elsewhere(argon2::Algorithm::Argon2i, 65_536, 4, phrase());
+    let dropped = import(&mut auth, "dropped@example.test", &old, "0", "").unwrap();
+    assert_eq!(dropped[8], "0");
+    let kept = import(&mut auth, JO, &old, "1", "41").unwrap();
+    assert_eq!((kept[0].as_str(), kept[8].as_str()), ("41", "1"));
+    assert_eq!(hash_of(JO), old);
+    // A wrong password changes nothing, and takes as long as for nobody.
+    for email in [JO, "nobody@example.test"] {
+        let start = Instant::now();
+        assert_eq!(
+            call(&mut auth, &["auth.login", email, other_phrase(), "60"]),
+            Err("credentials")
+        );
+        assert!(start.elapsed() >= Duration::from_millis(100), "{email}");
+    }
+    assert_eq!(hash_of(JO), old);
+    assert!(!auth.old_kinds().unwrap().is_empty());
+    // The first sign-in makes it one of ours, and the number stays.
+    let session = call(&mut auth, &["auth.login", JO, phrase(), "60"]).unwrap();
+    assert_eq!(session[0], "41");
+    assert!(hash_of(JO).starts_with("$argon2id$v=19$m=19456,t=2,p=1$"));
+    assert!(call(&mut auth, &["auth.login", JO, phrase(), "60"]).is_ok());
+    // With nothing left to renew, a refusal is as quick as before.
+    assert!(auth.old_kinds().unwrap().is_empty());
+
+    // A password that is too short stays with its old hash until its owner
+    // chooses a new one through the mailbox.
+    let weak = made_elsewhere(argon2::Algorithm::Argon2id, 19_456, 3, short_phrase());
+    let short = "short@example.test";
+    assert_eq!(import(&mut auth, short, &weak, "1", "").unwrap()[8], "1");
+    assert_eq!(
+        call(&mut auth, &["auth.login", short, short_phrase(), "60"]),
+        Err("credentials")
+    );
+    assert_eq!(hash_of(short), weak);
+    assert_eq!(store.mails("password-reset-v1").len(), 1);
+    app(&store, &mut auth, "delete", &["42"]).unwrap();
+
+    // A number is one that no account has had, deleted ones included.
+    assert_eq!(import(&mut auth, ALEX, "", "0", "41"), Err("input"));
+    assert_eq!(import(&mut auth, ALEX, "", "0", "7"), Err("input"));
+    assert_eq!(import(&mut auth, ALEX, "", "0", "50").unwrap()[0], "50");
+    app(&store, &mut auth, "delete", &["50"]).unwrap();
+    assert_eq!(import(&mut auth, ALEX, "", "0", "50"), Err("input"));
+    assert_eq!(register(&mut auth, ALEX)[0], "51");
+    for id in ["0", "-3", "1000000000001", "05", "x"] {
+        assert_eq!(import(&mut auth, "x@example.test", "", "0", id), Err("input"), "{id}");
+    }
+    assert_eq!(import(&mut auth, "x@example.test", "", "yes", ""), Err("input"));
+
+    // Beyond the bounds nothing is kept, whatever the import asks.
+    let large = old.replace("m=65536", "m=65537");
+    let slow = old.replace("t=4", "t=5");
+    let costly = made_by_bcrypt(13, phrase());
+    for (n, hash) in [large.as_str(), slow.as_str(), costly.as_str(), "!", ""].into_iter().enumerate() {
+        let email = format!("person{n}@example.test");
+        assert_eq!(import(&mut auth, &email, hash, "1", "").unwrap()[8], "0", "{n}");
+        assert_eq!(
+            call(&mut auth, &["auth.login", &email, phrase(), "60"]),
+            Err("credentials")
+        );
+    }
+
+    // The same check for a program that keeps passwords of its own.
+    let verify = |password: &str, hash: &str, op: &str| {
+        super::crypto(&[op.into(), password.into(), hash.into()]).unwrap().remove(0)
+    };
+    assert_eq!(verify(phrase(), &old, "crypto.verifyOldPassword"), "1");
+    assert_eq!(verify(phrase(), &old, "crypto.verifyPassword"), "0");
+    assert_eq!(verify(other_phrase(), &old, "crypto.verifyOldPassword"), "0");
+    let own = hash_password(phrase()).unwrap();
+    assert_eq!(verify(phrase(), &own, "crypto.verifyOldPassword"), "1");
+    assert_eq!(verify(phrase(), &large, "crypto.verifyOldPassword"), "0");
+}
+
+/// A bcrypt hash as another system would have made it.
+fn made_by_bcrypt(cost: u32, password: &str) -> String {
+    bcrypt::hash_with_salt(password, cost, *b"a salt, 16 bytes")
+        .unwrap()
+        .format_for_version(bcrypt::Version::TwoY)
+}
+
+#[test]
+fn a_bcrypt_hash_is_kept_only_on_request_and_replaced_at_the_first_sign_in() {
+    let store = Store::new();
+    let mut auth = store.all();
+    let hash_of = |email: &str| -> String {
+        Connection::open(store.file())
+            .unwrap()
+            .query_row("SELECT password_hash FROM users WHERE address=?1", [email], |r| r.get(0))
+            .unwrap()
+    };
+    let import = |auth: &mut Identity, email: &str, hash: &str, keep: &str| {
+        app(&store, auth, "import", &[email, hash, "", "{}", "", "", keep, ""]).unwrap()
+    };
+    let old = made_by_bcrypt(4, phrase());
+    assert_eq!(import(&mut auth, "dropped@example.test", &old, "0")[8], "0");
+    assert_eq!(import(&mut auth, JO, &old, "1")[8], "1");
+    // Cost 12 is the most, and the broken `2x` of old PHP is not read.
+    assert_eq!(import(&mut auth, "most@example.test", &old.replace("$04$", "$12$"), "1")[8], "1");
+    assert_eq!(import(&mut auth, "more@example.test", &old.replace("$04$", "$13$"), "1")[8], "0");
+    assert_eq!(import(&mut auth, "broken@example.test", &old.replace("$2y$", "$2x$"), "1")[8], "0");
+    app(&store, &mut auth, "delete", &["3"]).unwrap();
+    // Passwords that a program keeps itself are not read this way.
+    let fields = ["crypto.verifyOldPassword".into(), phrase().into(), old.clone()];
+    assert_eq!(super::crypto(&fields).unwrap(), ["0"]);
+    // A wrong password takes as long as an unknown account.
+    for email in [JO, "nobody@example.test"] {
+        let start = Instant::now();
+        assert_eq!(
+            call(&mut auth, &["auth.login", email, other_phrase(), "60"]),
+            Err("credentials")
+        );
+        assert!(start.elapsed() >= Duration::from_millis(100), "{email}");
+    }
+    assert_eq!(hash_of(JO), old);
+    assert!(call(&mut auth, &["auth.login", JO, phrase(), "60"]).is_ok());
+    assert!(hash_of(JO).starts_with("$argon2id$v=19$m=19456,t=2,p=1$"));
+    assert!(call(&mut auth, &["auth.login", JO, phrase(), "60"]).is_ok());
+}
+
+#[test]
+fn a_project_may_lower_the_password_minimum_to_eight_and_no_further() {
+    let store = Store::new();
+    for (minimum, ok) in [(0, false), (7, false), (8, true), (15, true), (16, false)] {
+        let made = store.plain().with_password_minimum(Some(minimum));
+        assert_eq!(made.err(), (!ok).then_some("configuration"), "{minimum}");
+    }
+    let of = |length: usize| -> String { phrase().chars().take(length).collect() };
+    let register = |auth: &mut Identity, email: &str, password: &str| {
+        call(auth, &["auth.register", email, password, "", "{}"])
+    };
+    // Unset, the minimum is still 15, also for an imported password.
+    let mut auth = store.all();
+    assert_eq!(register(&mut auth, JO, &of(14)), Err("input"));
+    let old = made_by_bcrypt(4, &of(8));
+    app(&store, &mut auth, "import", &[ALEX, &old, "", "{}", "", "", "1", ""]).unwrap();
+    assert_eq!(
+        call(&mut auth, &["auth.login", ALEX, &of(8), "60"]),
+        Err("credentials")
+    );
+    drop(auth);
+
+    let mut auth = store.all().with_password_minimum(Some(8)).unwrap();
+    assert_eq!(register(&mut auth, JO, &of(7)), Err("input"));
+    assert!(register(&mut auth, JO, &of(8)).is_ok());
+    assert!(call(&mut auth, &["auth.login", JO, &of(8), "60"]).is_ok());
+    // The imported account signs in too, and its hash becomes ours.
+    assert!(call(&mut auth, &["auth.login", ALEX, &of(8), "60"]).is_ok());
+}
+
+fn kept(store: &Store, auth: &mut Identity, email: &str, hash: &str) {
+    let made = app(store, auth, "import", &[email, hash, "", "{}", "", "", "1", ""]).unwrap();
+    assert_eq!(made[8], "1", "{email}");
+}
+
+#[test]
+fn a_refusal_waits_only_after_a_password_was_checked() {
+    let store = Store::new();
+    let mut auth = store.all();
+    kept(&store, &mut auth, JO, &made_by_bcrypt(4, phrase()));
+    for _ in 0..5 {
+        assert!(call(&mut auth, &["auth.login", ALEX, other_phrase(), "60"]).is_err());
+    }
+    // An empty password, a bad address and a throttled address check nothing,
+    // so nothing has to be hidden and nothing holds the provider. A check
+    // would be seen, and a wait would take over a minute.
+    auth.costs.insert(String::new(), Duration::from_secs(60));
+    super::CHECKED.take();
+    for (email, password) in [(JO, ""), ("no address", phrase()), (ALEX, phrase())] {
+        let start = Instant::now();
+        assert_eq!(
+            call(&mut auth, &["auth.login", email, password, "60"]),
+            Err("credentials")
+        );
+        assert!(start.elapsed() < Duration::from_secs(30), "{email}");
+        assert!(super::CHECKED.take().is_empty(), "{email}");
+    }
+}
+
+#[test]
+fn every_refusal_takes_the_same_work() {
+    let store = Store::new();
+    let mut auth = store.all();
+    register(&mut auth, "own@example.test");
+    let bcrypt = made_by_bcrypt(4, phrase());
+    let held = [
+        ("a@example.test", bcrypt.replacen("$2b$", "$2a$", 1)),
+        ("b@example.test", bcrypt),
+        ("c@example.test", made_by_bcrypt(5, phrase())),
+        (
+            "d@example.test",
+            made_elsewhere(argon2::Algorithm::Argon2id, 8192, 1, phrase()),
+        ),
+        // Our settings with a salt of another length.
+        (
+            "e@example.test",
+            made_elsewhere(argon2::Algorithm::Argon2id, 19_456, 2, phrase()),
+        ),
+    ];
+    for (email, hash) in &held {
+        kept(&store, &mut auth, email, hash);
+    }
+    let checks = |auth: &mut Identity, email: &str| {
+        super::CHECKED.take();
+        assert_eq!(
+            call(auth, &["auth.login", email, other_phrase(), "60"]),
+            Err("credentials")
+        );
+        let mut checks = super::CHECKED.take();
+        checks.sort();
+        checks
+    };
+    // The first one also measures each kind.
+    checks(&mut auth, "first@example.test");
+    let unknown = checks(&mut auth, "nobody@example.test");
+    // Our own, one for both bcrypt versions of a cost, one more cost, argon2.
+    assert_eq!(unknown.len(), 4, "{unknown:?}");
+    for email in ["own@example.test"]
+        .into_iter()
+        .chain(held.iter().map(|(email, _)| *email))
+    {
+        assert_eq!(checks(&mut auth, email), unknown, "{email}");
+    }
+    for (email, _) in &held {
+        assert!(call(&mut auth, &["auth.login", email, phrase(), "60"]).is_ok());
+    }
+}
+
+#[test]
+fn an_imported_hash_of_our_settings_alone_takes_the_same_work() {
+    let store = Store::new();
+    let mut auth = store.all();
+    let hash = made_elsewhere(argon2::Algorithm::Argon2id, 19_456, 2, phrase());
+    kept(&store, &mut auth, JO, &hash);
+    let mut checks = |email: &str| {
+        super::CHECKED.take();
+        assert_eq!(
+            call(&mut auth, &["auth.login", email, other_phrase(), "60"]),
+            Err("credentials")
+        );
+        super::CHECKED.take()
+    };
+    let unknown = checks("nobody@example.test");
+    assert_eq!(unknown.len(), 1, "{unknown:?}");
+    assert_eq!(checks(JO), unknown);
+}
+
+#[test]
+fn a_right_password_refused_for_its_length_takes_the_same_work() {
+    let store = Store::new();
+    let mut auth = store.all();
+    let long = phrase().repeat(5);
+    assert!(long.len() > 72);
+    kept(&store, &mut auth, JO, &made_by_bcrypt(4, short_phrase()));
+    kept(&store, &mut auth, ALEX, &made_by_bcrypt(5, &long));
+    let mut checks = |email: &str, password: &str| {
+        super::CHECKED.take();
+        assert_eq!(
+            call(&mut auth, &["auth.login", email, password, "60"]),
+            Err("credentials")
+        );
+        let mut checks = super::CHECKED.take();
+        checks.sort();
+        checks
+    };
+    // The first one also measures each kind.
+    checks("first@example.test", other_phrase());
+    let unknown = checks("nobody@example.test", other_phrase());
+    assert_eq!(checks(JO, short_phrase()), unknown);
+    assert_eq!(checks(ALEX, &long), unknown);
+}
+
+#[test]
+fn the_wait_is_longer_than_the_slowest_hash_held_takes_here() {
+    let store = Store::new();
+    let mut auth = store.all();
+    let slowest = made_elsewhere(argon2::Algorithm::Argon2id, 65_536, 4, phrase());
+    kept(&store, &mut auth, JO, &slowest);
+    kept(&store, &mut auth, ALEX, &made_by_bcrypt(4, phrase()));
+    let start = Instant::now();
+    assert!(!super::verify_stored(other_phrase(), &slowest));
+    // Some room, as two runs are never the same.
+    let takes = start.elapsed() * 9 / 10;
+    for email in [JO, ALEX, "nobody@example.test"] {
+        let start = Instant::now();
+        assert_eq!(
+            call(&mut auth, &["auth.login", email, other_phrase(), "60"]),
+            Err("credentials")
+        );
+        assert!(start.elapsed() >= takes, "{email}");
+    }
+}
+
+#[test]
+fn one_fewer_checks_run_at_once_than_the_workers_that_serve() {
+    for (workers, checks) in [("1", 1), ("2", 1), ("3", 2), ("4", 3), ("04", 3), ("32", 31)] {
+        assert_eq!(turns(Some(workers), 64), checks, "{workers}");
+    }
+    // Without a usable count it is one.
+    assert_eq!(turns(None, 64), 1);
+    for text in [
+        "", "0", "33", "100", "-4", "+4", " 4", "4 ", "4\n", "4.0", "0x4", "four", "٤",
+        "99999999999999999999",
+    ] {
+        assert_eq!(turns(Some(text), 64), 1, "{text:?}");
+    }
+}
+
+#[test]
+fn no_more_checks_run_at_once_than_there_are_cores() {
+    for (workers, cores, checks) in [
+        ("8", 2, 2),
+        ("8", 7, 7),
+        ("8", 64, 7),
+        ("4", 2, 2),
+        ("32", 4, 4),
+        ("2", 8, 1),
+        ("8", 1, 1),
+        // A count of no cores still leaves one check.
+        ("8", 0, 1),
+    ] {
+        assert_eq!(turns(Some(workers), cores), checks, "{workers} {cores}");
+    }
+}
+
+#[test]
+fn the_worker_count_of_the_host_is_read_from_the_environment() {
+    const EXPECTED: &str = "KSCRIPT_TEST_TURNS";
+    if let Ok(expected) = std::env::var(EXPECTED) {
+        assert_eq!(Store::new().plain().turns.to_string(), expected);
+        return;
+    }
+    // Runs this test again in a process of its own, which has the variable.
+    let name = thread::current().name().unwrap().to_owned();
+    for (workers, checks) in [
+        (None, "1"),
+        (Some(""), "1"),
+        (Some("2"), "1"),
+        (Some("4"), "3"),
+        (Some("32"), "31"),
+        (Some("33"), "1"),
+    ] {
+        // No more than the cores of this machine.
+        let checks = checks.parse::<usize>().unwrap().min(cores()).to_string();
+        let mut again = std::process::Command::new(std::env::current_exe().unwrap());
+        again
+            .args(["--exact", &name])
+            .env(EXPECTED, &checks)
+            .env_remove(SERVE_WORKERS);
+        if let Some(workers) = workers {
+            again.env(SERVE_WORKERS, workers);
+        }
+        let done = again.output().unwrap();
+        let out = String::from_utf8_lossy(&done.stdout);
+        assert!(
+            done.status.success() && out.contains("1 passed"),
+            "{workers:?}: {out}"
+        );
+    }
+}
+
+#[test]
+fn forty_callers_at_once_with_old_hashes_get_a_turn_or_a_quick_refusal() {
+    // As a host with up to two workers leaves it, and as one with four does.
+    for checks in [1, 3] {
+        forty_callers(checks);
+    }
+}
+
+fn forty_callers(checks: i64) {
+    let store = Store::new();
+    let mut auth = store.all();
+    kept(&store, &mut auth, JO, &made_by_bcrypt(4, phrase()));
+    // Records the most turns that were ever held.
+    store.sql(
+        "CREATE TABLE held(turns INTEGER NOT NULL);
+         CREATE TRIGGER held_turns AFTER INSERT ON auth_attempts WHEN NEW.digest='turn'
+         BEGIN INSERT INTO held SELECT count(*) FROM auth_attempts WHERE digest='turn'; END",
+    );
+    let most = || -> i64 {
+        Connection::open(store.file())
+            .unwrap()
+            .query_row("SELECT max(turns) FROM held", [], |r| r.get(0))
+            .unwrap()
+    };
+    let emails = [JO, "nobody@example.test"];
+    auth.turns = checks;
+    let workers: Vec<Identity> = (0..40)
+        .map(|_| {
+            let mut worker = store.all();
+            worker.turns = checks;
+            worker
+        })
+        .collect();
+    let start = std::sync::Barrier::new(workers.len());
+    let answers: Vec<_> = std::thread::scope(|scope| {
+        let callers: Vec<_> = workers
+            .into_iter()
+            .enumerate()
+            .map(|(n, mut worker)| {
+                let start = &start;
+                scope.spawn(move || {
+                    start.wait();
+                    call(&mut worker, &["auth.login", emails[n % 2], other_phrase(), "60"])
+                })
+            })
+            .collect();
+        callers.into_iter().map(|c| c.join().unwrap()).collect()
+    });
+    for answer in &answers {
+        assert!(matches!(answer, Err("busy" | "credentials")), "{answer:?}");
+    }
+    assert!(answers.contains(&Err("busy")));
+    assert!(answers.contains(&Err("credentials")));
+    // How many overlap is up to the machine. That the last turn is given and
+    // none past it, `each_server_holds_to_the_turns_of_its_own_worker_count` shows.
+    assert!((1..=checks).contains(&most()), "{}", most());
+
+    // Every turn was given back. With every turn held, a known and an
+    // unknown account get the same refusal, and no attempt is counted.
+    assert_eq!(store.count("auth_attempts WHERE digest='turn'"), 0);
+    store.sql("DELETE FROM auth_attempts");
+    let hold = "INSERT INTO auth_attempts(digest,expires_at) VALUES('turn',unixepoch('subsec')+9)";
+    for _ in 0..checks {
+        store.sql(hold);
+    }
+    for email in emails {
+        for password in [phrase(), other_phrase()] {
+            assert_eq!(
+                call(&mut auth, &["auth.login", email, password, "60"]),
+                Err("busy")
+            );
+        }
+    }
+    assert_eq!(store.count("auth_attempts"), checks);
+    // A turn that was never given back runs out, and the old hash goes.
+    store.sql("UPDATE auth_attempts SET expires_at=0");
+    assert!(call(&mut auth, &["auth.login", JO, phrase(), "60"]).is_ok());
+    // Without old hashes there are no turns.
+    for _ in 0..checks {
+        store.sql(hold);
+    }
+    assert!(call(&mut auth, &["auth.login", JO, phrase(), "60"]).is_ok());
+}
+
+#[test]
+fn a_turn_that_cannot_be_asked_for_is_busy_and_not_counted() {
+    let store = Store::new();
+    let mut auth = store.all();
+    kept(&store, &mut auth, JO, &made_by_bcrypt(4, phrase()));
+    let writer = Connection::open(store.file()).unwrap();
+    // Longer than the provider waits for the database.
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let sign = |auth: &mut Identity| call(auth, &["auth.login", JO, phrase(), "60"]).map(|_| ());
+    assert_eq!(sign(&mut auth), Err("busy"));
+    writer.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(store.count("auth_attempts"), 0);
+    assert_eq!(sign(&mut auth), Ok(()));
+}
+
+#[test]
+fn each_server_holds_to_the_turns_of_its_own_worker_count() {
+    let store = Store::new();
+    let mut two = store.all();
+    register(&mut two, ALEX);
+    kept(&store, &mut two, JO, &made_by_bcrypt(4, phrase()));
+    let mut four = store.all();
+    four.turns = 3;
+    let held = "auth_attempts WHERE digest='turn'";
+    let hold = || {
+        store.sql(
+            "INSERT INTO auth_attempts(digest,expires_at) VALUES('turn',unixepoch('subsec')+9)",
+        )
+    };
+    let wrong = |auth: &mut Identity| call(auth, &["auth.login", ALEX, other_phrase(), "60"]);
+    hold();
+    assert_eq!(wrong(&mut two), Err("busy"));
+    assert_eq!(wrong(&mut four), Err("credentials"));
+    hold();
+    assert_eq!(wrong(&mut four), Err("credentials"));
+    // The last of three turns was taken and given back.
+    assert_eq!(store.count(held), 2);
+    hold();
+    assert_eq!(wrong(&mut four), Err("busy"));
+    // Turns that ran out free their places.
+    store.sql("UPDATE auth_attempts SET expires_at=0 WHERE digest='turn'");
+    assert_eq!(wrong(&mut two), Err("credentials"));
+    assert_eq!(store.count(held), 0);
+}
+
+#[test]
+fn two_first_sign_ins_at_once_both_succeed_with_two_turns() {
+    let store = Store::new();
+    let mut auth = store.all();
+    let old = made_elsewhere(argon2::Algorithm::Argon2id, 65_536, 4, phrase());
+    kept(&store, &mut auth, JO, &old);
+    let ready = std::sync::Barrier::new(2);
+    let both = [auth, store.all()];
+    thread::scope(|scope| {
+        let ready = &ready;
+        let signing: Vec<_> = both
+            .into_iter()
+            .map(|mut auth| {
+                auth.turns = 2;
+                scope.spawn(move || {
+                    ready.wait();
+                    call(&mut auth, &["auth.login", JO, phrase(), "60"]).map(|_| ())
+                })
+            })
+            .collect();
+        for one in signing {
+            assert_eq!(one.join().unwrap(), Ok(()));
+        }
+    });
+    assert_eq!(store.count("auth_attempts WHERE digest='turn'"), 0);
+}
+
+#[test]
+fn a_signed_in_check_without_a_turn_is_not_counted() {
+    let store = Store::new();
+    let mut auth = store.all();
+    register(&mut auth, JO);
+    let session = sign_in(&mut auth, JO, phrase(), "");
+    store.sql(&format!(
+        "UPDATE users SET password_hash='{}';
+         DELETE FROM auth_attempts;
+         INSERT INTO auth_attempts(digest,expires_at) VALUES('turn',unixepoch('subsec')+9)",
+        made_by_bcrypt(4, phrase())
+    ));
+    let change = [phrase(), other_phrase()];
+    assert_eq!(
+        post(&mut auth, "auth.deleteAccount", &session, &[phrase()]),
+        Err("busy")
+    );
+    assert_eq!(
+        post(&mut auth, "auth.changePassword", &session, &change),
+        Err("busy")
+    );
+    assert_eq!(store.count("auth_attempts"), 1);
+    // A turn that ends later than a new one would is dropped. An attempt that
+    // is refused gives its turn back.
+    store.sql("UPDATE auth_attempts SET expires_at=unixepoch('subsec')+3600");
+    for _ in 0..6 {
+        assert_eq!(
+            post(&mut auth, "auth.deleteAccount", &session, &[other_phrase()]),
+            Err("credentials")
+        );
+    }
+    assert_eq!(store.count("auth_attempts WHERE digest='turn'"), 0);
+    store.sql("DELETE FROM auth_attempts");
+    assert!(post(&mut auth, "auth.changePassword", &session, &change).is_ok());
+}
+
+#[test]
+fn a_bcrypt_password_over_72_bytes_is_reset_and_never_taken_over() {
+    let store = Store::new();
+    let mut auth = store.all();
+    let long = format!("{}{}", phrase().repeat(4), "the end that bcrypt never read");
+    assert!(long.len() > 72);
+    let old = made_by_bcrypt(4, &long);
+    kept(&store, &mut auth, JO, &old);
+    let other = format!("{}{}", &long[..72], "another end");
+    assert_eq!(
+        call(&mut auth, &["auth.login", JO, &other, "60"]),
+        Err("credentials")
+    );
+    assert_eq!(
+        call(&mut auth, &["auth.login", JO, &long, "60"]),
+        Err("credentials")
+    );
+    let stored: String = Connection::open(store.file())
+        .unwrap()
+        .query_row("SELECT password_hash FROM users", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(stored, old);
+    assert_eq!(store.mails("password-reset-v1").len(), 1);
+    // 72 bytes are all checked, so such a password is taken over.
+    let whole = long[..72].to_owned();
+    kept(&store, &mut auth, ALEX, &made_by_bcrypt(4, &whole));
+    assert!(call(&mut auth, &["auth.login", ALEX, &whole, "60"]).is_ok());
+}
+
+#[test]
+fn the_second_of_two_first_sign_ins_at_once_asks_again() {
+    let store = Store::new();
+    let mut auth = store.all();
+    let old = made_elsewhere(argon2::Algorithm::Argon2id, 65_536, 4, phrase());
+    kept(&store, &mut auth, JO, &old);
+    let mut second = store.all();
+    let sign = |auth: &mut Identity| call(auth, &["auth.login", JO, phrase(), "60"]).map(|_| ());
+    std::thread::scope(|scope| {
+        let first = scope.spawn(move || sign(&mut auth));
+        // The second asks while the first is being checked.
+        while store.count("auth_attempts WHERE digest='turn'") == 0 {
+            assert!(!first.is_finished());
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(sign(&mut second), Err("busy"));
+        assert_eq!(first.join().unwrap(), Ok(()));
+    });
+    assert_eq!(sign(&mut second), Ok(()));
 }
 
 #[test]

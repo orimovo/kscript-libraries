@@ -194,16 +194,26 @@ fn timed(fields: &[String], longest: u64) -> Result<(Arc<Flight>, &[String]), &'
 /// Turns frames into jobs, in order, on the thread that reads the pipe. That
 /// is why a cancel is seen while its read still runs, and never before it.
 #[derive(Default)]
-pub struct Intake(Option<Arc<Flight>>);
+pub struct Intake(Option<Arc<Flight>>, Vec<String>);
 
 impl Intake {
+    /// `notices` are what a host says in the start log of its site: a setting
+    /// that whoever runs it should see.
+    pub fn saying(notices: Vec<String>) -> Self {
+        Self(None, notices)
+    }
+
     pub fn accept(&mut self, mut fields: Vec<String>, data: Option<Vec<u8>>) -> Job {
         if data.is_some() {
             return Job::Call(fields, data);
         }
         match fields.first().map(String::as_str) {
             Some("features") => Job::Answer(match fields.len() {
-                1 => Ok([WITHIN, "bytes", STREAM].map(String::from).to_vec()),
+                1 => Ok([WITHIN, "bytes", STREAM]
+                    .map(String::from)
+                    .into_iter()
+                    .chain(self.1.iter().map(|notice| format!("say:{notice}")))
+                    .collect()),
                 _ => Err("input"),
             }),
             Some("cancel") => Job::Stop(self.cancel(&fields[1..])),
