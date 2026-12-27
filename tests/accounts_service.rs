@@ -1406,6 +1406,75 @@ fn the_wait_is_longer_than_the_slowest_hash_held_takes_here() {
 }
 
 #[test]
+fn forty_callers_at_once_with_old_hashes_get_a_turn_or_a_quick_refusal() {
+    let store = Store::new();
+    let mut auth = store.all();
+    kept(&store, &mut auth, JO, &made_by_bcrypt(4, phrase()));
+    // Records the most turns that were ever held.
+    store.sql(
+        "CREATE TABLE held(turns INTEGER NOT NULL);
+         CREATE TRIGGER held_turns AFTER INSERT ON auth_attempts WHEN NEW.digest='turn'
+         BEGIN INSERT INTO held SELECT count(*) FROM auth_attempts WHERE digest='turn'; END",
+    );
+    let most = || -> i64 {
+        Connection::open(store.file())
+            .unwrap()
+            .query_row("SELECT max(turns) FROM held", [], |r| r.get(0))
+            .unwrap()
+    };
+    let emails = [JO, "nobody@example.test"];
+    let workers: Vec<Identity> = (0..40).map(|_| store.all()).collect();
+    let start = std::sync::Barrier::new(workers.len());
+    let answers: Vec<_> = std::thread::scope(|scope| {
+        let callers: Vec<_> = workers
+            .into_iter()
+            .enumerate()
+            .map(|(n, mut worker)| {
+                let start = &start;
+                scope.spawn(move || {
+                    start.wait();
+                    call(&mut worker, &["auth.login", emails[n % 2], other_phrase(), "60"])
+                })
+            })
+            .collect();
+        callers.into_iter().map(|c| c.join().unwrap()).collect()
+    });
+    for answer in &answers {
+        assert!(matches!(answer, Err("busy" | "credentials")), "{answer:?}");
+    }
+    assert!(answers.contains(&Err("busy")));
+    assert!(answers.contains(&Err("credentials")));
+    assert!((1..=2).contains(&most()));
+
+    // Every turn was given back. With all of them held, a known and an
+    // unknown account get the same refusal, and no attempt is counted.
+    assert_eq!(store.count("auth_attempts WHERE digest='turn'"), 0);
+    store.sql(
+        "DELETE FROM auth_attempts;
+         INSERT INTO auth_attempts(digest,expires_at)
+         VALUES('turn',unixepoch('subsec')+60),('turn',unixepoch('subsec')+60)",
+    );
+    for email in emails {
+        for password in [phrase(), other_phrase()] {
+            assert_eq!(
+                call(&mut auth, &["auth.login", email, password, "60"]),
+                Err("busy")
+            );
+        }
+    }
+    assert_eq!(store.count("auth_attempts"), 2);
+    // A turn that was never given back runs out, and the old hash goes.
+    store.sql("UPDATE auth_attempts SET expires_at=0");
+    assert!(call(&mut auth, &["auth.login", JO, phrase(), "60"]).is_ok());
+    // Without old hashes there are no turns.
+    store.sql(
+        "INSERT INTO auth_attempts(digest,expires_at)
+         VALUES('turn',unixepoch('subsec')+60),('turn',unixepoch('subsec')+60)",
+    );
+    assert!(call(&mut auth, &["auth.login", JO, phrase(), "60"]).is_ok());
+}
+
+#[test]
 fn a_bcrypt_password_over_72_bytes_is_reset_and_never_taken_over() {
     let store = Store::new();
     let mut auth = store.all();

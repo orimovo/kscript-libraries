@@ -937,13 +937,71 @@ impl Identity {
         // Set once a password is about to be checked. What is refused before
         // that says nothing about an account, and nobody waits for it.
         let mut wait = None;
+        // Asked before the account is looked up and before the attempt is
+        // counted, so a refusal says nothing about the address and costs it
+        // nothing.
+        let turn = match self.old_kinds()?.is_empty() {
+            true => None,
+            false => Some(self.take_turn()?),
+        };
         let result = self.checked_password(email, password, guest, &mut wait, open);
         if result == Err("credentials")
             && let Some((start, floor)) = wait
         {
             pad(start, floor);
         }
+        if let Some(turn) = turn {
+            self.end_turn(turn);
+        }
         result
+    }
+
+    /// While the store holds hashes of another system, only `TURNS` password
+    /// checks run at once, counted across every worker. Any other is refused
+    /// at once with `busy`.
+    fn take_turn(&mut self) -> Result<i64, &'static str> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| "storage")?;
+        tx.execute(
+            "DELETE FROM auth_attempts WHERE digest=?1 AND expires_at<=unixepoch('subsec')",
+            [TURN],
+        )
+        .map_err(|_| "storage")?;
+        let turn = tx
+            .query_row(
+                "INSERT INTO auth_attempts(digest,expires_at)
+                 SELECT ?1,unixepoch('subsec')+?2
+                 WHERE (SELECT count(*) FROM auth_attempts WHERE digest=?1) < ?3
+                 RETURNING id",
+                params![TURN, TURN_SECONDS, TURNS],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|_| "storage")?;
+        tx.commit().map_err(|_| "storage")?;
+        turn.ok_or("busy")
+    }
+
+    /// The answer is already decided, so a turn that cannot be given back
+    /// is left to run out.
+    fn end_turn(&self, turn: i64) {
+        let _ = self
+            .db
+            .execute("DELETE FROM auth_attempts WHERE id=?1", [turn]);
+    }
+
+    /// `verify_stored` for someone already signed in. A hash of another
+    /// system takes a turn.
+    fn verify_in_turn(&mut self, password: &str, hash: &str) -> Result<bool, &'static str> {
+        if own_profile(hash).is_some() || hash == NO_PASSWORD {
+            return Ok(verify_stored(password, hash));
+        }
+        let turn = self.take_turn()?;
+        let verified = verify_stored(password, hash);
+        self.end_turn(turn);
+        Ok(verified)
     }
 
     fn checked_password(
@@ -1155,7 +1213,7 @@ impl Identity {
         validate_new_password(password, self.password_minimum)?;
         self.reserve_attempt(&attempt_key("verify", &address), None)?
             .ok_or("credentials")?;
-        if !verify_stored(current, &hash) {
+        if !self.verify_in_turn(current, &hash)? {
             return Err("credentials");
         }
         let next = hash_password(password)?;
@@ -1298,6 +1356,12 @@ const QUEUED: Duration = Duration::from_millis(50);
 const REFUSED: Duration = Duration::from_millis(100);
 /// The most kinds of old hashes that are measured.
 const OLD_KINDS: usize = 64;
+/// Password checks that run at once while old hashes are held.
+const TURNS: i64 = 2;
+/// A worker that stopped in its turn loses it after this.
+const TURN_SECONDS: i64 = 60;
+/// What a turn is stored under. No attempt has this digest.
+const TURN: &str = "turn";
 /// The bytes of a password that bcrypt reads.
 const BCRYPT_READS: usize = 72;
 
