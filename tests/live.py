@@ -26,7 +26,7 @@ from urllib.parse import urlencode
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from live_client import small, written
 from live_parts import parts
-from web import listening
+from web import check_uploads, listening
 from webstack import FORM, ROOT, SUFFIX, run
 
 PACKAGE = ROOT / "libraries/kscript-component"
@@ -369,7 +369,7 @@ def files(site, folder):
     for data, name, status in ((b"", "", 422), (PNG + bytes(3_010_000), "over.png", 422), (PNG + bytes(3_500_000), "far.png", 413)):
         assert send(data, name) == (status, "", ["photo"]), name
     assert send(PNG + bytes(2_500_000), "old.png", sealed="1.1.e30.0")[0] == 409
-    assert sorted(path.name for path in folder.iterdir()) == ["p100.png", "p2500000.png"]
+    check_uploads(folder, {folder / "p100.png", folder / "p2500000.png"})
 
 
 def policies(site, linked=STRICT):
