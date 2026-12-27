@@ -137,6 +137,7 @@ class Browser:
         client = http.client.HTTPConnection(*self.address, timeout=20)
         client.request("GET" if fields is None else "POST", path, None if fields is None else urlencode(fields), sent)
         reply = client.getresponse()
+        self.headers = reply.headers
         text = reply.read().decode()
         client.close()
         assert reply.status == expected, (path, expected, reply.status, text[:200])
@@ -254,6 +255,17 @@ def exercise(cli, provider, root, chromium):
             assert "Hello Jo" in page and "Örebro" in page and "Mallory" not in page
             (seconds,), = db("SELECT expires_at-unixepoch() FROM browsers WHERE user_id IS NOT NULL")
             assert 2591900 < seconds < 2592001
+            # While another password is being checked, an imported one is asked again.
+            (kept,), = db("SELECT password_hash FROM users")
+            db("UPDATE users SET password_hash=?", "$2b$04$" + "a" * 53)
+            db("INSERT INTO auth_attempts(digest,expires_at) VALUES('turn',unixepoch('subsec')+9)")
+            attempts = db("SELECT count(*) FROM auth_attempts")
+            later = Browser(address)
+            later.post("/login", 429, **account)
+            assert later.headers["Retry-After"] == "1"
+            assert db("SELECT count(*) FROM auth_attempts") == attempts
+            db("DELETE FROM auth_attempts WHERE digest='turn'")
+            db("UPDATE users SET password_hash=?", kept)
             jo.post("/profile", name="Jo B", city="Umeå")
             page = jo.send("/")
             assert "Hello Jo B" in page and "Umeå" in page
