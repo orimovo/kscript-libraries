@@ -34,7 +34,46 @@ def key(role, platform):
     return "native-" + hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
 
 
+# Cargo runs doctests separately. Only the three libtest harnesses transfer.
+DESKTOP_TESTS = {("lib", "kscript_desktop"): "test-desktop-lib",
+                 ("bin", "kscript-desktop"): "test-desktop-bin",
+                 ("test", "view"): "test-desktop-view"}
+
+
+def desktop_binaries(messages):
+    metadata = json.loads(read("cargo", "metadata", "--locked", "--no-deps", "--format-version", "1",
+                               "--manifest-path", "desktop/Cargo.toml"))
+    package, = metadata["packages"]
+    def target(item):
+        kind, = item["kind"]
+        return kind, item["name"]
+    expected = [target(item) for item in package["targets"] if item["test"]]
+    if sorted(expected) != sorted(DESKTOP_TESTS):
+        raise ValueError("Unexpected desktop test target")
+    paths = {}
+    for msg in messages:
+        if (msg["reason"] == "compiler-artifact" and msg["package_id"] == package["id"]
+                and msg["profile"]["test"] and msg["executable"]):
+            name = DESKTOP_TESTS[target(msg["target"])]
+            if name in paths:
+                raise ValueError("Duplicate test executable")
+            paths[name] = Path(msg["executable"])
+    if paths.keys() != set(DESKTOP_TESTS.values()):
+        raise ValueError("Missing test executable")
+    return paths
+
+
+def compile_desktop():
+    messages = read("cargo", "test", "--locked", "--manifest-path", "desktop/Cargo.toml",
+                    "--no-run", "--message-format=json-render-diagnostics")
+    Path("target-artifacts").mkdir(exist_ok=True)
+    for name, path in desktop_binaries(map(json.loads, messages.splitlines())).items():
+        shutil.copyfile(path, Path("target-artifacts") / name)
+
+
 def files(role, platform):
+    if role == "window-tests" and platform == "macos-x64":
+        return list(DESKTOP_TESTS.values())
     ext = ".exe" if platform.startswith("windows-") else ""
     if role == "window":
         return [f"kscript-desktop-{platform}{ext}"]
@@ -105,6 +144,22 @@ if __name__ == "__main__":
     role, platform = os.environ["NATIVE_ROLE"], os.environ["PLATFORM"]
     if command == "key":
         print("key=" + key(role, platform))
+    elif command == "compile-desktop":
+        compile_desktop()
+    elif command == "check-desktop":
+        manifest = ["--manifest-path", "desktop/Cargo.toml"]
+        subprocess.run(["cargo", "clippy", "--locked", "--all-targets", *manifest, "--", "-D", "warnings"],
+                       check=True)
+        tests = ["cargo", "test", "--locked", "--no-fail-fast", *manifest]
+        if os.environ.get("NATIVE_MODE") == "restored":
+            # Match Cargo's package cwd and --no-fail-fast, including doctests.
+            results = [subprocess.run([str(Path("prebuilt-native", name).resolve())], cwd="desktop").returncode
+                       for name in DESKTOP_TESTS.values()]
+            results.append(subprocess.run(tests + ["--doc"]).returncode)
+            if any(results):
+                raise SystemExit("Intel desktop tests failed")
+        else:
+            subprocess.run(tests, check=True)
     elif command == "compile-tests":
         compile_tests(sys.argv[2], ".exe" if platform.startswith("windows-") else "")
     elif command == "pack":

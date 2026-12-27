@@ -15,12 +15,12 @@ if [[ "$RUNNER_OS" == Windows ]]; then ext=.exe; fi
 binary="target/window/release/kscript-desktop$ext"
 if [[ ${NATIVE_MODE:-} == restored ]]; then
   binary="prebuilt-native/kscript-desktop-$platform$ext"
-  check_window
+  if [[ ${2:-} != --build-only ]]; then check_window; fi
 elif [[ "$RUNNER_OS" == Linux ]]; then
   if [[ ${NATIVE_MODE:-} != save ]]; then check_window; fi
   # The runner's C library is newer than that of many computers.
   RUSTUP_TOOLCHAIN='' bash tools/debian12.sh cargo "+$RUSTUP_TOOLCHAIN" "${build[@]:1}"
-elif [[ ${NATIVE_MODE:-} == save ]]; then
+elif [[ ${NATIVE_MODE:-} == save || ${2:-} == --build-only ]]; then
   "${build[@]}"
 else
   # Independent target directories. Overlap the single-unit release link

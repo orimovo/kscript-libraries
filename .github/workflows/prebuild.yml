@@ -108,6 +108,7 @@ jobs:
           - { os: ubuntu-24.04, platform: linux-x64, role: window }
           - { os: ubuntu-24.04-arm, platform: linux-arm64, role: window }
           - { os: macos-15-intel, platform: macos-x64, role: window }
+          - { os: macos-15-intel, platform: macos-x64, role: window-tests }
           - { os: macos-15, platform: macos-arm64, role: window }
           - { os: windows-2022, platform: windows-x64, role: window }
           - { os: windows-11-arm, platform: windows-arm64, role: window }
@@ -117,7 +118,7 @@ jobs:
       PLATFORM: ${{ matrix.platform }}
       NATIVE_ROLE: ${{ matrix.role }}
       NATIVE_MODE: save
-      RUSTUP_TOOLCHAIN: ${{ matrix.role == 'window' && '1.95.0' || '1.91.1' }}
+      RUSTUP_TOOLCHAIN: ${{ startsWith(matrix.role, 'window') && '1.95.0' || '1.91.1' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -128,7 +129,13 @@ jobs:
       - id: native-key
         shell: bash
         run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B tools/pr_native.py key >> "$GITHUB_OUTPUT"
-      - if: matrix.role != 'window' && matrix.platform != 'linux-x64'
+      - if: matrix.role == 'window-tests'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          shared-key: intel-window-tests
+          workspaces: desktop
+          save-if: false
+      - if: "!startsWith(matrix.role, 'window') && matrix.platform != 'linux-x64'"
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           shared-key: companions
@@ -141,6 +148,8 @@ jobs:
         run: |
           if [[ "$NATIVE_ROLE" == window ]]; then
             bash tools/window_program.sh "$PLATFORM"
+          elif [[ "$NATIVE_ROLE" == window-tests ]]; then
+            python3 -B tools/pr_native.py compile-desktop
           else
             bash tools/companions.sh "$NATIVE_ROLE"
           fi

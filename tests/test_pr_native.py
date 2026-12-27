@@ -40,6 +40,52 @@ class Native(unittest.TestCase):
             with self.assertRaises(ValueError):
                 pr_native.test_binary("services", [message])
 
+    def test_desktop_harnesses_cover_each_cargo_target_exactly_once(self):
+        targets = [dict(name=name, kind=[kind], test=True)
+                   for kind, name in (("lib", "kscript_desktop"), ("bin", "kscript-desktop"), ("test", "view"))]
+        package = dict(id="desktop", targets=targets)
+        messages = [dict(reason="compiler-artifact", package_id="desktop", profile=dict(test=True),
+                         target=item, executable=item["name"]) for item in targets]
+        with patch.object(pr_native, "read", side_effect=lambda *args: json.dumps(dict(packages=[package]))):
+            self.assertCountEqual(pr_native.desktop_binaries(messages), pr_native.files("window-tests", "macos-x64"))
+            for bad in (messages[:-1], messages + messages):
+                with self.assertRaises(ValueError):
+                    pr_native.desktop_binaries(bad)
+            targets.append(dict(name="extra", kind=["test"], test=True))
+            with self.assertRaises(ValueError):
+                pr_native.desktop_binaries(messages)
+
+    @unittest.skipIf(sys.platform == "win32", "POSIX Intel runner stand-ins")
+    def test_intel_clippy_all_harnesses_and_docs_are_mandatory(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "desktop").mkdir()
+            (root / "prebuilt-native").mkdir()
+            tools = pr_native.files("window-tests", "macos-x64")
+            for name in tools:
+                path = root / "prebuilt-native" / name
+                path.write_text(f'#!/bin/sh\necho {name} >> ../ran\n[ "$FAIL" != "{name}" ]\n')
+                path.chmod(0o755)
+            cargo = root / "cargo"
+            cargo.write_text('#!/bin/sh\necho "$*" >> ran\n[ "$FAIL" != "$1" ]\n')
+            cargo.chmod(0o755)
+            for fail in ("", *tools, "test", "clippy", "local"):
+                env = dict(os.environ, NATIVE_ROLE="window-tests", PLATFORM="macos-x64", FAIL=fail,
+                           PATH=f"{root}:/usr/bin:/bin", NATIVE_MODE="" if fail == "local" else "restored")
+                result = subprocess.run([sys.executable, ROOT / "tools/pr_native.py", "check-desktop"],
+                                        cwd=root, env=env, capture_output=True, timeout=10)
+                self.assertEqual(result.returncode == 0, fail in ("", "local"))
+                ran = (root / "ran").read_text().splitlines()
+                self.assertIn("clippy --locked --all-targets", ran[0])
+                if fail == "local":
+                    self.assertEqual(len(ran), 2)
+                    self.assertIn("test --locked --no-fail-fast", ran[1])
+                    self.assertNotIn("--doc", ran[1])
+                elif fail != "clippy":
+                    self.assertEqual(ran[1:-1], tools)
+                    self.assertIn("--doc", ran[-1])
+                (root / "ran").unlink()
+
     def test_install_is_complete_or_absent(self):
         names = pr_native.files("all", "windows-arm64")
         self.assertEqual(set(names), {"kscript-services-windows-arm64.exe", "kscript-registry-windows-arm64.exe",
@@ -67,7 +113,7 @@ class Native(unittest.TestCase):
                       "!inputs.stable_editor", "inputs.release_sha == ''", "inputs.compiler == ''"):
             self.assertIn(guard, key)
         self.assertNotIn("native-reuse", full.split("\n  tag:\n")[1])
-        self.assertEqual(full.count("      - *native-install"), 3)
+        self.assertEqual(full.count("      - *native-install"), 4)
         self.assertNotIn(": write", (ROOT / ".github/workflows/prebuild.yml").read_text())
 
     @unittest.skipIf(sys.platform == "win32", "POSIX stand-in for Windows test executables")

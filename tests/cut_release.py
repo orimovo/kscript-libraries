@@ -90,7 +90,7 @@ class Workflow(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
         self.assertIn('"$RELEASE_SHA" != "$GITHUB_SHA"', workflow)
         tag = workflow.split("\n  tag:\n")[1].split("\n  publish:\n")[0]
-        self.assertIn("needs: [libraries, mac-packages, compiler-tests, linux-packages, services, cost, host, desktop, desktop-intel-window, desktop-intel-host, desktop-intel, programs, versions, companion-linux]", tag)
+        self.assertIn("needs: [libraries, mac-packages, compiler-tests, linux-packages, services, cost, host, desktop, desktop-intel-window, desktop-intel-host, desktop-intel-tests, desktop-intel, programs, versions, companion-linux]", tag)
         self.assertIn("inputs.release_sha == github.sha", tag)
         self.assertIn("github.ref == 'refs/heads/main'", tag)
 
@@ -105,7 +105,7 @@ class Workflow(unittest.TestCase):
             "discover", "build", "catalog", "programs", "versions", "companions", "cost",
             "mac-package-host", "mac-package-shards", "mac-packages",
             "service-plan", "service-shards", "service-relay",
-            "desktop-intel", "desktop-intel-window", "desktop-intel-host",
+            "desktop-intel", "desktop-intel-window", "desktop-intel-host", "desktop-intel-tests",
             "host", "ci-ok", "tag", "publish", "companion-linux-build", "compiler-tests", "linux-packages"})
         for job in ("libraries", "services", "desktop"):
             # The service tests run the host that `host` builds for them.
@@ -115,6 +115,7 @@ class Workflow(unittest.TestCase):
                                for name in names)
             # Branch tests always build their own host before the same desktop suite.
             section = section.replace(" ${{ steps.install.outputs.installed == 'true' && '--prebuilt' || '' }}", "")
+            section = section.replace(" ${{ env.PLATFORM == 'macos-x64' && '--build-only' || '' }}", "")
             commands = set(re.findall(r"(?:cargo (?:test|build|clippy)|bash tools/\w+\.sh) .*?(?= - | \(| \w+: | \|\| |$)", section))
             if job == "services":
                 from scurry_services import COMMAND
@@ -199,7 +200,13 @@ class Workflow(unittest.TestCase):
         self.assertNotIn("cargo build", job("linux-packages"))
         linux = job("linux-packages")
         self.assertIn("fail-fast: false", linux)
-        self.assertIn("suite: [packages, browsers]", linux)
+        self.assertEqual(re.findall(r"suite: (\w+)", linux), ["packages", "browsers", "browsers"])
+        self.assertCountEqual(re.findall(r"suite: browsers, runtime: (\w+)", linux), ["vm", "built"])
+        self.assertIn('--browser-only --runtime "$RUNTIME"', linux)
+        self.assertIn("RUNTIME: ${{ matrix.runtime }}", linux)
+        windows = job("libraries")
+        self.assertIn("'[0,1,2,3]' || '[-1]'", windows)
+        self.assertIn("tools/windows_packages.py verify", windows)
         self.assertIn("if: matrix.suite == 'packages'", linux)
         self.assertIn("if: matrix.suite == 'browsers'", linux)
         branch = (ROOT / ".github/workflows/branch.yml").read_text().split("\n  libraries:\n")[1].split("\n  service-build:\n")[0]
@@ -474,6 +481,9 @@ class Released(unittest.TestCase):
     def test_intel_windows_run_with_both_native_builds_before_packaging(self):
         self.assertEqual(self.needs("desktop-intel"), {"discover", "desktop-intel-host", "desktop-intel-window"})
         self.assertIn("desktop-intel", self.needs("programs"))
+        self.assertIn("desktop-intel-tests", self.needs("programs"))
+        self.assertFalse(self.needs("desktop-intel-tests"))
+        self.assertIn("pr_native.py check-desktop", self.jobs["desktop-intel-tests"])
         for build in ("desktop-intel-window", "desktop-intel-host"):
             self.assertEqual(self.needs(build), {"discover"})
         for name in ("desktop-intel", "desktop-intel-window", "desktop-intel-host"):

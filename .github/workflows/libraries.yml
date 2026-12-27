@@ -421,6 +421,7 @@ jobs:
       - *native-reuse
       - *native-install
       - &window-cache
+        if: env.PLATFORM != 'macos-x64' || steps.native-install.outputs.mode != 'restored'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ env.PLATFORM }}
@@ -432,7 +433,7 @@ jobs:
         shell: bash
         env:
           NATIVE_MODE: ${{ steps.native-install.outputs.mode }}
-        run: bash tools/window_program.sh "$PLATFORM"
+        run: bash tools/window_program.sh "$PLATFORM" ${{ env.PLATFORM == 'macos-x64' && '--build-only' || '' }}
       - &window-upload
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
@@ -498,6 +499,32 @@ jobs:
       - *intel-save
       - *window-upload
 
+  # Independent of the release link and GUI checks. Keep Cargo doctests
+  # and linting live even when every test executable comes from Preflight.
+  desktop-intel-tests:
+    permissions: *native-permissions
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    env:
+      RUSTUP_TOOLCHAIN: 1.95.0
+      NATIVE_ROLE: window-tests
+      PLATFORM: macos-x64
+    steps:
+      - *desktop-checkout
+      - *desktop-rust
+      - *native-key
+      - *native-reuse
+      - *native-install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          shared-key: intel-window-tests
+          workspaces: desktop
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - name: Lint and run desktop unit, integration and documentation tests
+        env:
+          NATIVE_MODE: ${{ steps.native-install.outputs.mode }}
+        run: python3 -B tools/pr_native.py check-desktop
+
   desktop-intel-host:
     permissions: *test-host-permissions
     needs: discover
@@ -549,7 +576,7 @@ jobs:
   # The digests of the programs that a command gets from this release. They are
   # part of the catalogue, so its signature covers them.
   programs:
-    needs: [catalog, companions, companion-linux-build, desktop, desktop-intel]
+    needs: [catalog, companions, companion-linux-build, desktop, desktop-intel, desktop-intel-tests]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -629,6 +656,8 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-2022]
+        # Keep a single local build for main, release and custom compilers.
+        worker: ${{ fromJSON(((github.event_name == 'push' && startsWith(github.ref, 'refs/heads/mergify/merge-queue/')) || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && inputs.compiler == '' && !inputs.stable_editor && inputs.release_sha == '')) && '[0,1,2,3]' || '[-1]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -658,7 +687,19 @@ jobs:
         shell: bash
         env:
           PYTHONUTF8: "1"
-        run: bash tools/test_packages.sh toolchain/target/release/kscript
+          WORKER: ${{ matrix.worker }}
+        run: |
+          set -euo pipefail
+          packages() { bash tools/test_packages.sh toolchain/target/release/kscript || return $?; }
+          if [[ "$WORKER" == -1 ]]; then
+            packages
+          else
+            mkdir .windows-packages
+            KSCRIPT_SERVICE_LIST=.windows-packages/inventory.txt packages
+            python -B tools/windows_packages.py plan "$WORKER"
+            KSCRIPT_SERVICE_SELECTION=.windows-packages/selected.txt KSCRIPT_SERVICE_TIMINGS=.windows-packages/timings.txt packages
+            python -B tools/windows_packages.py verify "$WORKER"
+          fi
 
   # Compile once while the catalogue and native workers start independently.
   mac-package-host:
@@ -723,7 +764,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [packages, browsers]
+        include:
+          - { suite: packages }
+          - { suite: browsers, runtime: vm }
+          - { suite: browsers, runtime: built }
     env:
       KSCRIPT_CATALOG: ${{ github.workspace }}/target/catalog/kscript-libraries-v1.json
     runs-on: ubuntu-24.04
@@ -754,16 +798,17 @@ jobs:
           PYTHONUTF8: "1"
         run: bash tools/test_packages.sh toolchain/target/release/kscript
       # The one dependency has a fixed version and runs no install script.
-      - name: Test live components in three browsers
+      - name: Test live components in three browsers on ${{ matrix.runtime }}
         if: matrix.suite == 'browsers'
         shell: bash
         env:
           BROWSERS: chromium,firefox,webkit
+          RUNTIME: ${{ matrix.runtime }}
         run: |
           set -euo pipefail
           npm install --prefix "$RUNNER_TEMP/browser" --ignore-scripts --no-audit --no-fund playwright@1.62.1
           "$RUNNER_TEMP/browser/node_modules/.bin/playwright" install --with-deps chromium firefox webkit
-          NODE_PATH="$RUNNER_TEMP/browser/node_modules" python3 -B tests/live.py toolchain/target/release/kscript --browser-only
+          NODE_PATH="$RUNNER_TEMP/browser/node_modules" python3 -B tests/live.py toolchain/target/release/kscript --browser-only --runtime "$RUNTIME"
 
   # Enumerate from the existing service script while its binaries build.
   service-plan:
@@ -918,7 +963,7 @@ jobs:
   # The one check the shared Mergify queue requires (orimovo/mergify-config).
   ci-ok:
     if: always()
-    needs: [discover, build, catalog, companion-linux-build, companion-linux, companions, host, desktop, desktop-intel-window, desktop-intel-host, desktop-intel, programs, mac-package-host, mac-package-shards, mac-packages, libraries, compiler-tests, linux-packages, service-plan, service-shards, service-relay, services, cost, versions]
+    needs: [discover, build, catalog, companion-linux-build, companion-linux, companions, host, desktop, desktop-intel-window, desktop-intel-host, desktop-intel-tests, desktop-intel, programs, mac-package-host, mac-package-shards, mac-packages, libraries, compiler-tests, linux-packages, service-plan, service-shards, service-relay, services, cost, versions]
     permissions:
       actions: read
     runs-on: ubuntu-24.04
@@ -939,7 +984,7 @@ jobs:
 
   tag:
     # A version tag is never moved, so it waits for every test.
-    needs: [libraries, mac-packages, compiler-tests, linux-packages, services, cost, host, desktop, desktop-intel-window, desktop-intel-host, desktop-intel, programs, versions, companion-linux]
+    needs: [libraries, mac-packages, compiler-tests, linux-packages, services, cost, host, desktop, desktop-intel-window, desktop-intel-host, desktop-intel-tests, desktop-intel, programs, versions, companion-linux]
     if: (github.event_name == 'push' || inputs.stable_editor || inputs.release_sha == github.sha) && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
