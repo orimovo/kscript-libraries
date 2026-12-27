@@ -128,7 +128,7 @@ def check(kscript, root):
     probe(example + """
 let target: docker.Environment = docker.target(plan, image)
 let deployment = docker.deploy("production", target)
-assert(deployment->keys() == ["args", "input", "program", "required"])
+assert(deployment->keys()->sortBy(fn(key) => key) == ["args", "input", "program", "required"])
 assert(deployment.program == "docker" and deployment.required == ["TOKEN"])
 assert(deployment.args == ["compose", "--project-name", "production", "--file", "-", "up", "--detach", "--no-build", "--wait"])
 assert(deployment.input == docker.compose(plan, image))

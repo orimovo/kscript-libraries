@@ -220,7 +220,7 @@ def exercise(cli, root, slug, compose):
     cases = (package / "tests/plans.test.kscript").read_text(encoding="utf-8")
     source = snippet + f'''
 let result = environment.deploy("staging", target)
-assert(result->keys() == ["args", "input", "program", "required"])
+assert(result->keys()->sortBy(fn(key) => key) == ["args", "input", "program", "required"])
 assert(result.args == {json.dumps(args)})
 assert(result.required == {json.dumps(required)})
 echo result.input
