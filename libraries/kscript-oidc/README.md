@@ -69,7 +69,7 @@ Treat `authTime` as the provider's claim, never as input from the request. A pro
 
 - Claims are kept as they were at the sign-in, 4,096 bytes in all. A claim that would pass that is left out. `email` cannot be named: it has its own field.
 - ⚠️ Key records on `subject`, never on a claim that the person can change at the provider.
-- A sign-in has ten minutes to finish.
+- A sign-in has ten minutes to finish. The operator may allow up to an hour with [`signInSeconds`](../../services/README.md).
 - Needs `kscript-services` 0.1.0-rc.37.
 
 ## Cookies
