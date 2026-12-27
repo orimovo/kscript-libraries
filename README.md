@@ -137,7 +137,7 @@ Push the branch and read its run:
 
 CI builds the test host with thin LTO and 16 codegen units, like the language CI developer build. Only the compiler's debug test harness skips optimisation of its temporary programs. The deployed cost check and published native tools keep their release settings. The failure log test builds a native program while independent web tests run on the same machine. Ecosystem runs keep the original order for their shared results file.
 
-On Intel macOS, CI builds the desktop release binary and its debug compiler on separate Intel runners. A third Intel runner tests both artifacts together before packaging. The compiler artifact stays out of the release catalogue.
+On Intel macOS, CI builds the desktop release binary and its debug compiler on separate Intel runners. The release build overlaps Clippy and the unit tests in separate target directories. A third Intel runner checks application files alongside the window tests before packaging. Only one test opens windows at a time. The compiler artifact stays out of the release catalogue.
 
 The live tests run Chromium, Firefox and WebKit concurrently. Each browser gets its own server and upload directory for each of the VM and standalone runs. The native companion jobs cache services and registry in separate Cargo targets because the cache action removes dependencies outside each workspace before saving. Linux release binaries still come from a separate Debian build.
 

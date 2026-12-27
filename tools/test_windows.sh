@@ -41,7 +41,17 @@ window="target-artifacts/kscript-desktop-$1$ext"
 # Artifacts and copies can lose it.
 chmod +x "$window"
 # Which files of a project an app takes. No window opens, so it needs no OpenGL.
-check "${runner[@]}" -B tests/app_files.py "$cli" "$window" toolchain
+files_pid=""
+if [[ "$1" == macos-x64 && "${2:-}" == --prebuilt ]]; then
+  # This suite has a private KSCRIPT_HOME and opens no windows. Keep the
+  # actual windows in sequence so they never compete for focus.
+  "${runner[@]}" -B tests/app_files.py "$cli" "$window" toolchain &
+  files_pid=$!
+  # Also reap it if a foreground command fails under set -e.
+  trap 'wait "$files_pid" || true' EXIT
+else
+  check "${runner[@]}" -B tests/app_files.py "$cli" "$window" toolchain
+fi
 # These computers have no graphics card, and Windows itself only OpenGL 1.1.
 # MSYS2, which the runner brings, has Mesa, which draws without a card.
 if [[ "$RUNNER_OS" == Windows ]]; then
@@ -79,4 +89,8 @@ if [[ "$RUNNER_OS" != Windows ]]; then
   check python3 -B tests/desktop_editor.py "$cli"
 fi
 check "${runner[@]}" -B tests/desktop_samples.py "$cli" "$window"
+if [[ -n "$files_pid" ]]; then
+  trap - EXIT
+  check wait "$files_pid"
+fi
 exit "$failed"
