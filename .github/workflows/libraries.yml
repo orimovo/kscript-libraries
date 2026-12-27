@@ -526,39 +526,24 @@ jobs:
           KSCRIPT_TEST_PART: ${{ matrix.part }}
           STABLE_EDITOR: ${{ inputs.stable_editor }}
           COMPILER_VERSION: ${{ needs.discover.outputs.version }}
-        run: bash tools/test_services.sh toolchain/target/release/kscript target/native/kscript-services-linux-x64
-
-  # Every relay case (plan step 25), VM and standalone, with the services built
-  # from this tree and the compiler of the other jobs. Nothing else runs them.
-  # About six minutes of it is the real 30 s pairing and 5 min idle limits.
-  relay:
-    needs: [discover, companion-linux-build, host]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: orimovo/kscript-lang
-          ref: ${{ needs.discover.outputs.compiler }}
-          path: toolchain
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: host-linux-x64-${{ needs.discover.outputs.compiler }}
-          path: toolchain/target/release
-      # An artifact loses it.
-      - run: chmod +x toolchain/target/release/kscript*
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: native-linux-x64
-          path: target/native
-      - name: Run every relay case
+        # Run the real 30 s pairing and 5 min idle checks on one runner
+        # alongside independent service tests. Both results gate publication.
         run: |
-          chmod 700 target/native/kscript-services-linux-x64
-          python3 -B examples/relay/check.py toolchain/target/release/kscript target/native/kscript-services-linux-x64
+          set -euo pipefail
+          relay=""
+          if [[ "$KSCRIPT_TEST_PART" == deaths ]]; then
+            chmod 700 target/native/kscript-services-linux-x64
+            (
+              unset KSCRIPT_CATALOG STABLE_EDITOR COMPILER_VERSION KSCRIPT_TEST_PART
+              python3 -B examples/relay/check.py toolchain/target/release/kscript target/native/kscript-services-linux-x64
+              echo "Relay passed in ${SECONDS}s"
+            ) &
+            relay=$!
+          fi
+          status=0
+          bash tools/test_services.sh toolchain/target/release/kscript target/native/kscript-services-linux-x64 || status=$?
+          if [[ -n "$relay" ]]; then wait "$relay" || status=$?; fi
+          exit "$status"
 
   # What the web libraries cost a deployed application: instructions to start and
   # for each request, and memory, against the baseline of the compiler that this
@@ -611,7 +596,7 @@ jobs:
   # The one check the shared Mergify queue requires (orimovo/mergify-config).
   ci-ok:
     if: always()
-    needs: [discover, build, catalog, companion-linux-build, companion-linux, companions, host, desktop, programs, libraries, compiler-tests, linux-packages, services, relay, cost, versions]
+    needs: [discover, build, catalog, companion-linux-build, companion-linux, companions, host, desktop, programs, libraries, compiler-tests, linux-packages, services, cost, versions]
     permissions:
       actions: read
     runs-on: ubuntu-24.04
@@ -632,7 +617,7 @@ jobs:
 
   tag:
     # A version tag is never moved, so it waits for every test.
-    needs: [libraries, compiler-tests, linux-packages, services, relay, cost, host, desktop, programs, versions, companion-linux]
+    needs: [libraries, compiler-tests, linux-packages, services, cost, host, desktop, programs, versions, companion-linux]
     if: (github.event_name == 'push' || inputs.stable_editor || inputs.release_sha == github.sha) && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
