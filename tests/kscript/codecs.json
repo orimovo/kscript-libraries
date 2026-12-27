@@ -1,0 +1,26 @@
+{
+ "expected": "tag=tea%2Ccoffee&tag=%E9%9B%AA&note=",
+ "assertions": "\nlet sample = \"tag=tea%2Ccoffee&tag=%E9%9B%AA&note=\"\nassert(toCsv(sample) == 'tag,\"tea,coffee\"' + \"\\r\\ntag,雪\\r\\nnote,\")\nassert(toQuery(toCsv(sample)) == sample)\nassert(toCsv(\"tag=%FF\") == null)\nassert(toCsv(\"tag=%00\") == null)\nassert(toQuery(null) == null)\nassert(toQuery('tag,\"open') == null)\nassert(toQuery(\"one,column,extra\") == null)\nassert(toQuery(toCsv(\"\")) == \"\")\nassert(toCsv(\"tag=tea+time\") == \"tag,tea+time\")\nlet formData = toCsv(\"tag=tea+time&tag=%2B\", form: true)\nassert(formData == \"tag,tea time\\r\\ntag,+\")\nassert(toQuery(formData, form: true) == \"tag=tea+time&tag=%2B\")\necho \"passed\"\n",
+ "refused": [
+  [
+   "echo hostRead(\"secret\")",
+   "KS_CALL"
+  ],
+  [
+   "echo csv.control(\"\")",
+   "KS_PRIVATE"
+  ],
+  [
+   "echo query.unescape(\"x\", false)",
+   "KS_PRIVATE"
+  ],
+  [
+   "echo csv.decode(42)",
+   "KS_TYPE"
+  ],
+  [
+   "echo query.encode(\"x\")",
+   "KS_TYPE"
+  ]
+ ]
+}
