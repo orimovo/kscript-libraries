@@ -289,7 +289,8 @@ jobs:
       - &window-cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: ${{ env.WINDOW_CACHE || env.PLATFORM }}
+          key: ${{ env.PLATFORM }}
+          shared-key: ${{ env.WINDOW_CACHE }}
           workspaces: ${{ env.WINDOW_WORKSPACES || 'desktop' }}
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - &window-build
@@ -336,7 +337,8 @@ jobs:
       RUSTUP_TOOLCHAIN: 1.95.0
       PLATFORM: macos-x64
       # Retain the Intel release dependencies as well as the test build.
-      WINDOW_CACHE: macos-x64-window
+      # Include the old desktop job ID to reuse its main-branch cache.
+      WINDOW_CACHE: macos-x64-window-desktop
       WINDOW_WORKSPACES: "desktop\ndesktop -> ../target/window"
     steps:
       - *desktop-checkout

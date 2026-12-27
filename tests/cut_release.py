@@ -306,6 +306,8 @@ class Released(unittest.TestCase):
         for name in ("desktop-intel", "desktop-intel-window", "desktop-intel-host"):
             self.assertIn("runs-on: macos-15-intel", self.jobs[name])
         self.assertIn("PLATFORM: macos-x64", self.jobs["desktop-intel-window"])
+        self.assertIn("shared-key: ${{ env.WINDOW_CACHE }}", self.jobs["desktop"])
+        self.assertIn("WINDOW_CACHE: macos-x64-window-desktop", self.jobs["desktop-intel-window"])
         self.assertIn("*window-build", self.jobs["desktop-intel-window"])
         self.assertIn("*window-upload", self.jobs["desktop-intel-window"])
         for name in ("desktop-intel-host", "desktop-intel"):
