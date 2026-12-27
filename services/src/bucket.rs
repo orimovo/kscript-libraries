@@ -396,6 +396,16 @@ impl Buckets {
                 none(vec![])
             }
             ("bucket.create", []) => {
+                // Some servers, AWS in us-east-1 among them, answer 200 when the
+                // bucket is yours already, so it is looked for first. A key that
+                // may not look goes on to ask.
+                let look = Request {
+                    method: "HEAD",
+                    ..Default::default()
+                };
+                if self.send(name, look, millis, flight)?.success() {
+                    return none(vec!["0".into()]);
+                }
                 let region = self.place(name)?.region.clone();
                 let body = match region.as_str() {
                     "us-east-1" | "auto" => String::new(),
