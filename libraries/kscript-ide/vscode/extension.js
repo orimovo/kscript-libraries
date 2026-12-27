@@ -157,6 +157,14 @@ async function activate(context) {
   let documents = new Map();
   const registrations = [];
   const output = window.createOutputChannel('KScript Language Server', { log: true });
+  let protocol;
+  // Only a person's own settings count. A workspace value is never read.
+  const personal = key => workspace.getConfiguration('kscript').inspect?.('server.' + key)?.globalValue;
+  function tracer() {
+    if (personal('trace') !== true) return;
+    if (!protocol) context.subscriptions.push(protocol = window.createOutputChannel('KScript Protocol'));
+    return line => protocol.appendLine(line.length > 4000 ? line.slice(0, 4000) + ' …' : line);
+  }
   const status = window.createStatusBarItem(vscode.StatusBarAlignment.Right);
   status.command = 'kscript.showOutput';
   status.name = 'KScript Language Server';
@@ -219,7 +227,8 @@ async function activate(context) {
       return restart();
     }),
     workspace.onDidChangeConfiguration(event => {
-      if (event.affectsConfiguration('kscript.server.path') || event.affectsConfiguration('kscript.project.auto')) restart();
+      if (['server.path', 'server.extraArgs', 'server.trace', 'project.auto']
+        .some(key => event.affectsConfiguration('kscript.' + key))) restart();
       if (event.affectsConfiguration('kscript.codeLens.enabled')) lenses.fire();
     }),
     languages.registerCodeLensProvider(selector, {
@@ -310,7 +319,7 @@ async function activate(context) {
       granted = folders;
       output.info(['Starting ' + file + ' lsp --env dev', ...paths].join(' --workspace '));
       const connection = client(file, {
-        publish, folders,
+        publish, folders, extra: personal('extraArgs'), trace: tracer(),
         watch(patterns) {
           registrations.push(project.watchFiles(folders, patterns, changes => {
             index?.changed();

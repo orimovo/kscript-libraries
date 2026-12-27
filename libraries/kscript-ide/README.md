@@ -2,7 +2,7 @@
 
 Open a `.kscript` file in a trusted workspace with a KScript developer installation. Run `kscript ide install` to install the prebuilt VSIX. No npm setup or build step is required.
 
-The extension looks for `~/.kscript/bin/kscript` (`kscript.exe` on Windows). For a custom installation, set **KScript › Server: Path** (`kscript.server.path`) in your user settings to the absolute executable path. The server restarts when the setting changes. Remote windows use the installation on their workspace host.
+The extension looks for `~/.kscript/bin/kscript` (`kscript.exe` on Windows). For a custom installation, set **KScript › Server: Path** (`kscript.server.path`) in your user settings to the absolute executable path. The server restarts when the setting changes. `kscript.server.extraArgs` adds words to `kscript lsp` and `kscript.server.trace` writes the protocol messages to the **KScript Protocol** output. Both are your own settings; a workspace cannot set them. Remote windows use the installation on their workspace host.
 
 ## Getting started
 

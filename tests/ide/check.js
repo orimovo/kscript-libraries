@@ -11,7 +11,13 @@ const rich = process.env.KSCRIPT_TEST_EDITOR === 'yes';
 const dir = path.join(root, 'extension');
 const manifest = require(path.join(dir, 'package.json'));
 assert.equal(manifest.capabilities.untrustedWorkspaces.supported, false);
-assert.equal(manifest.contributes.configuration.properties['kscript.server.path'].scope, 'machine');
+for (const key of ['path', 'extraArgs', 'trace']) {
+  assert.equal(manifest.contributes.configuration.properties['kscript.server.' + key].scope, 'machine');
+}
+const { extraArguments } = require(path.join(dir, 'lsp.js'));
+assert.deepEqual(extraArguments(['--x', 1]), ['--x']);
+assert.deepEqual(extraArguments(undefined), []);
+assert.throws(() => extraArguments(['--workspace', '/']), /cannot name folders/);
 assert.deepEqual(manifest.contributes.languages.map(l => l.extensions), [['.kscript']]);
 assert.equal(manifest.contributes.keybindings[0].key, 'ctrl+f5');
 // A project must not turn on what a person turned off.

@@ -217,6 +217,21 @@
           "default": "",
           "markdownDescription": "Absolute path to the KScript developer executable. Leave empty to use `~/.kscript/bin/kscript` (`kscript.exe` on Windows). The language server restarts after changing this setting."
         },
+        "kscript.server.extraArgs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "scope": "machine",
+          "default": [],
+          "markdownDescription": "Extra words for `kscript lsp`. Set them in your user or machine settings; a workspace cannot. `--workspace` is refused."
+        },
+        "kscript.server.trace": {
+          "type": "boolean",
+          "scope": "machine",
+          "default": false,
+          "markdownDescription": "Write the messages to and from the language server to the **KScript Protocol** output. They contain your source text."
+        },
         "kscript.project.auto": {
           "type": "boolean",
           "scope": "application",
