@@ -81,7 +81,17 @@ async function open(browser, at, options, again = true) {
     page.on("console", message => { if (/Content.Security.Policy/i.test(message.text()) && !message.text().includes("/favicon.ico")) page.faults.push(message.text()); });
     page.on("request", request => { if (request.method() === "POST") page.posts.push(request); });
     try {
-        await page.goto(origin + at);
+        if (browser.browserType().name() === "firefox") {
+            // Firefox can send Playwright the initial about:blank load and
+            // miss the real one. Wait for the requested document's own load
+            // event to finish, including scripts and other resources.
+            await page.goto(origin + at, { waitUntil: "commit" });
+            await page.waitForFunction(url => location.href === url &&
+                document.readyState === "complete" &&
+                performance.getEntriesByType("navigation")[0]?.loadEventEnd > 0, origin + at);
+        } else {
+            await page.goto(origin + at);
+        }
     } catch (error) {
         // Playwright's Firefox now and then misses the first load of a new page:
         // the document is there and complete, and Playwright has not heard of
