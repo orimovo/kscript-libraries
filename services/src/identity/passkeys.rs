@@ -140,7 +140,7 @@ fn seconds() -> Result<i64, &'static str> {
 fn unnamed<T>(result: Result<T, &'static str>) -> Result<T, &'static str> {
     result.map_err(|word| match word {
         "storage" | "random" | "crypto" | "clock" | "input" | "full" | "missing" | "denied"
-        | "operation" | "credentials" => word,
+        | "operation" | "credentials" | "busy" => word,
         word => {
             let _ = writeln!(std::io::stderr(), "Passkey refused: {word}");
             "credentials"

@@ -4,7 +4,7 @@ use super::{
     Identity, Life, NO_PASSWORD, Purpose, Reply, address, attempt_key, bcrypt_hash, bound, digest,
     guests,
     hash_password, is_token, mailer, other_profile, own_profile, passkeys, replace_password, revoke,
-    sweep_browsers, token, tokens, validate_new_password, verify_stored, with_tokens,
+    sweep_browsers, token, tokens, validate_new_password, with_tokens,
 };
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use serde::Deserialize;
@@ -496,13 +496,11 @@ impl Identity {
             if hash == NO_PASSWORD {
                 return Err("credentials");
             }
-            attempt = Some(
-                self.reserve_attempt(&attempt_key("verify", &address), None)?
-                    .ok_or("credentials")?,
-            );
-            if !verify_stored(password, &hash) {
+            let (counted, verified) = self.verify_counted(&address, password, &hash)?;
+            if !verified {
                 return Err("credentials");
             }
+            attempt = Some(counted);
         }
         Ok(Confirmed {
             user,
