@@ -1508,7 +1508,9 @@ fn forty_callers(checks: i64) {
     }
     assert!(answers.contains(&Err("busy")));
     assert!(answers.contains(&Err("credentials")));
-    assert_eq!(most(), checks);
+    // How many overlap is up to the machine. That the last turn is given and
+    // none past it, `each_server_holds_to_the_turns_of_its_own_worker_count` shows.
+    assert!((1..=checks).contains(&most()), "{}", most());
 
     // Every turn was given back. With every turn held, a known and an
     // unknown account get the same refusal, and no attempt is counted.
