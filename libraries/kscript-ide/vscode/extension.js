@@ -13,6 +13,7 @@ const { registerHelpers } = require('./helpers');
 const { client } = require('./lsp');
 const project = require('./project');
 const { registerDocs } = require('./docs');
+const { blockFormatter } = require('./fences');
 const { range, registerProviders } = require('./providers');
 const { isTest, registerTests } = require('./testing');
 
@@ -167,6 +168,12 @@ async function activate(context) {
   visible();
   registerTests(context, invoke, activeFile);
   const docs = registerDocs(context, executable);
+  const formatBlocks = blockFormatter(vscode);
+  async function formatDocument(doc, options, token) {
+    const blocks = server && documents.get(doc.uri.toString()) === doc
+      && await formatBlocks(server, doc, token).catch(error => output.warn(error.message));
+    return blocks || format(doc, options, token);
+  }
 
   async function check() {
     const doc = await activeFile();
@@ -230,7 +237,7 @@ async function activate(context) {
       },
     }),
     commands.registerCommand('kscript.checkFile', check),
-    languages.registerDocumentFormattingEditProvider(selector, { provideDocumentFormattingEdits: format }));
+    languages.registerDocumentFormattingEditProvider(selector, { provideDocumentFormattingEdits: formatDocument }));
 
   function publish({ uri, version, diagnostics }) {
     const doc = documents.get(uri);

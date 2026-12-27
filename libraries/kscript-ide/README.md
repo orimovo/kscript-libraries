@@ -11,6 +11,7 @@ The extension looks for `~/.kscript/bin/kscript` (`kscript.exe` on Windows). For
 - **Debug Script** or **Start Debugging** (F5) launches the active file with `kscript debug --env dev`. Choose **KScript** if prompted. See [Debug a program](#debug-a-program).
 - **Check File** saves the active file and checks its dependency graph. Errors appear in Problems. A message about a different file includes its path.
 - **Format Document** formats the current buffer through the developer CLI. Review and save the result normally.
+- Text blocks tagged `html`, `css`, `sql`, `json`, `yaml`, `md`, `xml`, `js` or `ts` are formatted by the formatter your editor already has for that language. A block stays as typed without one, or when a filled-in piece such as `{id}` would change. **Format Project** leaves blocks as written.
 - **Run Tests** discovers `*.test.kscript` files across the workspace. Use **Run Tests in This File** or select a file in the Testing view. The CLI executes a file at a time. The Testing output lists individual cases, output and failures. A dirty test file is saved before execution.
 
 - **Run Command** lists supported commands reported by the installed binary. **Run Project**, **Check Project**, **Serve Site** and **Format Project** use the selected workspace. Check the proposed edits before saving formatted files.
