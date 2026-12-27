@@ -77,6 +77,14 @@ fn testLibraryTextIsEscaped() {
     assert(page->contains("--read"))
 }
 
+// A bundle can name a library that is built into the compiler and has no page.
+fn testLinksOnlyLibrariesWithAPage() {
+    let bundle = {name: "kscript/bundle", version: "1.0.0", dependencies: ["kscript/evil", "kscript/fmt"], functions: [], types: [], constants: []}
+    let page = docs.page(site()->set("libraries", [library(), bundle]), "/lib/bundle/", "")
+    assert(page->contains('lib/evil/">kscript/evil</a>') and page->contains("kscript/fmt"))
+    assert(not page->contains("lib/fmt/"))
+}
+
 fn testOnlyLocalAndHttpsLinks() {
     let page = docs.page(site(), "/lib/evil/", "")
     assert(not page->contains('href="javascript') and not page->contains('href="http://'))

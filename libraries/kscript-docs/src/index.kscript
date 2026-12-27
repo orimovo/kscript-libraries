@@ -618,8 +618,13 @@ fn libraryPage(site: map, library: map, path: string): string {
     if library.dependencies.length > 0 {
         body += " · Depends on "
         var links = []
+        // One that is built into the compiler has no page, so it is named only.
         for dep in library.dependencies {
-            links = links->push('<a href="' + html.escape(local("/lib/{librarySlug(dep)}/", context.root)) + '">' + html.escape(dep) + "</a>")
+            if site.libraries->count(fn(one) => one.name == dep) > 0 {
+                links = links->push('<a href="' + html.escape(local("/lib/{librarySlug(dep)}/", context.root)) + '">' + html.escape(dep) + "</a>")
+            } else {
+                links = links->push(html.escape(dep))
+            }
         }
         body += links->join(", ")
     }
