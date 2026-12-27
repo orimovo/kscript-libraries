@@ -228,9 +228,7 @@ jobs:
           path: target-artifacts
           if-no-files-found: error
 
-  # The compiler for Linux, built once for the jobs that only run it. They wait
-  # for companion-linux-build, which takes longer, so this adds no wait. A libraries
-  # job builds its own: there is one per system, and to wait would make it later.
+  # Build the Linux CLI once, alongside the Rust host tests and catalogue.
   host:
     needs: discover
     runs-on: ubuntu-24.04
@@ -245,12 +243,11 @@ jobs:
           ref: ${{ needs.discover.outputs.compiler }}
           path: toolchain
           persist-credentials: false
-      # The cache that the libraries job on Linux saves from main.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: libraries
           workspaces: toolchain -> target
-          save-if: false
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Build the host
         working-directory: toolchain
         # Same link settings as the compiler's CI developer tools.
@@ -358,7 +355,9 @@ jobs:
           path: target/catalog
           if-no-files-found: error
 
-  libraries:
+  # Exercise the catalogue in debug while the release CLIs build. Both
+  # suites gate the queue and publication independently on every platform.
+  compiler-tests:
     needs: [discover, catalog]
     env:
       KSCRIPT_CATALOG: ${{ github.workspace }}/target/catalog/kscript-libraries-v1.json
@@ -380,7 +379,7 @@ jobs:
           persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: libraries
+          shared-key: compiler-tests
           workspaces: toolchain -> target
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
@@ -401,6 +400,36 @@ jobs:
         run: >-
           cargo test --locked --features host,mcp,lsp,debug --test it --
           debug:: mcp:: lsp:: process:: connect:: io::
+
+  libraries:
+    needs: [discover, catalog]
+    env:
+      KSCRIPT_CATALOG: ${{ github.workspace }}/target/catalog/kscript-libraries-v1.json
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: orimovo/kscript-lang
+          ref: ${{ needs.discover.outputs.compiler }}
+          path: toolchain
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: libraries
+          workspaces: toolchain -> target
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: library-catalog
+          path: target/catalog
       - name: Build the host
         working-directory: toolchain
         # Same link settings as the compiler's CI developer tools.
@@ -413,9 +442,39 @@ jobs:
         env:
           PYTHONUTF8: "1"
         run: bash tools/test_packages.sh toolchain/target/release/kscript
+
+  linux-packages:
+    needs: [discover, catalog, host]
+    env:
+      KSCRIPT_CATALOG: ${{ github.workspace }}/target/catalog/kscript-libraries-v1.json
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: orimovo/kscript-lang
+          ref: ${{ needs.discover.outputs.compiler }}
+          path: toolchain
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: library-catalog
+          path: target/catalog
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: host-linux-x64-${{ needs.discover.outputs.compiler }}
+          path: toolchain/target/release
+      - run: chmod +x toolchain/target/release/kscript*
+      - name: Test packages on VM and standalone executables
+        shell: bash
+        env:
+          PYTHONUTF8: "1"
+        run: bash tools/test_packages.sh toolchain/target/release/kscript
       # The one dependency has a fixed version and runs no install script.
       - name: Test live components in three browsers
-        if: runner.os == 'Linux'
         shell: bash
         env:
           BROWSERS: chromium,firefox,webkit
@@ -552,7 +611,7 @@ jobs:
   # The one check the shared Mergify queue requires (orimovo/mergify-config).
   ci-ok:
     if: always()
-    needs: [discover, build, catalog, companion-linux-build, companion-linux, companions, host, desktop, programs, libraries, services, relay, cost, versions]
+    needs: [discover, build, catalog, companion-linux-build, companion-linux, companions, host, desktop, programs, libraries, compiler-tests, linux-packages, services, relay, cost, versions]
     permissions:
       actions: read
     runs-on: ubuntu-24.04
@@ -573,7 +632,7 @@ jobs:
 
   tag:
     # A version tag is never moved, so it waits for every test.
-    needs: [libraries, services, relay, cost, host, desktop, programs, versions, companion-linux]
+    needs: [libraries, compiler-tests, linux-packages, services, relay, cost, host, desktop, programs, versions, companion-linux]
     if: (github.event_name == 'push' || inputs.stable_editor || inputs.release_sha == github.sha) && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 5

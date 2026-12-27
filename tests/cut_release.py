@@ -89,7 +89,7 @@ class Workflow(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
         self.assertIn('"$RELEASE_SHA" != "$GITHUB_SHA"', workflow)
         tag = workflow.split("\n  tag:\n")[1].split("\n  publish:\n")[0]
-        self.assertIn("needs: [libraries, services, relay, cost, host, desktop, programs, versions, companion-linux]", tag)
+        self.assertIn("needs: [libraries, compiler-tests, linux-packages, services, relay, cost, host, desktop, programs, versions, companion-linux]", tag)
         self.assertIn("inputs.release_sha == github.sha", tag)
         self.assertIn("github.ref == 'refs/heads/main'", tag)
 
@@ -102,10 +102,10 @@ class Workflow(unittest.TestCase):
         # job to branch.yml or, when it does not belong there, to this list.
         self.assertEqual(jobs["required"] - jobs["branch"], {
             "discover", "build", "catalog", "programs", "versions", "companions", "relay", "cost",
-            "host", "ci-ok", "tag", "publish", "companion-linux-build"})
+            "host", "ci-ok", "tag", "publish", "companion-linux-build", "compiler-tests", "linux-packages"})
         for job in ("libraries", "services", "desktop"):
             # The service tests run the host that `host` builds for them.
-            names = [job] + (["host"] if job == "services" else [])
+            names = [job] + {"services": ["host"], "libraries": ["compiler-tests", "linux-packages"]}.get(job, [])
             code = re.sub(r"(?m)^ *#.*$", "", required)
             section = " ".join(" ".join(re.search(rf"(?ms)^  {name}:$(.*?)(?=^  [\w-]+:$|\Z)", code)[1].split()) + " - "
                                for name in names)
@@ -131,8 +131,26 @@ class Workflow(unittest.TestCase):
     def test_a_host_handed_on_is_of_the_compiler_under_test(self):
         workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
         names = re.findall(r"(?m)^ +name: (host-.+)$", workflow)
-        # Its upload and the two jobs that take it. Never `native-`, which a release collects.
-        self.assertEqual(names, ["host-linux-x64-${{ needs.discover.outputs.compiler }}"] * 3)
+        # Its upload and the three jobs that take it. Never `native-`, which a release collects.
+        self.assertEqual(names, ["host-linux-x64-${{ needs.discover.outputs.compiler }}"] * 4)
+
+    def test_compiler_and_package_checks_cover_all_three_platforms(self):
+        workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
+        def job(name):
+            return re.search(rf"(?ms)^  {name}:$(.*?)(?=^  [\w-]+:$|\Z)", workflow)[1]
+        self.assertIn("os: [ubuntu-24.04, macos-15, windows-2022]", job("compiler-tests"))
+        self.assertIn("cargo test --locked", job("compiler-tests"))
+        self.assertIn("os: [macos-15, windows-2022]", job("libraries"))
+        self.assertIn("runs-on: ubuntu-24.04", job("linux-packages"))
+        self.assertIn("needs: [discover, catalog, host]", job("linux-packages"))
+        self.assertIn("name: host-linux-x64-", job("linux-packages"))
+        self.assertNotIn("cargo build", job("linux-packages"))
+        self.assertIn("BROWSERS: chromium,firefox,webkit", job("linux-packages"))
+        for name in ("compiler-tests", "libraries", "linux-packages"):
+            self.assertIn("name: library-catalog", job(name))
+            self.assertIn("needs.discover.outputs.compiler", job(name))
+        for name in ("libraries", "linux-packages"):
+            self.assertIn("bash tools/test_packages.sh", job(name))
 
     def test_companions_cache_each_cargo_target_separately(self):
         # rust-cache prunes a target to the dependencies of one workspace at a time.
