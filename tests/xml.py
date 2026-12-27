@@ -12,7 +12,7 @@ import tempfile
 PACKAGE = Path(__file__).resolve().parents[1] / "libraries" / "kscript-xml"
 IMPORT = 'import "kscript/xml" as xml\n'
 VALID = r"""
-let doc = xml.read(" \t<root z = 'A&amp;B' a=\"&lt;&gt;&quot;&apos;\">Hi ☀ <_item-1.x/>!&amp;lt;</root >\n")
+let doc = xml.read(" \t<root a=\"&lt;&gt;&quot;&apos;\" z = 'A&amp;B'>Hi ☀ <_item-1.x/>!&amp;lt;</root >\n")
 assert(doc.name == "root" and doc.attributes.z == "A&B")
 assert(doc.attributes.a == "<>\"'")
 assert(doc.children[0] == "Hi ☀ " and doc.children[2] == "!&lt;")
