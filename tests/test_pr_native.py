@@ -113,7 +113,7 @@ class Native(unittest.TestCase):
                       "!inputs.stable_editor", "inputs.release_sha == ''", "inputs.compiler == ''"):
             self.assertIn(guard, key)
         self.assertNotIn("native-reuse", full.split("\n  tag:\n")[1])
-        self.assertEqual(full.count("      - *native-install"), 4)
+        self.assertEqual(full.count("      - *native-install"), 5)
         self.assertNotIn(": write", (ROOT / ".github/workflows/prebuild.yml").read_text())
 
     @unittest.skipIf(sys.platform == "win32", "POSIX stand-in for Windows test executables")
@@ -145,6 +145,35 @@ if [ "${PWD##*/}" = "$FAIL" ]; then exit 8; fi
                 for p in stage.iterdir():
                     p.unlink()
                 stage.rmdir()
+
+    @unittest.skipIf(sys.platform == "win32", "POSIX test harnesses")
+    def test_linux_restored_tests_keep_package_cwd_and_propagate_tls_failure(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for directory in ("services", "registry", "prebuilt-native"):
+                (root / directory).mkdir()
+            for name in pr_native.files("test", "linux-x64"):
+                tool = root / "prebuilt-native" / name
+                tool.write_text('#!/bin/sh\necho "${PWD##*/} $*" >> ../ran\nif [ "$1" = --ignored ]; then exit 7; fi\n')
+                tool.chmod(0o755)
+            env = dict(os.environ, RUNNER_OS="Linux", PLATFORM="linux-x64", NATIVE_MODE="restored")
+            result = subprocess.run(["bash", ROOT / "tools/companions.sh", "test"], cwd=root, env=env, timeout=10)
+            self.assertEqual(result.returncode, 7)
+            self.assertEqual((root / "ran").read_text().splitlines(), [
+                "services ", "registry ", "services --ignored --exact client::tls::https_certificate_validation"])
+
+    @unittest.skipIf(sys.platform == "win32", "POSIX stand-in for Cargo")
+    def test_independent_toolkit_checks_run_all_tests_and_propagate_failure(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            cargo = root / "cargo"
+            cargo.write_text('#!/bin/sh\necho "$1" >> ran\nif [ "$1" = test ]; then exit 9; fi\n')
+            cargo.chmod(0o755)
+            env = dict(os.environ, RUNNER_OS="macOS", PATH=f"{root}:/usr/bin:/bin")
+            result = subprocess.run(["bash", ROOT / "tools/window_program.sh", "macos-arm64", "--check-only"],
+                                    cwd=root, env=env, timeout=10)
+            self.assertEqual(result.returncode, 9)
+            self.assertEqual((root / "ran").read_text().splitlines(), ["clippy", "test"])
 
     @unittest.skipIf(sys.platform == "win32", "POSIX stand-in for Cargo")
     def test_window_restore_runs_clippy_and_tests(self):

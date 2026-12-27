@@ -204,17 +204,24 @@ jobs:
           if-no-files-found: error
 
   companion-linux:
+    permissions: *native-permissions
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
+      NATIVE_ROLE: test
       PLATFORM: linux-x64
       RUSTUP_TOOLCHAIN: 1.91.1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          fetch-depth: 2
           persist-credentials: false
       - run: rustup toolchain install 1.91.1 --profile minimal
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - *native-key
+      - *native-reuse
+      - *native-install
+      - if: steps.native-install.outputs.mode != 'restored'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: linux-x64
           workspaces: |
@@ -225,6 +232,8 @@ jobs:
         with:
           package: redis-server
       - run: bash tools/companions.sh test
+        env:
+          NATIVE_MODE: ${{ steps.native-install.outputs.mode }}
 
   companions:
     permissions: *native-permissions
@@ -425,7 +434,7 @@ jobs:
         shell: bash
         env:
           NATIVE_MODE: ${{ steps.native-install.outputs.mode }}
-        run: bash tools/window_program.sh "$PLATFORM" ${{ env.PLATFORM == 'macos-x64' && '--build-only' || '' }}
+        run: bash tools/window_program.sh "$PLATFORM" ${{ (env.PLATFORM == 'macos-x64' || (runner.os != 'Linux' && steps.native-install.outputs.mode == 'restored')) && '--build-only' || '' }}
       - &window-upload
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
@@ -458,7 +467,17 @@ jobs:
       - name: Open windows, and pack and open an app
         shell: bash
         env: *compiler-env
-        run: bash tools/test_windows.sh "$PLATFORM" ${{ steps.install.outputs.installed == 'true' && '--prebuilt' || '' }}
+        run: |
+          # The window tests have their own compiler home. Check the toolkit
+          # concurrently using its own cache, without competing for focus.
+          if [[ "$RUNNER_OS" != Linux && "${{ steps.native-install.outputs.mode }}" == restored ]]; then
+            (unset CARGO_HOME CARGO_PROFILE_DEV_DEBUG; bash tools/window_program.sh "$PLATFORM" --check-only) &
+            checks=$!
+          fi
+          status=0
+          bash tools/test_windows.sh "$PLATFORM" ${{ steps.install.outputs.installed == 'true' && '--prebuilt' || '' }} || status=$?
+          if [[ -n "${checks:-}" ]]; then wait "$checks" || status=$?; fi
+          exit "$status"
 
   # Intel macOS builds the two inputs independently. The exact release
   # window binary tested below is also the one collected by programs.
@@ -763,7 +782,8 @@ jobs:
 
   mac-packages:
     needs: [mac-package-host, mac-package-shards]
-    runs-on: macos-15
+    # The verifier reads receipts. Only the package executions require macOS.
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - *package-source
@@ -908,7 +928,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        index: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+        index: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:

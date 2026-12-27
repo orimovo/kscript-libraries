@@ -76,11 +76,18 @@ for tool in services registry; do
     run_tests
   fi
 done
-if [[ "$PLATFORM" == linux-x64 ]]; then
+if [[ "$PLATFORM" == linux-x64 && ${NATIVE_MODE:-} != save ]]; then
+  mkdir -p target
   export CARGO_TARGET_DIR="$PWD/target/services"
-  cargo test --locked --release --manifest-path services/Cargo.toml -- --ignored --exact client::tls::https_certificate_validation | tee target/tls-test.log
+  # Match Cargo's package cwd for the filtered runs, including when
+  # redis_server.py invokes the command in its disposable environment.
+  stores=(cargo test --locked --release --manifest-path services/Cargo.toml --)
+  if [[ ${NATIVE_MODE:-} == restored ]]; then
+    stores=(bash -c 'cd services && exec ../prebuilt-native/test-services "$@"' test-services)
+  fi
+  "${stores[@]}" --ignored --exact client::tls::https_certificate_validation | tee target/tls-test.log
   grep -F "test result: ok. 1 passed" target/tls-test.log
-  cargo test --locked --release --manifest-path services/Cargo.toml -- --ignored --exact storage::pg::tls::postgres_certificate_validation | tee target/pg-tls-test.log
+  "${stores[@]}" --ignored --exact storage::pg::tls::postgres_certificate_validation | tee target/pg-tls-test.log
   grep -F "test result: ok. 1 passed" target/pg-tls-test.log
   pgbin="$(pg_config --bindir)"
   pg="$(mktemp -d)"
@@ -97,27 +104,27 @@ if [[ "$PLATFORM" == linux-x64 ]]; then
   trap '"$pgbin/pg_ctl" -D "$pg/data" -m fast -w stop' EXIT
   KSCRIPT_TEST_POSTGRES_TLS="postgresql://kscript:disposable@localhost:54329/postgres?sslmode=require" \
     KSCRIPT_TEST_POSTGRES_CA="$pg/ca.pem" \
-    cargo test --locked --release --manifest-path services/Cargo.toml -- --ignored --exact storage::pg::tls::real_postgres_over_tls | tee target/pg-real-test.log
+    "${stores[@]}" --ignored --exact storage::pg::tls::real_postgres_over_tls | tee target/pg-real-test.log
   grep -F "test result: ok. 1 passed" target/pg-real-test.log
   KSCRIPT_TEST_POSTGRES="postgresql://kscript:disposable@127.0.0.1:54329/postgres" \
-    cargo test --locked --release --manifest-path services/Cargo.toml -- --ignored --exact storage::tests::postgres_writes_that_return_rows | tee target/pg-returning-test.log
+    "${stores[@]}" --ignored --exact storage::tests::postgres_writes_that_return_rows | tee target/pg-returning-test.log
   grep -F "test result: ok. 1 passed" target/pg-returning-test.log
   "$pgbin/createdb" -h "$pg" -p 54329 -U kscript casts
   KSCRIPT_TEST_POSTGRES="postgresql://kscript:disposable@127.0.0.1:54329/casts" \
-    cargo test --locked --release --manifest-path services/Cargo.toml -- --ignored --exact storage::tests::postgres_time_and_bytea_casts | tee target/pg-casts-test.log
+    "${stores[@]}" --ignored --exact storage::tests::postgres_time_and_bytea_casts | tee target/pg-casts-test.log
   grep -F "test result: ok. 1 passed" target/pg-casts-test.log
   "$pgbin/createdb" -h "$pg" -p 54329 -U kscript readonly
   KSCRIPT_TEST_POSTGRES="postgresql://kscript:disposable@127.0.0.1:54329/readonly" \
-    cargo test --locked --release --manifest-path services/Cargo.toml -- --ignored --exact storage::tests::postgres_queries_cannot_write | tee target/pg-readonly-test.log
+    "${stores[@]}" --ignored --exact storage::tests::postgres_queries_cannot_write | tee target/pg-readonly-test.log
   grep -F "test result: ok. 1 passed" target/pg-readonly-test.log
   "$pgbin/createdb" -h "$pg" -p 54329 -U kscript marked
   KSCRIPT_TEST_POSTGRES="postgresql://kscript:disposable@127.0.0.1:54329/marked" \
-    cargo test --locked --release --manifest-path services/Cargo.toml -- --ignored --exact reads::postgres_marked_queries_cannot_write | tee target/pg-marked-test.log
+    "${stores[@]}" --ignored --exact reads::postgres_marked_queries_cannot_write | tee target/pg-marked-test.log
   grep -F "test result: ok. 1 passed" target/pg-marked-test.log
   KSCRIPT_TEST_POSTGRES="postgresql://kscript:disposable@127.0.0.1:54329/postgres" \
     KSCRIPT_TEST_POSTGRES_TLS="postgresql://kscript:disposable@localhost:54329/postgres?sslmode=require" \
     KSCRIPT_TEST_POSTGRES_CA="$pg/ca.pem" \
-    cargo test --locked --release --manifest-path services/Cargo.toml -- --ignored --test-threads 1 cancel::postgres_cancel | tee target/pg-cancel-test.log
+    "${stores[@]}" --ignored --test-threads 1 cancel::postgres_cancel | tee target/pg-cancel-test.log
   grep -F "test result: ok. 2 passed" target/pg-cancel-test.log
   # One database for each, as they begin with an empty one.
   number=0
@@ -128,19 +135,18 @@ if [[ "$PLATFORM" == linux-x64 ]]; then
     number=$((number + 1))
     "$pgbin/createdb" -h "$pg" -p 54329 -U kscript "storage$number"
     KSCRIPT_TEST_POSTGRES="postgresql://kscript:disposable@127.0.0.1:54329/storage$number" \
-      cargo test --locked --release --manifest-path services/Cargo.toml -- --ignored --exact "storage::tests::$test" | tee target/pg-storage-test.log
+      "${stores[@]}" --ignored --exact "storage::tests::$test" | tee target/pg-storage-test.log
     grep -F "test result: ok. 1 passed" target/pg-storage-test.log
   done
   "$pgbin/createdb" -h "$pg" -p 54329 -U kscript jobs
   KSCRIPT_TEST_POSTGRES="postgresql://kscript:disposable@127.0.0.1:54329/jobs" \
-    cargo test --locked --release --manifest-path services/Cargo.toml -- jobs:: shared::
+    "${stores[@]}" jobs:: shared::
   KSCRIPT_TEST_POSTGRES="postgresql://kscript:disposable@localhost:54329/jobs?sslmode=require" \
     KSCRIPT_TEST_POSTGRES_CA="$pg/ca.pem" \
-    cargo test --locked --release --manifest-path services/Cargo.toml -- jobs:: shared::
+    "${stores[@]}" jobs:: shared::
   # Ubuntu's own package. The tests start a server of their own beside it.
   command -v redis-server || { sudo apt-get update -q; sudo apt-get install -y --no-install-recommends redis-server; }
   redis=(python3 -B tests/redis_server.py)
-  stores=(cargo test --locked --release --manifest-path services/Cargo.toml --)
   "${stores[@]}" --ignored --exact redis::tests::redis_certificate_validation | tee target/redis-tls-test.log
   grep -F "test result: ok. 1 passed" target/redis-tls-test.log
   # The 50 ms lock must still be held on the second SET. Keep the original

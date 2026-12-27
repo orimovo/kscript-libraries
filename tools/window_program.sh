@@ -9,6 +9,10 @@ check_window() {
   cargo clippy --locked --all-targets --manifest-path "$manifest" -- -D warnings || return $?
   cargo test --locked --no-fail-fast --manifest-path "$manifest"
 }
+if [[ ${2:-} == --check-only ]]; then
+  check_window
+  exit 0
+fi
 build=(cargo build --locked --release --manifest-path "$manifest" --target-dir target/window)
 ext=""
 if [[ "$RUNNER_OS" == Windows ]]; then ext=.exe; fi

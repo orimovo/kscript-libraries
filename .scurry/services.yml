@@ -1,5 +1,5 @@
 adapter: command
-workers: 10
+workers: 14
 history: .scurry/services.json
 history-key: libraries-services-v1
 build: python3 -B tools/scurry_services.py list

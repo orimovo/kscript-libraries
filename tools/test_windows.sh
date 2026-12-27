@@ -48,7 +48,7 @@ window="target-artifacts/kscript-desktop-$1$ext"
 chmod +x "$window"
 # Which files of a project an app takes. No window opens, so it needs no OpenGL.
 files_pid=""
-if [[ "$1" == macos-x64 && "${2:-}" == --prebuilt ]]; then
+if [[ "$RUNNER_OS" == macOS && "${2:-}" == --prebuilt ]]; then
   # This suite has a private KSCRIPT_HOME and opens no windows. Keep the
   # actual windows in sequence so they never compete for focus.
   "${runner[@]}" -B tests/app_files.py "$cli" "$window" toolchain &
