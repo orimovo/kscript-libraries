@@ -457,11 +457,11 @@ impl Confirmed {
     }
 }
 
+/// What removing an account leaves to do: names, and the messages to send.
+type Removed = (Vec<String>, Vec<(Purpose, String)>);
+
 /// Removes everything the store has of an account. Gives its last record.
-fn remove(
-    db: &Connection,
-    user: i64,
-) -> Result<(Vec<String>, Vec<(Purpose, String)>), &'static str> {
+fn remove(db: &Connection, user: i64) -> Result<Removed, &'static str> {
     let account = find(db, user)?;
     let mut messages = revoke(db, user, true)?;
     let notice = mailer::notice_key(&account[2]);
@@ -556,7 +556,7 @@ impl Identity {
     /// One transaction, then the messages that it made useless.
     pub(super) fn change(
         &mut self,
-        work: impl FnOnce(&Connection) -> Result<(Vec<String>, Vec<(Purpose, String)>), &'static str>,
+        work: impl FnOnce(&Connection) -> Result<Removed, &'static str>,
     ) -> Reply {
         let tx = self
             .db

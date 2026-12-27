@@ -1,0 +1,52 @@
+// tests/latex.py in KScript.
+import "./harness.kscript" as harness
+
+fn main(scratch: string) {
+    var app = harness.App(scratch: scratch, entry: "main.kscript")
+    let data = harness.data()
+
+    harness.localWithoutGrants(app, "kscript/latex")
+    harness.cli(app, "check")
+    let expected = harness.read("main.kscript")->after("```latex\n")->before("\n```")
+    harness.prints(app, expected)
+    harness.build(app, "example", expected, seconds: 10)
+
+    app = harness.App(scratch: scratch, entry: "formulas.test.kscript")
+    harness.cli(app, "lock")
+    let formulas = harness.cli(app, "run")["output"]->trim()
+    harness.expect(formulas == "latex", "formulas printed {formulas}")
+    harness.build(app, "formulas", "latex", seconds: 10)
+
+    app = harness.App(scratch: scratch, entry: "main.test.kscript")
+    fn probe(script: string) {
+        harness.write("main.test.kscript", data["import"] + script + "\n")
+    }
+    probe("")
+    harness.cli(app, "lock")
+    probe(data["limits"] + data["literal"] + "\n```")
+    harness.prints(app, data["literal"])
+    harness.build(app, "literal", data["literal"], seconds: 10)
+
+    var index = 0
+    for source in data["invalid"] {
+        probe("echo ```latex\n" + source + "\n```")
+        // A valid call can carry malformed LaTeX. Only execution runs the package.
+        harness.cli(app, "check")
+        harness.cli(app, "run", error: "KS_THROW")
+        if index == 0 { harness.build(app, "unbalanced", null, seconds: 10) }
+        index += 1
+    }
+
+    // A larger `most` than the check has is refused, as is a source over it.
+    for script in data["over"] {
+        probe(script)
+        harness.cli(app, "check")
+        harness.cli(app, "run", error: "KS_THROW")
+    }
+
+    for row in data["refused"] {
+        probe(row[0])
+        harness.cli(app, "check", error: row[1])
+    }
+    echo "LaTeX passed, {data["invalid"].length} malformed blocks rejected"
+}

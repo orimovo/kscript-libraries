@@ -1,0 +1,43 @@
+// tests/router.py in KScript.
+import "./harness.kscript" as harness
+
+fn main(scratch: string) {
+    let app = harness.App(scratch: scratch, entry: "main.test.kscript")
+    let data = harness.data()
+    harness.write("kscript.json", {schemaVersion: 1, dependencies: {"kscript/router": {path: "kscript-router"}}}->toJson())
+    fn probe(script: string) {
+        harness.write("main.test.kscript", data["import"] + script + "\n")
+    }
+
+    // Run the same assertions against a locked install and a standalone executable.
+    let cases = harness.read("kscript-router/src/router.test.kscript")
+    let names = harness.testNames(cases, /^fn (test[A-Z]\w*)\(\)/m)
+    harness.expect(cases->startsWith("import \"./index.kscript\" as router\n"), "header of the test file")
+    let example = harness.read("kscript-router/README.md")->after("```kscript\n")->before("\n```")
+    harness.expect(example->startsWith(data["import"]), "README example")
+    let calls = names->map(fn(name) => name + "()")->join("\n")
+    probe(example->after("\n") + "\n" + cases->after("\n") + "\n" + calls + "\necho \"passed\"")
+    harness.cli(app, "lock")
+    harness.localWithoutGrants(app, "kscript/router")
+    harness.cli(app, "check")
+    harness.prints(app, "passed")
+    harness.build(app, "positive", "passed")
+
+    var index = 0
+    for source in data["invalid"] {
+        probe(source)
+        harness.cli(app, "check")
+        harness.cli(app, "run", error: "KS_THROW")
+        if index == 0 { harness.build(app, "ambiguous", null) }
+        index += 1
+    }
+
+    for row in data["refused"] {
+        probe(row[0])
+        harness.cli(app, "check", error: row[1])
+    }
+
+    probe("echo router.table([])")
+    harness.drifts(app, "kscript-router/src/index.kscript")
+    echo "Router passed {names.length} suites, {data["invalid"].length} malformed inputs rejected"
+}

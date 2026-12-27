@@ -141,15 +141,25 @@ impl Provider {
 
     fn client(&self) -> (Oidc, Connection) {
         let db = Connection::open_in_memory().unwrap();
-        let settings: Settings = serde_json::from_value(json!({
+        let settings: Settings = serde_json::from_value(self.settings()).unwrap();
+        (Oidc::open(settings, &db).unwrap(), db)
+    }
+
+    fn settings(&self) -> Value {
+        json!({
             "issuer": self.issuer,
             "clientId": "site",
             "clientSecret": "fixture secret:+",
             "redirectUri": "https://site.test/auth/callback",
             "postLogoutRedirectUri": "https://site.test/",
-        }))
-        .unwrap();
-        (Oidc::open(settings, &db).unwrap(), db)
+        })
+    }
+
+    // A client with its own time to finish a sign-in, on a database in use.
+    fn waiting(&self, seconds: i64, db: &Connection) -> Result<Oidc, &'static str> {
+        let mut settings = self.settings();
+        settings["signInSeconds"] = json!(seconds);
+        Oidc::open(serde_json::from_value(settings).unwrap(), db)
     }
 
     fn requests(&self, path: &str) -> Vec<String> {
@@ -701,6 +711,61 @@ fn a_connection_closed_between_calls_does_not_fail_the_sign_in() {
     assert_eq!(finish(&mut client, &mut db, &started)[0], "signed_in");
 }
 
+fn pending_seconds(db: &Connection) -> i64 {
+    db.query_row(
+        "SELECT expires_at - started FROM oidc_logins ORDER BY rowid DESC LIMIT 1",
+        [],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+#[test]
+fn the_time_to_finish_a_sign_in_is_a_setting() {
+    let provider = Provider::start();
+    let (mut usual, mut db) = provider.client();
+    assert_eq!(call(&mut usual, &mut db, &["oidc.begin", "/"]).unwrap()[1], "600");
+    assert_eq!(pending_seconds(&db), 600);
+    let mut longer = provider.waiting(3600, &db).unwrap();
+    assert_eq!(call(&mut longer, &mut db, &["oidc.begin", "/"]).unwrap()[1], "3600");
+    assert_eq!(pending_seconds(&db), 3600);
+    for seconds in [59, 3601, 0, -1] {
+        assert_eq!(provider.waiting(seconds, &db).err(), Some("configuration"));
+    }
+}
+
+#[test]
+fn a_changed_setting_does_not_move_when_a_sign_in_began() {
+    let provider = Provider::start();
+    let (mut usual, mut db) = provider.client();
+    // Begun with the usual time and finished after the operator allowed an hour.
+    let started = start_step(&mut usual, &mut db, "login", "");
+    let mut longer = provider.waiting(3600, &db).unwrap();
+    let mut claims = provider.id_claims(&started.nonce);
+    claims["auth_time"] = json!(now().unwrap() - 600);
+    provider.answer(200, &provider.signer.token("JWT", &claims));
+    assert_eq!(finish(&mut longer, &mut db, &started)[0], "failed");
+    // A sign-in that an earlier version began has no start time kept.
+    let started = start_step(&mut usual, &mut db, "login", "");
+    db.execute("UPDATE oidc_logins SET started=NULL", []).unwrap();
+    let mut claims = provider.id_claims(&started.nonce);
+    claims["auth_time"] = json!(now().unwrap());
+    provider.answer(200, &provider.signer.token("JWT", &claims));
+    assert_eq!(finish(&mut usual, &mut db, &started)[0], "signed_in");
+}
+
+#[test]
+fn a_deletion_is_remembered_for_the_longest_sign_in() {
+    let provider = Provider::start();
+    let (mut client, mut db) = provider.client();
+    let notice = provider.signer.token("secevent+jwt", &provider.notice_claims("n1"));
+    call(&mut client, &mut db, &["oidc.notice", &notice]).unwrap();
+    let kept: i64 = db
+        .query_row("SELECT expires_at FROM oidc_purged", [], |r| r.get(0))
+        .unwrap();
+    assert!(kept >= now().unwrap() + MAX_LOGIN_SECONDS);
+}
+
 // Step-up sign-in: `prompt` and `maxAge` on begin, `auth_time` on finish.
 
 fn start_step(client: &mut Oidc, db: &mut Connection, prompt: &str, max_age: &str) -> Started {
@@ -800,10 +865,13 @@ fn a_fresh_auth_time_is_returned() {
     );
 }
 
+/// Changes the claims of a token, given the time now.
+type Claims = Box<dyn Fn(&mut Value, i64)>;
+
 #[test]
 fn a_missing_or_malformed_auth_time_fails_a_step_up() {
     for (prompt, max_age) in [("", "300"), ("login", ""), ("login", "300")] {
-        let cases: Vec<(&str, Box<dyn Fn(&mut Value, i64)>)> = vec![
+        let cases: Vec<(&str, Claims)> = vec![
             ("missing", Box::new(|_, _| {})),
             ("null", Box::new(|c, _| c["auth_time"] = Value::Null)),
             (
@@ -875,7 +943,7 @@ fn a_forced_prompt_needs_authentication_since_it_began() {
 
 #[test]
 fn a_bad_auth_time_is_dropped_when_no_step_up_was_asked_for() {
-    let cases: Vec<Box<dyn Fn(&mut Value, i64)>> = vec![
+    let cases: Vec<Claims> = vec![
         Box::new(|c, now| c["auth_time"] = json!(now.to_string())),
         Box::new(|c, _| c["auth_time"] = json!(-5)),
         Box::new(|c, now| c["auth_time"] = json!(now + 3600)),

@@ -1,0 +1,58 @@
+{
+ "import": "import \"kscript/mask\" as mask\n",
+ "expected": "2\n[0, 2, 0, 2]\n{x: o, y: x}\n{column: 1, layer: 0, row: 0, symbol: x, value: o}\npassed",
+ "invalid": [
+  "echo ```mask\n##\n#\n```",
+  "echo mask.docblock(\"\")",
+  "echo mask.docblock(\"  \\n  \")",
+  "echo mask.docblock(\"a\\tb\")",
+  "echo mask.docblock(\"ab\\ncd\\n\\nef\")",
+  "echo mask.docblock(\"a\"->repeat(257))",
+  "echo mask.docblock(\" \"->repeat(8192) + \"a\")",
+  "echo mask.define(\"\", \"x\")",
+  "echo mask.define(\"Empty\", \".\", {\".\": mask.any()})",
+  "echo mask.define(\"Multi\", \"xy\", {xy: 1})",
+  "echo mask.define(\"Unused\", \"x\", {y: 1})",
+  "echo mask.define(\"Unknown\", \"x\", {x: {any: false}})",
+  "echo mask.define(\"Null\", \"x\", {x: null})",
+  "echo mask.define(\"NoOptions\", \"x\", {x: []})",
+  "echo mask.capture([])",
+  "echo mask.capture([{}])",
+  "echo mask.find(\"x\", {layout: \"x\"})",
+  "echo mask.find(\"x\", [])",
+  "echo mask.find(\"x\", [mask.docblock(\"x\"), 1])",
+  "echo mask.find(\"a\", mask.docblock(\"a\\n\\nb\"))",
+  "echo mask.find(\"ab\\nc\", mask.docblock(\"a\"))",
+  "echo mask.find([], mask.docblock(\"a\"))",
+  "echo mask.find([[]], mask.docblock(\"a\"))",
+  "echo mask.find([[\"a\"], \"b\"], mask.docblock(\"a\"))",
+  "echo mask.find([1, null], mask.docblock(\"a\"))",
+  "echo mask.find(\"a\"->repeat(4097), mask.docblock(\"a\"))",
+  "echo mask.find(\"a\", mask.docblock(\"a\"), blank: {})",
+  "echo mask.find([\"a\"->repeat(257)], mask.docblock(\"a\"))",
+  "echo mask.find(\"x\", [mask.docblock(\"x\"), mask.docblock(\"x\"), mask.docblock(\"x\"), mask.docblock(\"x\"), mask.docblock(\"x\"), mask.docblock(\"x\"), mask.docblock(\"x\"), mask.docblock(\"x\"), mask.docblock(\"x\"), mask.docblock(\"x\"), mask.docblock(\"x\"), mask.docblock(\"x\"), mask.docblock(\"x\"), mask.docblock(\"x\"), mask.docblock(\"x\"), mask.docblock(\"x\"), mask.docblock(\"x\"), mask.docblock(\"x\"), mask.docblock(\"x\"), mask.docblock(\"x\"), mask.docblock(\"x\"), mask.docblock(\"x\"), mask.docblock(\"x\"), mask.docblock(\"x\"), mask.docblock(\"x\"), mask.docblock(\"x\"), mask.docblock(\"x\"), mask.docblock(\"x\"), mask.docblock(\"x\"), mask.docblock(\"x\"), mask.docblock(\"x\"), mask.docblock(\"x\"), mask.docblock(\"x\")])",
+  "echo mask.find(\"a\", mask.run(\"Run\", \"\"))",
+  "echo mask.run(\"Run\", \"abc\", symbol: \" \")",
+  "echo mask.find(\"a\\nb\", mask.run(\"Run\", \"ab\"), repeated)",
+  "echo mask.find(\"a\"->repeat(257), mask.run(\"Run\", \"a\"), repeated)",
+  "echo mask.find(\"a\", mask.run(\"Run\", \"abc\")->set(\"symbols\", {}))"
+ ],
+ "refused": [
+  [
+   "echo mask.docblock(42)",
+   "KS_TYPE"
+  ],
+  [
+   "let wrong: string = ```mask\nx\n```",
+   "KS_TYPE"
+  ],
+  [
+   "echo mask.grid(\"x\")",
+   "KS_PRIVATE"
+  ],
+  [
+   "echo hostRead(\"secret\")",
+   "KS_CALL"
+  ]
+ ]
+}

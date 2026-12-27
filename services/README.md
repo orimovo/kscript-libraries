@@ -146,12 +146,13 @@ Starting with `kscript-services` 0.1.0-rc.11, the provider can act as a relying 
 | `issuer` | `https`, or `http` on a loopback address for development. No trailing slash. Discovery must name the same issuer |
 | `scopes` | Defaults to `["profile", "email"]`. `openid` is always sent |
 | `sessionSeconds` | 60 to 2592000, default 2592000 |
+| `signInSeconds` | How long a person has to finish a sign-in at the provider, 60 to 3600, default 600. From 0.1.0-rc.41. Update all workers together before raising it, so that no account deletion is missed |
 | `browserOrigins` | Extra origins allowed for the authorization and logout pages. Token and key requests never leave the issuer's origin |
 | `claims` | Up to 16 further claims of the ID token that the application may read, such as `["picture", "groups"]`. Not `email`. From 0.1.0-rc.37 |
 
 - Starting with `kscript-services` 0.1.0-rc.13, `oidc.begin` takes `prompt` (`login` or empty) and `maxAge` (0 to 2592000 or empty). They are stored with the pending sign-in, sent as `prompt` and `max_age`, and make the callback require a sound `auth_time`. `finish` returns it as an eighth value, empty when absent. Pending sign-ins from an older store gain the two columns on open. See the [step-up rules](../libraries/kscript-oidc/README.md#step-up-sign-in). Tests: `cargo test --locked --manifest-path services/Cargo.toml oidc` and `python3 -B tests/oidc.py KSCRIPT SERVICE`.
 - Sessions live in the identity database. Only digests of session and login secrets are stored.
-- Signed back-channel messages need a `jti` and are accepted once. An account deletion also ends that account's sessions.
+- Signed back-channel messages need a `jti` and are accepted once. An account deletion also ends that account's sessions, and a sign-in of the same subject is refused for 61 minutes after it.
 - Each provider request has a 1.2-second limit, follows no redirect and reads at most 64 KiB.
 - Starting a sign-in needs no credentials. Rate limit the login route, for example with [kscript/shared](../libraries/kscript-shared/README.md). At most 16384 sign-ins are pending. A newer one then drops the oldest.
 - After a failed discovery or key request, the provider waits 10 seconds before trying again.
