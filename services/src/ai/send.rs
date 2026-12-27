@@ -503,7 +503,13 @@ mod tests {
         let ollama = |stop: &str| {
             json!({"message": {"content": "a"}, "done": true, "done_reason": stop}).to_string()
         };
-        let table: [(Adapter, &dyn Fn(&str) -> String, &[(&str, &str)]); 3] = [
+        /// An adapter, the reply it gives for a stop reason, and what each reason means.
+        type Case<'a> = (
+            Adapter,
+            &'a dyn Fn(&str) -> String,
+            &'a [(&'a str, &'a str)],
+        );
+        let table: [Case; 3] = [
             (
                 Adapter::Claude,
                 &claude,
