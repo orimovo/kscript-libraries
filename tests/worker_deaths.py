@@ -1,8 +1,8 @@
 """Kill workers and senders before each call that they make to the store, one after the other, then let
 others go on. The test itself ends the leases of the dead, so it hardly waits.
 
-Run with python3 -B tests/worker_deaths.py /path/to/kscript /path/to/kscript-services [postgresql://...] [--only PART].
-Without `--only` every part runs. An unknown PART lists the names. The parts run beside each other,
+Run with python3 -B tests/worker_deaths.py /path/to/kscript /path/to/kscript-services [postgresql://...] [--only=PART].
+Without `--only` every part runs. `--list` alone names them. The parts run beside each other,
 each in a store of its own, see BESIDE.
 """
 
@@ -26,6 +26,48 @@ from queue_insight import GRANTED, LIBS, NAMES
 BATCHES = 50
 # The places where programs stop in one store, over all parts. With fewer, a death was left out.
 PLACES = 1012
+# The least that each part has in one store. A run of one part checks its own share, and
+# together they are PLACES, so the named runs of CI miss no death either.
+LEAST = {
+    "aged-once": 0,
+    "aged-while-run": 12,
+    "bad": 43,
+    "counted-brittle": 14,
+    "counted-tough": 20,
+    "forgotten-brittle": 14,
+    "forgotten-by-the-dead": 38,
+    "forgotten-tough": 14,
+    "forgotten-twice": 38,
+    "gone": 70,
+    "gone-second-call": 36,
+    "gone-slow-sender": 35,
+    "gone-slow-worker": 36,
+    "gone-two-senders": 35,
+    "kept": 33,
+    "late-part": 1,
+    "late-worker": 1,
+    "listed-forget": 34,
+    "listed-rerun": 34,
+    "listed-while-moved": 21,
+    "long-list": 0,
+    "lost": 78,
+    "lost-second-call": 36,
+    "lost-slow-sender": 35,
+    "lost-slow-worker": 46,
+    "lost-two-senders": 35,
+    "oldest-again": 55,
+    "other-jobs-failures": 15,
+    "other-jobs-forget": 35,
+    "other-jobs-rerun": 39,
+    "refused-forget": 8,
+    "refused-rerun": 8,
+    "removed-while-run": 15,
+    "removed-while-run-alone": 13,
+    "run-again-twice": 55,
+    "single-job": 10,
+    "used-up": 0,
+}
+assert sum(LEAST.values()) == PLACES
 # How many parts run at once. Each has a process and a folder of its own, and a new store.
 # A part mostly waits for its programs, so there are more parts than the four CPUs of a runner.
 BESIDE = 12
@@ -835,6 +877,7 @@ let done = queue.work(Short, fn(text) => {ok: false, code: "late"}, maxIdlePolls
         "other-jobs-forget": lambda: other_jobs("forgetAll"),
     }
     if name is None:
+        assert set(parts) == set(LEAST), "each part needs its least number of places"
         return list(parts)
 
     private, service, relay, folder = prepare(cli, provider, root)
@@ -877,7 +920,8 @@ def main(cli, provider, stores, only, base):
                 raise
     for place in stores:
         kind = place.split(":")[0] if place else "a file"
-        assert only or seen[place] >= PLACES, f"{kind}: programs stopped at {seen[place]} places, not {PLACES}"
+        least = LEAST[only] if only else PLACES
+        assert seen[place] >= least, f"{kind}: programs stopped at {seen[place]} places, not {least}"
         print(f"Batches and failed jobs passed in {kind} with programs that stopped at {seen[place]} places")
 
 
@@ -885,7 +929,13 @@ if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("Run Python with assertions enabled")
     words = sys.argv[1:]
-    only = words.pop(words.index("--only") + 1) if "--only" in words else None
-    cli, provider, *addresses = [word for word in words if word != "--only"]
+    if words == ["--list"]:
+        print(*exercise(None, None, Path(), None))
+        raise SystemExit
+    if "--only" in words:
+        at = words.index("--only")
+        words[at:at + 2] = ["--only=" + words[at + 1]]
+    only = next((word.removeprefix("--only=") for word in words if word.startswith("--only=")), None)
+    cli, provider, *addresses = [word for word in words if not word.startswith("--only=")]
     with tempfile.TemporaryDirectory() as directory:
         main(Path(cli).resolve(), Path(provider).resolve(), places(None, addresses), only, Path(directory).resolve())

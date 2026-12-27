@@ -3,6 +3,7 @@
 Forms with files that reach a typed handler, small ones and ones no value could hold.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -408,7 +409,6 @@ def main():
         done = subprocess.run([kscript, "lock", "main.kscript"], cwd=app, capture_output=True, text=True)
         assert done.returncode != 0 and json.loads(done.stdout)["diagnostics"][0]["code"] == "KS_PRIVATE", done
 
-        slow(kscript, root)
         app = project(root, MAIN)
         (app / "who.kscript").write_text(WHO)
         subprocess.run([kscript, "lock", "main.kscript"], cwd=app, check=True, capture_output=True)
@@ -416,7 +416,7 @@ def main():
         subprocess.run([kscript, "build", "main.kscript", "--out", str(native), "--locked"], cwd=app, check=True, capture_output=True)
         served = lambda *grants: [kscript, "serve", "main.kscript", "--port", "0", *grants, "--locked"]
         built = lambda *grants: [str(native), "--serve", "--listen", "127.0.0.1:0", *grants]
-        for number, command in enumerate((served, built)):
+        def one(number, command):
             data = root / f"data{number}"
             data.mkdir()
             granted = command("--write", str(data), "--workers", "1")
@@ -445,7 +445,15 @@ def main():
             with listening(command(), app, 1) as address:
                 assert post(address, "/albums", form(text("title", "t"), file("photo", "a", PNG)))[0] == 500
                 assert post(address, "/single", form(file("file", "x", b"\xff" * (1 << 20))))[0] == 413
-        many(kscript, root)
+
+        # A folder each for the projects that they make, so the waits overlap.
+        for name in ("s", "m"):
+            (root / name).mkdir()
+        with ThreadPoolExecutor(4) as pool:
+            running = [pool.submit(slow, kscript, root / "s"), pool.submit(many, kscript, root / "m"),
+                       pool.submit(one, 0, served), pool.submit(one, 1, built)]
+            for each in running:
+                each.result()
     print("file uploads: VM and standalone passed")
 
 

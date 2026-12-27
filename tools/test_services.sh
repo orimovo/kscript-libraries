@@ -96,18 +96,22 @@ postgres=$KSCRIPT_TEST_POSTGRES
 unset KSCRIPT_TEST_POSTGRES
 # Each generator has a temporary home. Only make_files uses our PostgreSQL
 # socket. new_projects starts a server of its own.
-make_files() {
+# CI shares the service checks out by their names, so a long script gives each of
+# its parts a name. A plain run keeps them in one process, side by side.
+in_parts() {
+  local script=$1 part parts
+  shift
   if [[ -n "${KSCRIPT_SERVICE_LIST:-}${KSCRIPT_SERVICE_SELECTION:-}" ]]; then
-    local groups group
-    groups=$(command python3 -B tests/make_files.py --list)
-    for group in $groups; do
-      python3 -B tests/make_files.py "$cli" "$service" "$postgres" "--only=$group" || return $?
+    parts=$(command python3 -B "$script" --list)
+    for part in $parts; do
+      "$@" "--only=$part" || return $?
     done
   else
-    python3 -B tests/make_files.py "$cli" "$service" "$postgres"
+    "$@"
   fi
 }
-new_projects() { python3 -B tests/new_projects.py "$cli" "$service"; }
+make_files() { in_parts tests/make_files.py python3 -B tests/make_files.py "$cli" "$service" "$postgres"; }
+new_projects() { in_parts tests/new_projects.py python3 -B tests/new_projects.py "$cli" "$service"; }
 # The ecosystem recorder needs each check in its original order.
 parallel_part() { [[ "${KSCRIPT_TEST_PART:-}" == "$1" && -z "${ECOSYSTEM_OUTPUT:-}" ]]; }
 if parallel_part generators; then
@@ -154,7 +158,7 @@ python3 -B tests/ai_config.py "$cli" "$service"
 python3 -B tests/queue_ops.py "$cli" "$service"
 python3 -B tests/queue_connections.py "$cli" "$service"
 "${redis[@]}" tests/queue_insight.py "$cli" "$service" "$postgres"
-"${redis[@]}" tests/worker_deaths.py "$cli" "$service" "$postgres"
+in_parts tests/worker_deaths.py "${redis[@]}" tests/worker_deaths.py "$cli" "$service" "$postgres"
 "${redis[@]}" tests/workers.py "$cli" "$service" "$postgres"
 # Overlap the real waits with independent fixtures. Keep the two Redis
 # launchers serial so they cannot choose the same unused port.

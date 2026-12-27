@@ -52,6 +52,8 @@ MODELS = {
 }
 tried = {}
 COUNTING = threading.Lock()
+# The sets of flags run in this many named shares.
+SHARES = 4
 
 
 def count(what):
@@ -142,7 +144,7 @@ class Project:
         count("runs of the tests that were written")
 
 
-def models(cli, provider, work, quick=False):
+def models(cli, provider, work, quick=False, world=None):
     """Every kind of field in every kind of project, and the commands after that."""
     worlds = [("one route file", MAIN, WEB, PLAIN), ("with an API", API, WEB, PLAIN),
               ("with sign-in", MAIN, SIGNED, PLAIN | {"kscript/auth"})]
@@ -165,13 +167,13 @@ def models(cli, provider, work, quick=False):
         project.test(3)
         count("models with everything, and three commands after them")
 
-    cases = [(main, web, packages, name, fields) for world, main, web, packages in worlds
+    cases = [(at, main, web, packages, name, fields) for at, (title, main, web, packages) in enumerate(worlds)
              for what, (name, fields) in MODELS.items()
-             if not quick or (world, what) in {("one route file", "every type"), ("with sign-in", "relation")}]
-    together(one, [(number, *case) for number, case in enumerate(cases)])
+             if not quick or (title, what) in {("one route file", "every type"), ("with sign-in", "relation")}]
+    together(one, [(number, *case) for number, (at, *case) in enumerate(cases) if world in (None, at)])
 
 
-def flags(cli, provider, work, quick=False):
+def flags(cli, provider, work, quick=False, share=0):
     """Every set of flags, first shown and then written, and the rest added later."""
     picks = [()] if quick else list(itertools.chain.from_iterable(
         itertools.combinations(PARTS, n) for n in range(len(PARTS) + 1)))
@@ -194,7 +196,7 @@ def flags(cli, provider, work, quick=False):
         project.test(1)
         count("sets of flags")
 
-    together(one, enumerate(picks))
+    together(one, list(enumerate(picks))[share::SHARES])
 
 
 def pages(cli, provider, work):
@@ -616,7 +618,9 @@ def parts(postgres, quick):
     return {"refusals": refusals, "questions": questions, "pages": pages, "guide": guide,
             "composed": composed, "policies": policies, "answers": answers,
             "served": partial(served, postgres=postgres), "libraries": libraries,
-            "models": partial(models, quick=quick), "flags": partial(flags, quick=quick)}
+            # Each kind of project, and each share of the sets of flags, has a name of its own.
+            **{f"models-{name}": partial(models, quick=quick, world=at) for at, name in enumerate(("plain", "api", "signed"))},
+            **{f"flags-{share + 1}": partial(flags, quick=quick, share=share) for share in range(SHARES)}}
 
 
 def main():
@@ -630,7 +634,7 @@ def main():
     parser.add_argument("provider", type=Path)
     parser.add_argument("postgres", nargs="?", help="also serve with new databases on this server, made with psql")
     parser.add_argument("--quick", action="store_true")
-    parser.add_argument("--only", choices=parts(None, False), help="one of refusals, questions, pages, guide, composed, policies, answers, served, libraries, models and flags")
+    parser.add_argument("--only", choices=parts(None, False), help="one of the names that --list prints")
     args = parser.parse_args()
     cli, provider = str(args.kscript.resolve(strict=True)), str(args.provider.resolve(strict=True))
     os.environ.pop("KSCRIPT_ENV", None)

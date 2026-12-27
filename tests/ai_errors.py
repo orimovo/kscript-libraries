@@ -4,6 +4,7 @@ Run with python3 -B tests/ai_errors.py /path/to/kscript /path/to/kscript-service
 """
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import tempfile
@@ -113,10 +114,16 @@ if __name__ == "__main__":
     parser.add_argument("provider", type=Path)
     args = parser.parse_args()
     cli, provider = args.kscript.resolve(strict=True), args.provider.resolve(strict=True)
-    with tempfile.TemporaryDirectory() as directory, model() as server:
-        app = application(cli, provider, Path(directory).resolve() / "errors")
-        refusals(app, server)
-        again(app, server)
-        nobody(app, server)
-        assert KEY.encode() not in app.left()
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory).resolve()
+
+        # Each has an application and a server of its own, so their waits overlap.
+        def one(check):
+            with model() as server:
+                app = application(cli, provider, root / check.__name__)
+                check(app, server)
+                assert KEY.encode() not in app.left()
+
+        with ThreadPoolExecutor(3) as pool:
+            list(pool.map(one, (refusals, again, nobody)))
     print("Refusals have their names, only what can pass is tried again, and the key stayed inside")
