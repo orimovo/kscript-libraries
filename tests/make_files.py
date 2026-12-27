@@ -7,6 +7,7 @@ account. `--quick` tries fewer combinations.
 """
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 import itertools
 import json
@@ -17,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import urllib.parse
 
 import newer
@@ -49,10 +51,19 @@ MODELS = {
     "nothing required": ("Draft", ["text:string?", "words:int = 0"]),
 }
 tried = {}
+COUNTING = threading.Lock()
 
 
 def count(what):
-    tried[what] = tried.get(what, 0) + 1
+    with COUNTING:
+        tried[what] = tried.get(what, 0) + 1
+
+
+def together(try_one, cases):
+    """Cases with a project of their own run beside each other. Every case runs, then a failure is raised."""
+    with ThreadPoolExecutor(os.cpu_count()) as pool:
+        for running in [pool.submit(try_one, *case) for case in cases]:
+            running.result()
 
 
 def closure(names):
@@ -133,39 +144,40 @@ class Project:
 
 def models(cli, provider, work, quick=False):
     """Every kind of field in every kind of project, and the commands after that."""
-    number = itertools.count()
     worlds = [("one route file", MAIN, WEB, PLAIN), ("with an API", API, WEB, PLAIN),
               ("with sign-in", MAIN, SIGNED, PLAIN | {"kscript/auth"})]
-    for world, main, web, packages in worlds:
-        for what, (name, fields) in MODELS.items():
-            if quick and (world, what) not in {("one route file", "every type"), ("with sign-in", "relation")}:
-                continue
-            project = Project(cli, provider, work / f"all-{next(number)}", main, web, packages)
-            project.make("model", "Author", "name:string")
-            project.make("enum", "Size", "--values", "small,big")
-            result = project.make("model", name, *fields, "--all")
-            assert len(result["files"]) == 7, result["files"]
-            assert [c["routes"] for c in result["changed"] if c["routes"]] == [5], result["changed"]
-            target = "routes/api.kscript" if main == API else "routes/web.kscript"
-            assert target in {c["file"] for c in result["changed"]}
-            project.test(1)
-            # A second model, a route with its handler, and a controller for the first model.
-            result = project.make("model", "Pen", "ink:string", "--all")
-            assert "kscript lock --env dev" not in result["next"], result["next"]
-            project.make("route", "/pens/:pen/ink", "--to", "pens.ink")
-            project.make("controller", "Writers", "--model", "Author")
-            project.make("route", "/plain/:id<int>", "--to", "plain.show", "--name", "plain")
-            project.test(3)
-            count("models with everything, and three commands after them")
+    def one(number, main, web, packages, name, fields):
+        project = Project(cli, provider, work / f"all-{number}", main, web, packages)
+        project.make("model", "Author", "name:string")
+        project.make("enum", "Size", "--values", "small,big")
+        result = project.make("model", name, *fields, "--all")
+        assert len(result["files"]) == 7, result["files"]
+        assert [c["routes"] for c in result["changed"] if c["routes"]] == [5], result["changed"]
+        target = "routes/api.kscript" if main == API else "routes/web.kscript"
+        assert target in {c["file"] for c in result["changed"]}
+        project.test(1)
+        # A second model, a route with its handler, and a controller for the first model.
+        result = project.make("model", "Pen", "ink:string", "--all")
+        assert "kscript lock --env dev" not in result["next"], result["next"]
+        project.make("route", "/pens/:pen/ink", "--to", "pens.ink")
+        project.make("controller", "Writers", "--model", "Author")
+        project.make("route", "/plain/:id<int>", "--to", "plain.show", "--name", "plain")
+        project.test(3)
+        count("models with everything, and three commands after them")
+
+    cases = [(main, web, packages, name, fields) for world, main, web, packages in worlds
+             for what, (name, fields) in MODELS.items()
+             if not quick or (world, what) in {("one route file", "every type"), ("with sign-in", "relation")}]
+    together(one, [(number, *case) for number, case in enumerate(cases)])
 
 
 def flags(cli, provider, work, quick=False):
     """Every set of flags, first shown and then written, and the rest added later."""
-    number = itertools.count()
     picks = [()] if quick else list(itertools.chain.from_iterable(
         itertools.combinations(PARTS, n) for n in range(len(PARTS) + 1)))
-    for parts in picks:
-        project = Project(cli, provider, work / f"part-{next(number)}")
+
+    def one(number, parts):
+        project = Project(cli, provider, work / f"part-{number}")
         dry = project.files()
         shown = project.run("make", "model", "Book", "title:string", "--dry-run", *parts)
         assert project.files() == dry, parts
@@ -181,6 +193,8 @@ def flags(cli, provider, work, quick=False):
                 project.make(kind, title, "--model", "Book")
         project.test(1)
         count("sets of flags")
+
+    together(one, enumerate(picks))
 
 
 def pages(cli, provider, work):
@@ -306,7 +320,7 @@ def policies(cli, provider, work):
 
 def answers(cli, provider, work):
     """A policy may answer differently for a new row and for one that is there. The written test knows, and the notes too."""
-    for number, opened in enumerate([(), ("create", "update", "delete"), ("update",), ("create",), ("create", "delete")]):
+    def one(number, opened):
         project = Project(cli, provider, work / f"answers-{number}")
         project.make("model", "Book", "title:string", "--policy", "--migration")
         policy = project.read("policies/book.kscript").splitlines()
@@ -317,6 +331,8 @@ def answers(cli, provider, work):
         assert bool(project.make("controller", "Books", "--model", "Book")["notes"]) == bool(opened), opened
         project.test(1)
         count("policies with another answer")
+
+    together(one, enumerate([(), ("create", "update", "delete"), ("update",), ("create",), ("create", "delete")]))
 
 
 def refusals(cli, provider, work):
