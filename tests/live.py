@@ -2,7 +2,8 @@
 
 Run with python3 -B tests/live.py /path/to/kscript. The same requests go to the
 locked VM and to a standalone program. Add --browser for tests/live_browser.js
-with scripts on, off, refused by a strict policy and missing. It needs Node with
+with scripts on, off, refused by a strict policy and missing. Use --browser-only
+when the package suite already runs the HTTP and policy tests. Both need Node with
 Playwright on its module path. BROWSERS picks from chromium, firefox and webkit.
 Each selected browser runs at the same time against its own server.
 """
@@ -506,7 +507,9 @@ def browsers(command, cwd, last):
 def main():
     options = argparse.ArgumentParser()
     options.add_argument("kscript", type=Path)
-    options.add_argument("--browser", action="store_true")
+    mode = options.add_mutually_exclusive_group()
+    mode.add_argument("--browser", action="store_true")
+    mode.add_argument("--browser-only", action="store_true")
     options = options.parse_args()
     cli = options.kscript.resolve()
     assert (PACKAGE / "src/client.kscript").read_text(encoding="utf-8") == written()[0], "Run python3 -B tools/live_client.py"
@@ -519,6 +522,10 @@ def main():
         run([cli, "build", "main.kscript", "--out", exe, "--locked"], app)
         for kind, command, cwd, last in (("vm", [cli, "serve", "main.kscript", "--port", "0"], app, ["--locked"]),
                                          ("built", [exe, "--serve", "--listen", "127.0.0.1:0"], root, [])):
+            if options.browser_only:
+                browsers(command, cwd, last)
+                print(kind, "browser tests passed")
+                continue
             kept = root / ("files-" + kind)
             kept.mkdir()
             with listening([*command, "--write", kept, "--read", kept, *last], cwd) as (_, address):
@@ -536,6 +543,8 @@ def main():
             if options.browser:
                 browsers(command, cwd, last)
             print(kind, "passed")
+        if options.browser_only:
+            return
         renewed(cli, root)
         # With the line of the readme the client also runs on a page that has only links.
         line = project(root, "line", contentSecurityPolicy=[POLICY])

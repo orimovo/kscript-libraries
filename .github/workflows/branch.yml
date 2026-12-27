@@ -163,7 +163,7 @@ jobs:
           set -euo pipefail
           npm install --prefix "$RUNNER_TEMP/browser" --ignore-scripts --no-audit --no-fund playwright@1.62.1
           "$RUNNER_TEMP/browser/node_modules/.bin/playwright" install --with-deps chromium firefox webkit
-          NODE_PATH="$RUNNER_TEMP/browser/node_modules" python3 -B tests/live.py toolchain/target/release/kscript --browser
+          NODE_PATH="$RUNNER_TEMP/browser/node_modules" python3 -B tests/live.py toolchain/target/release/kscript --browser-only
 
   # Compile once for all three service jobs. Keep the compiler checkout at
   # the same commit even if its branch moves while this run is in progress.
