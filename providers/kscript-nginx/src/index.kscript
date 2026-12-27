@@ -50,7 +50,7 @@ fn folders(serve: map): map {
 }
 
 fn checked(target: Environment): Environment {
-    if target->keys() != [
+    if target->keys()->sortBy(fn(key) => key) != [
         "appPort", "image", "memory", "name", "networks", "port", "public", "readOnly",
         "serve", "service", "upstream", "useImageConfig", "webroot"
     ] => throw Deployment "Unexpected deployment fields"
@@ -121,7 +121,7 @@ fn encode(value: any): string {
     }
     if kind == "list" { return '[' + value->map(encode)->join(",") + ']' }
     if kind != "map" => throw Deployment "Unsupported configuration value"
-    let fields = value->keys()->map(fn(key) => encode(key) + ":" + encode(value[key]))
+    let fields = value->keys()->sortBy(fn(name) => name)->map(fn(key) => encode(key) + ":" + encode(value[key]))
     return '{' + fields->join(",") + '}'
 }
 

@@ -6,7 +6,7 @@ export interface Environment {
 }
 
 fn checked(target: Environment): Environment {
-    if target->keys() != ["from", "image", "inboxPort", "keep", "name", "port"] => throw Validation "Unexpected mail provider fields"
+    if target->keys()->sortBy(fn(key) => key) != ["from", "image", "inboxPort", "keep", "name", "port"] => throw Validation "Unexpected mail provider fields"
     plan.check(target)
     if target.inboxPort == target.port => throw Validation "The inbox and SMTP ports must differ"
     return target

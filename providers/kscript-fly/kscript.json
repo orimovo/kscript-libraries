@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "name": "kscript/fly",
   "kind": "library",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "exports": { ".": "src/index.kscript" },
   "commands": {"deploy": {"file": "environments.kscript", "export": "environment", "option": "--env", "handler": "deploy"}},
   "dependencies": {},

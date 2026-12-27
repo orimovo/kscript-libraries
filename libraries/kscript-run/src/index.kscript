@@ -86,7 +86,7 @@ fn checkImage(image: string) {
 }
 
 fn checkHealth(health: map) {
-    if health->keys() != ["every", "path", "timeout", "tries"] => throw Validation "Unexpected health check fields"
+    if health->keys()->sortBy(fn(key) => key) != ["every", "path", "timeout", "tries"] => throw Validation "Unexpected health check fields"
     let path = health.path
     if not (path->type() == "string" and path.length <= 240 and path->startsWith("/")) => throw Validation "Expected an absolute health path of at most 240 characters"
     if path != "/" {
@@ -553,7 +553,7 @@ fn checkedStep(name: string, step: map) {
     // A step of kubectl reads one Secret, or applies what stands in the plan. It keeps nothing that
     // kubectl prints, so no byte of a Secret reaches a later step.
     if cluster {
-        if step->keys() != ["args", "input", "program", "required"] => throw Validation "A kubectl step has no digest, values or files"
+        if step->keys()->sortBy(fn(key) => key) != ["args", "input", "program", "required"] => throw Validation "A kubectl step has no digest, values or files"
         if not (args.length >= 7 and args[0] == "--context" and args[2] == "--namespace") => throw Validation "Expected kubectl with a context and a namespace"
         for text in [args[1], args[3]] {
             if text->startsWith("-") => throw Validation "Invalid Kubernetes context or namespace"
@@ -590,12 +590,12 @@ fn checkedStep(name: string, step: map) {
 // The selected provider owns its protocol. Only the host can grant execution.
 fn checked(name: string, given: map): map {
     if given->has("steps") {
-        if not (given->keys() == ["steps"] and given.steps->type() == "list" and given.steps.length > 0 and given.steps.length <= 16) => throw Validation "Expected 1 to 16 deployment steps"
+        if not (given->keys()->sortBy(fn(key) => key) == ["steps"] and given.steps->type() == "list" and given.steps.length > 0 and given.steps.length <= 16) => throw Validation "Expected 1 to 16 deployment steps"
         for step in given.steps => checkedStep(name, step)
         return given
     }
     let destination: Plan = given
-    if destination->keys() != ["args", "input", "program", "required"] => throw Validation "Unexpected deployment plan fields"
+    if destination->keys()->sortBy(fn(key) => key) != ["args", "input", "program", "required"] => throw Validation "Unexpected deployment plan fields"
     if not (destination.program in ["docker", "kubectl", "flyctl", "ssh"]) => throw Validation "Unsupported deployment program"
     if not (destination.args.length > 0 and destination.args.length <= 128) => throw Validation "Expected 1 to 128 deployment arguments"
     for arg in destination.args {

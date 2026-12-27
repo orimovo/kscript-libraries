@@ -48,7 +48,7 @@ def check(cli, root):
     entry.write_text(example + '''
 assert(plan.program == "kubectl" and plan.required == ["KUBECONFIG"])
 assert(environment.manifests(target).items.length == 3)
-assert(plan->keys() == ["args", "input", "program", "required"])
+assert(plan->keys()->sortBy(fn(key) => key) == ["args", "input", "program", "required"])
 let options = ["--context", "test-cluster", "--namespace", "acme-stage"]
 assert(plan.args == options->push("apply", "--filename")->push("-"))
 echo plan.input

@@ -41,7 +41,7 @@ def check(cli, root):
     entry.write_text(example + '''
 assert(plan.program == "flyctl" and plan.required == ["FLY_API_TOKEN", "FLY_CONFIG_DIR"])
 assert(plan.input == environment.config(target))
-assert(plan->keys() == ["args", "input", "program", "required"])
+assert(plan->keys()->sortBy(fn(key) => key) == ["args", "input", "program", "required"])
 assert(plan.args == [
     "deploy", "--app", "acme-shop-stage", "--config", "/dev/stdin", "--image", target.image,
     "--strategy", "rolling", "--wait-timeout", "120s", "--no-public-ips", "--skip-release-command", "--ha=false"

@@ -165,6 +165,19 @@ fn signed(scope: string, visitor: string, payload: string): string {
     return [scope, page.site, page.path, visitor, payload]->join("\n")
 }
 
+// Equal values have one text, whatever order their keys were written in.
+fn sortedKeys(value: any): any {
+    if value->type() == "list" {
+        var items = []
+        for item in value { items->push(sortedKeys(item)) }
+        return items
+    }
+    if value->type() != "map" => return value
+    var found = {}
+    for name in value->keys()->sortBy(fn(key) => key) { found = found->set(name, sortedKeys(value[name])) }
+    return found
+}
+
 // What the page passed in, less what the component changed since.
 fn about(given: map, kept: map): map {
     var found = {}
@@ -185,7 +198,7 @@ fn seal(scope: string, given: map, kept: map): string {
         throw ComponentError "A page keeps at most 16 KiB of a component, and its field {most} is too large. Keep the id, and read the rest when the page is drawn"
     }
     let page: map = note("page")
-    let made = hostSeal(signed(scope + " " + about(given, kept)->toJson(), page.visitor, payload), null, lasts()) ?? ""
+    let made = hostSeal(signed(scope + " " + sortedKeys(about(given, kept))->toJson(), page.visitor, payload), null, lasts()) ?? ""
     return "1." + made->before(".") + "." + payload->toBase64Url() + "." + made->after(".")
 }
 
@@ -200,7 +213,7 @@ fn opened(scope: string, given: map, sent: string): map? {
     // Its text is only used to make the signature that it has to have.
     let kept = payload->parseJson() catch => null
     if kept == null or kept->type() != "map" => return null
-    let whole = scope + " " + about(given, kept)->toJson()
+    let whole = scope + " " + sortedKeys(about(given, kept))->toJson()
     let page: map = note("page")
     // The first page of a visitor may bring the cookie that then names them.
     for who in page.proven == true ? [page.visitor, nobody()] : [page.visitor] {
@@ -327,7 +340,7 @@ export fn unkept(field: string): string {
 export fn called(action: string, given: map): string {
     var values = {}
     for name, value in given { if value != null { values = values->set(name, value) } }
-    return values.length == 0 ? action : action + " " + values->toJson()
+    return values.length == 0 ? action : action + " " + sortedKeys(values)->toJson()
 }
 
 // `fills` names the inputs that the event itself brings, `kind` what it takes.

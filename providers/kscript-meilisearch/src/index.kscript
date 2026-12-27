@@ -4,7 +4,7 @@ export type IndexPrefix with [string] { max: 128 }
 export interface Environment { name: string, image: string, port: int, keyEnv: string, prefix: IndexPrefix }
 
 fn checked(target: Environment): Environment {
-    if target->keys() != ["image", "keyEnv", "name", "port", "prefix"] => throw Validation "Unexpected search provider fields"
+    if target->keys()->sortBy(fn(key) => key) != ["image", "keyEnv", "name", "port", "prefix"] => throw Validation "Unexpected search provider fields"
     plan.check(target)
     plan.variable(target.keyEnv)
     if not target.prefix->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") => throw Validation "Invalid index prefix characters"

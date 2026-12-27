@@ -43,7 +43,7 @@ fn checkMemory(memory: string) {
 }
 
 fn checked(target: Environment): Environment {
-    if target->keys() != [
+    if target->keys()->sortBy(fn(key) => key) != [
         "action", "folder", "health", "host", "keep", "memory", "name",
         "port", "release", "restart", "runAs", "secrets", "sitePort", "unit", "user", "variables", "wait"
     ] => throw Deployment "Unexpected deployment fields"

@@ -25,7 +25,7 @@ fn testRulesFromLoopsAndChoices() {
         css += style.rule(".gap-{step}", {gap: style.rem(step * 8), "z-index": step})
     }
     let dark = true
-    css += style.rule("body", {color: dark ? "#fff" : "#000", background: "#123456"})
+    css += style.rule("body", {background: "#123456", color: dark ? "#fff" : "#000"})
     assert(css == '.gap-2 { gap: 1rem; z-index: 2; }' + "\n" + '.gap-1 { gap: 0.5rem; z-index: 1; }' + "\n" + 'body { background: #123456; color: #fff; }' + "\n")
 }
 
@@ -42,7 +42,7 @@ fn testRuleInAScreenWidth() {
 }
 
 fn testThemeData() {
-    let theme = '{"color": {"primary": "#35f", "accent": "#f00"}, "space": 8}'->parseJson()
+    let theme = '{"color": {"accent": "#f00", "primary": "#35f"}, "space": 8}'->parseJson()
     let properties = style.properties(theme)
     assert(properties == {"--color-accent": "#f00", "--color-primary": "#35f", "--space": 8})
     let css = style.rule(":root", properties)
