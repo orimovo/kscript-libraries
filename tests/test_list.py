@@ -213,6 +213,26 @@ class Windows(unittest.TestCase):
                                   capture_output=True, timeout=60)
             return done.returncode, (root / "ran").read_text(encoding="utf-8").split()
 
+    def test_intel_build_then_run_uses_the_same_tests_and_one_compiler_build(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "target-artifacts").mkdir()
+            (root / "target-artifacts/kscript-desktop-macos-x64").touch()
+            cargo = root / "cargo"
+            cargo.write_text("#!/bin/sh\necho cargo >> ran\nmkdir -p toolchain/target/debug\ntouch toolchain/target/debug/kscript\n")
+            cargo.chmod(0o755)
+            python = root / "python3"
+            python.write_text('#!/bin/sh\ncase "$2" in tests/*) echo "${2#tests/}" >> ran;; esac\n')
+            python.chmod(0o755)
+            env = {"PATH": f"{root}:/usr/bin:/bin", "RUNNER_OS": "macOS"}
+            cmd = ["bash", HELPER.parent / "test_windows.sh", "macos-x64"]
+            self.assertNotEqual(subprocess.run([*cmd, "--prebuilt"], cwd=root, env=env, capture_output=True).returncode, 0)
+            subprocess.run([*cmd, "--build-only"], cwd=root, env=env, check=True)
+            self.assertEqual((root / "ran").read_text().split(), ["cargo"])
+            subprocess.run([*cmd, "--prebuilt"], cwd=root, env=env, check=True)
+            self.assertEqual((root / "ran").read_text().split(), ["cargo", *self.TESTS])
+            self.assertTrue(os.access(root / "toolchain/target/debug/kscript", os.X_OK))
+
     def test_the_first_failure_ends_it_unless_it_carries_on(self):
         self.assertEqual(self.run_windows("", "app_files.py"), (7, ["app_files.py"]))
         for failing in (self.TESTS[0], self.TESTS[-1]):

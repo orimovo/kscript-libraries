@@ -271,12 +271,6 @@ jobs:
         include:
           - { os: ubuntu-24.04, platform: linux-x64 }
           - { os: ubuntu-24.04-arm, platform: linux-arm64 }
-          # The slowest by far, so it also keeps the crates of the release build,
-          # which has a target folder of its own. Not the others: the cache is full.
-          - os: macos-15-intel
-            platform: macos-x64
-            cache: macos-x64-window
-            workspaces: "desktop\ndesktop -> ../target/window"
           - { os: macos-15, platform: macos-arm64 }
           - { os: windows-2022, platform: windows-x64 }
           - { os: windows-11-arm, platform: windows-arm64 }
@@ -286,24 +280,30 @@ jobs:
       RUSTUP_TOOLCHAIN: 1.95.0
       PLATFORM: ${{ matrix.platform }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - &desktop-checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - run: rustup toolchain install 1.95.0 --profile minimal --component clippy
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - &desktop-rust
+        run: rustup toolchain install 1.95.0 --profile minimal --component clippy
+      - &window-cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: ${{ matrix.cache || matrix.platform }}
-          workspaces: ${{ matrix.workspaces || 'desktop' }}
+          key: ${{ env.WINDOW_CACHE || env.PLATFORM }}
+          workspaces: ${{ env.WINDOW_WORKSPACES || 'desktop' }}
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-      - name: Test and build the window program
+      - &window-build
+        name: Test and build the window program
         shell: bash
         run: bash tools/window_program.sh "$PLATFORM"
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+      - &window-upload
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: native-desktop-${{ matrix.platform }}
+          name: native-desktop-${{ env.PLATFORM }}
           path: target-artifacts
           if-no-files-found: error
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - &desktop-source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: orimovo/kscript-lang
           ref: ${{ needs.discover.outputs.compiler }}
@@ -311,8 +311,9 @@ jobs:
           persist-credentials: false
       # The debug compiler has its own Cargo home so saving its dependencies
       # cannot prune the desktop toolkit from the window program's cache.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        env:
+      - &desktop-cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        env: &compiler-env
           CARGO_HOME: ${{ runner.temp }}/compiler-cargo
           CARGO_PROFILE_DEV_DEBUG: '0'
         with:
@@ -322,15 +323,74 @@ jobs:
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Open windows, and pack and open an app
         shell: bash
-        env:
-          CARGO_HOME: ${{ runner.temp }}/compiler-cargo
-          CARGO_PROFILE_DEV_DEBUG: '0'
+        env: *compiler-env
         run: bash tools/test_windows.sh "$PLATFORM"
+
+  # Intel macOS builds the two inputs independently. The exact release
+  # window binary tested below is also the one collected by programs.
+  desktop-intel-window:
+    needs: discover
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    env:
+      RUSTUP_TOOLCHAIN: 1.95.0
+      PLATFORM: macos-x64
+      # Retain the Intel release dependencies as well as the test build.
+      WINDOW_CACHE: macos-x64-window
+      WINDOW_WORKSPACES: "desktop\ndesktop -> ../target/window"
+    steps:
+      - *desktop-checkout
+      - *desktop-rust
+      - *window-cache
+      - *window-build
+      - *window-upload
+
+  desktop-intel-host:
+    needs: discover
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    env:
+      RUSTUP_TOOLCHAIN: 1.95.0
+    steps:
+      - *desktop-checkout
+      - *desktop-rust
+      - *desktop-source
+      - *desktop-cache
+      - run: bash tools/test_windows.sh macos-x64 --build-only
+        env: *compiler-env
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: desktop-host-macos-x64-${{ needs.discover.outputs.compiler }}
+          path: toolchain/target/debug/kscript
+          if-no-files-found: error
+          retention-days: 3
+
+  desktop-intel:
+    needs: [discover, desktop-intel-window, desktop-intel-host]
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    env:
+      RUSTUP_TOOLCHAIN: 1.95.0
+    steps:
+      - *desktop-checkout
+      - *desktop-rust
+      # app_files compares the installer rules with this compiler's source.
+      - *desktop-source
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: desktop-host-macos-x64-${{ needs.discover.outputs.compiler }}
+          path: toolchain/target/debug
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: native-desktop-macos-x64
+          path: target-artifacts
+      - run: bash tools/test_windows.sh macos-x64 --prebuilt
+        env: *compiler-env
 
   # The digests of the programs that a command gets from this release. They are
   # part of the catalogue, so its signature covers them.
   programs:
-    needs: [catalog, companions, companion-linux-build, desktop]
+    needs: [catalog, companions, companion-linux-build, desktop, desktop-intel]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -596,7 +656,7 @@ jobs:
   # The one check the shared Mergify queue requires (orimovo/mergify-config).
   ci-ok:
     if: always()
-    needs: [discover, build, catalog, companion-linux-build, companion-linux, companions, host, desktop, programs, libraries, compiler-tests, linux-packages, services, cost, versions]
+    needs: [discover, build, catalog, companion-linux-build, companion-linux, companions, host, desktop, desktop-intel-window, desktop-intel-host, desktop-intel, programs, libraries, compiler-tests, linux-packages, services, cost, versions]
     permissions:
       actions: read
     runs-on: ubuntu-24.04
@@ -617,7 +677,7 @@ jobs:
 
   tag:
     # A version tag is never moved, so it waits for every test.
-    needs: [libraries, compiler-tests, linux-packages, services, cost, host, desktop, programs, versions, companion-linux]
+    needs: [libraries, compiler-tests, linux-packages, services, cost, host, desktop, desktop-intel-window, desktop-intel-host, desktop-intel, programs, versions, companion-linux]
     if: (github.event_name == 'push' || inputs.stable_editor || inputs.release_sha == github.sha) && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 5

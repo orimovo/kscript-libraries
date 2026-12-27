@@ -90,7 +90,7 @@ class Workflow(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
         self.assertIn('"$RELEASE_SHA" != "$GITHUB_SHA"', workflow)
         tag = workflow.split("\n  tag:\n")[1].split("\n  publish:\n")[0]
-        self.assertIn("needs: [libraries, compiler-tests, linux-packages, services, cost, host, desktop, programs, versions, companion-linux]", tag)
+        self.assertIn("needs: [libraries, compiler-tests, linux-packages, services, cost, host, desktop, desktop-intel-window, desktop-intel-host, desktop-intel, programs, versions, companion-linux]", tag)
         self.assertIn("inputs.release_sha == github.sha", tag)
         self.assertIn("github.ref == 'refs/heads/main'", tag)
 
@@ -103,6 +103,7 @@ class Workflow(unittest.TestCase):
         # job to branch.yml or, when it does not belong there, to this list.
         self.assertEqual(jobs["required"] - jobs["branch"], {
             "discover", "build", "catalog", "programs", "versions", "companions", "cost",
+            "desktop-intel", "desktop-intel-window", "desktop-intel-host",
             "host", "ci-ok", "tag", "publish", "companion-linux-build", "compiler-tests", "linux-packages"})
         for job in ("libraries", "services", "desktop"):
             # The service tests run the host that `host` builds for them.
@@ -296,6 +297,22 @@ class Released(unittest.TestCase):
         for name in self.publishers:
             with self.subTest(name):
                 self.assertEqual(self.tests - self.before(name), set())
+
+    def test_intel_windows_run_with_both_native_builds_before_packaging(self):
+        self.assertEqual(self.needs("desktop-intel"), {"discover", "desktop-intel-host", "desktop-intel-window"})
+        self.assertIn("desktop-intel", self.needs("programs"))
+        for build in ("desktop-intel-window", "desktop-intel-host"):
+            self.assertEqual(self.needs(build), {"discover"})
+        for name in ("desktop-intel", "desktop-intel-window", "desktop-intel-host"):
+            self.assertIn("runs-on: macos-15-intel", self.jobs[name])
+        self.assertIn("PLATFORM: macos-x64", self.jobs["desktop-intel-window"])
+        self.assertIn("*window-build", self.jobs["desktop-intel-window"])
+        self.assertIn("*window-upload", self.jobs["desktop-intel-window"])
+        for name in ("desktop-intel-host", "desktop-intel"):
+            self.assertIn("*desktop-source", self.jobs[name])
+            self.assertIn("name: desktop-host-macos-x64-${{ needs.discover.outputs.compiler }}", self.jobs[name])
+        self.assertIn("name: native-desktop-macos-x64", self.jobs["desktop-intel"])
+        self.assertIn("bash tools/test_windows.sh macos-x64 --prebuilt", self.jobs["desktop-intel"])
 
     def test_the_required_check_waits_for_the_same_tests(self):
         self.assertEqual(self.needs("ci-ok"), self.tests)
