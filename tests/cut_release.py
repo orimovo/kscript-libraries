@@ -417,7 +417,8 @@ class QueueTests(unittest.TestCase):
         self.assertIn("pull_request:\n    paths: ['.mergify.yml']", full)
         self.assertIn("  ci-ok:\n    if: always()", full)
         self.assertIn('all(.[]; .value.result == "success"', full)
-        self.assertIn("branches: [main, 'mergify/merge-queue/**']", (workflows / "other-kscript.yml").read_text())
+        other = (workflows / "other-kscript.yml").read_text()
+        self.assertIn("  push:\n    branches: ['mergify/merge-queue/**']\n", other)
 
 
 class Released(unittest.TestCase):
