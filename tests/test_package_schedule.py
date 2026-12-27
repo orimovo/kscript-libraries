@@ -1,5 +1,7 @@
 """Run the actual package list with stand-ins for python and python3."""
 
+import json
+import sys
 import os
 from pathlib import Path
 import subprocess
@@ -7,6 +9,9 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+import windows_packages
+
 STARTS = ["tests/failure_log.py", "tests/web.py", "tests/reload.py", "tests/io_files.py"]
 STUB = """#!/bin/sh
 printf '%s\\n' "$*" >> "$NOTES/ran"
@@ -66,6 +71,34 @@ class Schedule(unittest.TestCase):
         self.assertEqual(code, 0, log)
         self.assertCountEqual(windows, expected)
         self.assertEqual(log.count("pass  "), len(expected))
+
+    def test_windows_workers_run_the_complete_list_once(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            listing = root / "inventory"
+            env = dict(os.environ, RUNNER_OS="Windows", KSCRIPT_SERVICE_LIST=str(listing))
+            subprocess.run(["bash", "tools/test_packages.sh", "host"], cwd=ROOT, env=env, check=True)
+            names = listing.read_text().splitlines()
+            times = json.loads((ROOT / ".scurry/windows.json").read_text())
+            groups = windows_packages.plan(names, times)
+            self.assertEqual(len(groups), 4)
+            self.assertEqual(groups, windows_packages.plan(names[::-1], times))
+            expected = self.schedule(ECOSYSTEM_OUTPUT="record")[1]
+            commands = []
+            for index, group in enumerate(groups):
+                selection, receipts = root / "selected", root / str(index)
+                selection.write_text("".join(name + "\n" for name in group))
+                code, ran, log = self.schedule(KSCRIPT_SERVICE_SELECTION=str(selection),
+                                               KSCRIPT_SERVICE_TIMINGS=str(receipts))
+                self.assertEqual(code, 0, log)
+                commands.extend(ran)
+                rows = receipts.read_text().splitlines()
+                windows_packages.verify(group, rows)
+                for invalid in (rows[1:], rows + rows[:1]):
+                    with self.assertRaises(ValueError):
+                        windows_packages.verify(group, invalid)
+            self.assertCountEqual(commands, expected)
+            self.assertCountEqual(sum(windows_packages.plan(names + ["new"], times), []), names + ["new"])
 
     def test_any_group_can_fail_and_carry_on_still_reports_all(self):
         for script in STARTS:
