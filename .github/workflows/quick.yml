@@ -21,6 +21,8 @@ jobs:
       - run: python3 -B tests/cut_release.py
       - run: python3 -B tests/releases.py
       - run: python3 -B tests/test_list.py
+      - run: python3 -B tests/test_pr_host.py
+      - run: python3 -B examples/relay/test_clock.py
       - run: python3 -B tests/test_package_schedule.py
       - run: python3 -B tests/test_library_examples.py
       - run: python3 -B tests/api_check.py

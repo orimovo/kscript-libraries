@@ -1,3 +1,5 @@
+# Keep list selection local to this shell. Nested test scripts run their own lists.
+export -n KSCRIPT_SERVICE_LIST KSCRIPT_SERVICE_SELECTION KSCRIPT_SERVICE_TIMINGS
 # test_packages.sh and test_services.sh source this. Every `python3` and `python`
 # of a list goes through it: each test is named with its time. A list ends with
 # `list_slowest`, which names the ten slowest.
@@ -58,6 +60,14 @@ list_python() {
         case " $list_queues " in *" $arg "*) part=queues ;; esac ;;
     esac
   done
+  # Use the same command names for discovery, selection and success receipts.
+  if [[ -n "${KSCRIPT_SERVICE_LIST:-}" ]]; then
+    [[ "$name" == tools/* ]] || printf '%s\n' "$name" >> "$KSCRIPT_SERVICE_LIST"
+    return 0
+  fi
+  if [[ -n "${KSCRIPT_SERVICE_SELECTION:-}" && "$name" != tools/* ]]; then
+    grep -Fxq -- "$name" "$KSCRIPT_SERVICE_SELECTION" || return 0
+  fi
   if [[ -n "$list_plan" ]]; then
     # Match the complete invocation, including the entry of a storage test.
     # New or renamed checks always run, even before a timing is available.
@@ -75,6 +85,9 @@ list_python() {
   list_python3 "$@" || code=$?
   took=$((SECONDS - begun))
   [[ $code == 0 ]] || word=fail
+  if [[ $code == 0 && -n "${KSCRIPT_SERVICE_TIMINGS:-}" && "$name" != tools/* ]]; then
+    printf '%s\t%s\n' "$took" "$name" >> "$KSCRIPT_SERVICE_TIMINGS"
+  fi
   list_times+="$took s  $name"$'\n'
   # To stderr: what a test prints is read by the caller of the list.
   echo "$word  $took s  $name" >&2

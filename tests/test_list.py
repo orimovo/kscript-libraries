@@ -1,5 +1,6 @@
 """tools/test_list.sh, with made-up lists, in the bash of this system."""
 
+import json
 import os
 from pathlib import Path
 import shutil
@@ -52,6 +53,79 @@ class Lists(unittest.TestCase):
         ran = self.root / "ran"
         return done.returncode, ran.read_text(encoding="utf-8").split() if ran.exists() else []
 
+    def test_mac_package_shards_cover_the_measured_commands(self):
+        from scurry_packages import PACKAGES, inventory
+        from unittest.mock import patch
+        # Original successful macOS package job 161239982337.
+        seed = json.loads((HELPER.parent.parent / ".scurry/packages.json").read_text())
+        with patch.dict(os.environ, RUNNER_OS="macOS"):
+            names = inventory(PACKAGES)
+        self.assertTrue(seed.keys() <= names.keys(), seed.keys() - names.keys())
+        self.assertIn("tests/ide/check.py --editor", names)
+        self.assertIn("tests/library_examples.py", names)
+
+    def test_package_host_bundle_preserves_executables_and_refuses_paths(self):
+        from scurry_packages import bundle, install
+        import tarfile
+        archive, target = self.root / "archive", self.root / "target"
+        for name in ("kscript", "kscript-helper", "kscript.d"):
+            binary = self.root / name
+            binary.write_text(name)
+            binary.chmod(0o755)
+        bundle(archive, self.root)
+        install(archive, target)
+        self.assertCountEqual([path.name for path in target.iterdir()], ["kscript", "kscript-helper"])
+        for path in target.iterdir():
+            self.assertEqual(path.read_text(), path.name)
+            self.assertTrue(os.access(path, os.X_OK))
+        with tarfile.open(archive, "w") as out:
+            out.add(self.root / "kscript", arcname="../kscript-escape")
+            out.add(self.root / "kscript", arcname="kscript")
+        with self.assertRaises(ValueError):
+            install(archive, self.root / "other")
+
+    def test_nested_tests_do_not_inherit_the_outer_shard(self):
+        (self.root / "tests/other.py").write_text(
+            'import os\nassert "KSCRIPT_SERVICE_SELECTION" not in os.environ\n'
+            'assert "KSCRIPT_SERVICE_TIMINGS" not in os.environ\n')
+        (self.root / "selected").write_text("tests/other.py\n")
+        env = dict(os.environ, KSCRIPT_SERVICE_SELECTION="selected", KSCRIPT_SERVICE_TIMINGS="report")
+        subprocess.run(["bash", "-c", "source tools/test_list.sh; python3 -B tests/other.py"],
+                       cwd=self.root, env=env, check=True)
+        self.assertEqual((self.root / "report").read_text().split("\t")[1], "tests/other.py\n")
+
+    def test_scurry_selects_only_assigned_commands_and_rejects_failure(self):
+        selected, timings = self.root / "selected", self.root / "timings"
+        commands = """export KSCRIPT_SERVICE_SELECTION=selected KSCRIPT_SERVICE_TIMINGS=timings
+python3 -B tests/other.py
+python3 -B tests/bad.py
+python3 -B tests/worker_deaths.py"""
+        selected.write_text("tests/other.py\ntests/worker_deaths.py\n")
+        wanted = ["tests/other.py", "tests/worker_deaths.py"]
+        self.assertEqual(self.run_list(commands), (0, wanted))
+        self.assertEqual([row.split("\t")[1] for row in timings.read_text().splitlines()], wanted)
+        selected.write_text("tests/bad.py\n")
+        self.assertEqual(self.run_list(commands), (7, []))
+        self.assertNotIn("bad.py", timings.read_text())
+
+    def test_scurry_inventory_covers_the_service_list_and_all_generator_cases(self):
+        sys.path.insert(0, str(HELPER.parent))
+        self.addCleanup(sys.path.pop, 0)
+        from scurry_services import inventory
+        root = HELPER.parent.parent
+        names = set(inventory())
+        # The historical timings pin the 99 original commands, including all
+        # storage entries. New checks are discovered without a timing sample.
+        seed = json.loads((root / ".scurry/services.json").read_text())
+        self.assertTrue(seed.keys() <= names, seed.keys() - names)
+        generators = {name for name in names if name.startswith("tests/make_files.py")}
+        self.assertEqual(len(generators), 11)
+        self.assertIn("tests/make_files.py --only=served", generators)
+        self.assertIn("tests/storage.py --entry storage-claim.test.kscript --nested-loops", names)
+        self.assertIn("tests/real_images.py", names)
+        self.assertIn("tests/search_server.py --real", names)
+        self.assertIn("tests/worker_deaths.py", names)
+
     def test_the_parts_together_run_every_test_once(self):
         names = ["tests/real_images.py", "tests/other.py", "tests/search_server.py", "tests/client_waits.py",
                  "tests/ai_slow.py", "tests/worker_deaths.py", "tests/workers.py", "tests/new_projects.py",
@@ -82,7 +156,7 @@ class Lists(unittest.TestCase):
         for name in ("service_parts.py", "service_times.txt"):
             shutil.copy2(HELPER.with_name(name), self.root / "tools")
         services = HELPER.with_name("test_services.sh").read_text()
-        before = services[services.index("python3 -B tests/provider_dispatch.py"):services.index("pgbin=")]
+        before = services[services.index("python3 -B tests/provider_dispatch.py"):services.index("\n", services.index("python3 -B tests/adapter_integrity.py")) + 1]
         after = services[services.index("python3 -B tests/storage.py"):services.index('exit "$images"')]
         script = """
 cli=host service=provider KSCRIPT_CATALOG=catalog KSCRIPT_TEST_POSTGRES=socket
