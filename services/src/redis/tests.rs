@@ -825,6 +825,9 @@ fn values_counters_and_lists_keep_what_they_are_given() {
         ask(&["redis.set", "lock", "1", "60000", "1"]).unwrap(),
         ["1"]
     );
+    // The lifetime that `set` was given is the one that the key has.
+    let held: i64 = ask(&["redis.timeLeft", "lock"]).unwrap()[0].parse().unwrap();
+    assert!((50_000..=60_000).contains(&held));
     assert_eq!(
         ask(&["redis.set", "lock", "2", "60000", "1"]).unwrap(),
         ["0"]
