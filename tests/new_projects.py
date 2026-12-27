@@ -21,6 +21,7 @@ import re
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -121,7 +122,7 @@ def choice(kind, database, cache, port):
     return words
 
 
-def matrix(install, quick):
+def matrix(install, quick, share=0, of=1):
     """Every set of choices, and then the commands that a person types next."""
     sets = list(itertools.product(["api", "fullstack"], DATABASES, [False, True], [None, 8123]))
     if quick:
@@ -153,7 +154,7 @@ def matrix(install, quick):
         count("sets of choices")
 
     with ThreadPoolExecutor(os.cpu_count()) as pool:
-        list(pool.map(one, enumerate(sets)))
+        list(pool.map(one, list(enumerate(sets))[share::of]))
 
 
 def refusals(install):
@@ -487,7 +488,7 @@ def fake_docker(project, plan, name):
     return document
 
 
-def deployments(install, quick):
+def deployments(install, quick, only=None):
     """`make docker` and `make deploy` for every target, with every database."""
     def one(database):
         cache = database == "sqlite"
@@ -529,7 +530,10 @@ def deployments(install, quick):
                 as_the_image_does(project)
 
     with ThreadPoolExecutor(len(DATABASES)) as pool:
-        list(pool.map(one, ["sqlite"] if quick else DATABASES))
+        list(pool.map(one, [only] if only else ["sqlite"] if quick else DATABASES))
+    # What follows compares with the projects of SQLite.
+    if only not in (None, "sqlite"):
+        return
     # Each file that lets everybody change the data is named, also a route that asks nobody.
     open_ = Project(install, "open", "--api")
     routes = open_.root / "routes/api.kscript"
@@ -706,32 +710,58 @@ def postgres(install, given):
         count("servers with PostgreSQL")
 
 
+def everything(install, quick, given):
+    # It forks, so it goes before any thread.
+    at_a_terminal(install)
+
+    def small():
+        refusals(install)
+        one_command(install)
+        production(install)
+        without_a_store(install)
+        postgres(install, given)
+
+    # Each makes projects with names of its own.
+    with ThreadPoolExecutor(3) as pool:
+        for running in [pool.submit(small), pool.submit(deployments, install, quick),
+                        pool.submit(matrix, install, quick)]:
+            running.result()
+
+
+# The sets of choices run in this many named shares.
+SHARES = 8
+
+
+def parts(install, quick, given):
+    """Every check by its name. A run of one makes what it needs itself."""
+    return {
+        "terminal": lambda: at_a_terminal(install), "refusals": lambda: refusals(install),
+        "one-command": lambda: one_command(install), "production": lambda: production(install),
+        "without-a-store": lambda: without_a_store(install), "postgres": lambda: postgres(install, given),
+        **{f"deployments-{name}": lambda name=name: deployments(install, quick, name) for name in DATABASES},
+        **{f"matrix-{share + 1}": lambda share=share: matrix(install, quick, share, SHARES) for share in range(SHARES)},
+    }
+
+
 def main():
+    if sys.argv[1:] == ["--list"]:
+        print(*parts(None, False, None))
+        return
     parser = argparse.ArgumentParser()
     parser.add_argument("cli")
     parser.add_argument("provider")
     parser.add_argument("postgres", nargs="?")
     parser.add_argument("--quick", action="store_true")
+    parser.add_argument("--only", choices=parts(None, False, None), help="one of the names that --list prints")
     args = parser.parse_args()
     if not newer.understands(args.cli):
         return
     with tempfile.TemporaryDirectory() as tmp:
         install = Install(Path(args.cli).resolve(), Path(args.provider).resolve(), Path(tmp).resolve())
-        # It forks, so it goes before any thread.
-        at_a_terminal(install)
-
-        def small():
-            refusals(install)
-            one_command(install)
-            production(install)
-            without_a_store(install)
-            postgres(install, args.postgres)
-
-        # Each makes projects with names of its own.
-        with ThreadPoolExecutor(3) as pool:
-            for running in [pool.submit(small), pool.submit(deployments, install, args.quick),
-                            pool.submit(matrix, install, args.quick)]:
-                running.result()
+        if args.only:
+            parts(install, args.quick, args.postgres)[args.only]()
+        else:
+            everything(install, args.quick, args.postgres)
     print("; ".join(f"{count} {what}" for what, count in tried.items()))
 
 
