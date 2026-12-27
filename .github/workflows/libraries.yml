@@ -744,7 +744,9 @@ jobs:
       - run: |
           chmod +x toolchain/target/release/kscript*
           chmod 700 target/native/kscript-services-linux-x64
-          python3 -B examples/relay/check.py toolchain/target/release/kscript target/native/kscript-services-linux-x64
+          args=()
+          if [[ "$GITHUB_REF" == refs/heads/main ]]; then args+=(--real-time); fi
+          python3 -B examples/relay/check.py toolchain/target/release/kscript target/native/kscript-services-linux-x64 "${args[@]}"
 
   service-shards:
     needs: [discover, catalog, companion-linux-build, host, service-plan]

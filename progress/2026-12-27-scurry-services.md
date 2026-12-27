@@ -1,6 +1,6 @@
 # Full Linux services on Scurry
 
-Full CI plans once, executes ten service shards and verifies one successful timing per test ID. The verifier and the release gates wait for the independent VM and standalone relay job. It starts after the native binaries are ready and retains the real 295–320 second idle assertion. This assertion sets a lower bound above the proposed three-minute full CI target.
+Full CI plans once, executes ten service shards and verifies one successful timing per test ID. The verifier and the release gates wait for the independent VM and standalone relay job. The branch and queue relay fixture checks real connections with scaled deadlines. Main retains the real 295–320 second idle assertion. The VM and standalone checks passed locally in 33.6 seconds with scaled deadlines. The separate Lang clock tests exercise 299999, 300000 and 300001 milliseconds without sleeping.
 
 The 99 original command names matched the passing service logs in [run 52124000496](https://github.com/orimovo/kscript-libraries/actions/runs/52124000496). The eleven generator groups now run individually with their own temporary directories. Their seed is the historical 227 seconds divided equally until verified timings replace it. The other 98 names remain unchanged, including the Docker and nested-loop checks. Each runner owns its PostgreSQL socket and private data directory. Scurry receives successful measurements only after the service script and cleanup complete.
 
