@@ -82,19 +82,13 @@ async function open(browser, at, options, again = true) {
     page.on("request", request => { if (request.method() === "POST") page.posts.push(request); });
     try {
         if (browser.browserType().name() === "firefox") {
-            // Firefox can miss the commit notification even after the server
-            // answered. Only recover that timeout for the expected top-level
-            // response. Always check the actual document and its load event.
-            let answered = false;
-            page.once("response", response => {
-                answered = response.url() === origin + at && response.status() === 200 &&
-                    response.request().isNavigationRequest() && response.frame() === page.mainFrame();
-            });
-            try {
-                await page.goto(origin + at, { waitUntil: "commit" });
-            } catch (error) {
-                if (!(error instanceof playwright.errors.TimeoutError) || !answered) throw error;
-            }
+            // Firefox can lose the first navigation out of about:blank.
+            // Even if the document loads, Playwright then blocks clicks.
+            // Start on a plain page without the live client's history changes.
+            const start = await page.goto(origin + "/text");
+            assert.equal(start?.status(), 200);
+            const response = await page.goto(origin + at, { waitUntil: "commit" });
+            assert.equal(response?.status(), 200);
             await page.waitForFunction(url => location.href === url &&
                 document.readyState === "complete" &&
                 performance.getEntriesByType("navigation")[0]?.loadEventEnd > 0, origin + at);
@@ -108,7 +102,8 @@ async function open(browser, at, options, again = true) {
         // one does the case. A document is complete only after it has loaded, so
         // a page that the server did not answer, or did not finish, still fails.
         const [href, state] = await itself(page);
-        if (!again || href !== origin + at || state !== "complete") throw error;
+        if (!again || !(error instanceof playwright.errors.TimeoutError) ||
+            href !== origin + at || state !== "complete") throw error;
         console.log("Playwright missed a load, so the page is opened again", { at });
         await context.close();
         return open(browser, at, options, false);
