@@ -1,0 +1,26 @@
+// tests/debug.py in KScript.
+import "./harness.kscript" as harness
+
+fn main(scratch: string) {
+    // No KSCRIPT_ENV: each command names its environment.
+    let app = harness.App(scratch: scratch, entry: "probe.test.kscript", mode: null)
+    let data = harness.data()
+    let probe = data["probe"]
+    harness.write("kscript.json", {schemaVersion: 1, devDependencies: {"kscript/debug": {path: "debug"}}}->toJson())
+    harness.write("probe.test.kscript", probe)
+
+    let dev = ["--env", "dev"]
+    harness.cli(app, "lock", dev)
+    harness.prints(app, "ok", dev)
+    harness.cli(app, "run", ["--env", "prod"], error: "KS_IMPORT", locked: false, status: 3)
+    harness.build(app, "probe", "ok", dev, seconds: 10)
+    harness.write("probe.test.kscript", probe->replace("dap.reply(1,", "dap.reply(\"invalid\","))
+    harness.cli(app, "run", dev, error: "KS_TYPE", status: 3)
+    harness.write("probe.test.kscript", probe)
+    harness.drifts(app, "debug/src/index.kscript", dev, status: 3)
+    var manifest = harness.read("debug/kscript.json")->parseJson()
+    manifest["capabilities"] = ["file.read"]
+    harness.write("debug/kscript.json", manifest->toJson())
+    harness.cli(app, "lock", dev, error: "KS_MANIFEST", status: 3)
+    echo "KScript debugger library checks passed"
+}

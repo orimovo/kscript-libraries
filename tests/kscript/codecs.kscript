@@ -1,0 +1,43 @@
+// examples/codecs/check.py in KScript.
+import "./harness.kscript" as harness
+
+fn main(scratch: string) {
+    var app = harness.App(scratch: scratch, entry: "main.kscript")
+    let data = harness.data()
+    let example = harness.read("main.kscript")
+
+    fn both(name: string, expected: string) {
+        harness.cli(app, "check")
+        harness.prints(app, expected)
+        harness.build(app, name, expected)
+    }
+
+    both("example", data["expected"])
+    // Run assertions under the test entry's own lock after verifying the shipped example.
+    harness.rename("main.kscript", "example.test.kscript")
+    app = harness.App(scratch: scratch, entry: "example.test.kscript")
+    harness.cli(app, "lock")
+    harness.write("example.test.kscript", example + data["assertions"])
+    both("conversion", "passed")
+    var total = 0
+    for name in ["csv", "query"] {
+        harness.localWithoutGrants(app, "kscript/{name}")
+        // The lock covers package files and imports. Reuse those imports and
+        // execute every named test after the example in the temporary entry.
+        let suites = harness.read("kscript-{name}/src/{name}.test.kscript")
+        harness.expect(suites->before("\n") == "import \"./index.kscript\" as {name}", "header of {name}.test.kscript")
+        let body = suites->after("\n")
+        let names = harness.testNames(body, /^fn (test[A-Z]\w*)\(\)/m)
+        total += names.length
+        harness.write("example.test.kscript", example + body + names->map(fn(n) => "{n}()")->join("\n") + "\necho \"passed\"\n")
+        both(name, "passed")
+    }
+
+    for row in data["refused"] {
+        harness.write("example.test.kscript", example + row[0] + "\n")
+        harness.cli(app, "check", error: row[1])
+    }
+    harness.write("example.test.kscript", example)
+    harness.drifts(app, "kscript-query/src/index.kscript")
+    echo "Codecs example and {total} suites passed"
+}
