@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Compile and test the optional native tools. Needs PLATFORM and RUNNER_OS.
 set -euo pipefail
+# A warning stops the build and the tests.
+export RUSTFLAGS="-D warnings"
 ext=""
 if [[ "$RUNNER_OS" == Windows ]]; then ext=.exe; fi
 # Linux x64 can ship the Debian binaries to the service tests while

@@ -14,7 +14,7 @@ rustc --version >&2
 cargo=$(realpath "${CARGO_HOME:-$HOME/.cargo}")
 rustup=$(realpath "${RUSTUP_HOME:-$HOME/.rustup}")
 settings=()
-for name in $(compgen -e | grep -E '^(KSCRIPT_|CARGO_PROFILE_)' || true); do settings+=(--env "$name"); done
+for name in $(compgen -e | grep -E '^(KSCRIPT_|CARGO_PROFILE_|RUSTFLAGS$)' || true); do settings+=(--env "$name"); done
 # Ubuntu's compiler hardens C code by itself and this one does not, so it is
 # asked to. What a caller set comes after, and wins.
 cflags="-fstack-protector-strong -D_FORTIFY_SOURCE=2${CFLAGS:+ $CFLAGS}"
