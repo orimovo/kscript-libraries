@@ -1387,6 +1387,50 @@ fn a_refusal_waits_only_after_a_password_was_checked() {
 }
 
 #[test]
+fn every_refusal_takes_the_same_work() {
+    let store = Store::new();
+    let mut auth = store.all();
+    register(&mut auth, "own@example.test");
+    let bcrypt = made_by_bcrypt(4, phrase());
+    let held = [
+        ("a@example.test", bcrypt.replacen("$2b$", "$2a$", 1)),
+        ("b@example.test", bcrypt),
+        ("c@example.test", made_by_bcrypt(5, phrase())),
+        (
+            "d@example.test",
+            made_elsewhere(argon2::Algorithm::Argon2id, 8192, 1, phrase()),
+        ),
+    ];
+    for (email, hash) in &held {
+        kept(&store, &mut auth, email, hash);
+    }
+    let checks = |auth: &mut Identity, email: &str| {
+        super::CHECKED.take();
+        assert_eq!(
+            call(auth, &["auth.login", email, other_phrase(), "60"]),
+            Err("credentials")
+        );
+        let mut checks = super::CHECKED.take();
+        checks.sort();
+        checks
+    };
+    // The first one also measures each kind.
+    checks(&mut auth, "first@example.test");
+    let unknown = checks(&mut auth, "nobody@example.test");
+    // Our own, one for both bcrypt versions of a cost, one more cost, argon2.
+    assert_eq!(unknown.len(), 4, "{unknown:?}");
+    for email in ["own@example.test"]
+        .into_iter()
+        .chain(held.iter().map(|(email, _)| *email))
+    {
+        assert_eq!(checks(&mut auth, email), unknown, "{email}");
+    }
+    for (email, _) in &held {
+        assert!(call(&mut auth, &["auth.login", email, phrase(), "60"]).is_ok());
+    }
+}
+
+#[test]
 fn the_wait_is_longer_than_the_slowest_hash_held_takes_here() {
     let store = Store::new();
     let mut auth = store.all();

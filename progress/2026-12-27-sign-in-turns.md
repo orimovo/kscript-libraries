@@ -7,6 +7,7 @@
 | Password checks at once are limited | So that sign-ins leave a worker free for other requests |
 | The limit is one fewer than the workers that serve, and at least 1 | A worker runs one check at a time, so a limit of the worker count or more refuses nothing. Any fixed number above 1 does that on a server with two workers |
 | Unknown worker count means 1 | A larger guess could be the worker count or more |
+| Every refused sign-in takes the same work while imported hashes are held | So that a refusal is alike for every address |
 | The host tells the count in `KSCRIPT_SERVE_WORKERS` | The provider cannot know it. A KScript without it stays at 1, so the compiler range does not change |
 
 | ⚠️ Good to know | |

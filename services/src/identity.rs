@@ -214,6 +214,8 @@ fn hash_password(password: &str) -> Result<String, &'static str> {
     if password.is_empty() || password.len() > 1024 {
         return Err("input");
     }
+    #[cfg(test)]
+    CHECKED.with_borrow_mut(|checked| checked.push(OWN_KIND.to_owned()));
     let mut salt = [0u8; 16];
     getrandom::fill(&mut salt).map_err(|_| "random")?;
     let salt = SaltString::encode_b64(&salt).map_err(|_| "crypto")?;
@@ -286,6 +288,8 @@ fn bcrypt_hash(encoded: &str) -> bool {
 
 // The hash that an account holds: ours, or one kept from another system.
 fn verify_stored(password: &str, encoded: &str) -> bool {
+    #[cfg(test)]
+    CHECKED.with_borrow_mut(|checked| checked.push(work_of(encoded).to_owned()));
     verify_argon2(password, encoded)
         || (!password.is_empty()
             && password.len() <= 1024
@@ -303,6 +307,48 @@ fn kind_of(hash: &str) -> &str {
         Some((end, _)) => &hash[..=end],
         None => hash,
     }
+}
+
+// What the time of a check depends on. Versions of bcrypt take the same.
+fn work_of(hash: &str) -> &str {
+    let kind = kind_of(hash);
+    match kind.starts_with("$2") {
+        true => kind.get(4..).unwrap_or(kind),
+        false => kind,
+    }
+}
+
+/// How a hash of our own settings starts.
+#[cfg(test)]
+const OWN_KIND: &str = "$argon2id$v=19$m=19456,t=2,p=1$";
+// The checks that this thread made, so a test can compare them.
+#[cfg(test)]
+thread_local! {
+    static CHECKED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Checks `password` against the hash of the account, if there is one. Every
+/// refusal does the same work: one check of our own kind and one of each kind
+/// in `held`. The check of the account's hash takes the place of the one of its
+/// kind, and `held` has a hash for each of the others. The checks run one after
+/// another, so they need the memory of one.
+fn check_alike(
+    password: &str,
+    stored: Option<&str>,
+    held: &[(String, String)],
+) -> Result<bool, &'static str> {
+    if stored.is_some_and(|hash| verify_stored(password, hash)) {
+        return Ok(true);
+    }
+    if stored.is_none_or(|hash| own_profile(hash).is_none()) {
+        hash_password(password)?;
+    }
+    for (kind, other) in held {
+        if stored.is_none_or(|hash| work_of(hash) != work_of(kind)) {
+            verify_stored(password, other);
+        }
+    }
+    Ok(false)
 }
 
 fn own_profile(encoded: &str) -> Option<PasswordHash<'_>> {
@@ -539,6 +585,9 @@ fn attempt_key(scope: &str, email: &str) -> String {
         email.to_ascii_lowercase()
     ))
 }
+
+/// The least time of a refusal, and one hash of each kind of another system.
+type RefusalWork = (Option<Duration>, Vec<(String, String)>);
 
 impl Identity {
     pub fn open(path: &str, throttle: AuthThrottle) -> Result<Self, &'static str> {
@@ -886,7 +935,8 @@ impl Identity {
                  AND password_hash>?1 ORDER BY password_hash LIMIT 1",
             )
             .map_err(|_| "storage")?;
-        let (mut kinds, mut after) = (Vec::new(), String::new());
+        let mut kinds: Vec<(String, String)> = Vec::new();
+        let mut after = String::new();
         while kinds.len() < OLD_KINDS {
             let found: Option<String> = next
                 .query_row([&after], |row| row.get(0))
@@ -896,36 +946,37 @@ impl Identity {
             let kind = kind_of(&hash).to_owned();
             // After every hash that starts the same way.
             after = format!("{kind}\u{7f}");
-            kinds.push((kind, hash));
+            if !kinds.iter().any(|(held, _)| work_of(held) == work_of(&kind)) {
+                kinds.push((kind, hash));
+            }
         }
         Ok(kinds)
     }
 
     /// How long a refused password check takes at least, so that its time does
     /// not say whose address it was. None while the store holds no hash of
-    /// another system. Each kind held is measured once, and the longest of
-    /// those times sets the floor.
-    fn refusal_floor(&mut self) -> Result<Option<Duration>, &'static str> {
+    /// another system. Each kind held is measured once, and the sum of those
+    /// times sets the floor. Also gives the kinds, for `check_alike`.
+    fn refusal_floor(&mut self) -> Result<RefusalWork, &'static str> {
         let held = self.old_kinds()?;
         if held.is_empty() {
             // One refusal also writes a mail. Hide the time that takes.
-            return Ok(self.outbox.is_some().then_some(REFUSED));
+            return Ok((self.outbox.is_some().then_some(REFUSED), held));
         }
         if !self.costs.contains_key("") {
             let start = Instant::now();
             hash_password("no password of anybody")?;
             self.costs.insert(String::new(), start.elapsed());
         }
-        let mut slowest = self.costs[""];
-        for (kind, hash) in held {
-            let cost = *self.costs.entry(kind).or_insert_with(|| {
+        let mut all = self.costs[""];
+        for (kind, hash) in &held {
+            all += *self.costs.entry(kind.clone()).or_insert_with(|| {
                 let start = Instant::now();
-                verify_stored("no password of anybody", &hash);
+                verify_stored("no password of anybody", hash);
                 start.elapsed()
             });
-            slowest = slowest.max(cost);
         }
-        Ok(Some(REFUSED.max(slowest * 3 / 2)))
+        Ok((Some(REFUSED.max(all * 3 / 2)), held))
     }
 
     /// Every way in with a password: a browser, a login for a program, or a
@@ -1035,7 +1086,7 @@ impl Identity {
         let address = address(email).map_err(|_| "credentials")?;
         let key = attempt_key("verify", &address);
         let attempt = self.reserve_attempt(&key, guest)?.ok_or("credentials")?;
-        let floor = self.refusal_floor()?;
+        let (floor, held) = self.refusal_floor()?;
         *wait = floor.map(|floor| (Instant::now(), floor));
         let user: Option<(i64, String)> = self
             .db
@@ -1046,15 +1097,13 @@ impl Identity {
             )
             .optional()
             .map_err(|_| "storage")?;
-        let Some((id, hash)) = user.filter(|(_, hash)| hash != NO_PASSWORD) else {
-            // Avoid skipping the costly work just because no account matched
-            // or the account has no password.
-            hash_password(password)?;
+        let account = user.filter(|(_, hash)| hash != NO_PASSWORD);
+        // No account, or one without a password, costs what a wrong one does.
+        let stored = account.as_ref().map(|(_, hash)| hash.as_str());
+        let matched = check_alike(password, stored, &held)?;
+        let Some((id, hash)) = account.filter(|_| matched) else {
             return Err("credentials");
         };
-        if !verify_stored(password, &hash) {
-            return Err("credentials");
-        }
         if password.chars().count() < self.password_minimum
             || (password.len() > BCRYPT_READS && bcrypt_hash(&hash))
         {

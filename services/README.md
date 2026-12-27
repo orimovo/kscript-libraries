@@ -213,9 +213,11 @@ A worker runs one check at a time, so the limit is one fewer than the workers th
 
 Servers that share an identity file share the count of running checks, and each holds to the limit of its own workers.
 
+Every refused sign-in takes the same work: one check of each kind of hash that is held. Each further kind makes refusals slower.
+
 The memory for password checks grows with the limit: each check of an imported hash may use up to 64 MiB.
 
-Slowest page while 40 sign-ins ran at once beside 10 page loads, on one machine with a release build, not repeated on others:
+Slowest page while 40 sign-ins ran at once beside 10 page loads, on one machine with a release build, not repeated on others. Measured before every refusal took the same work:
 
 | Workers | No limit | 1 check at once | 2 checks at once |
 | --- | --- | --- | --- |
