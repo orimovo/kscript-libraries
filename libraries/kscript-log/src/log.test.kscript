@@ -22,7 +22,7 @@ fn testALoggerAddsItsNameAndFields() {
     assert(all[2].logger == null and all[2].fields == {job: 7})
 }
 
-struct Account { name: string, key: hidden string }
+struct Account { key: hidden string, name: string }
 
 fn testAHiddenValueIsNotInAnEntry() {
     let key: hidden string = "s3cret"
