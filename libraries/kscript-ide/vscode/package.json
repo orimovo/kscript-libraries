@@ -199,6 +199,15 @@
         "path": "./syntaxes/kscript.tmLanguage.json",
         "embeddedLanguages": {
           "meta.embedded.block.html.kscript": "html",
+          "meta.embedded.block.sql.kscript": "sql",
+          "meta.embedded.block.json.kscript": "json",
+          "meta.embedded.block.css.kscript": "css",
+          "meta.embedded.block.scss.kscript": "scss",
+          "meta.embedded.block.yaml.kscript": "yaml",
+          "meta.embedded.block.markdown.kscript": "markdown",
+          "meta.embedded.block.xml.kscript": "xml",
+          "meta.embedded.block.javascript.kscript": "javascript",
+          "meta.embedded.block.typescript.kscript": "typescript",
           "meta.embedded.expression.kscript": "kscript"
         }
       },

@@ -121,6 +121,10 @@ For an imported library named `policy`, start `export policy SignedIn { fn al` a
 
 Inside a route group, complete a child call or type `->` after a route with a named handler to see modifiers. Accepting a call puts the cursor inside its parentheses. The library supplies the available names, including when imported under a different alias.
 
+### Colours in text blocks
+
+Blocks tagged `html`, `sql`, `json`, `css`, `scss`, `yaml`, `md`, `xml`, `js` or `ts` take the colours of the editor's own grammar for that language. A filled-in name such as `{id}` or `{$brand}` stands out.
+
 ### Markdown code blocks
 
 Fenced blocks tagged `kscript` in Markdown files and the Markdown preview use the KScript grammar. [The injection grammar](vscode/syntaxes/kscript.markdown.tmLanguage.json) embeds `source.kscript`, so it follows the generated grammar without a separate snapshot.
