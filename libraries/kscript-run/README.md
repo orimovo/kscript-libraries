@@ -19,7 +19,7 @@ let ready = staging->deploy(to: destination)
 
 A new setup selects the host and the application's entry script. Sites default to port 8080. Changing the process kind resets its port, restart policy and health check. Check intervals and timeouts use seconds. Use `env(set: ..., require: ..., file: ...)` for string values, required names and a project-local file name. Pass nonempty variable names to `missing` as the available set. Keep secret values out of declarations. Explicit `config` maps merge recursively over provider defaults.
 
-`provide` supplies connection settings and required variable names for MySql, MariaDb, Postgres, Redis, Valkey, Mailpit, Meilisearch and RustFS. Settings use loopback for `host` and service names for `docker`. Provider constants are lower camelCase, such as `environment.mySql` and `environment.rustFs`. The last provider for a connection wins. Each service starts with a checked image, and `external: true` says that it runs elsewhere.
+`provide` supplies required variable names and lines of [kscript-services.json](../../services/README.md) for MySql, MariaDb, Postgres, Redis, Valkey, Mailpit, Meilisearch and RustFS. Settings use loopback for `host`, where you write the password over `PASSWORD`, and service names for `docker`, with the password file under `/run/secrets` and `privateNetwork`. For `docker` it gives no line for Meilisearch or RustFS: the provider asks a server by name over HTTPS only. ⚠️ It does not speak to MySQL or MariaDB yet. Provider constants are lower camelCase, such as `environment.mySql` and `environment.rustFs`. The last provider for a connection wins. Each service starts with a checked image, and `external: true` says that it runs elsewhere.
 
 ## Environment files
 
