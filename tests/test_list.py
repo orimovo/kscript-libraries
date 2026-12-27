@@ -239,7 +239,9 @@ class Windows(unittest.TestCase):
             cargo.write_text("#!/bin/sh\necho cargo >> ran\nmkdir -p toolchain/target/debug\ntouch toolchain/target/debug/kscript\n")
             cargo.chmod(0o755)
             python = root / "python3"
-            python.write_text('#!/bin/sh\ncase "$2" in tests/*) echo "${2#tests/}" >> ran;; esac\n')
+            python.write_text('#!/bin/sh\ncase "$2" in tests/*) echo "${2#tests/}" >> ran;; esac\n'
+                              'if [ "$2" = tests/app_files.py ]; then sleep 0.1; touch finished; fi\n'
+                              'if [ "$2" = "$FAIL" ]; then exit 7; fi\n')
             python.chmod(0o755)
             env = {"PATH": f"{root}:/usr/bin:/bin", "RUNNER_OS": "macOS"}
             cmd = ["bash", HELPER.parent / "test_windows.sh", "macos-x64"]
@@ -247,8 +249,37 @@ class Windows(unittest.TestCase):
             subprocess.run([*cmd, "--build-only"], cwd=root, env=env, check=True)
             self.assertEqual((root / "ran").read_text().split(), ["cargo"])
             subprocess.run([*cmd, "--prebuilt"], cwd=root, env=env, check=True)
-            self.assertEqual((root / "ran").read_text().split(), ["cargo", *self.TESTS])
+            commands = (root / "ran").read_text().split()
+            self.assertCountEqual(commands, ["cargo", *self.TESTS])
+            self.assertEqual([c for c in commands if c != "app_files.py"], ["cargo", *self.TESTS[1:]])
+            for fail in ("tests/app_files.py", "tests/desktop_samples.py"):
+                (root / "finished").unlink()
+                result = subprocess.run([*cmd, "--prebuilt"], cwd=root, env=env | {"FAIL": fail}, timeout=10)
+                self.assertTrue((root / "finished").exists())
+                self.assertEqual(result.returncode, 7)
             self.assertTrue(os.access(root / "toolchain/target/debug/kscript", os.X_OK))
+
+    def test_intel_window_requires_lint_tests_and_release_before_staging(self):
+        for fail in ("clippy", "test", "build", ""):
+            with self.subTest(fail=fail), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                cargo = root / "cargo"
+                cargo.write_text("""#!/bin/sh
+echo "$1" >> ran
+if [ "$1" = build ]; then
+  mkdir -p target/window/release
+  touch target/window/release/kscript-desktop
+fi
+if [ "$1" = "$FAIL" ]; then exit 7; fi
+""")
+                cargo.chmod(0o755)
+                env = {"PATH": f"{root}:/usr/bin:/bin", "RUNNER_OS": "macOS", "FAIL": fail}
+                result = subprocess.run(["bash", HELPER.parent / "window_program.sh", "macos-x64"],
+                                        cwd=root, env=env, timeout=10)
+                self.assertEqual(result.returncode, 7 if fail else 0)
+                expected = ["clippy", "build"] if fail == "clippy" else ["clippy", "test", "build"]
+                self.assertCountEqual((root / "ran").read_text().split(), expected)
+                self.assertEqual((root / "target-artifacts/kscript-desktop-macos-x64").exists(), not fail)
 
     def test_the_first_failure_ends_it_unless_it_carries_on(self):
         self.assertEqual(self.run_windows("", "app_files.py"), (7, ["app_files.py"]))
