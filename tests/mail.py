@@ -4,6 +4,7 @@ Run with python3 -B tests/mail.py /path/to/kscript /path/to/kscript-services.
 """
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import tempfile
 
@@ -28,16 +29,21 @@ WRONG = [
 
 
 def exercise(cli, provider, root):
-    for name, libraries in CAUGHT.items():
-        app = Application(cli, provider, root / name, libraries)
+    # Each program has an application of its own, so their waits overlap.
+    def one(name, native):
+        libraries = CAUGHT[name]
+        app = Application(cli, provider, root / f"{name}-{native}", libraries)
         settings = dict(CATCH, **({"errors": {"to": ["ops@books.test"], "everySeconds": 3}} if name == "errors" else {}))
         app.configure({"jobs": str(app.private / "jobs.sqlite"), "mail": settings})
         source = (TESTS / f"mail-{name}.test.kscript").read_text(encoding="utf-8")
-        if name == "people":
+        if name == "people" and not native:
             grants(app, source)
-        for program in app.programs(name, source):
-            app.start(program)
-            app.forget()
+        app.start(list(app.programs(name, source))[native])
+
+    with ThreadPoolExecutor(2 * len(CAUGHT)) as pool:
+        running = [pool.submit(one, name, native) for name in CAUGHT for native in (0, 1)]
+        for each in running:
+            each.result()
 
 
 def grants(app, source):
