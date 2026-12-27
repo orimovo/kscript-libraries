@@ -472,7 +472,9 @@ def fake_docker(project, plan, name):
     if WINDOWS:
         return None
     log = project.root.with_name(project.root.name + "-docker.json")
-    tool = log.with_name("docker")
+    # Database variants run concurrently under the same install root.
+    tool = log.with_suffix(".bin") / "docker"
+    tool.parent.mkdir()
     tool.write_text("#!/usr/bin/python3 -I\nimport json, os, sys\n"
                     f"open({str(log)!r}, 'w').write(json.dumps([sys.argv[1:], sys.stdin.read(), sorted(os.environ), os.getcwd()]))\n")
     tool.chmod(0o700)

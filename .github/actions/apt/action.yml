@@ -28,5 +28,10 @@ runs:
       run: |
         if ! command -v "$PACKAGE" >/dev/null; then
           /usr/bin/python3 "$GITHUB_ACTION_PATH/install.py" "$PACKAGE"
+          # Ubuntu starts Redis on 6379. Tests launch isolated servers and
+          # the real Redis and Valkey images need that port to be free.
+          if [[ "$PACKAGE" == redis-server ]]; then
+            sudo systemctl stop redis-server
+          fi
         fi
         "$PACKAGE" --version

@@ -15,6 +15,25 @@ from service_parts import WORKERS, plan
 
 
 class Schedule(unittest.TestCase):
+    @unittest.skipIf(os.name == "nt", "Windows has no mock Docker script")
+    def test_parallel_database_deployments_have_separate_tools(self):
+        import new_projects
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as tmp:
+            tools = []
+            for database in new_projects.DATABASES:
+                project = Mock(root=Path(tmp) / ("docker-" + database))
+                project.run.side_effect = InterruptedError
+                with self.assertRaises(InterruptedError):
+                    new_projects.fake_docker(project, {}, database)
+                tools.append(Path(project.run.call_args.args[4]))
+            self.assertEqual(len(set(tools)), len(tools))
+            self.assertTrue(all(t.name == "docker" and t.is_file() for t in tools))
+
+    def test_service_runners_leave_redis_port_free(self):
+        action = (HELPER.parents[1] / ".github/actions/apt/action.yml").read_text()
+        self.assertIn("sudo systemctl stop redis-server", action)
+
     def test_longest_first_and_shared_images_do_not_depend_on_file_order(self):
         rows = ["5 tests/real_images.py", "5 tests/search_server.py --real",
                 "8 b", "8 a", "7 c", "3 d", "2 e", "1 f"]

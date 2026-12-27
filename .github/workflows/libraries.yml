@@ -522,8 +522,10 @@ jobs:
       - *native-install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
-          shared-key: intel-window-tests
-          workspaces: desktop
+          # Reuse the populated main-branch cache for Clippy and doctests.
+          key: macos-x64
+          shared-key: macos-x64-window-desktop
+          workspaces: "desktop\ndesktop -> ../target/window"
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Lint and run desktop unit, integration and documentation tests
         env:
