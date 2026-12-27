@@ -37,4 +37,6 @@ Agents send `Authorization: Bearer`, `X-RW-Time`, `X-RW-Nonce` (16 to 64 base64u
 python3 -B examples/relay/check.py "$(command -v kscript)" /path/to/kscript-services
 ```
 
-It runs every case on the locked VM and a standalone build, on loopback with a fake identity provider. The 30 s pairing and 5 min idle limits run on the real clock (the KScript test client is not built), so a run takes about six minutes. It needs `openssl`, and Rust with a linker for the standalone build.
+The locked VM and standalone build run concurrently on loopback with a fake identity provider. Both use real sockets. Before locking the disposable copy, the check verifies the 30 s pairing and 5 min idle declarations and call sites, then scales those two deadlines to 5 s and 30 s. A separate observer watches both ends during the other checks to catch early closure. Authentication, replay, provider and other deadlines keep their normal clocks.
+
+Add `--real-time` to run the unchanged example with its full deadlines. Run `python3 -B examples/relay/test_clock.py` to check the fixture, elapsed time and close codes without waiting. The integration run needs `openssl` and a KScript host capable of building a standalone executable.
