@@ -1624,7 +1624,9 @@ fn forty_callers_at_once_with_old_hashes_get_a_turn_or_a_quick_refusal() {
 fn forty_callers(checks: i64) {
     let store = Store::new();
     let mut auth = store.all();
-    kept(&store, &mut auth, JO, &made_by_bcrypt(4, phrase()));
+    // A check must last long enough for others to arrive during it, also
+    // where callers reach the database one after another.
+    kept(&store, &mut auth, JO, &made_by_bcrypt(10, phrase()));
     // Records the most turns that were ever held.
     store.sql(
         "CREATE TABLE held(turns INTEGER NOT NULL);
