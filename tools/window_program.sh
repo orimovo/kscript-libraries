@@ -11,7 +11,12 @@ check_window() {
 }
 build=(cargo build --locked --release --manifest-path "$manifest" --target-dir target/window)
 ext=""
-if [[ "$RUNNER_OS" == macOS && "$platform" == macos-x64 ]]; then
+if [[ "$RUNNER_OS" == Linux ]]; then
+  check_window
+  # The runner's C library is newer than that of many computers.
+  RUSTUP_TOOLCHAIN='' bash tools/debian12.sh cargo "+$RUSTUP_TOOLCHAIN" "${build[@]:1}"
+else
+  if [[ "$RUNNER_OS" == Windows ]]; then ext=.exe; fi
   # Independent target directories. Overlap the single-unit release link
   # with Clippy and the tests, then require both before copying the binary.
   "${build[@]}" &
@@ -20,14 +25,6 @@ if [[ "$RUNNER_OS" == macOS && "$platform" == macos-x64 ]]; then
   check_window || status=$?
   wait "$release"
   if (( status )); then exit "$status"; fi
-else
-  check_window
-  case "$RUNNER_OS" in
-    # The runner's C library is newer than that of many computers.
-    Linux) RUSTUP_TOOLCHAIN='' bash tools/debian12.sh cargo "+$RUSTUP_TOOLCHAIN" "${build[@]:1}" ;;
-    Windows) ext=.exe; "${build[@]}" ;;
-    *) "${build[@]}" ;;
-  esac
 fi
 mkdir -p target-artifacts
 cp "target/window/release/kscript-desktop$ext" "target-artifacts/kscript-desktop-$platform$ext"

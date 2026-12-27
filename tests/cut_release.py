@@ -402,6 +402,22 @@ class Released(unittest.TestCase):
     def test_only_the_publishers_can_write(self):
         self.assertEqual({name for name, body in self.jobs.items() if "contents: write" in body}, set(self.publishers))
 
+    def test_debian_build_starts_independently_but_tests_still_wait_for_it(self):
+        self.assertEqual(self.needs("companion-linux-build"), set())
+        for consumer in ("service-shards", "service-relay"):
+            self.assertIn("companion-linux-build", self.needs(consumer))
+            self.assertIn("discover", self.needs(consumer))
+            self.assertIn(consumer, self.needs("services"))
+        self.assertIn("companion-linux-build", self.needs("programs"))
+
+    def test_only_the_package_test_hosts_override_release_link_settings(self):
+        self.assertEqual({name for name, body in self.jobs.items() if "CARGO_PROFILE_RELEASE_LTO" in body},
+                         {"host", "libraries"})
+        self.assertNotIn("CARGO_PROFILE_RELEASE_", self.workflow.split("jobs:\n", 1)[0])
+        for name in ("host", "libraries"):
+            self.assertIn("CARGO_PROFILE_RELEASE_LTO: 'off'", self.jobs[name])
+            self.assertIn("CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'", self.jobs[name])
+
     def test_a_tag_and_a_catalogue_wait_for_every_test(self):
         for name in self.publishers:
             with self.subTest(name):

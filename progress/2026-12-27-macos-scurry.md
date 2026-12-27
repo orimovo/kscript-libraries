@@ -2,4 +2,12 @@
 
 The macOS package list matched all 52 command names from job 161239982337. Four workers share the host compiled with the original release flags. Both the merge and tag gates require the verifier. Intel job 161239860297 spent 428 seconds compiling before testing even after a dependency restore. Keep the guarded timing test on an idle machine. Reuse exact Cargo release targets for tests and for the separate Intel window build.
 
-Local checks passed with actionlint and python3 -B on tests/compilers.py, tests/cut_release.py, tests/test_list.py and tests/builds.py. Compare two manual libraries.yml dispatches at the same revision against original 52142970175. Check both Intel cache outcomes and compare the timing artifact IDs before reporting a speedup. Hosted results pending.
+Local checks passed with actionlint and python3 -B on tests/compilers.py, tests/cut_release.py, tests/test_list.py and tests/builds.py. Compare two manual libraries.yml dispatches at the same revision against original 52142970175. Check both Intel cache outcomes and compare the timing artifact IDs before reporting a speedup. Times below start at the first active job and end at the last required job. The repeat was queued behind the first run. Initial queuing is excluded.
+
+| Dispatch | macOS packages complete | Full CI | Runner minutes |
+| --- | ---: | ---: | ---: |
+| [Original](https://github.com/orimovo/kscript-libraries/actions/runs/52142970175) | 468 s | 536 s | 135.3 |
+| [First Intel cache save](https://github.com/orimovo/kscript-libraries/actions/runs/52151550757) | 320 s | 504 s | 158.3 |
+| [Exact cache hits](https://github.com/orimovo/kscript-libraries/actions/runs/52152439382) | 358 s | 501 s | 152.3 |
+
+Both runs at 1332fec matched the original 52 macOS package commands, 81 desktop test names, 371 active companion tests and the same 17 ignored companion tests. Both verified all 109 service assignments. Compare the two Scurry timing artifacts to .scurry/packages.json and .scurry/services.json by ID, and the Intel logs by test name and status. Cargo's window release build took 201 s then 14.55 s. The service test executable still recompiled in 200 s despite the hit. Hosted runner performance varies. These runs preceded the merge of the parallel scheduling changes from #307. The integrated workflow also passed the local scheduling tests in tests/test_package_schedule.py.
