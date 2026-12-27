@@ -127,7 +127,7 @@ Blocks tagged `html`, `sql`, `json`, `css`, `scss`, `yaml`, `md`, `xml`, `js` or
 
 ### Stylesheets
 
-`.ks.css` and `.ks.scss` files open as **KScript CSS** and **KScript SCSS**, with the CSS and SCSS colours, `{$name}` slots marked, and the editor's own completion and hover. The editor's CSS error checks do not run in them; `kscript css` reports mistakes.
+`.ks.css` and `.ks.scss` files open as **KScript CSS** and **KScript SCSS**, with the CSS and SCSS colours, `{$name}` slots marked, and the editor's own completion and hover. The editor's CSS error checks do not run in them. A language server that checks stylesheets lists their mistakes; otherwise `kscript css` reports them.
 
 ### Markdown code blocks
 

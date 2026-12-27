@@ -205,7 +205,10 @@ child.execFile = (...args) => originalExecFile(...args);
 const extension = require(path.join(dir, 'extension.js'));
 child.execFile = originalExecFile;
 
-const { plain } = require(path.join(dir, 'stylesheet.js'));
+const { checkable, plain } = require(path.join(dir, 'stylesheet.js'));
+const sheet = (languageId, scheme) => checkable({ languageId, uri: { scheme } });
+assert(sheet('kscript-css', 'file') && sheet('kscript-scss', 'untitled'));
+assert(!sheet('css', 'file') && !sheet('kscript', 'file') && !sheet('kscript-css', 'kscript-style'));
 assert.equal(plain('a { color: {$brand}; }'), 'a { color: xxxxxxxx; }');
 const { taskArguments } = require(path.join(dir, 'commands.js'));
 assert.deepEqual(taskArguments({ command: 'check' }), ['check', '.', '--env', 'dev']);

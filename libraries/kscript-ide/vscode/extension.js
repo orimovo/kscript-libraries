@@ -156,11 +156,11 @@ async function activate(context) {
   let index;
   let checked = new WeakMap();
   let documents = new Map();
-  // Whether the running server says that it reads stylesheets.
+  // Stylesheets that a server which checks them holds. They are kept apart from
+  // the scripts, so no other request is ever sent about one.
+  let sheets = new Map();
   let styled = false;
-  const served = doc => languages.match(selector, doc) || (styled && languages.match(stylesheets.selector, doc));
-  stylesheets.registerStylesheets(context,
-    doc => styled && documents.get(doc.uri.toString()) === doc ? server : undefined);
+  stylesheets.registerStylesheets(context);
   const registrations = [];
   const output = window.createOutputChannel('KScript Language Server', { log: true });
   let protocol;
@@ -258,7 +258,7 @@ async function activate(context) {
     languages.registerDocumentFormattingEditProvider(selector, { provideDocumentFormattingEdits: formatDocument }));
 
   function publish({ uri, version, diagnostics }) {
-    const doc = documents.get(uri);
+    const doc = documents.get(uri) || sheets.get(uri);
     // A closed file that an open one imports has mistakes too.
     const target = doc ? doc.uri : project.folderOf(granted, uri)?.uri;
     if (!target || (doc && (doc.version !== version || checked.get(doc) === version))) return;
@@ -269,22 +269,24 @@ async function activate(context) {
 
   function close(doc) {
     const uri = doc.uri.toString();
-    if (documents.delete(uri)) server.send('textDocument/didClose', { textDocument: { uri } });
+    if (documents.delete(uri) || sheets.delete(uri)) server.send('textDocument/didClose', { textDocument: { uri } });
     issues.delete(doc.uri);
   }
 
   function sync(doc) {
-    if (!workspace.isTrusted || !served(doc)) return;
+    const sheet = styled && stylesheets.checkable(doc);
+    if (!workspace.isTrusted || !(sheet || languages.match(selector, doc))) return;
+    const held = sheet ? sheets : documents;
     const uri = doc.uri.toString();
     const textDocument = { uri, version: doc.version };
     const text = doc.getText();
     // Full replacements keep multi-cursor edits atomic even across UTF-16 surrogate pairs.
-    const sent = documents.has(uri)
+    const sent = held.has(uri)
       ? server.send('textDocument/didChange', { textDocument, contentChanges: [{ text }] })
-      : documents.size < 64 && server.send('textDocument/didOpen', {
+      : documents.size + sheets.size < 64 && server.send('textDocument/didOpen', {
         textDocument: { ...textDocument, languageId: doc.languageId, text },
       });
-    if (sent) documents.set(uri, doc);
+    if (sent) held.set(uri, doc);
     else close(doc);
     index?.changed();
   }
@@ -293,6 +295,7 @@ async function activate(context) {
     docs.connect();
     registrations.splice(0).forEach(item => item.dispose());
     documents.clear();
+    sheets = new Map();
     styled = false;
     documents = new Map();
     index = undefined;

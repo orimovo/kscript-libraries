@@ -363,4 +363,4 @@ function registerProviders(selector, capabilities, server, documents, registrati
   }));
 }
 
-module.exports = { completion, range, registerProviders };
+module.exports = { range, registerProviders };
