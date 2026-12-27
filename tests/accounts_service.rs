@@ -23,6 +23,14 @@ use std::{
 
 const JO: &str = "Jo@example.test";
 const ALEX: &str = "alex@example.test";
+const FIELDS: [&str; 6] = [
+    "email",
+    "name",
+    "facts",
+    "createdAt",
+    "updatedAt",
+    "verifiedAt",
+];
 const ALL: [&str; 4] = ["read", "signIn", "manage", "import"];
 
 /// The made-up passwords of these tests. They sit in a file, where the code
@@ -96,7 +104,7 @@ impl Store {
         mailer: Option<Arc<Mailer>>,
     ) -> Result<Identity, &'static str> {
         let access: Access = serde_json::from_value(json!({
-            "keyDigest": digest(&self.key), "allow": allow
+            "keyDigest": digest(&self.key), "allow": allow, "fields": FIELDS
         }))
         .unwrap();
         self.plain()
@@ -496,7 +504,10 @@ fn powers_over_accounts_need_the_key_and_the_operator() {
         ("manage", vec!["markVerified", id]),
         ("manage", vec!["signOut", id]),
         ("manage", vec!["delete", id]),
-        ("import", vec!["import", "sam@example.test", "", "", "{}", "", ""]),
+        (
+            "import",
+            vec!["import", "sam@example.test", "", "", "{}", "", ""],
+        ),
     ];
     let state = || -> Vec<String> {
         Connection::open(store.file())
@@ -557,13 +568,156 @@ fn powers_over_accounts_need_the_key_and_the_operator() {
         json!({"keyDigest": digest(&key), "allow": ["everything"]}),
         json!({"keyDigest": digest(&key)}),
         json!({"key": key, "allow": []}),
+        json!({"keyDigest": digest(&key), "allow": [], "fields": ["password"]}),
     ] {
         assert!(serde_json::from_value::<Access>(wrong).is_err());
     }
 }
 
+#[test]
+fn a_key_sees_only_the_fields_that_it_names() {
+    let store = Store::new();
+    let mut auth = store.all();
+    let made = raw(
+        &store,
+        &mut auth,
+        "create",
+        &["jo@example.test", "", "Jo", r#"{"plan":"free"}"#, "1"],
+    )
+    .unwrap();
+    assert_eq!(made.len(), 9);
+    assert_eq!(made[8], "email,name,facts,createdAt,updatedAt,verifiedAt");
+    let narrow = |fields: Value| {
+        let access: Access = serde_json::from_value(json!({
+            "keyDigest": digest(&store.key), "allow": ["read", "manage", "import"], "fields": fields
+        }))
+        .unwrap();
+        store
+            .plain()
+            .with_accounts(Some(access), None, None)
+            .unwrap()
+    };
+    // Nothing named: the number and the subject only, on every way to read.
+    let access: Access = serde_json::from_value(json!({
+        "keyDigest": digest(&store.key), "allow": ["read", "manage", "import"]
+    }))
+    .unwrap();
+    let mut none = store
+        .plain()
+        .with_accounts(Some(access), None, None)
+        .unwrap();
+    let bare: Vec<String> = [&made[0], "", &made[2], "", "", "", "", "", ""]
+        .map(str::to_owned)
+        .to_vec();
+    for (op, args) in [
+        ("find", vec![made[0].as_str()]),
+        ("findSubject", vec![made[2].as_str()]),
+        ("findSubjects", vec![made[2].as_str(), "nobody"]),
+        ("list", vec!["0", "10"]),
+    ] {
+        assert_eq!(raw(&store, &mut none, op, &args).unwrap(), bare, "{op}");
+    }
+    assert_eq!(
+        raw(&store, &mut none, "findAddress", &["jo@example.test"]),
+        Err("field")
+    );
+    assert_eq!(
+        raw(&store, &mut none, "findAddress", &["nobody@example.test"]),
+        Err("field")
+    );
+    let created = raw(
+        &store,
+        &mut none,
+        "create",
+        &["sam@example.test", "", "Sam", "{}", "0"],
+    )
+    .unwrap();
+    assert!(created.len() == 9 && created[1].is_empty() && created[3].is_empty());
+    let imported = raw(
+        &store,
+        &mut none,
+        "import",
+        &["kim@example.test", "", "Kim", "{}", "", ""],
+    )
+    .unwrap();
+    assert_eq!(imported.len(), 10);
+    assert!(imported[1].is_empty() && imported[3].is_empty() && imported[9] == "0");
+    // One named field and no other.
+    let seen = raw(&store, &mut narrow(json!(["name"])), "find", &[&made[0]]).unwrap();
+    assert_eq!(
+        (seen[1].as_str(), seen[3].as_str(), seen[8].as_str()),
+        ("", "Jo", "name")
+    );
+    // A deleted account is listed by its subject, after the position asked for.
+    let gone = raw(&store, &mut none, "delete", &[&made[0]]).unwrap();
+    assert!(gone[2] == made[2] && gone[1].is_empty());
+    let listed = raw(&store, &mut none, "deleted", &["0", "10"]).unwrap();
+    assert_eq!(listed.len(), 3);
+    assert_eq!(listed[1], made[2]);
+    assert_eq!(
+        raw(&store, &mut none, "deleted", &[&listed[0], "10"]),
+        Ok(vec![])
+    );
+    let many = vec![made[2].as_str(); 101];
+    assert_eq!(raw(&store, &mut none, "findSubjects", &many), Err("input"));
+}
+
+#[test]
+fn a_person_who_deletes_their_own_account_is_listed() {
+    let store = Store::new();
+    let mut auth = store.all();
+    let made = register(&mut auth, JO);
+    let session = sign_in(&mut auth, JO, phrase(), "");
+    post(&mut auth, "auth.deleteAccount", &session, &[phrase()]).unwrap();
+    let listed = app(&store, &mut auth, "deleted", &["0", "10"]).unwrap();
+    assert_eq!(listed.len(), 3);
+    assert_eq!(listed[1], made[2]);
+}
+
+#[test]
+fn reading_needs_the_power_and_an_import_shows_the_named_fields_only() {
+    let store = Store::new();
+    let keyed = |allow: &[&str], fields: Value| {
+        let access: Access = serde_json::from_value(json!({
+            "keyDigest": digest(&store.key), "allow": allow, "fields": fields
+        }))
+        .unwrap();
+        store
+            .plain()
+            .with_accounts(Some(access), None, None)
+            .unwrap()
+    };
+    let mut importer = keyed(
+        &["import", "manage", "signIn"],
+        json!(["name", "createdAt"]),
+    );
+    for (op, args) in [
+        ("deleted", vec!["0", "10"]),
+        ("findSubjects", vec!["nobody"]),
+    ] {
+        assert_eq!(raw(&store, &mut importer, op, &args), Err("denied"), "{op}");
+    }
+    let imported = raw(
+        &store,
+        &mut importer,
+        "import",
+        &[JO, "", "Jo", r#"{"plan":"free"}"#, "1600000000000", ""],
+    )
+    .unwrap();
+    assert_eq!(imported.len(), 10);
+    assert!(imported[1].is_empty() && imported[4].is_empty() && imported[6].is_empty());
+    assert_eq!(
+        (
+            imported[3].as_str(),
+            imported[5].as_str(),
+            imported[8].as_str()
+        ),
+        ("Jo", "1600000000000", "name,createdAt")
+    );
+}
+
 /// A frame with the application's key.
-fn app(
+fn raw(
     store: &Store,
     auth: &mut Identity,
     op: &str,
@@ -571,6 +725,26 @@ fn app(
 ) -> Result<Vec<String>, &'static str> {
     let op = format!("auth.accounts.{op}");
     call(auth, &[&[op.as_str(), &store.key], args].concat())
+}
+
+/// `raw` without the value of each account that names the fields it has.
+fn app(
+    store: &Store,
+    auth: &mut Identity,
+    op: &str,
+    args: &[&str],
+) -> Result<Vec<String>, &'static str> {
+    let mut reply = raw(store, auth, op, args)?;
+    match op {
+        "find" | "findAddress" | "findSubject" | "create" | "delete" | "import" => {
+            reply.remove(8);
+        }
+        "list" => {
+            reply = reply.chunks(9).flat_map(|one| one[..8].to_vec()).collect();
+        }
+        _ => {}
+    }
+    Ok(reply)
 }
 
 #[test]
@@ -923,7 +1097,13 @@ fn an_address_is_confirmed_by_the_provider_alone() {
         message["link"],
         json!(format!("https://shop.example/reset-password?code={code}"))
     );
-    post(&mut auth, "auth.resetPassword", &visitor, &[code, other_phrase()]).unwrap();
+    post(
+        &mut auth,
+        "auth.resetPassword",
+        &visitor,
+        &[code, other_phrase()],
+    )
+    .unwrap();
     assert_ne!(app(&store, &mut auth, "find", &["1"]).unwrap()[7], "");
 }
 
@@ -1205,11 +1385,20 @@ fn an_import_keeps_older_hashes_and_numbers_only_when_asked() {
     let hash_of = |email: &str| -> String {
         Connection::open(store.file())
             .unwrap()
-            .query_row("SELECT password_hash FROM users WHERE address=?1", [email], |r| r.get(0))
+            .query_row(
+                "SELECT password_hash FROM users WHERE address=?1",
+                [email],
+                |r| r.get(0),
+            )
             .unwrap()
     };
     let import = |auth: &mut Identity, email: &str, hash: &str, keep: &str, id: &str| {
-        app(&store, auth, "import", &[email, hash, "", "{}", "", "", keep, id])
+        app(
+            &store,
+            auth,
+            "import",
+            &[email, hash, "", "{}", "", "", keep, id],
+        )
     };
     let old = made_elsewhere(argon2::Algorithm::Argon2i, 65_536, 4, phrase());
     let dropped = import(&mut auth, "dropped@example.test", &old, "0", "").unwrap();
@@ -1257,17 +1446,31 @@ fn an_import_keeps_older_hashes_and_numbers_only_when_asked() {
     assert_eq!(import(&mut auth, ALEX, "", "0", "50"), Err("input"));
     assert_eq!(register(&mut auth, ALEX)[0], "51");
     for id in ["0", "-3", "1000000000001", "05", "x"] {
-        assert_eq!(import(&mut auth, "x@example.test", "", "0", id), Err("input"), "{id}");
+        assert_eq!(
+            import(&mut auth, "x@example.test", "", "0", id),
+            Err("input"),
+            "{id}"
+        );
     }
-    assert_eq!(import(&mut auth, "x@example.test", "", "yes", ""), Err("input"));
+    assert_eq!(
+        import(&mut auth, "x@example.test", "", "yes", ""),
+        Err("input")
+    );
 
     // Beyond the bounds nothing is kept, whatever the import asks.
     let large = old.replace("m=65536", "m=65537");
     let slow = old.replace("t=4", "t=5");
     let costly = made_by_bcrypt(13, phrase());
-    for (n, hash) in [large.as_str(), slow.as_str(), costly.as_str(), "!", ""].into_iter().enumerate() {
+    for (n, hash) in [large.as_str(), slow.as_str(), costly.as_str(), "!", ""]
+        .into_iter()
+        .enumerate()
+    {
         let email = format!("person{n}@example.test");
-        assert_eq!(import(&mut auth, &email, hash, "1", "").unwrap()[8], "0", "{n}");
+        assert_eq!(
+            import(&mut auth, &email, hash, "1", "").unwrap()[8],
+            "0",
+            "{n}"
+        );
         assert_eq!(
             call(&mut auth, &["auth.login", &email, phrase(), "60"]),
             Err("credentials")
@@ -1276,11 +1479,16 @@ fn an_import_keeps_older_hashes_and_numbers_only_when_asked() {
 
     // The same check for a program that keeps passwords of its own.
     let verify = |password: &str, hash: &str, op: &str| {
-        super::crypto(&[op.into(), password.into(), hash.into()]).unwrap().remove(0)
+        super::crypto(&[op.into(), password.into(), hash.into()])
+            .unwrap()
+            .remove(0)
     };
     assert_eq!(verify(phrase(), &old, "crypto.verifyOldPassword"), "1");
     assert_eq!(verify(phrase(), &old, "crypto.verifyPassword"), "0");
-    assert_eq!(verify(other_phrase(), &old, "crypto.verifyOldPassword"), "0");
+    assert_eq!(
+        verify(other_phrase(), &old, "crypto.verifyOldPassword"),
+        "0"
+    );
     let own = hash_password(phrase()).unwrap();
     assert_eq!(verify(phrase(), &own, "crypto.verifyOldPassword"), "1");
     assert_eq!(verify(phrase(), &large, "crypto.verifyOldPassword"), "0");
@@ -1300,22 +1508,60 @@ fn a_bcrypt_hash_is_kept_only_on_request_and_replaced_at_the_first_sign_in() {
     let hash_of = |email: &str| -> String {
         Connection::open(store.file())
             .unwrap()
-            .query_row("SELECT password_hash FROM users WHERE address=?1", [email], |r| r.get(0))
+            .query_row(
+                "SELECT password_hash FROM users WHERE address=?1",
+                [email],
+                |r| r.get(0),
+            )
             .unwrap()
     };
     let import = |auth: &mut Identity, email: &str, hash: &str, keep: &str| {
-        app(&store, auth, "import", &[email, hash, "", "{}", "", "", keep, ""]).unwrap()
+        app(
+            &store,
+            auth,
+            "import",
+            &[email, hash, "", "{}", "", "", keep, ""],
+        )
+        .unwrap()
     };
     let old = made_by_bcrypt(4, phrase());
     assert_eq!(import(&mut auth, "dropped@example.test", &old, "0")[8], "0");
     assert_eq!(import(&mut auth, JO, &old, "1")[8], "1");
     // Cost 12 is the most, and the broken `2x` of old PHP is not read.
-    assert_eq!(import(&mut auth, "most@example.test", &old.replace("$04$", "$12$"), "1")[8], "1");
-    assert_eq!(import(&mut auth, "more@example.test", &old.replace("$04$", "$13$"), "1")[8], "0");
-    assert_eq!(import(&mut auth, "broken@example.test", &old.replace("$2y$", "$2x$"), "1")[8], "0");
+    assert_eq!(
+        import(
+            &mut auth,
+            "most@example.test",
+            &old.replace("$04$", "$12$"),
+            "1"
+        )[8],
+        "1"
+    );
+    assert_eq!(
+        import(
+            &mut auth,
+            "more@example.test",
+            &old.replace("$04$", "$13$"),
+            "1"
+        )[8],
+        "0"
+    );
+    assert_eq!(
+        import(
+            &mut auth,
+            "broken@example.test",
+            &old.replace("$2y$", "$2x$"),
+            "1"
+        )[8],
+        "0"
+    );
     app(&store, &mut auth, "delete", &["3"]).unwrap();
     // Passwords that a program keeps itself are not read this way.
-    let fields = ["crypto.verifyOldPassword".into(), phrase().into(), old.clone()];
+    let fields = [
+        "crypto.verifyOldPassword".into(),
+        phrase().into(),
+        old.clone(),
+    ];
     assert_eq!(super::crypto(&fields).unwrap(), ["0"]);
     // A wrong password takes as long as an unknown account.
     for email in [JO, "nobody@example.test"] {
@@ -1347,7 +1593,13 @@ fn a_project_may_lower_the_password_minimum_to_eight_and_no_further() {
     let mut auth = store.all();
     assert_eq!(register(&mut auth, JO, &of(14)), Err("input"));
     let old = made_by_bcrypt(4, &of(8));
-    app(&store, &mut auth, "import", &[ALEX, &old, "", "{}", "", "", "1", ""]).unwrap();
+    app(
+        &store,
+        &mut auth,
+        "import",
+        &[ALEX, &old, "", "{}", "", "", "1", ""],
+    )
+    .unwrap();
     assert_eq!(
         call(&mut auth, &["auth.login", ALEX, &of(8), "60"]),
         Err("credentials")
@@ -1363,7 +1615,13 @@ fn a_project_may_lower_the_password_minimum_to_eight_and_no_further() {
 }
 
 fn kept(store: &Store, auth: &mut Identity, email: &str, hash: &str) {
-    let made = app(store, auth, "import", &[email, hash, "", "{}", "", "", "1", ""]).unwrap();
+    let made = app(
+        store,
+        auth,
+        "import",
+        &[email, hash, "", "{}", "", "", "1", ""],
+    )
+    .unwrap();
     assert_eq!(made[8], "1", "{email}");
 }
 
@@ -1547,13 +1805,32 @@ fn the_wait_is_longer_than_the_slowest_hash_held_takes_here() {
 
 #[test]
 fn one_fewer_checks_run_at_once_than_the_workers_that_serve() {
-    for (workers, checks) in [("1", 1), ("2", 1), ("3", 2), ("4", 3), ("04", 3), ("32", 31)] {
+    for (workers, checks) in [
+        ("1", 1),
+        ("2", 1),
+        ("3", 2),
+        ("4", 3),
+        ("04", 3),
+        ("32", 31),
+    ] {
         assert_eq!(turns(Some(workers), 64), checks, "{workers}");
     }
     // Without a usable count it is one.
     assert_eq!(turns(None, 64), 1);
     for text in [
-        "", "0", "33", "100", "-4", "+4", " 4", "4 ", "4\n", "4.0", "0x4", "four", "٤",
+        "",
+        "0",
+        "33",
+        "100",
+        "-4",
+        "+4",
+        " 4",
+        "4 ",
+        "4\n",
+        "4.0",
+        "0x4",
+        "four",
+        "٤",
         "99999999999999999999",
     ] {
         assert_eq!(turns(Some(text), 64), 1, "{text:?}");
@@ -1657,7 +1934,10 @@ fn forty_callers(checks: i64) {
                 let start = &start;
                 scope.spawn(move || {
                     start.wait();
-                    call(&mut worker, &["auth.login", emails[n % 2], other_phrase(), "60"])
+                    call(
+                        &mut worker,
+                        &["auth.login", emails[n % 2], other_phrase(), "60"],
+                    )
                 })
             })
             .collect();
@@ -1920,7 +2200,13 @@ fn imported_accounts_keep_only_hashes_of_our_own_kind() {
     );
     let code = store.code("password-reset-v1");
     let visitor = guest(&mut auth);
-    post(&mut auth, "auth.resetPassword", &visitor, &[&code, other_phrase()]).unwrap();
+    post(
+        &mut auth,
+        "auth.resetPassword",
+        &visitor,
+        &[&code, other_phrase()],
+    )
+    .unwrap();
     assert!(call(&mut auth, &["auth.login", email, other_phrase(), "60"]).is_ok());
 
     let later = "99999999999999";
@@ -1987,7 +2273,11 @@ fn mail_settings_are_checked_before_anything_is_sent() {
         assert!(with(&|m| m["site"] = json!(site)).is_err(), "{site}");
     }
     // The site of a person who develops. It mails nobody.
-    for site in ["http://localhost", "http://127.0.0.1:8000", "http://[::1]:1"] {
+    for site in [
+        "http://localhost",
+        "http://127.0.0.1:8000",
+        "http://[::1]:1",
+    ] {
         assert_eq!(with(&|m| m["site"] = json!(site)), Ok(()), "{site}");
         let sent = with(&|m| {
             m["site"] = json!(site);

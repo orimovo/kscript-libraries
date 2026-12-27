@@ -28,6 +28,14 @@ export interface User {
     id: int, address: email, subject: string, name: string, facts: map,
     createdAt?: int, updatedAt?: int, verifiedAt?: int
 }
+/// An account as `auth.accounts` gives it: the number, the subject, and the fields that the key
+/// sees. A field that the key does not see is null.
+export interface Account {
+    id: int, subject: string, address?: email, name?: string, facts?: map,
+    createdAt?: int, updatedAt?: int, verifiedAt?: int
+}
+/// A deleted account: its subject, when it went, and its position in the list.
+export interface Deleted { position: int, subject: string, deletedAt: int }
 /// A bearer session: user id, secret token and expiry time.
 export interface Session { userId: int, token: string, expiresAt: int }
 /// A named token, given once. `expiresAt` is null when it lasts until somebody revokes it.
