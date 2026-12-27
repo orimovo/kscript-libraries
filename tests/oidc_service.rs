@@ -800,10 +800,13 @@ fn a_fresh_auth_time_is_returned() {
     );
 }
 
+/// Changes the claims of a token, given the time now.
+type Claims = Box<dyn Fn(&mut Value, i64)>;
+
 #[test]
 fn a_missing_or_malformed_auth_time_fails_a_step_up() {
     for (prompt, max_age) in [("", "300"), ("login", ""), ("login", "300")] {
-        let cases: Vec<(&str, Box<dyn Fn(&mut Value, i64)>)> = vec![
+        let cases: Vec<(&str, Claims)> = vec![
             ("missing", Box::new(|_, _| {})),
             ("null", Box::new(|c, _| c["auth_time"] = Value::Null)),
             (
@@ -875,7 +878,7 @@ fn a_forced_prompt_needs_authentication_since_it_began() {
 
 #[test]
 fn a_bad_auth_time_is_dropped_when_no_step_up_was_asked_for() {
-    let cases: Vec<Box<dyn Fn(&mut Value, i64)>> = vec![
+    let cases: Vec<Claims> = vec![
         Box::new(|c, now| c["auth_time"] = json!(now.to_string())),
         Box::new(|c, _| c["auth_time"] = json!(-5)),
         Box::new(|c, now| c["auth_time"] = json!(now + 3600)),
