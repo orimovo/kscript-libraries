@@ -19,3 +19,5 @@
 | Not tested here | That a host sets the variable on each provider it starts while serving, and removes an inherited one. That test belongs in kscript-lang |
 
 Checks: `cargo test --locked --manifest-path services/Cargo.toml accounts_tests`.
+
+The merge queue dropped this twice on Windows: a case of `tests/io_files.py` passed its 30 s limit. It replaced a log on every line until the loop noticed, which a loop does after each 64 KiB, so about 1,300 replacements that each reach the disk. It now replaces the log once and expects the same `KS_FILE_CHANGED`.
