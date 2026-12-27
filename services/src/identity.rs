@@ -55,8 +55,8 @@ pub struct Identity {
     passkeys: Option<passkeys::Passkeys>,
     /// The shortest new password, `passwordMinimum` of the settings.
     password_minimum: usize,
-    /// What a check of each kind of hash takes here. See `refusal_floor`.
-    costs: std::collections::HashMap<String, Duration>,
+    /// See `refusal_floor`.
+    costs: Costs,
     /// Password checks that run at once while old hashes are held. See `turns`.
     turns: i64,
 }
@@ -327,6 +327,19 @@ thread_local! {
     static CHECKED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// What a check of each kind of hash took here, the first time it was made.
+type Costs = std::collections::HashMap<String, Duration>;
+
+/// Makes one check and keeps what it took, if it is the first of its kind.
+fn timed<T>(costs: &mut Costs, kind: &str, check: impl FnOnce() -> T) -> T {
+    let start = Instant::now();
+    let result = check();
+    if !costs.contains_key(kind) {
+        costs.insert(kind.to_owned(), start.elapsed());
+    }
+    result
+}
+
 /// Checks `password` against the hash of the account, if there is one. Every
 /// refusal does the same work: one check of our own kind and one of each kind
 /// in `held`.
@@ -334,11 +347,12 @@ fn check_alike(
     password: &str,
     stored: Option<&str>,
     held: &[(String, String)],
+    costs: &mut Costs,
 ) -> Result<bool, &'static str> {
-    if stored.is_some_and(|hash| verify_stored(password, hash)) {
+    if stored.is_some_and(|hash| timed(costs, work_of(hash), || verify_stored(password, hash))) {
         return Ok(true);
     }
-    check_rest(password, stored, held)?;
+    check_rest(password, stored, held, costs)?;
     Ok(false)
 }
 
@@ -349,13 +363,14 @@ fn check_rest(
     password: &str,
     stored: Option<&str>,
     held: &[(String, String)],
+    costs: &mut Costs,
 ) -> Result<(), &'static str> {
     if stored.is_none_or(|hash| work_of(hash) != OWN_KIND) {
-        hash_password(password)?;
+        timed(costs, OWN_KIND, || hash_password(password))?;
     }
     for (kind, other) in held {
         if stored.is_none_or(|hash| work_of(hash) != work_of(kind)) {
-            verify_stored(password, other);
+            timed(costs, work_of(kind), || verify_stored(password, other));
         }
     }
     Ok(())
@@ -595,9 +610,6 @@ fn attempt_key(scope: &str, email: &str) -> String {
         email.to_ascii_lowercase()
     ))
 }
-
-/// The least time of a refusal, and one hash of each kind of another system.
-type RefusalWork = (Option<Duration>, Vec<(String, String)>);
 
 impl Identity {
     pub fn open(path: &str, throttle: AuthThrottle) -> Result<Self, &'static str> {
@@ -965,30 +977,19 @@ impl Identity {
 
     /// How long a refused password check takes at least, so that its time does
     /// not say whose address it was. None while the store holds no hash of
-    /// another system. Each kind held is measured once, and the sum of those
-    /// times sets the floor. Also gives the kinds, for `check_alike`.
-    fn refusal_floor(&mut self) -> Result<RefusalWork, &'static str> {
-        let held = self.old_kinds()?;
+    /// another system. It follows from what the checks of a refusal took here,
+    /// so it is complete once those of one refusal were made.
+    fn refusal_floor(&self, held: &[(String, String)]) -> Option<Duration> {
         if held.is_empty() {
             // One refusal also writes a mail. Hide the time that takes.
-            return Ok((self.outbox.is_some().then_some(REFUSED), held));
+            return self.outbox.is_some().then_some(REFUSED);
         }
-        // Of nobody: it is only there to be timed.
-        let nobody = token()?;
-        if !self.costs.contains_key("") {
-            let start = Instant::now();
-            hash_password(&nobody)?;
-            self.costs.insert(String::new(), start.elapsed());
-        }
-        let mut all = self.costs[""];
-        for (kind, hash) in &held {
-            all += *self.costs.entry(kind.clone()).or_insert_with(|| {
-                let start = Instant::now();
-                verify_stored(&nobody, hash);
-                start.elapsed()
-            });
-        }
-        Ok((Some(REFUSED.max(all * 3 / 2)), held))
+        let kinds = held.iter().map(|(kind, _)| work_of(kind));
+        let all: Duration = std::iter::once(OWN_KIND)
+            .chain(kinds)
+            .filter_map(|kind| self.costs.get(kind))
+            .sum();
+        Some(REFUSED.max(all * 3 / 2))
     }
 
     /// Every way in with a password: a browser, a login for a program, or a
@@ -1098,8 +1099,8 @@ impl Identity {
         let address = address(email).map_err(|_| "credentials")?;
         let key = attempt_key("verify", &address);
         let attempt = self.reserve_attempt(&key, guest)?.ok_or("credentials")?;
-        let (floor, held) = self.refusal_floor()?;
-        *wait = floor.map(|floor| (Instant::now(), floor));
+        let held = self.old_kinds()?;
+        let start = Instant::now();
         let user: Option<(i64, String)> = self
             .db
             .query_row(
@@ -1112,8 +1113,9 @@ impl Identity {
         let account = user.filter(|(_, hash)| hash != NO_PASSWORD);
         // No account, or one without a password, costs what a wrong one does.
         let stored = account.as_ref().map(|(_, hash)| hash.as_str());
-        let matched = check_alike(password, stored, &held)?;
+        let matched = check_alike(password, stored, &held, &mut self.costs)?;
         let Some((id, hash)) = account.filter(|_| matched) else {
+            *wait = self.refusal_floor(&held).map(|floor| (start, floor));
             return Err("credentials");
         };
         if password.chars().count() < self.password_minimum
@@ -1123,12 +1125,16 @@ impl Identity {
             // or bcrypt did not read all of it, so it is not taken over. Its owner
             // chooses a new password through the mailbox. The attempt stays counted.
             // It is a refusal, so it takes the work of one.
-            check_rest(password, Some(&hash), &held)?;
+            check_rest(password, Some(&hash), &held, &mut self.costs)?;
+            *wait = self.refusal_floor(&held).map(|floor| (start, floor));
             if self.outbox.is_some() {
                 codes::unseen(self.mail_reset(None, &address))?;
             }
             return Err("credentials");
         }
+
+        // What is refused from here on waits too.
+        *wait = self.refusal_floor(&held).map(|floor| (start, floor));
 
         // A hash of another system becomes one of ours at the first sign-in.
         // Never hold a write lock during Argon2.
@@ -1158,6 +1164,8 @@ impl Identity {
             if renewed.is_some() && current.is_some_and(|now| own_profile(&now).is_some()) {
                 return self.checked_password(email, password, guest, wait, open);
             }
+            check_rest(password, Some(&hash), &held, &mut self.costs)?;
+            *wait = self.refusal_floor(&held).map(|floor| (start, floor));
             return Err("credentials");
         }
         if let Some(renewed) = renewed {

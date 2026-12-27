@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "name": "kscript/desktop-app",
+  "kind": "library",
+  "version": "0.1.0",
+  "kscript": ">0.18.0-rc.1",
+  "exports": { ".": "src/index.kscript" },
+  "dependencies": {
+    "kscript/desktop": {"shared": true},
+    "kscript/component": {"shared": true},
+    "kscript/view": {"shared": true}
+  },
+  "bundle": {},
+  "capabilities": []
+}
