@@ -2,7 +2,8 @@
 //! own frames. Run with
 //! cargo test --locked --manifest-path services/Cargo.toml accounts_tests
 use super::{
-    Access, Identity, Lifetimes, MailSettings, SERVE_WORKERS, digest, hash_password, token, turns,
+    Access, Identity, Lifetimes, MailSettings, SERVE_WORKERS, cores, digest, hash_password, token,
+    turns,
 };
 use crate::{
     mail::{self, Mailer},
@@ -1507,15 +1508,32 @@ fn the_wait_is_longer_than_the_slowest_hash_held_takes_here() {
 #[test]
 fn one_fewer_checks_run_at_once_than_the_workers_that_serve() {
     for (workers, checks) in [("1", 1), ("2", 1), ("3", 2), ("4", 3), ("04", 3), ("32", 31)] {
-        assert_eq!(turns(Some(workers)), checks, "{workers}");
+        assert_eq!(turns(Some(workers), 64), checks, "{workers}");
     }
     // Without a usable count it is one.
-    assert_eq!(turns(None), 1);
+    assert_eq!(turns(None, 64), 1);
     for text in [
         "", "0", "33", "100", "-4", "+4", " 4", "4 ", "4\n", "4.0", "0x4", "four", "٤",
         "99999999999999999999",
     ] {
-        assert_eq!(turns(Some(text)), 1, "{text:?}");
+        assert_eq!(turns(Some(text), 64), 1, "{text:?}");
+    }
+}
+
+#[test]
+fn no_more_checks_run_at_once_than_there_are_cores() {
+    for (workers, cores, checks) in [
+        ("8", 2, 2),
+        ("8", 7, 7),
+        ("8", 64, 7),
+        ("4", 2, 2),
+        ("32", 4, 4),
+        ("2", 8, 1),
+        ("8", 1, 1),
+        // A count of no cores still leaves one check.
+        ("8", 0, 1),
+    ] {
+        assert_eq!(turns(Some(workers), cores), checks, "{workers} {cores}");
     }
 }
 
@@ -1533,12 +1551,15 @@ fn the_worker_count_of_the_host_is_read_from_the_environment() {
         (Some(""), "1"),
         (Some("2"), "1"),
         (Some("4"), "3"),
+        (Some("32"), "31"),
         (Some("33"), "1"),
     ] {
+        // No more than the cores of this machine.
+        let checks = checks.parse::<usize>().unwrap().min(cores()).to_string();
         let mut again = std::process::Command::new(std::env::current_exe().unwrap());
         again
             .args(["--exact", &name])
-            .env(EXPECTED, checks)
+            .env(EXPECTED, &checks)
             .env_remove(SERVE_WORKERS);
         if let Some(workers) = workers {
             again.env(SERVE_WORKERS, workers);

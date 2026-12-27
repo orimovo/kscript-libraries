@@ -664,7 +664,7 @@ impl Identity {
             passkeys: None,
             password_minimum: MINIMUM_PASSWORD,
             costs: Default::default(),
-            turns: turns(std::env::var(SERVE_WORKERS).ok().as_deref()),
+            turns: turns(std::env::var(SERVE_WORKERS).ok().as_deref(), cores()),
             db,
             path: path.into(),
             throttle,
@@ -1443,16 +1443,24 @@ const TURN: &str = "turn";
 /// The bytes of a password that bcrypt reads.
 const BCRYPT_READS: usize = 72;
 
+/// The processor cores that this process may use. On Linux an affinity mask and
+/// a CPU quota, such as of a container, count. One if the system does not say.
+fn cores() -> usize {
+    std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get)
+}
+
 /// A worker runs one password check at a time, so one check fewer than the
-/// workers that serve leaves one for other requests. With one or two workers
-/// it is one check. So it is without a count from 1 to 32, such as from a host
-/// that sets none: a larger guess could let sign-ins hold every worker.
-fn turns(workers: Option<&str>) -> i64 {
+/// workers that serve leaves one for other requests. No more run than there are
+/// cores, as checks that share a core can take longer than a request has. It is one
+/// check with one or two workers, and without a count from 1 to 32, such as
+/// from a host that sets none: a larger guess could let sign-ins hold every
+/// worker.
+fn turns(workers: Option<&str>, cores: usize) -> i64 {
     workers
         .filter(|text| text.bytes().all(|byte| byte.is_ascii_digit()))
         .and_then(|text| text.parse::<i64>().ok())
         .filter(|workers| (1..=32).contains(workers))
-        .map_or(1, |workers| (workers - 1).max(1))
+        .map_or(1, |workers| (workers - 1).min(cores as i64).max(1))
 }
 
 fn pad(start: Instant, floor: Duration) {

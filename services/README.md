@@ -202,13 +202,15 @@ The database holds up to 16,384 reservations, keyed by a digest of the operation
 
 While [imported password hashes](../libraries/kscript-auth/README.md#accounts-of-another-system) remain in the identity file, only a few password checks run at once, so that sign-ins leave a worker free for other requests. A further one is refused at once, and `kscript/auth` answers it with `429` and `Retry-After: 1`. Nothing is checked or counted for it. So it is also for a caller that waited three seconds for the database to ask for its turn.
 
-A worker runs one check at a time, so the limit is one fewer than the workers that serve. The host tells the provider their number in `KSCRIPT_SERVE_WORKERS`.
+A worker runs one check at a time, so the limit is one fewer than the workers that serve, and no more than the processor cores, as checks that share a core can take longer than a request has. It is at least 1. The host tells the provider the number of workers in `KSCRIPT_SERVE_WORKERS`.
+
+The cores are those the provider process may use when it starts. On Linux an affinity mask and a CPU quota count, such as the CPU limit of a container, rounded down to whole cores. Elsewhere a limit on the process may not be seen.
 
 | `--workers` | Checks at once |
 | --- | --- |
 | 1 | 1. ⚠️ The limit does not help: there is no other worker to leave free |
 | 2 | 1 |
-| 3 to 32 | One fewer than the workers, such as 3 for 4 |
+| 3 to 32 | The lower of one fewer than the workers and the cores, such as 2 for 8 workers on 2 cores |
 | Not known | 1. So it is with a KScript that does not set the variable, and with a value that is not a number from 1 to 32 |
 
 Servers that share an identity file share the count of running checks, and each holds to the limit of its own workers.
