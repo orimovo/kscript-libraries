@@ -213,6 +213,8 @@ A worker runs one check at a time, so the limit is one fewer than the workers th
 
 Servers that share an identity file share the count of running checks, and each holds to the limit of its own workers.
 
+The memory for password checks grows with the limit: each check of an imported hash may use up to 64 MiB.
+
 Slowest page while 40 sign-ins ran at once beside 10 page loads, on one machine with a release build, not repeated on others:
 
 | Workers | No limit | 1 check at once | 2 checks at once |
