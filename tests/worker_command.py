@@ -556,6 +556,9 @@ def hooks(app, workers):
     time.sleep(0.1)
     assert block().count("gave up 3 none") == 2
     assert app.counts()["slow"] == (0, 0, 0, 2)
+    # The next store has the program of the other tests.
+    (app.app / "main.kscript").write_text(MAIN, encoding="utf-8")
+    (app.app / "block.kscript").unlink()
 
 
 def main():
