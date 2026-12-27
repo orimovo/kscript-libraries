@@ -13,6 +13,8 @@ const { registerHelpers } = require('./helpers');
 const { client } = require('./lsp');
 const project = require('./project');
 const { registerDocs } = require('./docs');
+const { blockFormatter } = require('./fences');
+const stylesheets = require('./stylesheet');
 const { range, registerProviders } = require('./providers');
 const { isTest, registerTests } = require('./testing');
 
@@ -154,8 +156,21 @@ async function activate(context) {
   let index;
   let checked = new WeakMap();
   let documents = new Map();
+  // Stylesheets that a server which checks them holds. They are kept apart from
+  // the scripts, so no other request is ever sent about one.
+  let sheets = new Map();
+  let styled = false;
+  stylesheets.registerStylesheets(context);
   const registrations = [];
   const output = window.createOutputChannel('KScript Language Server', { log: true });
+  let protocol;
+  // Only a person's own settings count. A workspace value is never read.
+  const personal = key => workspace.getConfiguration('kscript').inspect?.('server.' + key)?.globalValue;
+  function tracer() {
+    if (personal('trace') !== true) return;
+    if (!protocol) context.subscriptions.push(protocol = window.createOutputChannel('KScript Protocol'));
+    return line => protocol.appendLine(line.length > 4000 ? line.slice(0, 4000) + ' …' : line);
+  }
   const status = window.createStatusBarItem(vscode.StatusBarAlignment.Right);
   status.command = 'kscript.showOutput';
   status.name = 'KScript Language Server';
@@ -165,8 +180,17 @@ async function activate(context) {
     else status.hide();
   }
   visible();
-  registerTests(context, invoke, activeFile);
+  registerTests(context, invoke, activeFile, async uri => {
+    const key = uri.toString();
+    if (server && documents.has(key)) return server.request('kscript/tests', { textDocument: { uri: key } });
+  });
   const docs = registerDocs(context, executable);
+  const formatBlocks = blockFormatter(vscode);
+  async function formatDocument(doc, options, token) {
+    const blocks = server && documents.get(doc.uri.toString()) === doc
+      && await formatBlocks(server, doc, token).catch(error => output.warn(error.message));
+    return blocks || format(doc, options, token);
+  }
 
   async function check() {
     const doc = await activeFile();
@@ -209,7 +233,8 @@ async function activate(context) {
       return restart();
     }),
     workspace.onDidChangeConfiguration(event => {
-      if (event.affectsConfiguration('kscript.server.path') || event.affectsConfiguration('kscript.project.auto')) restart();
+      if (['server.path', 'server.extraArgs', 'server.trace', 'project.auto']
+        .some(key => event.affectsConfiguration('kscript.' + key))) restart();
       if (event.affectsConfiguration('kscript.codeLens.enabled')) lenses.fire();
     }),
     languages.registerCodeLensProvider(selector, {
@@ -230,10 +255,10 @@ async function activate(context) {
       },
     }),
     commands.registerCommand('kscript.checkFile', check),
-    languages.registerDocumentFormattingEditProvider(selector, { provideDocumentFormattingEdits: format }));
+    languages.registerDocumentFormattingEditProvider(selector, { provideDocumentFormattingEdits: formatDocument }));
 
   function publish({ uri, version, diagnostics }) {
-    const doc = documents.get(uri);
+    const doc = documents.get(uri) || sheets.get(uri);
     // A closed file that an open one imports has mistakes too.
     const target = doc ? doc.uri : project.folderOf(granted, uri)?.uri;
     if (!target || (doc && (doc.version !== version || checked.get(doc) === version))) return;
@@ -244,22 +269,24 @@ async function activate(context) {
 
   function close(doc) {
     const uri = doc.uri.toString();
-    if (documents.delete(uri)) server.send('textDocument/didClose', { textDocument: { uri } });
+    if (documents.delete(uri) || sheets.delete(uri)) server.send('textDocument/didClose', { textDocument: { uri } });
     issues.delete(doc.uri);
   }
 
   function sync(doc) {
-    if (!workspace.isTrusted || !languages.match(selector, doc)) return;
+    const sheet = styled && stylesheets.checkable(doc);
+    if (!workspace.isTrusted || !(sheet || languages.match(selector, doc))) return;
+    const held = sheet ? sheets : documents;
     const uri = doc.uri.toString();
     const textDocument = { uri, version: doc.version };
     const text = doc.getText();
     // Full replacements keep multi-cursor edits atomic even across UTF-16 surrogate pairs.
-    const sent = documents.has(uri)
+    const sent = held.has(uri)
       ? server.send('textDocument/didChange', { textDocument, contentChanges: [{ text }] })
-      : documents.size < 64 && server.send('textDocument/didOpen', {
+      : documents.size + sheets.size < 64 && server.send('textDocument/didOpen', {
         textDocument: { ...textDocument, languageId: doc.languageId, text },
       });
-    if (sent) documents.set(uri, doc);
+    if (sent) held.set(uri, doc);
     else close(doc);
     index?.changed();
   }
@@ -268,6 +295,8 @@ async function activate(context) {
     docs.connect();
     registrations.splice(0).forEach(item => item.dispose());
     documents.clear();
+    sheets = new Map();
+    styled = false;
     documents = new Map();
     index = undefined;
     checked = new WeakMap();
@@ -300,7 +329,7 @@ async function activate(context) {
       granted = folders;
       output.info(['Starting ' + file + ' lsp --env dev', ...paths].join(' --workspace '));
       const connection = client(file, {
-        publish, folders,
+        publish, folders, extra: personal('extraArgs'), trace: tracer(),
         watch(patterns) {
           registrations.push(project.watchFiles(folders, patterns, changes => {
             index?.changed();
@@ -323,6 +352,7 @@ async function activate(context) {
         return;
       }
       connected = true;
+      styled = capabilities.experimental?.kscriptStylesheets === true;
       registerProviders(selector, capabilities, connection, documents, registrations, docs, index);
       refreshBlocks();
       registrations.push(workspace.onDidOpenTextDocument(sync),

@@ -110,7 +110,7 @@ const vscode = {
       const { process, args, options } = task.execution;
       assert.equal(process, cli);
       assert.equal(options.shell, undefined);
-      assert.deepEqual(task.matchers, []);
+      assert.deepEqual(task.matchers, ['$kscript', '$kscript-single']);
       if (!task.isBackground) {
         const { stdout } = await execFile(process, args, { ...options, timeout: 5000 });
         assert.match(stdout, /hello/);

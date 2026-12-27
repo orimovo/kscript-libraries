@@ -9,6 +9,7 @@ const { randomBytes } = require('node:crypto');
 const fs = require('node:fs');
 const { snippets, example } = require('./helpers');
 const { range: toRange } = require('./providers');
+const { runExample } = require('./run');
 
 const POPUP_COMMAND = 'kscript.docs.popup';
 const OPEN_COMMAND = 'kscript.docs.open';
@@ -73,6 +74,7 @@ main.doc { max-width: 860px; margin: 0 auto; padding: 20px 32px 48px; }
 .signature code { font-style: italic; }
 .try .run { background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
 .try .run:hover { background: var(--vscode-button-hoverBackground); }
+.try output pre { margin: 0; padding: 10px 16px; border-top: 1px solid var(--border); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 20em; overflow: auto; }
 .ks-tip { position: fixed; z-index: 1000; max-width: calc(100vw - 8px); box-sizing: border-box; padding: 3px 7px; font: 12px/1.4 var(--vscode-font-family); color: var(--vscode-editorHoverWidget-foreground, var(--vscode-foreground)); background: var(--vscode-editorHoverWidget-background, var(--bg)); border: 1px solid var(--vscode-editorHoverWidget-border, var(--border)); border-radius: 3px; box-shadow: 0 2px 8px var(--vscode-widget-shadow, rgba(0,0,0,.3)); pointer-events: none; overflow-wrap: anywhere; }
 .ks-tip[hidden] { display: none; }
 `;
@@ -217,12 +219,27 @@ function webviewMain() {
       vscode.setState({ query: '' });
       searching();
       vscode.postMessage({ type: 'follow' });
+    } else if (b.id === 'run') {
+      show('Running…');
+      vscode.postMessage({ type: 'run', code: document.getElementById('example').value });
     } else if (b.id === 'edit') {
       vscode.postMessage({ type: 'edit', code: document.getElementById('example').value });
     } else if (b.id === 'reset') {
       const editor = document.getElementById('example');
       editor.value = editor.defaultValue;
     }
+  });
+
+  // Output is only ever text, and only for the code that is still shown.
+  function show(text) {
+    const pre = document.getElementById('run-output');
+    if (!pre) return;
+    pre.textContent = text;
+    pre.hidden = false;
+  }
+  window.addEventListener('message', function (event) {
+    const m = event.data;
+    if (m?.type === 'ran' && document.getElementById('example')?.value === m.code) show(m.text);
   });
 
   const input = document.getElementById('query');
@@ -366,8 +383,10 @@ function exampleHtml(sample) {
 <div class="try live">
 <div class="try-bar"><span class="title">KScript</span><span class="spacer"></span>
 <button class="link" id="reset" title="Restore this example">Reset</button>
-<button class="run" id="edit" title="Open as an untitled KScript file">Open in editor</button></div>
+<button class="link" id="edit" title="Open as an untitled KScript file">Open in editor</button>
+<button class="run" id="run" title="Run with no rights: no files, network, environment or programs">Run</button></div>
 <div class="editor"><textarea aria-label="KScript example" spellcheck="false" id="example" rows="${sample.split('\n').length + 1}">${escapeHtml(sample)}</textarea></div>
+<output aria-live="polite"><pre id="run-output" hidden></pre></output>
 </div>`;
 }
 
@@ -639,6 +658,10 @@ function registerDocs(context, executable) {
       if (m.type === 'edit' && typeof m.code === 'string' && m.code.length <= 65536) {
         const doc = await workspace.openTextDocument({ language: 'kscript', content: m.code });
         if (workspace.isTrusted) await window.showTextDocument(doc);
+      }
+      if (m.type === 'run' && typeof m.code === 'string') {
+        const text = await runExample(workspace, executable, m.code);
+        if (text !== undefined) await view.webview.postMessage({ type: 'ran', code: m.code, text });
       }
       if (m.type === 'open' && typeof m.name === 'string') await openPage(m.name);
       if (m.type === 'related') await (view === paneView ? showPinned(m.name) : openPage(m.name));

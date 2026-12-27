@@ -2,7 +2,7 @@
   "name": "kscript-ide",
   "displayName": "KScript",
   "description": "KScript language tools, navigation, refactoring, tests and debugging.",
-  "version": "0.5.16",
+  "version": "0.5.17",
   "publisher": "orimovo",
   "icon": "icon.png",
   "galleryBanner": {
@@ -26,6 +26,7 @@
   "main": "./extension.js",
   "activationEvents": [
     "onDebugResolve:kscript",
+    "onTaskType:kscript",
     "workspaceContains:**/*.test.kscript"
   ],
   "extensionKind": [
@@ -183,6 +184,18 @@
           "dark": "./icons/kscript-dark.svg"
         },
         "configuration": "./language-configuration.json"
+      },
+      {
+        "id": "kscript-css",
+        "aliases": ["KScript CSS"],
+        "extensions": [".ks.css"],
+        "configuration": "./stylesheet-configuration.json"
+      },
+      {
+        "id": "kscript-scss",
+        "aliases": ["KScript SCSS"],
+        "extensions": [".ks.scss"],
+        "configuration": "./stylesheet-configuration.json"
       }
     ],
     "snippets": [
@@ -198,8 +211,27 @@
         "path": "./syntaxes/kscript.tmLanguage.json",
         "embeddedLanguages": {
           "meta.embedded.block.html.kscript": "html",
+          "meta.embedded.block.sql.kscript": "sql",
+          "meta.embedded.block.json.kscript": "json",
+          "meta.embedded.block.css.kscript": "css",
+          "meta.embedded.block.scss.kscript": "scss",
+          "meta.embedded.block.yaml.kscript": "yaml",
+          "meta.embedded.block.markdown.kscript": "markdown",
+          "meta.embedded.block.xml.kscript": "xml",
+          "meta.embedded.block.javascript.kscript": "javascript",
+          "meta.embedded.block.typescript.kscript": "typescript",
           "meta.embedded.expression.kscript": "kscript"
         }
+      },
+      {
+        "language": "kscript-css",
+        "scopeName": "source.css.kscript",
+        "path": "./syntaxes/kscript-css.tmLanguage.json"
+      },
+      {
+        "language": "kscript-scss",
+        "scopeName": "source.scss.kscript",
+        "path": "./syntaxes/kscript-scss.tmLanguage.json"
       },
       {
         "scopeName": "markdown.kscript.codeblock",
@@ -216,6 +248,21 @@
           "scope": "machine",
           "default": "",
           "markdownDescription": "Absolute path to the KScript developer executable. Leave empty to use `~/.kscript/bin/kscript` (`kscript.exe` on Windows). The language server restarts after changing this setting."
+        },
+        "kscript.server.extraArgs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "scope": "machine",
+          "default": [],
+          "markdownDescription": "Extra words for `kscript lsp`. Set them in your user or machine settings; a workspace cannot. `--workspace` is refused."
+        },
+        "kscript.server.trace": {
+          "type": "boolean",
+          "scope": "machine",
+          "default": false,
+          "markdownDescription": "Write the messages to and from the language server to the **KScript Protocol** output. They contain your source text."
         },
         "kscript.project.auto": {
           "type": "boolean",
@@ -613,6 +660,44 @@
           "highContrast": "contrastBorder",
           "highContrastLight": "contrastBorder"
         }
+      }
+    ],
+    "problemMatchers": [
+      {
+        "name": "kscript",
+        "label": "KScript mistakes",
+        "owner": "kscript",
+        "source": "kscript",
+        "fileLocation": ["autoDetect", "${workspaceFolder}"],
+        "pattern": {
+          "regexp": "^(.+?):(\\d+):(\\d+)\\s+(KS_[A-Z0-9_]+)\\s+(.*)$",
+          "file": 1,
+          "line": 2,
+          "column": 3,
+          "code": 4,
+          "message": 5
+        }
+      },
+      {
+        "name": "kscript-single",
+        "label": "KScript single mistake",
+        "owner": "kscript",
+        "source": "kscript",
+        "fileLocation": ["autoDetect", "${workspaceFolder}"],
+        "pattern": [
+          {
+            "regexp": "^(error|warning)\\[(KS_[A-Z0-9_]+)\\]:\\s+(.*)$",
+            "severity": 1,
+            "code": 2,
+            "message": 3
+          },
+          {
+            "regexp": "^\\s+-->\\s+(.+?):(\\d+):(\\d+)$",
+            "file": 1,
+            "line": 2,
+            "column": 3
+          }
+        ]
       }
     ],
     "taskDefinitions": [
