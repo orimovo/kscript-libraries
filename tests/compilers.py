@@ -97,10 +97,15 @@ class Workflows(unittest.TestCase):
             return set(re.search(r"needs: \[(.*?)\]", job("libraries", name))[1].split(", "))
 
         waits = needs("tag")
-        # Through `programs`, publishing waits for the rest.
-        self.assertEqual(needs("ci-ok") - waits - needs("programs") - {"programs", "discover", "build"}, set())
+        # The service verifier and program packager must both block a tag.
+        self.assertLessEqual({"programs", "services"}, waits)
+        self.assertEqual(needs("services"), {"service-plan", "service-shards", "service-relay"})
+        self.assertIn("mac-packages", waits)
+        self.assertEqual(needs("mac-packages"), {"mac-package-host", "mac-package-shards"})
+        covered = waits | needs("mac-packages") | needs("programs") | needs("services") | {"discover", "build"}
+        self.assertEqual(needs("ci-ok") - covered, set())
         self.assertLessEqual({"services", "cost", "desktop"}, waits)
-        self.assertIn("python3 -B examples/relay/check.py ", job("libraries", "services"))
+        self.assertIn("python3 -B examples/relay/check.py ", job("libraries", "service-relay"))
 
     def test_the_required_run_tolerates_no_failure(self):
         workflow = (ROOT / ".github/workflows/libraries.yml").read_text()

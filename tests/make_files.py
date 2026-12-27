@@ -612,15 +612,25 @@ def served(cli, provider, work, postgres=None):
             count(f"programs that answered, {'built' if native else 'on the VM'}, with {'PostgreSQL' if server else 'SQLite'}")
 
 
+def parts(postgres, quick):
+    return {"refusals": refusals, "questions": questions, "pages": pages, "guide": guide,
+            "composed": composed, "policies": policies, "answers": answers,
+            "served": partial(served, postgres=postgres), "libraries": libraries,
+            "models": partial(models, quick=quick), "flags": partial(flags, quick=quick)}
+
+
 def main():
     if not __debug__:
         raise SystemExit("Run Python with assertions enabled")
+    if sys.argv[1:] == ["--list"]:
+        print(*parts(None, False))
+        return
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("kscript", type=Path)
     parser.add_argument("provider", type=Path)
     parser.add_argument("postgres", nargs="?", help="also serve with new databases on this server, made with psql")
     parser.add_argument("--quick", action="store_true")
-    parser.add_argument("--only", help="one of refusals, questions, pages, guide, composed, policies, answers, served, libraries, models and flags")
+    parser.add_argument("--only", choices=parts(None, False), help="one of refusals, questions, pages, guide, composed, policies, answers, served, libraries, models and flags")
     args = parser.parse_args()
     cli, provider = str(args.kscript.resolve(strict=True)), str(args.provider.resolve(strict=True))
     os.environ.pop("KSCRIPT_ENV", None)
@@ -633,14 +643,9 @@ def main():
         if probe.returncode != 0:
             print("Skipped: kscript make with fields needs the next KScript release")
             return
-        parts = {"refusals": refusals, "questions": questions, "pages": pages, "guide": guide, "composed": composed,
-                 "policies": policies, "answers": answers, "served": partial(served, postgres=args.postgres), "libraries": libraries}
-        for name, part in parts.items():
+        for name, part in parts(args.postgres, args.quick).items():
             if args.only in (None, name):
                 part(cli, provider, work)
-        for name, part in {"models": models, "flags": flags}.items():
-            if args.only in (None, name):
-                part(cli, provider, work, args.quick)
     print("Verified " + "; ".join(f"{n} {what}" for what, n in tried.items()))
 
 
