@@ -115,7 +115,10 @@ class Workflow(unittest.TestCase):
                                for name in names)
             # Branch tests always build their own host before the same desktop suite.
             section = section.replace(" ${{ steps.install.outputs.installed == 'true' && '--prebuilt' || '' }}", "")
-            section = section.replace(" ${{ env.PLATFORM == 'macos-x64' && '--build-only' || '' }}", "")
+            # Only a non-Linux hit moves the toolkit checks to the application step.
+            section = section.replace(" ${{ (env.PLATFORM == 'macos-x64' || (runner.os != 'Linux' && "
+                                      "steps.native-install.outputs.mode == 'restored')) && '--build-only' || '' }}", "")
+            section = section.replace('bash tools/window_program.sh "$PLATFORM" --check-only) &', '')
             commands = set(re.findall(r"(?:cargo (?:test|build|clippy)|bash tools/\w+\.sh) .*?(?= - | \(| \w+: | \|\| |$)", section))
             if job == "services":
                 from scurry_services import COMMAND
@@ -188,7 +191,8 @@ class Workflow(unittest.TestCase):
         self.assertIn("needs: discover", job("mac-package-shards"))
         for name, role in (("mac-package-host", "producer"), ("mac-package-shards", "worker"),
                            ("mac-packages", "verify")):
-            self.assertIn("runs-on: macos-15", job(name))
+            runner = "ubuntu-24.04" if role == "verify" else "macos-15"
+            self.assertIn("runs-on: " + runner, job(name))
             self.assertIn("role: " + role, job(name))
             self.assertIn("config-file: .scurry/packages.yml", job(name))
         workers = json.loads(re.search(r"worker: (.*)", job("mac-package-shards"))[1])
@@ -327,7 +331,9 @@ fi
     @unittest.skipIf(sys.platform == "win32", "POSIX stand-in for the Linux runner")
     def test_redis_lock_runs_alone_in_both_modes_and_all_failures_count(self):
         script = (ROOT / "tools/companions.sh").read_text()
-        live = script[script.index("  redis=(python3"):].rsplit("\nfi", 1)[0]
+        # The same service harness now also runs every PostgreSQL and TLS case.
+        setup = script[script.index("  stores=(cargo"):script.index('  "${stores[@]}" --ignored')]
+        live = setup + script[script.index("  redis=(python3"):].rsplit("\nfi", 1)[0]
         stub = """set -euo pipefail
 mkdir target
 cargo() { echo 'test result: ok. 1 passed;'; }
@@ -337,23 +343,31 @@ python3() {
     echo "test result: ok. $COUNT passed;"
 }
 """
-        def run(fail=0, count=1):
+        def run(mode, fail=0, count=1):
             with tempfile.TemporaryDirectory() as folder:
-                env = dict(os.environ, FAIL=str(fail), COUNT=str(count))
+                if mode == "restored":
+                    Path(folder, "services").mkdir()
+                    Path(folder, "prebuilt-native").mkdir()
+                    service = Path(folder, "prebuilt-native/test-services")
+                    service.write_text("#!/bin/sh\necho 'test result: ok. 1 passed;'\n")
+                    service.chmod(0o755)
+                env = dict(os.environ, FAIL=str(fail), COUNT=str(count), NATIVE_MODE=mode)
                 result = subprocess.run(["bash", "-c", stub + live], cwd=folder, env=env,
                                         timeout=10, capture_output=True, text=True)
                 return result.returncode, (Path(folder) / "calls").read_text().splitlines()
 
         lock = "redis::tests::values_counters_and_lists_keep_what_they_are_given"
-        expected = []
-        for flags in ("", "--tls "):
-            prefix = f"-B tests/redis_server.py {flags}cargo test --locked --release --manifest-path services/Cargo.toml -- "
-            expected.extend([prefix + "--exact " + lock, prefix + "redis:: jobs:: shared:: --skip " + lock])
-        self.assertEqual(run(), (0, expected))
-        for fail in range(1, 5):
-            self.assertEqual(run(fail), (7, expected[:fail]))
-        for count in (0, 2):
-            self.assertNotEqual(run(count=count)[0], 0)
+        for mode, command in (("", "cargo test --locked --release --manifest-path services/Cargo.toml --"),
+                              ("restored", 'bash -c cd services && exec ../prebuilt-native/test-services "$@" test-services')):
+            expected = []
+            for flags in ("", "--tls "):
+                prefix = f"-B tests/redis_server.py {flags}{command} "
+                expected.extend([prefix + "--exact " + lock, prefix + "redis:: jobs:: shared:: --skip " + lock])
+            self.assertEqual(run(mode), (0, expected))
+            for fail in range(1, 5):
+                self.assertEqual(run(mode, fail), (7, expected[:fail]))
+            for count in (0, 2):
+                self.assertNotEqual(run(mode, count=count)[0], 0)
 
     def test_companions_cache_each_cargo_target_separately(self):
         # rust-cache prunes a target to the dependencies of one workspace at a time.
