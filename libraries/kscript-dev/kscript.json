@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "name": "kscript/dev",
+  "kind": "library",
+  "version": "0.1.0",
+  "kscript": ">0.18.0-rc.1",
+  "exports": { ".": "src/index.kscript" },
+  "dependencies": {
+    "kscript/fmt": {"shared": true},
+    "kscript/mcp": {"shared": true},
+    "kscript/lsp": {"shared": true},
+    "kscript/debug": {"shared": true},
+    "kscript/test": {"shared": true},
+    "kscript/test-app": {"shared": true},
+    "kscript/ide": {"shared": true},
+    "kscript/chrome": {"shared": true}
+  },
+  "bundle": {"labels": ["dev", "local", "ci"]},
+  "capabilities": []
+}

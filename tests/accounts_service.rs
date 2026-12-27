@@ -1378,7 +1378,8 @@ fn a_refusal_waits_only_after_a_password_was_checked() {
     // An empty password, a bad address and a throttled address check nothing,
     // so nothing has to be hidden and nothing holds the provider. A check
     // would be seen, and a wait would take over a minute.
-    auth.costs.insert(String::new(), Duration::from_secs(60));
+    auth.costs
+        .insert(super::OWN_KIND.to_owned(), Duration::from_secs(60));
     super::CHECKED.take();
     for (email, password) in [(JO, ""), ("no address", phrase()), (ALEX, phrase())] {
         let start = Instant::now();
@@ -1424,9 +1425,18 @@ fn every_refusal_takes_the_same_work() {
         checks.sort();
         checks
     };
-    // The first one also measures each kind.
-    checks(&mut auth, "first@example.test");
-    let unknown = checks(&mut auth, "nobody@example.test");
+    // The first refusal of a provider takes what every later one does.
+    let mut fresh = store.all();
+    let unknown = checks(&mut fresh, "first@example.test");
+    assert_eq!(fresh.costs.len(), unknown.len());
+    assert_eq!(checks(&mut fresh, "nobody@example.test"), unknown);
+    for email in ["own@example.test"]
+        .into_iter()
+        .chain(held.iter().map(|(email, _)| *email))
+    {
+        assert_eq!(checks(&mut store.all(), email), unknown, "first {email}");
+    }
+    store.sql("DELETE FROM auth_attempts");
     // Our own, one for both bcrypt versions of a cost, one more cost, argon2.
     assert_eq!(unknown.len(), 4, "{unknown:?}");
     for email in ["own@example.test"]
@@ -1477,11 +1487,41 @@ fn a_right_password_refused_for_its_length_takes_the_same_work() {
         checks.sort();
         checks
     };
-    // The first one also measures each kind.
-    checks("first@example.test", other_phrase());
     let unknown = checks("nobody@example.test", other_phrase());
     assert_eq!(checks(JO, short_phrase()), unknown);
     assert_eq!(checks(ALEX, &long), unknown);
+}
+
+#[test]
+fn a_provider_that_began_with_a_right_password_still_takes_the_same_work() {
+    let store = Store::new();
+    let mut auth = store.all();
+    let bcrypt = made_by_bcrypt(4, phrase());
+    kept(&store, &mut auth, JO, &bcrypt);
+    // Stays, so that its kind is still held after the first one signed in.
+    kept(&store, &mut auth, ALEX, &bcrypt);
+    let slow = made_by_bcrypt(5, phrase());
+    kept(&store, &mut auth, "slow@example.test", &slow);
+    let mut fresh = store.all();
+    assert!(call(&mut fresh, &["auth.login", JO, phrase(), "60"]).is_ok());
+    let checks = |auth: &mut Identity, email: &str| {
+        super::CHECKED.take();
+        assert_eq!(
+            call(auth, &["auth.login", email, other_phrase(), "60"]),
+            Err("credentials")
+        );
+        let mut checks = super::CHECKED.take();
+        checks.sort();
+        checks
+    };
+    let unknown = checks(&mut fresh, "nobody@example.test");
+    assert_eq!(unknown.len(), 3, "{unknown:?}");
+    let mut known: Vec<&String> = fresh.costs.keys().collect();
+    known.sort();
+    assert_eq!(known, unknown.iter().collect::<Vec<_>>());
+    for email in [JO, ALEX, "slow@example.test"] {
+        assert_eq!(checks(&mut fresh, email), unknown, "{email}");
+    }
 }
 
 #[test]

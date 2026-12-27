@@ -42,14 +42,18 @@ if [[ ${1:-all} == build ]]; then exit 0; fi
 
 for tool in services registry; do
   tests=(cargo test --locked --release --manifest-path "$tool/Cargo.toml" --target-dir "target/$tool")
-  if [[ "$PLATFORM" == macos-x64 && "$tool" == services ]]; then
-    # Measure the slowest hash and the refusal on an idle runner. Concurrent
-    # password tests can stall only the reference measurement on Intel.
+  isolated=""
+  case "$PLATFORM/$tool" in
+    # Measure password refusal on an idle Intel runner.
+    macos-x64/services) isolated=identity::accounts_tests::the_wait_is_longer_than_the_slowest_hash_held_takes_here ;;
+    # Keep all eight simultaneous writers, with unrelated tests off this runner during the race.
+    windows-arm64/services) isolated=jobs::tests::a_key_stands_for_one_outstanding_job ;;
+  esac
+  if [[ -n "$isolated" ]]; then
     mkdir -p target
-    timing=identity::accounts_tests::the_wait_is_longer_than_the_slowest_hash_held_takes_here
-    "${tests[@]}" -- --exact "$timing" | tee target/refusal-test.log
-    grep -Fq "test result: ok. 1 passed" target/refusal-test.log
-    "${tests[@]}" -- --exact --skip "$timing"
+    "${tests[@]}" -- --exact "$isolated" | tee target/isolated-test.log
+    grep -Fq "test result: ok. 1 passed;" target/isolated-test.log
+    "${tests[@]}" -- --exact --skip "$isolated"
   else
     "${tests[@]}"
   fi
@@ -121,6 +125,14 @@ if [[ "$PLATFORM" == linux-x64 ]]; then
   stores=(cargo test --locked --release --manifest-path services/Cargo.toml --)
   "${stores[@]}" --ignored --exact redis::tests::redis_certificate_validation | tee target/redis-tls-test.log
   grep -F "test result: ok. 1 passed" target/redis-tls-test.log
-  "${redis[@]}" "${stores[@]}" redis:: jobs:: shared::
-  "${redis[@]}" --tls "${stores[@]}" redis:: jobs:: shared::
+  # The 50 ms lock must still be held on the second SET. Keep the original
+  # deadline and exercise both transports without concurrent store tests.
+  redis_checks() {
+    local lock=redis::tests::values_counters_and_lists_keep_what_they_are_given
+    "${redis[@]}" "$@" "${stores[@]}" --exact "$lock" | tee target/redis-lock-test.log
+    grep -Fq "test result: ok. 1 passed;" target/redis-lock-test.log
+    "${redis[@]}" "$@" "${stores[@]}" redis:: jobs:: shared:: --skip "$lock"
+  }
+  redis_checks
+  redis_checks --tls
 fi

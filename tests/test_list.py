@@ -1,5 +1,6 @@
 """tools/test_list.sh, with made-up lists, in the bash of this system."""
 
+import json
 import os
 from pathlib import Path
 import shutil
@@ -9,6 +10,20 @@ import tempfile
 import unittest
 
 HELPER = Path(__file__).resolve().parents[1] / "tools/test_list.sh"
+sys.path.insert(0, str(HELPER.parent))
+from service_parts import WORKERS, plan
+
+
+class Schedule(unittest.TestCase):
+    def test_longest_first_and_shared_images_do_not_depend_on_file_order(self):
+        rows = ["5 tests/real_images.py", "5 tests/search_server.py --real",
+                "8 b", "8 a", "7 c", "3 d", "2 e", "1 f"]
+        expected = {"tests/real_images.py": 1, "tests/search_server.py --real": 1,
+                    "a": 2, "b": 3, "c": 4, "d": 5, "e": 6, "f": 6}
+        self.assertEqual(plan(rows), expected)
+        self.assertEqual(plan(reversed(rows)), expected)
+        with self.assertRaises(ValueError):
+            plan(rows + ["9 a"])
 
 
 @unittest.skipIf(sys.platform == "win32", "The exit statuses in question are those of the old bash of macOS")
@@ -38,6 +53,79 @@ class Lists(unittest.TestCase):
         ran = self.root / "ran"
         return done.returncode, ran.read_text(encoding="utf-8").split() if ran.exists() else []
 
+    def test_mac_package_shards_cover_the_measured_commands(self):
+        from scurry_packages import PACKAGES, inventory
+        from unittest.mock import patch
+        # Original successful macOS package job 161239982337.
+        seed = json.loads((HELPER.parent.parent / ".scurry/packages.json").read_text())
+        with patch.dict(os.environ, RUNNER_OS="macOS"):
+            names = inventory(PACKAGES)
+        self.assertTrue(seed.keys() <= names.keys(), seed.keys() - names.keys())
+        self.assertIn("tests/ide/check.py --editor", names)
+        self.assertIn("tests/library_examples.py", names)
+
+    def test_package_host_bundle_preserves_executables_and_refuses_paths(self):
+        from scurry_packages import bundle, install
+        import tarfile
+        archive, target = self.root / "archive", self.root / "target"
+        for name in ("kscript", "kscript-helper", "kscript.d"):
+            binary = self.root / name
+            binary.write_text(name)
+            binary.chmod(0o755)
+        bundle(archive, self.root)
+        install(archive, target)
+        self.assertCountEqual([path.name for path in target.iterdir()], ["kscript", "kscript-helper"])
+        for path in target.iterdir():
+            self.assertEqual(path.read_text(), path.name)
+            self.assertTrue(os.access(path, os.X_OK))
+        with tarfile.open(archive, "w") as out:
+            out.add(self.root / "kscript", arcname="../kscript-escape")
+            out.add(self.root / "kscript", arcname="kscript")
+        with self.assertRaises(ValueError):
+            install(archive, self.root / "other")
+
+    def test_nested_tests_do_not_inherit_the_outer_shard(self):
+        (self.root / "tests/other.py").write_text(
+            'import os\nassert "KSCRIPT_SERVICE_SELECTION" not in os.environ\n'
+            'assert "KSCRIPT_SERVICE_TIMINGS" not in os.environ\n')
+        (self.root / "selected").write_text("tests/other.py\n")
+        env = dict(os.environ, KSCRIPT_SERVICE_SELECTION="selected", KSCRIPT_SERVICE_TIMINGS="report")
+        subprocess.run(["bash", "-c", "source tools/test_list.sh; python3 -B tests/other.py"],
+                       cwd=self.root, env=env, check=True)
+        self.assertEqual((self.root / "report").read_text().split("\t")[1], "tests/other.py\n")
+
+    def test_scurry_selects_only_assigned_commands_and_rejects_failure(self):
+        selected, timings = self.root / "selected", self.root / "timings"
+        commands = """export KSCRIPT_SERVICE_SELECTION=selected KSCRIPT_SERVICE_TIMINGS=timings
+python3 -B tests/other.py
+python3 -B tests/bad.py
+python3 -B tests/worker_deaths.py"""
+        selected.write_text("tests/other.py\ntests/worker_deaths.py\n")
+        wanted = ["tests/other.py", "tests/worker_deaths.py"]
+        self.assertEqual(self.run_list(commands), (0, wanted))
+        self.assertEqual([row.split("\t")[1] for row in timings.read_text().splitlines()], wanted)
+        selected.write_text("tests/bad.py\n")
+        self.assertEqual(self.run_list(commands), (7, []))
+        self.assertNotIn("bad.py", timings.read_text())
+
+    def test_scurry_inventory_covers_the_service_list_and_all_generator_cases(self):
+        sys.path.insert(0, str(HELPER.parent))
+        self.addCleanup(sys.path.pop, 0)
+        from scurry_services import inventory
+        root = HELPER.parent.parent
+        names = set(inventory())
+        # The historical timings pin the 99 original commands, including all
+        # storage entries. New checks are discovered without a timing sample.
+        seed = json.loads((root / ".scurry/services.json").read_text())
+        self.assertTrue(seed.keys() <= names, seed.keys() - names)
+        generators = {name for name in names if name.startswith("tests/make_files.py")}
+        self.assertEqual(len(generators), 11)
+        self.assertIn("tests/make_files.py --only=served", generators)
+        self.assertIn("tests/storage.py --entry storage-claim.test.kscript --nested-loops", names)
+        self.assertIn("tests/real_images.py", names)
+        self.assertIn("tests/search_server.py --real", names)
+        self.assertIn("tests/worker_deaths.py", names)
+
     def test_the_parts_together_run_every_test_once(self):
         names = ["tests/real_images.py", "tests/other.py", "tests/search_server.py", "tests/client_waits.py",
                  "tests/ai_slow.py", "tests/worker_deaths.py", "tests/workers.py", "tests/new_projects.py",
@@ -62,6 +150,35 @@ class Lists(unittest.TestCase):
             self.assertEqual(code, 0)
             recorded.extend(ran)
         self.assertCountEqual(recorded, names)
+
+    def test_weighted_workers_cover_the_exact_service_invocations(self):
+        # Record the real script calls without starting databases or containers.
+        for name in ("service_parts.py", "service_times.txt"):
+            shutil.copy2(HELPER.with_name(name), self.root / "tools")
+        services = HELPER.with_name("test_services.sh").read_text()
+        before = services[services.index("python3 -B tests/provider_dispatch.py"):services.index("\n", services.index("python3 -B tests/adapter_integrity.py")) + 1]
+        after = services[services.index("python3 -B tests/storage.py"):services.index('exit "$images"')]
+        script = """
+cli=host service=provider KSCRIPT_CATALOG=catalog KSCRIPT_TEST_POSTGRES=socket
+docker() { :; }
+redis-server() { :; }
+list_python3() { local IFS=,; echo "$*" >> ran; }
+python3 -B tests/not_yet_timed.py
+""" + before + after
+        code, expected = self.run_list(script)
+        self.assertEqual(code, 0)
+        self.assertIn("-B,tests/not_yet_timed.py", expected)
+        combined = []
+        for worker in range(1, WORKERS + 1):
+            code, commands = self.run_list(script, str(worker))
+            self.assertEqual(code, 0, worker)
+            self.assertEqual("-B,tests/not_yet_timed.py" in commands, worker == 1)
+            self.assertEqual(any("real_images.py" in cmd for cmd in commands),
+                             any("search_server.py" in cmd for cmd in commands))
+            combined.extend(commands)
+        self.assertCountEqual(combined, expected)
+        self.assertEqual(self.run_list("python3 -B tests/bad.py", "1")[0], 7)
+        self.assertEqual(self.run_list(script, str(WORKERS + 1))[0], 2)
 
     def test_ecosystem_keeps_the_two_generators_apart(self):
         lines = ("python3 -B tests/make_files.py\npython3 -B tests/new_projects.py\n"
@@ -259,27 +376,42 @@ class Windows(unittest.TestCase):
                 self.assertEqual(result.returncode, 7)
             self.assertTrue(os.access(root / "toolchain/target/debug/kscript", os.X_OK))
 
-    def test_intel_window_requires_lint_tests_and_release_before_staging(self):
-        for fail in ("clippy", "test", "build", ""):
-            with self.subTest(fail=fail), tempfile.TemporaryDirectory() as folder:
-                root = Path(folder)
-                cargo = root / "cargo"
-                cargo.write_text("""#!/bin/sh
+    def test_native_window_requires_lint_tests_and_release_before_staging(self):
+        for platform in ("macos-x64", "macos-arm64", "windows-x64", "windows-arm64"):
+            for fail in ("clippy", "test", "build", ""):
+                with self.subTest(platform=platform, fail=fail):
+                    self.check_window(platform, fail)
+
+    def check_window(self, platform, fail):
+        windows = platform.startswith("windows-")
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            cargo = root / "cargo"
+            cargo.write_text("""#!/bin/sh
 echo "$1" >> ran
+if [ "$1" = build ] || [ "$1" = clippy ]; then
+  touch "$1"
+  for i in $(seq 1 200); do
+    [ -f clippy ] && [ -f build ] && break
+    sleep 0.01
+  done
+  [ -f clippy ] && [ -f build ] || exit 8
+fi
 if [ "$1" = build ]; then
   mkdir -p target/window/release
-  touch target/window/release/kscript-desktop
+  touch "target/window/release/kscript-desktop$EXT"
 fi
 if [ "$1" = "$FAIL" ]; then exit 7; fi
 """)
-                cargo.chmod(0o755)
-                env = {"PATH": f"{root}:/usr/bin:/bin", "RUNNER_OS": "macOS", "FAIL": fail}
-                result = subprocess.run(["bash", HELPER.parent / "window_program.sh", "macos-x64"],
-                                        cwd=root, env=env, timeout=10)
-                self.assertEqual(result.returncode, 7 if fail else 0)
-                expected = ["clippy", "build"] if fail == "clippy" else ["clippy", "test", "build"]
-                self.assertCountEqual((root / "ran").read_text().split(), expected)
-                self.assertEqual((root / "target-artifacts/kscript-desktop-macos-x64").exists(), not fail)
+            cargo.chmod(0o755)
+            env = {"PATH": f"{root}:/usr/bin:/bin", "RUNNER_OS": "Windows" if windows else "macOS",
+                   "FAIL": fail, "EXT": ".exe" if windows else ""}
+            result = subprocess.run(["bash", HELPER.parent / "window_program.sh", platform],
+                                    cwd=root, env=env, timeout=10)
+            self.assertEqual(result.returncode, 7 if fail else 0)
+            expected = ["clippy", "build"] if fail == "clippy" else ["clippy", "test", "build"]
+            self.assertCountEqual((root / "ran").read_text().split(), expected)
+            self.assertEqual((root / f"target-artifacts/kscript-desktop-{platform}{env['EXT']}").exists(), not fail)
 
     def test_the_first_failure_ends_it_unless_it_carries_on(self):
         self.assertEqual(self.run_windows("", "app_files.py"), (7, ["app_files.py"]))

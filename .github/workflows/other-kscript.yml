@@ -4,9 +4,11 @@ name: Other KScript
 # the jobs of branch.yml. Red here stops nothing: `ci-ok`, the version tags and
 # the release do not wait for it. Red with main goes to the compiler's owner,
 # whose nightly compatibility run opens an issue for it.
+# No run on a push to main. A queue push stops at its first job when the draft
+# PR's checks cover the commit, so run it by hand to see the other side.
 on:
   push:
-    branches: [main, 'mergify/merge-queue/**']
+    branches: ['mergify/merge-queue/**']
   # The old policy still governs a PR that changes the queue itself.
   # Test queue commits on push, with or without a Mergify draft PR.
   pull_request:

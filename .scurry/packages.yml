@@ -1,0 +1,7 @@
+adapter: command
+workers: 4
+history: .scurry/packages.json
+history-key: libraries-macos-packages-v1
+build: python3 -B tools/scurry_packages.py bundle
+discover: python3 -B tools/scurry_packages.py list
+execute: python3 -B tools/scurry_packages.py run

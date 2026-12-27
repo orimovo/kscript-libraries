@@ -1,3 +1,5 @@
+# Keep list selection local to this shell. Nested test scripts run their own lists.
+export -n KSCRIPT_SERVICE_LIST KSCRIPT_SERVICE_SELECTION KSCRIPT_SERVICE_TIMINGS
 # test_packages.sh and test_services.sh source this. Every `python3` and `python`
 # of a list goes through it: each test is named with its time. A list ends with
 # `list_slowest`, which names the ten slowest.
@@ -6,9 +8,8 @@
 # `list_slowest` names the failed ones and fails. other-kscript.yml sets it, to
 # see every fault and not only the first.
 #
-# KSCRIPT_TEST_PART is one part of a list, so that CI can run the parts side by
-# side, here and in kscript-lang. Empty runs all. `rest` has every test that is
-# not named below, also a new one. Use the times from all jobs to spread the slow tests.
+# Empty runs all. Numbered workers use measured times. Keep the named groups
+# for kscript-lang and for running an individual group locally.
 list_deaths="tests/worker_deaths.py tests/ai_slow.py"
 list_generators="tests/database_command.py tests/make_files.py tests/new_projects.py"
 # The two image tests share the Meilisearch download.
@@ -19,8 +20,6 @@ if [[ -n "${ECOSYSTEM_OUTPUT:-}" ]]; then
   list_deaths+=" tests/make_files.py tests/client_waits.py"
   list_queues+=" tests/new_projects.py"
 else
-  # Use the relay's idle wait for independent checks. Give the generators
-  # their own runner and PostgreSQL instance, separate from worker restarts.
   list_deaths+=" tests/portable.py tests/client_web.py"
   list_queues+=" tests/client_waits.py tests/readme_examples.py"
 fi
@@ -32,9 +31,11 @@ list_skipped=0
 list_failed=""
 if [[ -n "${KSCRIPT_TEST_CARRY_ON:-}" ]]; then list_failed=$(mktemp); fi
 
+list_plan=""
 case "${KSCRIPT_TEST_PART:-}" in
+  [1-6]) list_plan=$(command python3 -B tools/service_parts.py) ;;
   "" | deaths | generators | queues | rest) ;;
-  *) echo "KSCRIPT_TEST_PART is deaths, generators, queues or rest, not ${KSCRIPT_TEST_PART}" >&2; exit 2 ;;
+  *) echo "KSCRIPT_TEST_PART is 1-6, deaths, generators, queues or rest, not ${KSCRIPT_TEST_PART}" >&2; exit 2 ;;
 esac
 
 # kscript-lang's tools/ecosystem.py has a `python3` of its own. It stays in use.
@@ -59,6 +60,23 @@ list_python() {
         case " $list_queues " in *" $arg "*) part=queues ;; esac ;;
     esac
   done
+  # Use the same command names for discovery, selection and success receipts.
+  if [[ -n "${KSCRIPT_SERVICE_LIST:-}" ]]; then
+    [[ "$name" == tools/* ]] || printf '%s\n' "$name" >> "$KSCRIPT_SERVICE_LIST"
+    return 0
+  fi
+  if [[ -n "${KSCRIPT_SERVICE_SELECTION:-}" && "$name" != tools/* ]]; then
+    grep -Fxq -- "$name" "$KSCRIPT_SERVICE_SELECTION" || return 0
+  fi
+  if [[ -n "$list_plan" ]]; then
+    # Match the complete invocation, including the entry of a storage test.
+    # New or renamed checks always run, even before a timing is available.
+    local worker check
+    part=1
+    while read -r worker check; do
+      if [[ "$check" == "$name" ]]; then part=$worker; break; fi
+    done <<< "$list_plan"
+  fi
   # What a list builds with its own tools, every part needs.
   if [[ -n "${KSCRIPT_TEST_PART:-}" && "$name" != tools/* && "$part" != "$KSCRIPT_TEST_PART" ]]; then
     list_skipped=$((list_skipped + 1))
@@ -67,6 +85,9 @@ list_python() {
   list_python3 "$@" || code=$?
   took=$((SECONDS - begun))
   [[ $code == 0 ]] || word=fail
+  if [[ $code == 0 && -n "${KSCRIPT_SERVICE_TIMINGS:-}" && "$name" != tools/* ]]; then
+    printf '%s\t%s\n' "$took" "$name" >> "$KSCRIPT_SERVICE_TIMINGS"
+  fi
   list_times+="$took s  $name"$'\n'
   # To stderr: what a test prints is read by the caller of the list.
   echo "$word  $took s  $name" >&2
