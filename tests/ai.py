@@ -21,7 +21,7 @@ ai Look(about: "Looks up one order") {
     id: int
     fn run(input: Look): string => input.id > 9 ? missing() : "order {input.id} \\u2600"
 }
-ai Ticket(about: "A report") { summary: string, urgency: Low, note: string? }
+ai Ticket(about: "A report") { note: string?, summary: string, urgency: Low }
 fn missing(): string { throw Missing "No such order" }
 let reply = ai.ask("Hi \\u2600", system: "Be short", messages: [ai.user("a"), ai.assistant("b")], tools: [Look], maxTokens: 900)
 echo [reply.text, reply.model, reply.requestId, reply.inputTokens, reply.outputTokens]->toJson()
