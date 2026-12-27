@@ -7,6 +7,7 @@ site in Chromium. It needs what browser_auth.py needs for the same flag.
 """
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import hashlib
 import http.client
@@ -207,7 +208,8 @@ def exercise(cli, provider, root, chromium):
     assert sources["main.kscript"].count("idleSeconds = 172800") == 1
     sources["main.kscript"] = sources["main.kscript"].replace("idleSeconds = 172800", "idleSeconds = 300")
     commands = project(cli, root / "accounts", "main.kscript", sources, WEB, ORIGIN)
-    for index, command in enumerate(commands):
+    # Each command has a receiver, a database and a provider of its own, so their waits overlap.
+    def one(index, command):
         receiver = HTTPServer(("127.0.0.1", 0), Receiver)
         receiver.key, receiver.received, receiver.failures = "SG.fixture", [], 0
         threading.Thread(target=receiver.serve_forever, daemon=True).start()
@@ -381,6 +383,9 @@ def exercise(cli, provider, root, chromium):
                                   f"alex{index}@example.test", mail)
         receiver.shutdown()
         receiver.server_close()
+
+    with ThreadPoolExecutor(len(commands)) as pool:
+        list(pool.map(one, *zip(*enumerate(commands))))
 
 
 if __name__ == "__main__":

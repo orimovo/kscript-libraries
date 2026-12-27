@@ -217,7 +217,11 @@ def exercise(cli, provider, root, stores):
     probe_binary = root / ("probe" + SUFFIX)
     run([cli, "build", probe, "--out", probe_binary, "--locked"], probes, env)
 
-    for index, (place, native) in enumerate(product(stores, (False, True))):
+    def one(numbered):
+        index, (place, native) = numbered
+        # It rewrites its probe, so each run has a copy of the project of the probes.
+        own = Path(shutil.copytree(probes, root / f"probes-{index}"))
+        probe = own / "probe.test.kscript"
         private = root / f"private-{index}"
         private.mkdir(mode=0o700)
         service = Path(shutil.copy2(provider, private / ("kscript-services" + SUFFIX)))
@@ -230,17 +234,22 @@ def exercise(cli, provider, root, stores):
         flags = [] if native else ["--locked"]
         listen = ["--serve", "--workers", "4", "--listen", "127.0.0.1:0"]
 
-        run([*probing, *flags], probes, env, "KS_GRANT")
+        run([*probing, *flags], own, env, "KS_GRANT")
         config.write_text("{}", encoding="utf-8")
-        run([*probing, *granted, *flags], probes, env, "KS_THROW")
+        run([*probing, *granted, *flags], own, env, "KS_THROW")
         store.write(config)
-        run([*probing, *granted, *flags], probes, env)
+        run([*probing, *granted, *flags], own, env)
         # With several workers nothing reaches the provider before a request.
-        run([*probing, *listen, *granted, *flags], probes, env, "KS_GRANT")
+        run([*probing, *listen, *granted, *flags], own, env, "KS_GRANT")
         serve_checks([*serving, *listen, *granted, *flags], app, env)
         assert store.rows("SELECT count(*) FROM entries") != [("0",)]
-        limits_checks(cli, service, probe, probes, env)
+        limits_checks(cli, service, probe, own, env)
         store.drop()
+
+    # Each run has a provider, a store and servers of its own, so their waits overlap.
+    cases = list(enumerate(product(stores, (False, True))))
+    with ThreadPoolExecutor(len(cases)) as pool:
+        list(pool.map(one, cases))
 
 
 def limits_checks(cli, service, probe, probes, env):

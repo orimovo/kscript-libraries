@@ -7,6 +7,7 @@ two. A change that is wrong never replaces the version that answers. Production,
 
 import argparse
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 from pathlib import Path
@@ -221,13 +222,19 @@ def sockets(kscript, root):
 
 def still(kscript, root):
     """Where nothing reloads: the page, the address and the program stay."""
-    app = site_of(kscript, root)
-    app.build()
-    runs = [(app.vm(), {}), (app.vm("--dev", "--no-reload"), {}), (app.vm("--dev", "--locked"), {}),
-            (app.vm("--dev"), {"KSCRIPT_ENV": "prod"}), (app.vm("--dev", "--env", "prod"), {}), (app.alone(), {})]
+    runs = [(lambda app: app.vm(), {}), (lambda app: app.vm("--dev", "--no-reload"), {}),
+            (lambda app: app.vm("--dev", "--locked"), {}), (lambda app: app.vm("--dev"), {"KSCRIPT_ENV": "prod"}),
+            (lambda app: app.vm("--dev", "--env", "prod"), {}), (lambda app: app.alone(), {})]
     # The file counts where the shell names nothing.
-    runs += [(app.vm("--dev"), file) for file in ("KSCRIPT_ENV=prod\n", "KSCRIPT_ENV=production\n", 'KSCRIPT_ENV="prod\n')]
-    for command, environment in runs:
+    runs += [(lambda app: app.vm("--dev"), file) for file in ("KSCRIPT_ENV=prod\n", "KSCRIPT_ENV=production\n", 'KSCRIPT_ENV="prod\n')]
+
+    # Each run has a project of its own, which it saves over.
+    def one(number, run):
+        made, environment = run
+        (root / str(number)).mkdir()
+        app = site_of(kscript, root / str(number))
+        app.build()
+        command = made(app)
         if isinstance(environment, str):
             app.write(".env", environment)
             app.environment.pop("KSCRIPT_ENV", None)
@@ -241,6 +248,9 @@ def still(kscript, root):
             assert site.ask("/books").body == b"first", command
             assert not any("Reload" in line for line in site.quiet()), command
 
+    with ThreadPoolExecutor(len(runs)) as pool:
+        list(pool.map(one, *zip(*enumerate(runs))))
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -248,11 +258,17 @@ def main():
     kscript = parser.parse_args().kscript.resolve()
     with tempfile.TemporaryDirectory(prefix="kscript-reload-") as folder:
         root = Path(folder).resolve()
-        for name, check in (("one", lambda at: saves(kscript, at, 1)), ("two", lambda at: saves(kscript, at, 2)),
-                            ("sockets", lambda at: sockets(kscript, at)), ("still", lambda at: still(kscript, at))):
+        checks = {"one": lambda at: saves(kscript, at, 1), "two": lambda at: saves(kscript, at, 2),
+                  "sockets": lambda at: sockets(kscript, at), "still": lambda at: still(kscript, at)}
+
+        def check(name):
             (root / name).mkdir()
-            check(root / name)
+            checks[name](root / name)
             print(f"reload: {name} passed", flush=True)
+
+        # Each has a folder of its own.
+        with ThreadPoolExecutor(len(checks)) as pool:
+            list(pool.map(check, checks))
 
 
 if __name__ == "__main__":
