@@ -144,7 +144,7 @@ class Project:
         count("runs of the tests that were written")
 
 
-def models(cli, provider, work, quick=False, world=None):
+def models(cli, provider, work, quick=False, world=None, kind=None):
     """Every kind of field in every kind of project, and the commands after that."""
     worlds = [("one route file", MAIN, WEB, PLAIN), ("with an API", API, WEB, PLAIN),
               ("with sign-in", MAIN, SIGNED, PLAIN | {"kscript/auth"})]
@@ -170,7 +170,8 @@ def models(cli, provider, work, quick=False, world=None):
     cases = [(at, main, web, packages, name, fields) for at, (title, main, web, packages) in enumerate(worlds)
              for what, (name, fields) in MODELS.items()
              if not quick or (title, what) in {("one route file", "every type"), ("with sign-in", "relation")}]
-    together(one, [(number, *case) for number, (at, *case) in enumerate(cases) if world in (None, at)])
+    together(one, [(number, *case) for number, (at, *case) in enumerate(cases)
+                   if world in (None, at) and (kind is None or case[3] == MODELS[kind][0])])
 
 
 def flags(cli, provider, work, quick=False, share=0):
@@ -552,19 +553,24 @@ def guests(cli, provider, project):
         policy.write_text(text.replace("=> false", "=> true"), encoding="utf-8")
 
 
-def served(cli, provider, work, postgres=None):
+def served(cli, provider, work, postgres=None, only=None):
     """The files on both executors, with a database that stays."""
-    name, fields = MODELS["every type"]
-    project = Project(cli, provider, work / "served", API)
-    project.make("enum", "Size", "--values", "small,big")
-    project.make("model", name, *fields, "--all")
-    project.make("model", "Author", "name:string", "--migration", "--controller")
-    project.make("model", "Book", "title:string", "author:Author", "--all")
-    guests(cli, provider, project)
-    signed = Project(cli, provider, work / "signed", MAIN, SIGNED, PLAIN | {"kscript/auth"})
-    signed.make("model", "Book", "title:string", "--all")
-    signed.put("seed.kscript", SEED)
-    for app in (project, signed):
+    apps = []
+    if only in (None, "guests"):
+        name, fields = MODELS["every type"]
+        project = Project(cli, provider, work / "served", API)
+        project.make("enum", "Size", "--values", "small,big")
+        project.make("model", name, *fields, "--all")
+        project.make("model", "Author", "name:string", "--migration", "--controller")
+        project.make("model", "Book", "title:string", "author:Author", "--all")
+        guests(cli, provider, project)
+        apps.append((project, False))
+    if only in (None, "signed"):
+        signed = Project(cli, provider, work / "signed", MAIN, SIGNED, PLAIN | {"kscript/auth"})
+        signed.make("model", "Book", "title:string", "--all")
+        signed.put("seed.kscript", SEED)
+        apps.append((signed, True))
+    for app, signs_in in apps:
         app.run("lock", "main.kscript")
         app.run("lock", "main.kscript", "--env", "dev")
         exe = app.root.with_suffix(".exe")
@@ -581,7 +587,7 @@ def served(cli, provider, work, postgres=None):
             for _ in range(2):
                 app.run("db", "seed", "--service", str(service))
             token = None
-            if app is signed:
+            if signs_in:
                 app.run("lock", "seed.kscript")
                 token = app.run("run", "seed.kscript", "--service", str(service))["output"].strip()
                 assert token
@@ -614,12 +620,25 @@ def served(cli, provider, work, postgres=None):
             count(f"programs that answered, {'built' if native else 'on the VM'}, with {'PostgreSQL' if server else 'SQLite'}")
 
 
+def named(postgres, quick):
+    """The same checks in smaller pieces, each with a name for `--only`."""
+    found = parts(postgres, quick)
+    for long in ("served", "models"):
+        del found[long]
+    for app in ("guests", "signed"):
+        found[f"served-{app}"] = partial(served, postgres=postgres, only=app)
+    for at, world in enumerate(("plain", "api", "signed")):
+        for kind in MODELS:
+            found[f"models-{world}-{kind.replace(' ', '-')}"] = partial(models, quick=quick, world=at, kind=kind)
+    return found
+
+
 def parts(postgres, quick):
     return {"refusals": refusals, "questions": questions, "pages": pages, "guide": guide,
             "composed": composed, "policies": policies, "answers": answers,
             "served": partial(served, postgres=postgres), "libraries": libraries,
-            # Each kind of project, and each share of the sets of flags, has a name of its own.
-            **{f"models-{name}": partial(models, quick=quick, world=at) for at, name in enumerate(("plain", "api", "signed"))},
+            "models": partial(models, quick=quick),
+            # Each share of the sets of flags has a name of its own.
             **{f"flags-{share + 1}": partial(flags, quick=quick, share=share) for share in range(SHARES)}}
 
 
@@ -627,14 +646,14 @@ def main():
     if not __debug__:
         raise SystemExit("Run Python with assertions enabled")
     if sys.argv[1:] == ["--list"]:
-        print(*parts(None, False))
+        print(*named(None, False))
         return
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("kscript", type=Path)
     parser.add_argument("provider", type=Path)
     parser.add_argument("postgres", nargs="?", help="also serve with new databases on this server, made with psql")
     parser.add_argument("--quick", action="store_true")
-    parser.add_argument("--only", choices=parts(None, False), help="one of the names that --list prints")
+    parser.add_argument("--only", choices=named(None, False), help="one of the names that --list prints")
     args = parser.parse_args()
     cli, provider = str(args.kscript.resolve(strict=True)), str(args.provider.resolve(strict=True))
     os.environ.pop("KSCRIPT_ENV", None)
@@ -647,9 +666,9 @@ def main():
         if probe.returncode != 0:
             print("Skipped: kscript make with fields needs the next KScript release")
             return
-        for name, part in parts(args.postgres, args.quick).items():
-            if args.only in (None, name):
-                part(cli, provider, work)
+        chosen = [named(args.postgres, args.quick)[args.only]] if args.only else parts(args.postgres, args.quick).values()
+        for part in chosen:
+            part(cli, provider, work)
     print("Verified " + "; ".join(f"{n} {what}" for what, n in tried.items()))
 
 

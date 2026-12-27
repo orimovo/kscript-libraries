@@ -119,7 +119,7 @@ python3 -B tests/worker_deaths.py"""
         seed = json.loads((root / ".scurry/services.json").read_text())
         self.assertTrue(seed.keys() <= names, seed.keys() - names)
         # Every part that a long script names is a command of its own, and none is lost.
-        for script, count in (("make_files", 16), ("new_projects", 17), ("worker_deaths", 37)):
+        for script, count in (("make_files", 32), ("new_projects", 17), ("worker_deaths", 37)):
             path = f"tests/{script}.py"
             listed = subprocess.check_output([sys.executable, "-B", path, "--list"], cwd=root, text=True).split()
             self.assertEqual(len(listed), count, path)
