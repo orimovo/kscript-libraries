@@ -40,3 +40,19 @@ python3 -B examples/relay/check.py "$(command -v kscript)" /path/to/kscript-serv
 The locked VM and standalone build run concurrently on loopback with a fake identity provider. Both use real sockets. Before locking the disposable copy, the check verifies the 30 s pairing and 5 min idle declarations and call sites, then scales those two deadlines to 5 s and 30 s. A separate observer watches both ends during the other checks to catch early closure. Authentication, replay, provider and other deadlines keep their normal clocks.
 
 Add `--real-time` to run the unchanged example with its full deadlines. Run `python3 -B examples/relay/test_clock.py` to check the fixture, elapsed time and close codes without waiting. The integration run needs `openssl` and a KScript host capable of building a standalone executable.
+
+### Test the original deadlines without waiting
+
+Build a separate disposable host in the language checkout on Linux or macOS. Use the verified catalogue as for the other host tests.
+
+```sh
+RUSTFLAGS="--cfg kscript_socket_test_clock" cargo build --locked --target-dir target/relay-clock --features host,fast-build --bin kscript
+```
+
+From the libraries checkout run the test with that host.
+
+```sh
+python3 -B examples/relay/check.py /path/to/target/relay-clock/debug/kscript /path/to/kscript-services --virtual-time
+```
+
+The temporary copy keeps both declarations. Only the tested relay processes get a private stdin pipe. The socket reactor acknowledges each scan on stderr. The unpaired stream stays open at 29,999 ms and closes with 4408 at 30,000 ms. Idle streams stay open at 300,000 ms and close on the next millisecond. The harness requires a 1008 policy close and checks both ends. Application time, the identity provider and client timeouts still use real clocks. This does not measure real network or scheduler delays. Never publish the test CLI or its standalone programs.

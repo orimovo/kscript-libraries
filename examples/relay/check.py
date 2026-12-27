@@ -4,7 +4,7 @@ python3 -B examples/relay/check.py /path/to/kscript /path/to/kscript-services
 
 The identity provider is a loopback fake, and every key, token and account is
 made for the run. Only the temporary app's pairing and idle deadlines are
-scaled. Pass --real-time to exercise the original 30 s and 5 min limits.
+scaled by default. --real-time and --virtual-time keep the original limits.
 """
 
 import argparse
@@ -277,7 +277,25 @@ def idle_close(started, seconds, side, other):
     assert 1008 in codes and set(codes) <= {1000, 1008}, codes
 
 
-def cases(run, pool, pair_seconds, idle_seconds):
+def advance(clock, step, *clients):
+    # The real sockets must still be open before the simulated deadline.
+    ready, _, _ = select.select([client.stream for client in clients], [], [], 0)
+    assert not ready, "socket closed before the clock step"
+    clock.stdin.write(struct.pack(">I", step))
+    clock.stdin.flush()
+    # Wait for the reactor's scan, not just delivery to the stdin pipe.
+    deadline = time.monotonic() + 8
+    expected = f"SOCKET_CLOCK {step}\n".encode()
+    received = b""
+    while received != expected:
+        remaining = deadline - time.monotonic()
+        assert remaining > 0 and select.select([clock.stderr], [], [], remaining)[0], "clock scan timed out"
+        chunk = os.read(clock.stderr.fileno(), len(expected) + 1)
+        received += chunk
+        assert chunk and expected.startswith(received), f"invalid clock reply {received!r}"
+
+
+def cases(run, pool, pair_seconds, idle_seconds, clock=None):
     owner, other_owner = run.sign_in("player-1"), run.sign_in("player-9")
 
     def warden(cookie):
@@ -395,7 +413,8 @@ def cases(run, pool, pair_seconds, idle_seconds):
     idle_control = run.control(two)
     idle_started = time.monotonic()
     idle_side, idle_other, _ = run.paired(second, two, idle_control)
-    idle = pool.submit(idle_close, idle_started, idle_seconds, idle_side, idle_other)
+    if clock is None:
+        idle = pool.submit(idle_close, idle_started, idle_seconds, idle_side, idle_other)
 
     # A captured upgrade cannot be replayed to take over the control socket:
     # the replay is refused and the first socket goes on hearing of streams.
@@ -406,8 +425,14 @@ def cases(run, pool, pair_seconds, idle_seconds):
     # Unpaired at the deadline: closed with 4408 and the id is spent.
     started = time.monotonic()
     alone, target = run.new_stream(first, one, control)
-    assert alone.closed(timeout=pair_seconds + 15) == 4408
-    assert pair_seconds * 29 / 30 <= time.monotonic() - started <= pair_seconds + 10
+    if clock is None:
+        assert alone.closed(timeout=pair_seconds + 15) == 4408
+        assert pair_seconds * 29 / 30 <= time.monotonic() - started <= pair_seconds + 10
+    else:
+        advance(clock, 29_999, alone, idle_side, idle_other)
+        assert not select.select([alone.stream], [], [], 0.1)[0], "pair timer fired early"
+        advance(clock, 30_000, alone, idle_side, idle_other)
+        assert alone.closed(timeout=8) == 4408
     run.open(one, target, expected=404)
 
     # A frame before pairing is refused, and nothing is kept for the machine.
@@ -521,20 +546,31 @@ def cases(run, pool, pair_seconds, idle_seconds):
     # Six were used above: four refused claims, one other account and the code.
     assert statuses == [200] * 4 + [429], statuses
 
-    idle.result()
+    if clock is None:
+        idle.result()
+    else:
+        advance(clock, 300_000, idle_side, idle_other)
+        assert not select.select([idle_side.stream, idle_other.stream], [], [], 0.1)[0], "idle closed early"
+        advance(clock, 300_001, idle_side, idle_other)
+        codes = [idle_side.closed(timeout=8), idle_other.closed(timeout=8)]
+        assert 1008 in codes and set(codes) <= {1000, 1008}, codes
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cli", type=Path)
     parser.add_argument("provider", type=Path)
-    parser.add_argument("--real-time", action="store_true", help="use the unchanged relay deadlines")
+    timing = parser.add_mutually_exclusive_group()
+    timing.add_argument("--virtual-time", action="store_true", help="advance a test host's socket clock via stdin")
+    timing.add_argument("--real-time", action="store_true", help="use the unchanged relay deadlines")
     args = parser.parse_args()
+    if args.virtual_time and os.name != "posix":
+        parser.error("--virtual-time needs selectable subprocess pipes")
     cli, provider = str(args.cli.resolve(strict=True)), args.provider.resolve(strict=True)
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary).resolve()
         app = shutil.copytree(EXAMPLE, root / "app", ignore=shutil.ignore_patterns("*.py", "__pycache__"))
-        pair, idle = deadlines(app / "main.kscript", args.real_time)
+        pair, idle = deadlines(app / "main.kscript", args.real_time or args.virtual_time)
         manifest = json.loads((app / "kscript.json").read_text(encoding="utf-8"))
         for dependency in manifest["dependencies"].values():
             shutil.copytree(ROOT / "libraries" / dependency["path"], app / dependency["path"])
@@ -616,9 +652,9 @@ def main():
             signing = service(name + "-signer", {"crypto": True})
             with listening([cli, "serve", "main.kscript", "--port", "0", "--service", signing,
                             "--workers", "2", "--locked"], signer) as (_, keys), \
-                    listening([*served, "--service", executable, *flags], app) as (_, address):
+                    listening([*served, "--service", executable, *flags], app, socket_clock=args.virtual_time) as (server, address):
                 with ThreadPoolExecutor(1) as pool:
-                    cases(Run(address, keys, idp), pool, pair, idle)
+                    cases(Run(address, keys, idp), pool, pair, idle, server if args.virtual_time else None)
             print(f"relay: {name} passed", flush=True)
 
         with ThreadPoolExecutor(2) as pool:
