@@ -1444,15 +1444,14 @@ fn forty_callers_at_once_with_old_hashes_get_a_turn_or_a_quick_refusal() {
     }
     assert!(answers.contains(&Err("busy")));
     assert!(answers.contains(&Err("credentials")));
-    assert!((1..=2).contains(&most()));
+    assert_eq!(most(), 1);
 
-    // Every turn was given back. With all of them held, a known and an
+    // Every turn was given back. With the turn held, a known and an
     // unknown account get the same refusal, and no attempt is counted.
     assert_eq!(store.count("auth_attempts WHERE digest='turn'"), 0);
     store.sql(
         "DELETE FROM auth_attempts;
-         INSERT INTO auth_attempts(digest,expires_at)
-         VALUES('turn',unixepoch('subsec')+60),('turn',unixepoch('subsec')+60)",
+         INSERT INTO auth_attempts(digest,expires_at) VALUES('turn',unixepoch('subsec')+9)",
     );
     for email in emails {
         for password in [phrase(), other_phrase()] {
@@ -1462,16 +1461,51 @@ fn forty_callers_at_once_with_old_hashes_get_a_turn_or_a_quick_refusal() {
             );
         }
     }
-    assert_eq!(store.count("auth_attempts"), 2);
+    assert_eq!(store.count("auth_attempts"), 1);
     // A turn that was never given back runs out, and the old hash goes.
     store.sql("UPDATE auth_attempts SET expires_at=0");
     assert!(call(&mut auth, &["auth.login", JO, phrase(), "60"]).is_ok());
     // Without old hashes there are no turns.
     store.sql(
-        "INSERT INTO auth_attempts(digest,expires_at)
-         VALUES('turn',unixepoch('subsec')+60),('turn',unixepoch('subsec')+60)",
+        "INSERT INTO auth_attempts(digest,expires_at) VALUES('turn',unixepoch('subsec')+9)",
     );
     assert!(call(&mut auth, &["auth.login", JO, phrase(), "60"]).is_ok());
+}
+
+#[test]
+fn a_signed_in_check_without_a_turn_is_not_counted() {
+    let store = Store::new();
+    let mut auth = store.all();
+    register(&mut auth, JO);
+    let session = sign_in(&mut auth, JO, phrase(), "");
+    store.sql(&format!(
+        "UPDATE users SET password_hash='{}';
+         DELETE FROM auth_attempts;
+         INSERT INTO auth_attempts(digest,expires_at) VALUES('turn',unixepoch('subsec')+9)",
+        made_by_bcrypt(4, phrase())
+    ));
+    let change = [phrase(), other_phrase()];
+    assert_eq!(
+        post(&mut auth, "auth.deleteAccount", &session, &[phrase()]),
+        Err("busy")
+    );
+    assert_eq!(
+        post(&mut auth, "auth.changePassword", &session, &change),
+        Err("busy")
+    );
+    assert_eq!(store.count("auth_attempts"), 1);
+    // A turn that ends later than a new one would is dropped. An attempt that
+    // is refused gives its turn back.
+    store.sql("UPDATE auth_attempts SET expires_at=unixepoch('subsec')+3600");
+    for _ in 0..6 {
+        assert_eq!(
+            post(&mut auth, "auth.deleteAccount", &session, &[other_phrase()]),
+            Err("credentials")
+        );
+    }
+    assert_eq!(store.count("auth_attempts WHERE digest='turn'"), 0);
+    store.sql("DELETE FROM auth_attempts");
+    assert!(post(&mut auth, "auth.changePassword", &session, &change).is_ok());
 }
 
 #[test]
@@ -1504,28 +1538,24 @@ fn a_bcrypt_password_over_72_bytes_is_reset_and_never_taken_over() {
 }
 
 #[test]
-fn two_first_sign_ins_at_once_both_succeed() {
+fn the_second_of_two_first_sign_ins_at_once_asks_again() {
     let store = Store::new();
     let mut auth = store.all();
     let old = made_elsewhere(argon2::Algorithm::Argon2id, 65_536, 4, phrase());
     kept(&store, &mut auth, JO, &old);
-    let ready = std::sync::Barrier::new(2);
-    let both: Vec<Identity> = vec![auth, store.all()];
+    let mut second = store.all();
+    let sign = |auth: &mut Identity| call(auth, &["auth.login", JO, phrase(), "60"]).map(|_| ());
     std::thread::scope(|scope| {
-        let ready = &ready;
-        let signing: Vec<_> = both
-            .into_iter()
-            .map(|mut auth| {
-                scope.spawn(move || {
-                    ready.wait();
-                    call(&mut auth, &["auth.login", JO, phrase(), "60"]).map(|_| ())
-                })
-            })
-            .collect();
-        for one in signing {
-            assert_eq!(one.join().unwrap(), Ok(()));
+        let first = scope.spawn(move || sign(&mut auth));
+        // The second asks while the first is being checked.
+        while store.count("auth_attempts WHERE digest='turn'") == 0 {
+            assert!(!first.is_finished());
+            std::thread::sleep(Duration::from_millis(1));
         }
+        assert_eq!(sign(&mut second), Err("busy"));
+        assert_eq!(first.join().unwrap(), Ok(()));
     });
+    assert_eq!(sign(&mut second), Ok(()));
 }
 
 #[test]

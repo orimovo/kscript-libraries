@@ -964,9 +964,11 @@ impl Identity {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| "storage")?;
+        // One that ends later than a new turn would was not made by this rule.
         tx.execute(
-            "DELETE FROM auth_attempts WHERE digest=?1 AND expires_at<=unixepoch('subsec')",
-            [TURN],
+            "DELETE FROM auth_attempts WHERE digest=?1
+             AND (expires_at<=unixepoch('subsec') OR expires_at>unixepoch('subsec')+?2)",
+            params![TURN, TURN_SECONDS],
         )
         .map_err(|_| "storage")?;
         let turn = tx
@@ -992,16 +994,25 @@ impl Identity {
             .execute("DELETE FROM auth_attempts WHERE id=?1", [turn]);
     }
 
-    /// `verify_stored` for someone already signed in. A hash of another
-    /// system takes a turn.
-    fn verify_in_turn(&mut self, password: &str, hash: &str) -> Result<bool, &'static str> {
-        if own_profile(hash).is_some() || hash == NO_PASSWORD {
-            return Ok(verify_stored(password, hash));
+    /// Counts an attempt and checks the password of someone already signed
+    /// in. A hash of another system takes a turn first, so that a refusal for
+    /// want of one costs no attempt. Gives the attempt, and whether it matched.
+    fn verify_counted(
+        &mut self,
+        address: &str,
+        password: &str,
+        hash: &str,
+    ) -> Result<(i64, bool), &'static str> {
+        let turn = match own_profile(hash).is_some() || hash == NO_PASSWORD {
+            true => None,
+            false => Some(self.take_turn()?),
+        };
+        let attempt = self.reserve_attempt(&attempt_key("verify", address), None);
+        let verified = matches!(attempt, Ok(Some(_))) && verify_stored(password, hash);
+        if let Some(turn) = turn {
+            self.end_turn(turn);
         }
-        let turn = self.take_turn()?;
-        let verified = verify_stored(password, hash);
-        self.end_turn(turn);
-        Ok(verified)
+        Ok((attempt?.ok_or("credentials")?, verified))
     }
 
     fn checked_password(
@@ -1211,9 +1222,7 @@ impl Identity {
             .map_err(|_| "storage")?
             .ok_or("credentials")?;
         validate_new_password(password, self.password_minimum)?;
-        self.reserve_attempt(&attempt_key("verify", &address), None)?
-            .ok_or("credentials")?;
-        if !self.verify_in_turn(current, &hash)? {
+        if !self.verify_counted(&address, current, &hash)?.1 {
             return Err("credentials");
         }
         let next = hash_password(password)?;
@@ -1357,9 +1366,9 @@ const REFUSED: Duration = Duration::from_millis(100);
 /// The most kinds of old hashes that are measured.
 const OLD_KINDS: usize = 64;
 /// Password checks that run at once while old hashes are held.
-const TURNS: i64 = 2;
+const TURNS: i64 = 1;
 /// A worker that stopped in its turn loses it after this.
-const TURN_SECONDS: i64 = 60;
+const TURN_SECONDS: i64 = 10;
 /// What a turn is stored under. No attempt has this digest.
 const TURN: &str = "turn";
 /// The bytes of a password that bcrypt reads.

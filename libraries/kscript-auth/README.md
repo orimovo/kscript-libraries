@@ -599,6 +599,7 @@ accounts->importAccount(row.email, row.password, row.name,
 | `id:` | The account keeps its number, so records of yours still point at it. Import the lowest first: a number that was given once, or a lower one, gives null |
 
 - While imported hashes remain, a sign-in can answer `429` with `Retry-After`. Nothing was checked or counted, so ask again.
+- Use `kscript/auth` 0.1.0-rc.24 or later with `kscript-services` 0.1.0-rc.39.
 - Put a sign-in limit at your proxy when you import old hashes. See [the attempt limits](../../services/README.md#limit-password-attempts).
 - bcrypt reads only the first 72 bytes of a password. An account with a bcrypt hash whose password is longer is not taken over: it gets a reset mail, like a password that is too short.
 - A password shorter than 15 characters needs [`passwordMinimum`](../../services/README.md#a-shorter-password-minimum), or its owner resets it.

@@ -496,13 +496,11 @@ impl Identity {
             if hash == NO_PASSWORD {
                 return Err("credentials");
             }
-            attempt = Some(
-                self.reserve_attempt(&attempt_key("verify", &address), None)?
-                    .ok_or("credentials")?,
-            );
-            if !self.verify_in_turn(password, &hash)? {
+            let (counted, verified) = self.verify_counted(&address, password, &hash)?;
+            if !verified {
                 return Err("credentials");
             }
+            attempt = Some(counted);
         }
         Ok(Confirmed {
             user,
