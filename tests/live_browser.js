@@ -78,7 +78,13 @@ async function open(browser, at, options, again = true) {
     page.posts = [];
     page.on("pageerror", error => page.faults.push(String(error)));
     // Firefox asks for an icon by itself, which the policy refuses.
-    page.on("console", message => { if (/Content.Security.Policy/i.test(message.text()) && !message.text().includes("/favicon.ico")) page.faults.push(message.text()); });
+    page.on("console", message => {
+        if (/Content.Security.Policy/i.test(message.text()) && !message.text().includes("/favicon.ico")) {
+            // A case can navigate several more times before done() checks
+            // the faults, pushing the offending document out of the trail.
+            page.faults.push({ message: message.text(), page: page.url(), source: message.location(), recent: trail.slice(-6) });
+        }
+    });
     page.on("request", request => { if (request.method() === "POST") page.posts.push(request); });
     try {
         if (browser.browserType().name() === "firefox") {

@@ -267,9 +267,16 @@ module.exports = ({ origin, open, done, until, loads, text, component, focused, 
     // Playwright's WebKit does not tell of a file that a script leads to. Safari saves it.
     const saves = (page, name) => {
         page.led = 0;
-        page.on("request", request => { if (request.url().endsWith("/file") && request.isNavigationRequest()) page.led++; });
-        return name === "webkit" ? until(() => page.led > 0, "the way to the file")
-            : page.waitForEvent("download").then(file => assert.equal(file.suggestedFilename(), "sales.csv"));
+        const file = request => request.url().endsWith("/file") && request.isNavigationRequest();
+        page.on("request", request => { if (file(request)) page.led++; });
+        if (name !== "webkit") return page.waitForEvent("download").then(item => assert.equal(item.suggestedFilename(), "sales.csv"));
+        // The handoff to a download cancels WebKit's provisional navigation.
+        // Starting the next load on the request alone can strand that load.
+        let handed = false;
+        const settled = request => { if (file(request)) handed = true; };
+        page.on("requestfailed", settled);
+        page.on("requestfinished", settled);
+        return until(() => handed, "the handoff to the file");
     };
 
     // WebKit may still be on its way to that file, which stops the first try. The

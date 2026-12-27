@@ -8,6 +8,7 @@ each in a store of its own, see BESIDE.
 
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor, as_completed
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -162,14 +163,22 @@ def ask(kind):
 
 # A provider that stops before the call with the number in `turn`, until it is killed.
 RELAY = '''#!PYTHON -IS
-from pathlib import Path
-import os, struct, subprocess, sys, time
-here = Path(__file__).parent
-real = subprocess.Popen([SERVICE], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+import os, struct, sys, time
+# This relay starts thousands of times. Use pipes directly to keep startup small.
+read, send = os.pipe()
+receive, write = os.pipe()
+pid = os.posix_spawn(SERVICE, [SERVICE], os.environ, file_actions=[
+    (os.POSIX_SPAWN_DUP2, read, 0), (os.POSIX_SPAWN_DUP2, write, 1)])
+os.close(read)
+os.close(write)
+outgoing, incoming = os.fdopen(send, "wb"), os.fdopen(receive, "rb")
+os.chdir(os.path.dirname(__file__))
 def frame(source):
     size = source.read(4)
     return size + source.read(struct.unpack("<I", size)[0]) if size else b""
-turn = int((here / "turn").read_text())
+with open("turn") as count:
+    turn = int(count.read())
+calls = open("calls", "a", buffering=1)
 program = os.getppid()
 while request := frame(sys.stdin.buffer):
     turn -= 1
@@ -178,24 +187,27 @@ while request := frame(sys.stdin.buffer):
         size = struct.unpack("<I", request[at:at + 4])[0]
         fields.append(request[at + 4:at + 4 + size].decode())
         at += 4 + size
-    with (here / "calls").open("a") as calls:
-        calls.write(" ".join(fields[:2]) + "\\n")
+    call = " ".join(fields[:2])
+    calls.write(call + "\\n")
     if not turn:
-        (here / "reached.new").write_text(" ".join(fields[:2]))
-        (here / "reached.new").rename(here / "reached")
-        while os.getppid() == program and not (here / "go").exists():
-            time.sleep(0.01)
+        with open("reached.new", "w") as reached:
+            reached.write(call)
+        os.rename("reached.new", "reached")
+        while os.getppid() == program and not os.path.exists("go"):
+            time.sleep(0.002)
         if os.getppid() != program:
             break
-    real.stdin.write(request)
-    real.stdin.flush()
-    sys.stdout.buffer.write(frame(real.stdout))
+    outgoing.write(request)
+    outgoing.flush()
+    sys.stdout.buffer.write(frame(incoming))
     sys.stdout.buffer.flush()
+outgoing.close()
+os.waitpid(pid, 0)
 '''
 
 
 def prepare(cli, provider, root):
-    """The provider, the relay and the packages of a folder. The programs built there stay for later parts."""
+    """The private provider, relay and app used by one process."""
     private, folder = root / "provider", root / "app"
     service, relay = private / provider.name, root / "relay" / "kscript-services"
     if folder.exists():
@@ -222,25 +234,28 @@ def prepare(cli, provider, root):
 def exercise(cli, provider, root, place, name=None):
     """Run one part in a new store, and return at how many places programs stopped. Without a name,
     return the names of the parts."""
-    private, service, relay, folder = prepare(cli, provider, root)
-    turns, reached = relay.with_name("turn"), relay.with_name("reached")
-    config = private / "kscript-services.json"
-    env = dict(os.environ, PATH="", KSCRIPT_HOME=str(root / "home"), KSCRIPT_ENV="prod")
-
     def run(*args):
         done = subprocess.run(args, cwd=folder, env=env, capture_output=True, timeout=300)
         assert not done.returncode, (args, done)
         return done.stdout.decode("utf-8")
 
     def program(name, text):
-        source = folder / f"{name}.test.kscript"
-        if source.exists():
-            assert source.read_text(encoding="utf-8") == text, f"two programs are called {name}"
-            return folder / name
-        source.write_text(text, encoding="utf-8")
-        run(cli, "lock", source)
-        run(cli, "build", source, "--out", folder / name, "--locked")
-        return folder / name
+        # Only the immutable standalone is shared. Each process still builds in
+        # its own app and supplies its own provider, config and store at runtime.
+        shared = root.parent / "programs" / name
+        with shared.with_suffix(".test.kscript").open("a+", encoding="utf-8") as source:
+            fcntl.flock(source, fcntl.LOCK_EX)
+            if shared.exists():
+                source.seek(0)
+                assert source.read() == text, f"two programs are called {name}"
+            else:
+                local = folder / f"{name}.test.kscript"
+                local.write_text(text, encoding="utf-8")
+                run(cli, "lock", local)
+                run(cli, "build", local, "--out", folder / name, "--locked")
+                source.write(text)
+                (folder / name).rename(shared)
+        return shared
 
     def stop(command, turn, meanwhile=None):
         """This program stops before the call with this number, which is the answer, or null when it
@@ -638,13 +653,20 @@ def exercise(cli, provider, root, place, name=None):
         # A listing died between the letter and the end of the job. The ticket of the dead runs out while
         # somebody acts on the job. The job is not run or removed without its letter: a yes means both.
         lose, clicks = program("lose", LOST), program(f"click-{verb}", click(verb))
+
+        def listing(dies):
+            db.rows("DELETE FROM jobs")
+            run(lose, "--service", service)
+            db.release()
+            return stop(look, dies)
+
+        # Discover the setup stop once per store. Each click still gets a fresh
+        # failed job and a listing killed at exactly that call.
+        target = "queue.forgetFailed brittle"
+        dies = next(dies for dies in range(1, 100) if listing(dies) == target)
         for turn in range(1, 100):
-            for dies in range(1, 100):
-                db.rows("DELETE FROM jobs")
-                run(lose, "--service", service)
-                db.release()
-                if stop(look, dies) == "queue.forgetFailed brittle":
-                    break
+            if turn > 1:
+                assert listing(dies) == target
             db.add("todo", db.rows("SELECT min(id) FROM jobs WHERE name = 'brittle'")[0][0], 1)
             call = stop(clicks, turn, db.release)
             if call is None:
@@ -814,7 +836,10 @@ let done = queue.work(Short, fn(text) => {ok: false, code: "late"}, maxIdlePolls
     if name is None:
         return list(parts)
 
-    db = Store(place or private).write(config)
+    private, service, relay, folder = prepare(cli, provider, root)
+    turns, reached = relay.with_name("turn"), relay.with_name("reached")
+    env = dict(os.environ, PATH="", KSCRIPT_HOME=str(root / "home"), KSCRIPT_ENV="prod")
+    db = Store(place or private).write(private / "kscript-services.json")
     one = {queue: program(f"one-{queue.lower()}", serve(queue, "Part", 1)) for queue in ("Tough", "Brittle")}
     rest = {queue: program(f"rest-{queue.lower()}", serve(queue, "Part", 1000)) for queue in ("Tough", "Brittle")}
     last, lasts = program("last", serve("Final", "Last", 1)), program("lasts", serve("Final", "Last", 1000))
@@ -836,6 +861,7 @@ def main(cli, provider, stores, only, base):
     names = exercise(cli, provider, base / "names", None)
     if only and only not in names:
         raise SystemExit("The parts are " + ", ".join(names))
+    (base / "programs").mkdir()
     seen = Counter()
     with ProcessPoolExecutor(BESIDE) as pool:
         running = {pool.submit(part, cli, provider, base, place, name): (place, name)
