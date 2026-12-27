@@ -168,9 +168,12 @@ class Store(BaseHTTPRequestHandler):
         bucket, _, key = unquote(path[1:]).partition("/")
         if bucket == "locked-bucket":
             return self.error(403, "AccessDenied")
+        if self.command == "HEAD" and not key:
+            return self.answer(200 if bucket in store.buckets else 404)
         if self.command == "PUT" and not key:
+            # As us-east-1 and RustFS answer: making your own bucket again succeeds.
             if bucket in store.buckets:
-                return self.error(409, "BucketAlreadyOwnedByYou")
+                return self.answer(200)
             assert f"<LocationConstraint>{REGION}</LocationConstraint>".encode() in body
             store.buckets[bucket] = {}
             return self.answer(200)
