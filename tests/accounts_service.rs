@@ -1493,6 +1493,38 @@ fn a_right_password_refused_for_its_length_takes_the_same_work() {
 }
 
 #[test]
+fn a_provider_that_began_with_a_right_password_still_takes_the_same_work() {
+    let store = Store::new();
+    let mut auth = store.all();
+    let bcrypt = made_by_bcrypt(4, phrase());
+    kept(&store, &mut auth, JO, &bcrypt);
+    // Stays, so that its kind is still held after the first one signed in.
+    kept(&store, &mut auth, ALEX, &bcrypt);
+    let slow = made_by_bcrypt(5, phrase());
+    kept(&store, &mut auth, "slow@example.test", &slow);
+    let mut fresh = store.all();
+    assert!(call(&mut fresh, &["auth.login", JO, phrase(), "60"]).is_ok());
+    let checks = |auth: &mut Identity, email: &str| {
+        super::CHECKED.take();
+        assert_eq!(
+            call(auth, &["auth.login", email, other_phrase(), "60"]),
+            Err("credentials")
+        );
+        let mut checks = super::CHECKED.take();
+        checks.sort();
+        checks
+    };
+    let unknown = checks(&mut fresh, "nobody@example.test");
+    assert_eq!(unknown.len(), 3, "{unknown:?}");
+    let mut known: Vec<&String> = fresh.costs.keys().collect();
+    known.sort();
+    assert_eq!(known, unknown.iter().collect::<Vec<_>>());
+    for email in [JO, ALEX, "slow@example.test"] {
+        assert_eq!(checks(&mut fresh, email), unknown, "{email}");
+    }
+}
+
+#[test]
 fn the_wait_is_longer_than_the_slowest_hash_held_takes_here() {
     let store = Store::new();
     let mut auth = store.all();
