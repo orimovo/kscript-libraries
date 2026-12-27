@@ -146,6 +146,7 @@ Starting with `kscript-services` 0.1.0-rc.11, the provider can act as a relying 
 | `issuer` | `https`, or `http` on a loopback address for development. No trailing slash. Discovery must name the same issuer |
 | `scopes` | Defaults to `["profile", "email"]`. `openid` is always sent |
 | `sessionSeconds` | 60 to 2592000, default 2592000 |
+| `signInSeconds` | How long a person has to finish a sign-in at the provider, 60 to 3600, default 600. From 0.1.0-rc.41. Update all workers together before raising it |
 | `browserOrigins` | Extra origins allowed for the authorization and logout pages. Token and key requests never leave the issuer's origin |
 | `claims` | Up to 16 further claims of the ID token that the application may read, such as `["picture", "groups"]`. Not `email`. From 0.1.0-rc.37 |
 

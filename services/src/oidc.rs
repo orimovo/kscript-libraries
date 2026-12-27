@@ -23,7 +23,9 @@ const MAX_CLAIMS: usize = 4096;
 /// Lists and objects inside one another in a claim. `parseJson` stops at 48.
 const MAX_NESTING: usize = 32;
 
+/// Time to finish a sign-in, unless `signInSeconds` says otherwise.
 const LOGIN_SECONDS: i64 = 600;
+const MAX_LOGIN_SECONDS: i64 = 3600;
 const MAX_LOGINS: i64 = 16_384;
 const MAX_TOKEN: usize = 16 * 1024;
 const MAX_DOCUMENT: usize = 64 * 1024;
@@ -58,6 +60,9 @@ pub struct Settings {
     scopes: Vec<String>,
     #[serde(default = "default_session")]
     session_seconds: i64,
+    /// How long a person has to finish a sign-in at the provider.
+    #[serde(default = "default_login")]
+    sign_in_seconds: i64,
     /// Other origins the authorization and logout endpoints may use. The
     /// token and key endpoints always stay on the issuer's origin.
     #[serde(default)]
@@ -69,6 +74,10 @@ pub struct Settings {
 
 fn default_scopes() -> Vec<String> {
     vec!["profile".into(), "email".into()]
+}
+
+fn default_login() -> i64 {
+    LOGIN_SECONDS
 }
 
 fn default_session() -> i64 {
@@ -97,6 +106,7 @@ impl Settings {
         sized(&self.client_id, 255)
             && sized(&self.client_secret, 1024)
             && (60..=MAX_SESSION_SECONDS).contains(&self.session_seconds)
+            && (60..=MAX_LOGIN_SECONDS).contains(&self.sign_in_seconds)
             && self.scopes.len() <= 16
             && self.scopes.iter().all(scope)
             && self.claims.len() <= 16
@@ -408,6 +418,8 @@ impl Oidc {
         for (name, definition) in [
             ("prompt", "TEXT NOT NULL DEFAULT ''"),
             ("max_age", "INTEGER"),
+            // Null for a sign-in that an earlier version began.
+            ("started", "INTEGER"),
         ] {
             if !columns.iter().any(|c| c == name) {
                 upgrade.execute_batch(&format!(
@@ -714,17 +726,18 @@ impl Oidc {
         .map_err(|_| "storage")?;
         tx.execute(
             "INSERT INTO oidc_logins
-             (digest, state, nonce, verifier, return_to, expires_at, prompt, max_age)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+             (digest, state, nonce, verifier, return_to, expires_at, prompt, max_age, started)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
             params![
                 digest(&secret),
                 digest(&state),
                 nonce,
                 verifier,
                 safe_path(return_to),
-                now + LOGIN_SECONDS,
+                now + self.settings.sign_in_seconds,
                 prompt,
-                max_age
+                max_age,
+                now
             ],
         )
         .map_err(|_| "storage")?;
@@ -763,7 +776,7 @@ impl Oidc {
                 url.query_pairs_mut().append_pair(name, value);
             }
         }
-        Ok(vec![secret, LOGIN_SECONDS.to_string(), url.into()])
+        Ok(vec![secret, self.settings.sign_in_seconds.to_string(), url.into()])
     }
 
     fn finish(
@@ -781,11 +794,11 @@ impl Oidc {
         // Only a callback carrying the right state spends the sign-in, so
         // another site cannot cancel it. The first such callback spends it,
         // whatever happens next.
-        type Pending = (String, String, String, i64, String, Option<i64>);
+        type Pending = (String, String, String, i64, String, Option<i64>, Option<i64>);
         let pending: Option<Pending> = db
             .query_row(
                 "DELETE FROM oidc_logins WHERE digest=?1 AND state=?2
-                 RETURNING nonce, verifier, return_to, expires_at, prompt, max_age",
+                 RETURNING nonce, verifier, return_to, expires_at, prompt, max_age, started",
                 params![digest(secret), digest(state)],
                 |r| {
                     Ok((
@@ -795,12 +808,13 @@ impl Oidc {
                         r.get(3)?,
                         r.get(4)?,
                         r.get(5)?,
+                        r.get(6)?,
                     ))
                 },
             )
             .optional()
             .map_err(|_| "storage")?;
-        let Some((nonce, verifier, return_to, expires, prompt, max_age)) = pending else {
+        let Some((nonce, verifier, return_to, expires, prompt, max_age, started)) = pending else {
             let waiting: bool = db
                 .query_row(
                     "SELECT EXISTS(SELECT 1 FROM oidc_logins WHERE digest=?1 AND expires_at>?2)",
@@ -834,7 +848,8 @@ impl Oidc {
         let step = Step {
             prompt_login: prompt == "login",
             max_age,
-            started: expires - LOGIN_SECONDS,
+            // Kept with the sign-in: the setting may have changed since.
+            started: started.unwrap_or(expires - LOGIN_SECONDS),
         };
         let (subject, name, email, auth_time, claims) =
             match self.exchange(code, &verifier, &nonce, &step) {
@@ -1108,7 +1123,7 @@ impl Oidc {
                 .map_err(|_| "storage")?;
             tx.execute(
                 "INSERT OR REPLACE INTO oidc_purged VALUES (?1,?2,?3,?4)",
-                params![client, issuer, subject, now + LOGIN_SECONDS + SKEW],
+                params![client, issuer, subject, now + MAX_LOGIN_SECONDS + SKEW],
             )
             .map_err(|_| "storage")?;
         }
