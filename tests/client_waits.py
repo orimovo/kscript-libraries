@@ -4,6 +4,7 @@ Answers that take longer than a page has. The other server is a loopback one of
 this test, and says how often it was asked.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -115,6 +116,7 @@ def origin():
         yield server, f"http://127.0.0.1:{server.server_address[1]}"
     finally:
         server.shutdown()
+        server.server_close()
 
 
 def built(kscript, app):
@@ -123,8 +125,7 @@ def built(kscript, app):
     return str(program)
 
 
-def main():
-    kscript, service = (str(Path(argument).resolve()) for argument in sys.argv[1:3])
+def check(kscript, service, source, standalone):
     with origin() as (server, address), tempfile.TemporaryDirectory(prefix="kscript-waits-") as temp:
         root = Path(temp).resolve()
         (root / "bin").mkdir()
@@ -134,12 +135,11 @@ def main():
         config.write_text('{"origins": ["%s"]}' % address)
         config.chmod(0o600)
 
-        app = project(root, MAIN.replace("ORIGIN", f'"{address}"'), ["service"])
+        app = project(root, source.replace("ORIGIN", f'"{address}"'), ["service"])
         lock(kscript, app)
         grants = ["--service", str(provider)]
-        program = built(kscript, app)
-        for command in ([kscript, "run", "main.kscript", *grants, "--locked"], [program, *grants]):
-            server.seen.clear()
+        if source == MAIN:
+            command = [built(kscript, app), *grants] if standalone else [kscript, "run", "main.kscript", *grants, "--locked"]
             lines = ran(subprocess.run(command, cwd=app, capture_output=True, text=True, timeout=90))
             # With `--locked` the output is a field of the result.
             lines = json.loads(lines[0])["result"]["output"].splitlines() if lines[0].startswith("{") else lines
@@ -148,12 +148,12 @@ def main():
             slow = ["report", "one", "two", "order", "late"]
             assert sorted(server.seen) == sorted(["/quick", "/missing", "/raw", *(f"/slow/{name}" for name in slow)]), server.seen
 
-        site = project(root, SITE.replace("ORIGIN", f'"{address}"'), ["service"], "site")
-        lock(kscript, site)
-        program = built(kscript, site)
-        for command, last in (([kscript, "serve", "main.kscript", "--port", "0"], ["--locked"]), ([program, "--listen", "127.0.0.1:0", "--serve"], [])):
-            server.seen.clear()
-            with listening([*command, *grants, "--workers", "2", *last], site, failures=1) as address:
+        else:
+            if standalone:
+                command = [built(kscript, app), "--listen", "127.0.0.1:0", "--serve", *grants, "--workers", "2"]
+            else:
+                command = [kscript, "serve", "main.kscript", "--port", "0", *grants, "--workers", "2", "--locked"]
+            with listening(command, app, failures=1) as address:
                 def page(path):
                     status, _, body = fetch(address, path)
                     return status, body.decode()
@@ -172,6 +172,17 @@ def main():
                 assert page("/wait")[0] == 500
                 assert time.monotonic() - began < 2
             assert server.seen == ["/slow/page"]
+
+
+def main():
+    kscript, service = (str(Path(argument).resolve()) for argument in sys.argv[1:3])
+    # Each run has its own provider and loopback origin. Check every request
+    # independently while the real delays overlap.
+    with ThreadPoolExecutor(4) as pool:
+        checks = [pool.submit(check, kscript, service, source, standalone)
+                  for source in (MAIN, SITE) for standalone in (False, True)]
+        for future in checks:
+            future.result()
     print(f"{len(EXPECTED)} answers as a script and as a program, and a page that waits for one")
 
 

@@ -81,7 +81,26 @@ async function open(browser, at, options, again = true) {
     page.on("console", message => { if (/Content.Security.Policy/i.test(message.text()) && !message.text().includes("/favicon.ico")) page.faults.push(message.text()); });
     page.on("request", request => { if (request.method() === "POST") page.posts.push(request); });
     try {
-        await page.goto(origin + at);
+        if (browser.browserType().name() === "firefox") {
+            // Firefox can miss the commit notification even after the server
+            // answered. Only recover that timeout for the expected top-level
+            // response. Always check the actual document and its load event.
+            let answered = false;
+            page.once("response", response => {
+                answered = response.url() === origin + at && response.status() === 200 &&
+                    response.request().isNavigationRequest() && response.frame() === page.mainFrame();
+            });
+            try {
+                await page.goto(origin + at, { waitUntil: "commit" });
+            } catch (error) {
+                if (!(error instanceof playwright.errors.TimeoutError) || !answered) throw error;
+            }
+            await page.waitForFunction(url => location.href === url &&
+                document.readyState === "complete" &&
+                performance.getEntriesByType("navigation")[0]?.loadEventEnd > 0, origin + at);
+        } else {
+            await page.goto(origin + at);
+        }
     } catch (error) {
         // Playwright's Firefox now and then misses the first load of a new page:
         // the document is there and complete, and Playwright has not heard of

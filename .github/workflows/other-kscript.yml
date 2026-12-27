@@ -6,8 +6,11 @@ name: Other KScript
 # whose nightly compatibility run opens an issue for it.
 on:
   push:
-    branches: [main]
+    branches: [main, 'mergify/merge-queue/**']
+  # The old policy still governs a PR that changes the queue itself.
+  # Test queue commits on push, with or without a Mergify draft PR.
   pull_request:
+    paths: ['.mergify.yml']
   workflow_dispatch:
 
 permissions:
