@@ -82,11 +82,18 @@ async function open(browser, at, options, again = true) {
     page.on("request", request => { if (request.method() === "POST") page.posts.push(request); });
     try {
         if (browser.browserType().name() === "firefox") {
-            // Firefox can lose the first navigation out of about:blank.
-            // Even if the document loads, Playwright then blocks clicks.
-            // Start on a plain page without the live client's history changes.
-            const start = await page.goto(origin + "/text");
-            assert.equal(start?.status(), 200);
+            // Let Firefox finish setting up the blank tab before starting
+            // navigation. Otherwise Playwright can miss the first commit
+            // and block all later clicks, even on a complete document.
+            if (options?.javaScriptEnabled === false) {
+                // Without scripts Firefox never invokes animation callbacks.
+                await page.waitForLoadState("networkidle");
+            } else {
+                await page.waitForLoadState();
+                await page.waitForFunction(() => new Promise(done => {
+                    requestAnimationFrame(() => requestAnimationFrame(() => done(true)));
+                }));
+            }
             const response = await page.goto(origin + at, { waitUntil: "commit" });
             assert.equal(response?.status(), 200);
             await page.waitForFunction(url => location.href === url &&
