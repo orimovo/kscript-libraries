@@ -1,0 +1,37 @@
+name: Install a CI dependency
+description: Reuse Ubuntu downloads validated against the runner's APT package index.
+inputs:
+  package:
+    description: valgrind or redis-server
+    required: true
+runs:
+  using: composite
+  steps:
+    - id: plan
+      shell: bash
+      env:
+        PACKAGE: ${{ inputs.package }}
+      run: |
+        case "$PACKAGE" in valgrind|redis-server) ;; *) exit 1 ;; esac
+        if ! command -v "$PACKAGE" >/dev/null; then
+          echo "key=apt-v1-$RUNNER_ARCH-${ImageVersion:-$(date -u +%F)}-$PACKAGE" >> "$GITHUB_OUTPUT"
+        fi
+    - if: steps.plan.outputs.key
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      continue-on-error: true
+      with:
+        path: ${{ runner.temp }}/apt-${{ inputs.package }}
+        key: ${{ steps.plan.outputs.key }}
+    - shell: bash
+      env:
+        PACKAGE: ${{ inputs.package }}
+      run: |
+        if ! command -v "$PACKAGE" >/dev/null; then
+          /usr/bin/python3 "$GITHUB_ACTION_PATH/install.py" "$PACKAGE"
+          # Ubuntu starts Redis on 6379. Tests launch isolated servers and
+          # the real Redis and Valkey images need that port to be free.
+          if [[ "$PACKAGE" == redis-server ]]; then
+            sudo systemctl stop redis-server
+          fi
+        fi
+        "$PACKAGE" --version

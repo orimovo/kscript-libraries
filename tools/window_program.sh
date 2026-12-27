@@ -9,14 +9,24 @@ check_window() {
   cargo clippy --locked --all-targets --manifest-path "$manifest" -- -D warnings || return $?
   cargo test --locked --no-fail-fast --manifest-path "$manifest"
 }
+if [[ ${2:-} == --check-only ]]; then
+  check_window
+  exit 0
+fi
 build=(cargo build --locked --release --manifest-path "$manifest" --target-dir target/window)
 ext=""
-if [[ "$RUNNER_OS" == Linux ]]; then
-  check_window
+if [[ "$RUNNER_OS" == Windows ]]; then ext=.exe; fi
+binary="target/window/release/kscript-desktop$ext"
+if [[ ${NATIVE_MODE:-} == restored ]]; then
+  binary="prebuilt-native/kscript-desktop-$platform$ext"
+  if [[ ${2:-} != --build-only ]]; then check_window; fi
+elif [[ "$RUNNER_OS" == Linux ]]; then
+  if [[ ${NATIVE_MODE:-} != save ]]; then check_window; fi
   # The runner's C library is newer than that of many computers.
   RUSTUP_TOOLCHAIN='' bash tools/debian12.sh cargo "+$RUSTUP_TOOLCHAIN" "${build[@]:1}"
+elif [[ ${NATIVE_MODE:-} == save || ${2:-} == --build-only ]]; then
+  "${build[@]}"
 else
-  if [[ "$RUNNER_OS" == Windows ]]; then ext=.exe; fi
   # Independent target directories. Overlap the single-unit release link
   # with Clippy and the tests, then require both before copying the binary.
   "${build[@]}" &
@@ -27,7 +37,7 @@ else
   if (( status )); then exit "$status"; fi
 fi
 mkdir -p target-artifacts
-cp "target/window/release/kscript-desktop$ext" "target-artifacts/kscript-desktop-$platform$ext"
-if [[ "$RUNNER_OS" == Linux ]]; then
+cp "$binary" "target-artifacts/kscript-desktop-$platform$ext"
+if [[ "$RUNNER_OS" == Linux && ${NATIVE_MODE:-} != save ]]; then
   bash tools/debian12_check.sh "target-artifacts/kscript-desktop-$platform"
 fi

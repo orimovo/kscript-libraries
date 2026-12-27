@@ -19,3 +19,13 @@ Same-repository PRs build the Linux and macOS test hosts in advance. Check the t
 In run 52153671141 the Linux TLS lock test missed its 50 ms deadline and seven of eight Windows ARM writers saw storage errors. Run those cases separately from other store tests and require exactly one pass before testing the rest. Keep the original deadline on both Redis transports and all eight writers in the Windows race. The root cause on ARM is unconfirmed.
 
 Local checks passed with actionlint, bash -n tools/companions.sh and python3 -B on tests/test_pr_host.py, tests/cut_release.py, tests/test_list.py, tests/test_package_schedule.py, tests/compilers.py and tests/builds.py. The host tests include changed compilers, malformed archives and partial installation.
+
+## Preflight profiles
+
+One PR workflow now prepares ten test hosts (three package builds, six desktop debug builds and one Linux cost build) and thirteen native builds (six window jobs and seven companion jobs). The workflow always uses the head of the PR. A newer push cancels it. The merge queue checks for matching artifacts without waiting. A failed or unfinished Preflight run means CI builds locally. The publisher uses its own main build.
+
+Run the Python checks in the checks job of .github/workflows/quick.yml, tests/compilers.py, actionlint and bash -n on tools/test_windows.sh, tools/window_program.sh and tools/companions.sh. Local discovery matched the same 109 service assignments and 52 macOS package commands. The new tests cover Windows executable names, desktop build-only mode, profile separation, exact native harness selection, failed test propagation and incomplete transfers.
+
+Hosted checks remain pending for all new profiles. Record hits and local fallbacks by platform, compare test names and failures, then sum the runner time of both Preflight and the full gate. Keep the five-minute relay check in main.
+
+Local verification passed all 125 Python cases in the checks job and tests/compilers.py, plus API compatibility, package release checks, shell syntax and actionlint. A local macOS ARM companion build, bundle, install and restored test run passed 371 active cases with the same 17 ignored. Host installation requires exactly kscript for desktop and exactly kscript, kscript-fmt and kscript-css for packages and cost, with .exe on Windows. The compiler's ide feature enables both helper binaries.

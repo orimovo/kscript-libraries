@@ -74,17 +74,6 @@ jobs:
           set -euo pipefail
           python3 -B tools/compilers.py gate --compiler "$ASKED" | tee -a "$GITHUB_OUTPUT" > "$RUNNER_TEMP/compiler"
           echo "Tested with kscript-lang $(tr '\n' ' ' < "$RUNNER_TEMP/compiler")" | tee -a "$GITHUB_STEP_SUMMARY"
-      - run: test -z "$(git ls-files '*.vsix')"
-      - run: python3 -B tests/api_check.py
-      # An old call must not build and do something else. On main too: a tag
-      # waits for this run's tests, not for those of a pull request.
-      - run: python3 -B tools/api_check.py
-      - run: python3 -B tests/builds.py
-      - run: python3 -B tests/catalog.py
-      - run: python3 -B tests/programs.py
-      - run: python3 -B tests/compiler_range.py
-      - run: python3 -B tests/orm_sql.py
-      - run: python3 -B tests/compilers.py
       - id: list
         run: |
           packages=$(python3 -B tools/builds.py --list)
@@ -151,14 +140,19 @@ jobs:
   # The Debian build uses neither KScript nor the Ubuntu target cache.
   # Start alongside discovery. Services and programs still require both.
   companion-linux-build:
+    permissions: &native-permissions
+      contents: read
+      actions: read
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
+      NATIVE_ROLE: build
       PLATFORM: linux-x64
       RUSTUP_TOOLCHAIN: 1.91.1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          fetch-depth: 2
           persist-credentials: false
       - name: Prepare Debian and Rust in parallel
         shell: bash
@@ -169,7 +163,40 @@ jobs:
           rustup toolchain install 1.91.1 --profile minimal || status=$?
           wait "$image" || status=$?
           exit "$status"
+      - &native-key
+        id: native-key
+        if: >-
+          (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/mergify/merge-queue/')) ||
+          (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/') &&
+           github.ref != 'refs/heads/main' && inputs.compiler == '' && !inputs.stable_editor && inputs.release_sha == '')
+        shell: bash
+        run: |
+          if ! ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B tools/pr_native.py key >> "$GITHUB_OUTPUT"; then
+            echo "No native fingerprint. Building locally."
+          fi
+      - &native-reuse
+        id: native
+        if: steps.native-key.outputs.key != ''
+        uses: orimovo/scurry@v0.3.0-beta.5
+        with:
+          role: preflight
+          preflight: restore
+          preflight-early: true
+          preflight-path: native.tar
+          preflight-key: ${{ steps.native-key.outputs.key }}
+      - &native-install
+        id: native-install
+        if: steps.native.outputs.preflight-hit == 'true'
+        shell: bash
+        run: |
+          if ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B tools/pr_native.py install; then
+            echo "mode=restored" >> "$GITHUB_OUTPUT"
+          else
+            echo "Invalid native bundle. Building locally."
+          fi
       - run: bash tools/companions.sh build
+        env:
+          NATIVE_MODE: ${{ steps.native-install.outputs.mode }}
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: native-linux-x64
@@ -177,28 +204,39 @@ jobs:
           if-no-files-found: error
 
   companion-linux:
-    needs: discover
+    permissions: *native-permissions
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
+      NATIVE_ROLE: test
       PLATFORM: linux-x64
       RUSTUP_TOOLCHAIN: 1.91.1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          fetch-depth: 2
           persist-credentials: false
       - run: rustup toolchain install 1.91.1 --profile minimal
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - *native-key
+      - *native-reuse
+      - *native-install
+      - if: steps.native-install.outputs.mode != 'restored'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: linux-x64
           workspaces: |
             services -> ../target/services
             registry -> ../target/registry
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - uses: ./.github/actions/apt
+        with:
+          package: redis-server
       - run: bash tools/companions.sh test
+        env:
+          NATIVE_MODE: ${{ steps.native-install.outputs.mode }}
 
   companions:
-    needs: discover
+    permissions: *native-permissions
     strategy:
       fail-fast: false
       matrix:
@@ -215,6 +253,8 @@ jobs:
     timeout-minutes: 25
     env:
       RUSTUP_TOOLCHAIN: 1.91.1
+      PLATFORM: ${{ matrix.platform }}
+      NATIVE_ROLE: ${{ matrix.task || 'all' }}
       INTEL_ROLE: ${{ matrix.platform == 'macos-x64' && matrix.task == 'test' && 'test' || '' }}
       INTEL_TARGETS: |
         target/services/release
@@ -222,16 +262,20 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          fetch-depth: 2
           persist-credentials: false
       - run: rustup toolchain install 1.91.1 --profile minimal
+      - *native-key
+      - *native-reuse
+      - *native-install
       - &intel-key
         id: intel-key
-        if: env.INTEL_ROLE != ''
+        if: env.INTEL_ROLE != '' && steps.native-install.outputs.mode != 'restored'
         shell: bash
         run: python3 -B tools/intel_cache.py key >> "$GITHUB_OUTPUT"
       - &intel-restore
         id: intel
-        if: env.INTEL_ROLE != ''
+        if: env.INTEL_ROLE != '' && steps.native-install.outputs.mode != 'restored'
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
         with:
           path: ${{ env.INTEL_TARGETS }}
@@ -242,7 +286,7 @@ jobs:
         env:
           EXACT_KEY: ${{ steps.intel-key.outputs.key }}
         run: python3 -B tools/intel_cache.py prepare
-      - if: steps.intel.outputs.cache-hit != 'true'
+      - if: steps.intel.outputs.cache-hit != 'true' && steps.native-install.outputs.mode != 'restored'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ matrix.platform }}
@@ -253,12 +297,12 @@ jobs:
       - name: Native companions
         shell: bash
         env:
-          PLATFORM: ${{ matrix.platform }}
+          NATIVE_MODE: ${{ steps.native-install.outputs.mode }}
           TASK: ${{ matrix.task || 'all' }}
         run: bash tools/companions.sh "$TASK"
       - &intel-save
         if: >-
-          env.INTEL_ROLE != '' && steps.intel.outputs.cache-hit != 'true' &&
+          env.INTEL_ROLE != '' && steps.native-install.outputs.mode != 'restored' && steps.intel.outputs.cache-hit != 'true' &&
           ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
            (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'))
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25
@@ -297,24 +341,27 @@ jobs:
           (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/mergify/merge-queue/')) ||
           (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/') &&
            github.ref != 'refs/heads/main' && inputs.compiler == '' && !inputs.stable_editor && inputs.release_sha == '')
+        shell: bash
         run: |
-          if ! python3 -B tools/pr_host.py key >> "$GITHUB_OUTPUT"; then
+          if ! ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B tools/pr_host.py key >> "$GITHUB_OUTPUT"; then
             echo "No host fingerprint. Building locally."
           fi
       - &reuse-host
         id: reuse
         if: steps.compiler-key.outputs.key != ''
-        uses: orimovo/scurry@v0.3.0-beta.1
+        uses: orimovo/scurry@v0.3.0-beta.5
         with:
           role: preflight
           preflight: restore
+          preflight-early: true
           preflight-key: ${{ steps.compiler-key.outputs.key }}
           preflight-path: test-host.tar
       - &install-host
         id: install
         if: steps.reuse.outcome == 'success' && steps.reuse.outputs.preflight-hit == 'true'
+        shell: bash
         run: |
-          if python3 -B tools/pr_host.py install; then
+          if ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B tools/pr_host.py install; then
             echo "installed=true" >> "$GITHUB_OUTPUT"
           else
             echo "Invalid host bundle. Building locally."
@@ -345,6 +392,7 @@ jobs:
   # The window program. Its toolkit needs a newer compiler than the services.
   # Then an app is packed with it, looked into and opened, each on its own system.
   desktop:
+    permissions: *test-host-permissions
     needs: discover
     strategy:
       fail-fast: false
@@ -358,16 +406,23 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     env:
+      NATIVE_ROLE: window
+      SCURRY_HOST_PROFILE: desktop
       RUSTUP_TOOLCHAIN: 1.95.0
       PLATFORM: ${{ matrix.platform }}
     steps:
       - &desktop-checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          fetch-depth: 2
           persist-credentials: false
       - &desktop-rust
         run: rustup toolchain install 1.95.0 --profile minimal --component clippy
+      - *native-key
+      - *native-reuse
+      - *native-install
       - &window-cache
+        if: env.PLATFORM != 'macos-x64' || steps.native-install.outputs.mode != 'restored'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ env.PLATFORM }}
@@ -377,7 +432,9 @@ jobs:
       - &window-build
         name: Test and build the window program
         shell: bash
-        run: bash tools/window_program.sh "$PLATFORM"
+        env:
+          NATIVE_MODE: ${{ steps.native-install.outputs.mode }}
+        run: bash tools/window_program.sh "$PLATFORM" ${{ (env.PLATFORM == 'macos-x64' || (runner.os != 'Linux' && steps.native-install.outputs.mode == 'restored')) && '--build-only' || '' }}
       - &window-upload
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
@@ -391,9 +448,13 @@ jobs:
           ref: ${{ needs.discover.outputs.compiler }}
           path: toolchain
           persist-credentials: false
+      - *compiler-key
+      - *reuse-host
+      - *install-host
       # The debug compiler has its own Cargo home so saving its dependencies
       # cannot prune the desktop toolkit from the window program's cache.
       - &desktop-cache
+        if: steps.install.outputs.installed != 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         env: &compiler-env
           CARGO_HOME: ${{ runner.temp }}/compiler-cargo
@@ -406,16 +467,27 @@ jobs:
       - name: Open windows, and pack and open an app
         shell: bash
         env: *compiler-env
-        run: bash tools/test_windows.sh "$PLATFORM"
+        run: |
+          # The window tests have their own compiler home. Check the toolkit
+          # concurrently using its own cache, without competing for focus.
+          if [[ "$RUNNER_OS" != Linux && "${{ steps.native-install.outputs.mode }}" == restored ]]; then
+            (unset CARGO_HOME CARGO_PROFILE_DEV_DEBUG; bash tools/window_program.sh "$PLATFORM" --check-only) &
+            checks=$!
+          fi
+          status=0
+          bash tools/test_windows.sh "$PLATFORM" ${{ steps.install.outputs.installed == 'true' && '--prebuilt' || '' }} || status=$?
+          if [[ -n "${checks:-}" ]]; then wait "$checks" || status=$?; fi
+          exit "$status"
 
   # Intel macOS builds the two inputs independently. The exact release
   # window binary tested below is also the one collected by programs.
   desktop-intel-window:
-    needs: discover
+    permissions: *native-permissions
     runs-on: macos-15-intel
     timeout-minutes: 40
     env:
       RUSTUP_TOOLCHAIN: 1.95.0
+      NATIVE_ROLE: window
       PLATFORM: macos-x64
       INTEL_ROLE: window
       INTEL_TARGETS: target/window/release
@@ -426,6 +498,9 @@ jobs:
     steps:
       - *desktop-checkout
       - *desktop-rust
+      - *native-key
+      - *native-reuse
+      - *native-install
       - *window-cache
       - *intel-key
       - *intel-restore
@@ -434,18 +509,52 @@ jobs:
       - *intel-save
       - *window-upload
 
+  # Independent of the release link and GUI checks. Keep Cargo doctests
+  # and linting live even when every test executable comes from Preflight.
+  desktop-intel-tests:
+    permissions: *native-permissions
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    env:
+      RUSTUP_TOOLCHAIN: 1.95.0
+      NATIVE_ROLE: window-tests
+      PLATFORM: macos-x64
+    steps:
+      - *desktop-checkout
+      - *desktop-rust
+      - *native-key
+      - *native-reuse
+      - *native-install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          # Reuse the populated main-branch cache for Clippy and doctests.
+          key: macos-x64
+          shared-key: macos-x64-window-desktop
+          workspaces: "desktop\ndesktop -> ../target/window"
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - name: Lint and run desktop unit, integration and documentation tests
+        env:
+          NATIVE_MODE: ${{ steps.native-install.outputs.mode }}
+        run: python3 -B tools/pr_native.py check-desktop
+
   desktop-intel-host:
+    permissions: *test-host-permissions
     needs: discover
     runs-on: macos-15-intel
     timeout-minutes: 40
     env:
+      SCURRY_HOST_PROFILE: desktop
       RUSTUP_TOOLCHAIN: 1.95.0
     steps:
       - *desktop-checkout
       - *desktop-rust
       - *desktop-source
+      - *compiler-key
+      - *reuse-host
+      - *install-host
       - *desktop-cache
-      - run: bash tools/test_windows.sh macos-x64 --build-only
+      - if: steps.install.outputs.installed != 'true'
+        run: bash tools/test_windows.sh macos-x64 --build-only
         env: *compiler-env
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
@@ -455,7 +564,8 @@ jobs:
           retention-days: 3
 
   desktop-intel:
-    needs: [discover, desktop-intel-window, desktop-intel-host]
+    needs: discover
+    permissions: *test-host-permissions
     runs-on: macos-15-intel
     timeout-minutes: 40
     env:
@@ -465,6 +575,15 @@ jobs:
       - *desktop-rust
       # app_files compares the installer rules with this compiler's source.
       - *desktop-source
+      - uses: orimovo/scurry/wait-artifacts@v0.3.0-beta.5
+        with:
+          timeout: 1200
+          names: |
+            desktop-host-macos-x64-${{ needs.discover.outputs.compiler }}
+            native-desktop-macos-x64
+          producers: |
+            desktop-intel-host
+            desktop-intel-window
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: desktop-host-macos-x64-${{ needs.discover.outputs.compiler }}
@@ -479,7 +598,7 @@ jobs:
   # The digests of the programs that a command gets from this release. They are
   # part of the catalogue, so its signature covers them.
   programs:
-    needs: [catalog, companions, companion-linux-build, desktop, desktop-intel]
+    needs: [catalog, companions, companion-linux-build, desktop, desktop-intel-window, desktop-intel-host, desktop-intel, desktop-intel-tests]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -507,7 +626,8 @@ jobs:
   # Exercise the catalogue in debug while the release CLIs build. Both
   # suites gate the queue and publication independently on every platform.
   compiler-tests:
-    needs: [discover, catalog]
+    needs: discover
+    permissions: *test-host-permissions
     env:
       KSCRIPT_CATALOG: ${{ github.workspace }}/target/catalog/kscript-libraries-v1.json
     strategy:
@@ -531,12 +651,20 @@ jobs:
           shared-key: compiler-tests
           workspaces: toolchain -> target
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - &wait-catalog
+        uses: orimovo/scurry/wait-artifacts@v0.3.0-beta.5
+        with:
+          timeout: 1200
+          names: |
+            library-catalog
+          producers: |
+            catalog
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: library-catalog
           path: target/catalog
       # Builds run on Linux only; this keeps the build driver working where
-      # bare "bash" is not the shell on PATH. Linux runs it in discover.
+      # bare "bash" is not the shell on PATH. Linux runs it in versions.
       - if: runner.os == 'Windows'
         shell: bash
         run: python -B tests/builds.py
@@ -551,13 +679,16 @@ jobs:
           debug:: mcp:: lsp:: process:: connect:: io::
 
   libraries:
-    needs: [discover, catalog]
+    permissions: *test-host-permissions
+    needs: discover
     env:
       KSCRIPT_CATALOG: ${{ github.workspace }}/target/catalog/kscript-libraries-v1.json
     strategy:
       fail-fast: false
       matrix:
         os: [windows-2022]
+        # Keep a single local build for main, release and custom compilers.
+        worker: ${{ fromJSON(((github.event_name == 'push' && startsWith(github.ref, 'refs/heads/mergify/merge-queue/')) || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && inputs.compiler == '' && !inputs.stable_editor && inputs.release_sha == '')) && '[0,1,2,3]' || '[-1]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -573,28 +704,34 @@ jobs:
           ref: ${{ needs.discover.outputs.compiler }}
           path: toolchain
           persist-credentials: false
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: libraries-no-lto
-          workspaces: toolchain -> target
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - *compiler-key
+      - *reuse-host
+      - *install-host
+      - *host-cache
+      - *package-build
+      - *wait-catalog
       - &package-catalog
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: library-catalog
           path: target/catalog
-      - name: Build the host
-        working-directory: toolchain
-        # Same link settings as the compiler's CI developer tools.
-        env:
-          CARGO_PROFILE_RELEASE_LTO: 'off'
-          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
-        run: cargo build --locked --release --features host,debug,ide,mcp,fast-build --bins
       - name: Test packages on VM and standalone executables
         shell: bash
         env:
           PYTHONUTF8: "1"
-        run: bash tools/test_packages.sh toolchain/target/release/kscript
+          WORKER: ${{ matrix.worker }}
+        run: |
+          set -euo pipefail
+          packages() { bash tools/test_packages.sh toolchain/target/release/kscript || return $?; }
+          if [[ "$WORKER" == -1 ]]; then
+            packages
+          else
+            mkdir .windows-packages
+            KSCRIPT_SERVICE_LIST=.windows-packages/inventory.txt packages
+            python -B tools/windows_packages.py plan "$WORKER"
+            KSCRIPT_SERVICE_SELECTION=.windows-packages/selected.txt KSCRIPT_SERVICE_TIMINGS=.windows-packages/timings.txt packages
+            python -B tools/windows_packages.py verify "$WORKER"
+          fi
 
   # Compile once while the catalogue and native workers start independently.
   mac-package-host:
@@ -617,7 +754,7 @@ jobs:
           config-file: .scurry/packages.yml
 
   mac-package-shards:
-    needs: [discover, catalog]
+    needs: discover
     permissions:
       contents: read
       actions: read
@@ -633,6 +770,7 @@ jobs:
     steps:
       - *package-source
       - *package-compiler
+      - *wait-catalog
       - *package-catalog
       - uses: orimovo/scurry@v0.2.0-beta.1
         with:
@@ -644,7 +782,8 @@ jobs:
 
   mac-packages:
     needs: [mac-package-host, mac-package-shards]
-    runs-on: macos-15
+    # The verifier reads receipts. Only the package executions require macOS.
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - *package-source
@@ -655,11 +794,15 @@ jobs:
           config-file: .scurry/packages.yml
 
   linux-packages:
-    needs: [discover, catalog, host]
+    needs: discover
+    permissions: *test-host-permissions
     strategy:
       fail-fast: false
       matrix:
-        suite: [packages, browsers]
+        include:
+          - { suite: packages }
+          - { suite: browsers, runtime: vm }
+          - { suite: browsers, runtime: built }
     env:
       KSCRIPT_CATALOG: ${{ github.workspace }}/target/catalog/kscript-libraries-v1.json
     runs-on: ubuntu-24.04
@@ -674,6 +817,23 @@ jobs:
           ref: ${{ needs.discover.outputs.compiler }}
           path: toolchain
           persist-credentials: false
+      # The one dependency has a fixed version and runs no install script.
+      - name: Install the three browsers
+        if: matrix.suite == 'browsers'
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/browser" --ignore-scripts --no-audit --no-fund playwright@1.62.1
+          "$RUNNER_TEMP/browser/node_modules/.bin/playwright" install --with-deps chromium firefox webkit
+      - uses: orimovo/scurry/wait-artifacts@v0.3.0-beta.5
+        with:
+          timeout: 1200
+          names: |
+            library-catalog
+            host-linux-x64-${{ needs.discover.outputs.compiler }}
+          producers: |
+            catalog
+            host
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: library-catalog
@@ -689,21 +849,18 @@ jobs:
         env:
           PYTHONUTF8: "1"
         run: bash tools/test_packages.sh toolchain/target/release/kscript
-      # The one dependency has a fixed version and runs no install script.
-      - name: Test live components in three browsers
+      - name: Test live components in three browsers on ${{ matrix.runtime }}
         if: matrix.suite == 'browsers'
         shell: bash
         env:
           BROWSERS: chromium,firefox,webkit
+          RUNTIME: ${{ matrix.runtime }}
         run: |
           set -euo pipefail
-          npm install --prefix "$RUNNER_TEMP/browser" --ignore-scripts --no-audit --no-fund playwright@1.62.1
-          "$RUNNER_TEMP/browser/node_modules/.bin/playwright" install --with-deps chromium firefox webkit
-          NODE_PATH="$RUNNER_TEMP/browser/node_modules" python3 -B tests/live.py toolchain/target/release/kscript --browser-only
+          NODE_PATH="$RUNNER_TEMP/browser/node_modules" python3 -B tests/live.py toolchain/target/release/kscript --browser-only --runtime "$RUNTIME"
 
   # Enumerate from the existing service script while its binaries build.
   service-plan:
-    needs: discover
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -720,9 +877,10 @@ jobs:
   # Run the real pairing and five-minute idle assertions as soon as both
   # binaries exist. They neither use the catalogue nor share a test store.
   service-relay:
-    needs: [discover, companion-linux-build, host]
+    needs: discover
+    permissions: *test-host-permissions
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - *service-source
       - &service-compiler
@@ -732,6 +890,15 @@ jobs:
           ref: ${{ needs.discover.outputs.compiler }}
           path: toolchain
           persist-credentials: false
+      - uses: orimovo/scurry/wait-artifacts@v0.3.0-beta.5
+        with:
+          timeout: 1200
+          names: |
+            native-linux-x64
+            host-linux-x64-${{ needs.discover.outputs.compiler }}
+          producers: |
+            companion-linux-build
+            host
       - &service-native
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
@@ -750,7 +917,7 @@ jobs:
           python3 -B examples/relay/check.py toolchain/target/release/kscript target/native/kscript-services-linux-x64 "${args[@]}"
 
   service-shards:
-    needs: [discover, catalog, companion-linux-build, host, service-plan]
+    needs: discover
     permissions:
       actions: read
       contents: read
@@ -761,12 +928,26 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        index: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+        index: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - *service-source
       - *service-compiler
+      - uses: ./.github/actions/apt
+        with:
+          package: redis-server
+      - uses: orimovo/scurry/wait-artifacts@v0.3.0-beta.5
+        with:
+          timeout: 1200
+          names: |
+            native-linux-x64
+            host-linux-x64-${{ needs.discover.outputs.compiler }}
+            library-catalog
+          producers: |
+            companion-linux-build
+            host
+            catalog
       - *service-native
       - *service-host
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
@@ -797,8 +978,10 @@ jobs:
   # for each request, and memory, against the baseline of the compiler that this
   # run is tested with.
   cost:
-    needs: [discover, catalog]
+    needs: discover
+    permissions: *test-host-permissions
     env:
+      SCURRY_HOST_PROFILE: cost
       KSCRIPT_CATALOG: ${{ github.workspace }}/target/catalog/kscript-libraries-v1.json
       KSCRIPT_FAST_TARGET: x86_64-unknown-linux-musl
     runs-on: ubuntu-24.04
@@ -806,35 +989,51 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
           repository: orimovo/kscript-lang
           ref: ${{ needs.discover.outputs.compiler }}
           path: toolchain
           persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      - uses: ./.github/actions/apt
         with:
-          name: library-catalog
-          path: target/catalog
-      - name: Install the instruction profiler
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends valgrind
+          package: valgrind
+      - *compiler-key
+      - *reuse-host
+      - *install-host
       - name: Build kscript as it is released
+        if: steps.install.outputs.installed != 'true'
         working-directory: toolchain
         run: |
           rustup target add x86_64-unknown-linux-musl
           cargo build --locked --release --features host,mcp,fmt,lsp,debug,ide,fast-build --bins
+      - *wait-catalog
+      - *package-catalog
       - name: Compare deployed web applications with their baseline
         working-directory: toolchain
         run: python3 -B tools/deployed.py --kscript target/release/kscript --backends fast
 
   versions:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
           persist-credentials: false
+      - run: test -z "$(git ls-files '*.vsix')"
+      - run: python3 -B tests/api_check.py
+      # An old call must not build and do something else. On main too: a tag
+      # waits for this run's tests, not for those of a pull request.
+      - run: python3 -B tools/api_check.py
+      - run: python3 -B tests/builds.py
+      - run: python3 -B tests/catalog.py
+      - run: python3 -B tests/programs.py
+      - run: python3 -B tests/compiler_range.py
+      - run: python3 -B tests/orm_sql.py
+      - run: python3 -B tests/compilers.py
       - run: python3 -B tests/releases.py
       - run: python3 -B tests/cut_release.py
       - run: python3 -B tests/images.py
@@ -844,7 +1043,7 @@ jobs:
   # The one check the shared Mergify queue requires (orimovo/mergify-config).
   ci-ok:
     if: always()
-    needs: [discover, build, catalog, companion-linux-build, companion-linux, companions, host, desktop, desktop-intel-window, desktop-intel-host, desktop-intel, programs, mac-package-host, mac-package-shards, mac-packages, libraries, compiler-tests, linux-packages, service-plan, service-shards, service-relay, services, cost, versions]
+    needs: [discover, build, catalog, companion-linux-build, companion-linux, companions, host, desktop, desktop-intel-window, desktop-intel-host, desktop-intel-tests, desktop-intel, programs, mac-package-host, mac-package-shards, mac-packages, libraries, compiler-tests, linux-packages, service-plan, service-shards, service-relay, services, cost, versions]
     permissions:
       actions: read
     runs-on: ubuntu-24.04
@@ -865,7 +1064,7 @@ jobs:
 
   tag:
     # A version tag is never moved, so it waits for every test.
-    needs: [libraries, mac-packages, compiler-tests, linux-packages, services, cost, host, desktop, desktop-intel-window, desktop-intel-host, desktop-intel, programs, versions, companion-linux]
+    needs: [libraries, mac-packages, compiler-tests, linux-packages, services, cost, host, desktop, desktop-intel-window, desktop-intel-host, desktop-intel-tests, desktop-intel, programs, versions, companion-linux]
     if: (github.event_name == 'push' || inputs.stable_editor || inputs.release_sha == github.sha) && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 5

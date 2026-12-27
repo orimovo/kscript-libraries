@@ -100,7 +100,16 @@ async function open(browser, at, options, again = true) {
                     requestAnimationFrame(() => requestAnimationFrame(() => done(true)));
                 }));
             }
-            const response = await page.goto(origin + at, { waitUntil: "commit" });
+            // Firefox can lose the commit notification even after HTTP 200
+            // and a complete document. Observe the navigation response itself.
+            const url = origin + at;
+            const [response] = await Promise.all([
+                page.waitForResponse(reply => reply.url() === url &&
+                    reply.request().isNavigationRequest() && reply.frame() === page.mainFrame()),
+                options?.javaScriptEnabled === false
+                    ? page.goto(url, { waitUntil: "commit" })
+                    : page.evaluate(destination => { setTimeout(() => location.assign(destination), 0); }, url),
+            ]);
             assert.equal(response?.status(), 200);
             await page.waitForFunction(url => location.href === url &&
                 document.readyState === "complete" &&

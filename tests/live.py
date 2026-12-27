@@ -515,7 +515,10 @@ def main():
     mode = options.add_mutually_exclusive_group()
     mode.add_argument("--browser", action="store_true")
     mode.add_argument("--browser-only", action="store_true")
+    options.add_argument("--runtime", choices=("vm", "built"))
     options = options.parse_args()
+    if options.runtime and not options.browser_only:
+        raise SystemExit("--runtime requires --browser-only")
     cli = options.kscript.resolve()
     assert (PACKAGE / "src/client.kscript").read_text(encoding="utf-8") == written()[0], "Run python3 -B tools/live_client.py"
     with tempfile.TemporaryDirectory() as folder:
@@ -528,6 +531,8 @@ def main():
         for kind, command, cwd, last in (("vm", [cli, "serve", "main.kscript", "--port", "0"], app, ["--locked"]),
                                          ("built", [exe, "--serve", "--listen", "127.0.0.1:0"], root, [])):
             if options.browser_only:
+                if options.runtime and options.runtime != kind:
+                    continue
                 browsers(command, cwd, last)
                 print(kind, "browser tests passed")
                 continue

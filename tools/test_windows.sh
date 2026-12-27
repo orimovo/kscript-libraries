@@ -18,6 +18,13 @@ check() {
     echo "Failed: $*" >&2
   }
 }
+build_host() {
+  cargo build --locked --features host,fast-build,lsp --bin kscript --manifest-path toolchain/Cargo.toml
+}
+if [[ "${2:-}" == --build-only ]]; then
+  build_host
+  exit 0
+fi
 case "$RUNNER_OS" in
   Linux)
     sudo apt-get update -qq
@@ -34,15 +41,14 @@ cli="toolchain/target/debug/kscript$ext"
 if [[ "${2:-}" == --prebuilt ]]; then
   chmod +x "$cli"
 else
-  cargo build --locked --features host,fast-build,lsp --bin kscript --manifest-path toolchain/Cargo.toml
-  if [[ "${2:-}" == --build-only ]]; then exit 0; fi
+  build_host
 fi
 window="target-artifacts/kscript-desktop-$1$ext"
 # Artifacts and copies can lose it.
 chmod +x "$window"
 # Which files of a project an app takes. No window opens, so it needs no OpenGL.
 files_pid=""
-if [[ "$1" == macos-x64 && "${2:-}" == --prebuilt ]]; then
+if [[ "$RUNNER_OS" == macOS && "${2:-}" == --prebuilt ]]; then
   # This suite has a private KSCRIPT_HOME and opens no windows. Keep the
   # actual windows in sequence so they never compete for focus.
   "${runner[@]}" -B tests/app_files.py "$cli" "$window" toolchain &

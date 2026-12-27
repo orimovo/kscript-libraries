@@ -90,7 +90,7 @@ class Workflow(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
         self.assertIn('"$RELEASE_SHA" != "$GITHUB_SHA"', workflow)
         tag = workflow.split("\n  tag:\n")[1].split("\n  publish:\n")[0]
-        self.assertIn("needs: [libraries, mac-packages, compiler-tests, linux-packages, services, cost, host, desktop, desktop-intel-window, desktop-intel-host, desktop-intel, programs, versions, companion-linux]", tag)
+        self.assertIn("needs: [libraries, mac-packages, compiler-tests, linux-packages, services, cost, host, desktop, desktop-intel-window, desktop-intel-host, desktop-intel-tests, desktop-intel, programs, versions, companion-linux]", tag)
         self.assertIn("inputs.release_sha == github.sha", tag)
         self.assertIn("github.ref == 'refs/heads/main'", tag)
 
@@ -105,7 +105,7 @@ class Workflow(unittest.TestCase):
             "discover", "build", "catalog", "programs", "versions", "companions", "cost",
             "mac-package-host", "mac-package-shards", "mac-packages",
             "service-plan", "service-shards", "service-relay",
-            "desktop-intel", "desktop-intel-window", "desktop-intel-host",
+            "desktop-intel", "desktop-intel-window", "desktop-intel-host", "desktop-intel-tests",
             "host", "ci-ok", "tag", "publish", "companion-linux-build", "compiler-tests", "linux-packages"})
         for job in ("libraries", "services", "desktop"):
             # The service tests run the host that `host` builds for them.
@@ -113,6 +113,12 @@ class Workflow(unittest.TestCase):
             code = re.sub(r"(?m)^ *#.*$", "", required)
             section = " ".join(" ".join(re.search(rf"(?ms)^  {name}:$(.*?)(?=^  [\w-]+:$|\Z)", code)[1].split()) + " - "
                                for name in names)
+            # Branch tests always build their own host before the same desktop suite.
+            section = section.replace(" ${{ steps.install.outputs.installed == 'true' && '--prebuilt' || '' }}", "")
+            # Only a non-Linux hit moves the toolkit checks to the application step.
+            section = section.replace(" ${{ (env.PLATFORM == 'macos-x64' || (runner.os != 'Linux' && "
+                                      "steps.native-install.outputs.mode == 'restored')) && '--build-only' || '' }}", "")
+            section = section.replace('bash tools/window_program.sh "$PLATFORM" --check-only) &', '')
             commands = set(re.findall(r"(?:cargo (?:test|build|clippy)|bash tools/\w+\.sh) .*?(?= - | \(| \w+: | \|\| |$)", section))
             if job == "services":
                 from scurry_services import COMMAND
@@ -134,7 +140,7 @@ class Workflow(unittest.TestCase):
             self.assertIn("companion-linux", required)
             self.assertIn("services", required)
         shards = job("service-shards")
-        self.assertIn("needs: [discover, catalog, companion-linux-build, host, service-plan]", shards)
+        self.assertIn("needs: discover", shards)
         for anchor in ("service-compiler", "service-native", "service-host"):
             self.assertIn(f"*{anchor}", shards)
         self.assertIn("name: native-linux-x64", job("service-relay"))
@@ -182,22 +188,29 @@ class Workflow(unittest.TestCase):
         self.assertIn("*package-compiler", job("mac-package-host"))
         self.assertIn("*package-compiler", job("mac-package-shards"))
         self.assertIn("*package-catalog", job("mac-package-shards"))
-        self.assertIn("needs: [discover, catalog]", job("mac-package-shards"))
+        self.assertIn("needs: discover", job("mac-package-shards"))
         for name, role in (("mac-package-host", "producer"), ("mac-package-shards", "worker"),
                            ("mac-packages", "verify")):
-            self.assertIn("runs-on: macos-15", job(name))
+            runner = "ubuntu-24.04" if role == "verify" else "macos-15"
+            self.assertIn("runs-on: " + runner, job(name))
             self.assertIn("role: " + role, job(name))
             self.assertIn("config-file: .scurry/packages.yml", job(name))
         workers = json.loads(re.search(r"worker: (.*)", job("mac-package-shards"))[1])
         config = (ROOT / ".scurry/packages.yml").read_text()
         self.assertEqual(workers, list(range(int(re.search(r"workers: (\d+)", config)[1]))))
         self.assertIn("runs-on: ubuntu-24.04", job("linux-packages"))
-        self.assertIn("needs: [discover, catalog, host]", job("linux-packages"))
+        self.assertIn("needs: discover", job("linux-packages"))
         self.assertIn("name: host-linux-x64-", job("linux-packages"))
         self.assertNotIn("cargo build", job("linux-packages"))
         linux = job("linux-packages")
         self.assertIn("fail-fast: false", linux)
-        self.assertIn("suite: [packages, browsers]", linux)
+        self.assertEqual(re.findall(r"suite: (\w+)", linux), ["packages", "browsers", "browsers"])
+        self.assertCountEqual(re.findall(r"suite: browsers, runtime: (\w+)", linux), ["vm", "built"])
+        self.assertIn('--browser-only --runtime "$RUNTIME"', linux)
+        self.assertIn("RUNTIME: ${{ matrix.runtime }}", linux)
+        windows = job("libraries")
+        self.assertIn("'[0,1,2,3]' || '[-1]'", windows)
+        self.assertIn("tools/windows_packages.py verify", windows)
         self.assertIn("if: matrix.suite == 'packages'", linux)
         self.assertIn("if: matrix.suite == 'browsers'", linux)
         branch = (ROOT / ".github/workflows/branch.yml").read_text().split("\n  libraries:\n")[1].split("\n  service-build:\n")[0]
@@ -318,7 +331,9 @@ fi
     @unittest.skipIf(sys.platform == "win32", "POSIX stand-in for the Linux runner")
     def test_redis_lock_runs_alone_in_both_modes_and_all_failures_count(self):
         script = (ROOT / "tools/companions.sh").read_text()
-        live = script[script.index("  redis=(python3"):].rsplit("\nfi", 1)[0]
+        # The same service harness now also runs every PostgreSQL and TLS case.
+        setup = script[script.index("  stores=(cargo"):script.index('  "${stores[@]}" --ignored')]
+        live = setup + script[script.index("  redis=(python3"):].rsplit("\nfi", 1)[0]
         stub = """set -euo pipefail
 mkdir target
 cargo() { echo 'test result: ok. 1 passed;'; }
@@ -328,23 +343,31 @@ python3() {
     echo "test result: ok. $COUNT passed;"
 }
 """
-        def run(fail=0, count=1):
+        def run(mode, fail=0, count=1):
             with tempfile.TemporaryDirectory() as folder:
-                env = dict(os.environ, FAIL=str(fail), COUNT=str(count))
+                if mode == "restored":
+                    Path(folder, "services").mkdir()
+                    Path(folder, "prebuilt-native").mkdir()
+                    service = Path(folder, "prebuilt-native/test-services")
+                    service.write_text("#!/bin/sh\necho 'test result: ok. 1 passed;'\n")
+                    service.chmod(0o755)
+                env = dict(os.environ, FAIL=str(fail), COUNT=str(count), NATIVE_MODE=mode)
                 result = subprocess.run(["bash", "-c", stub + live], cwd=folder, env=env,
                                         timeout=10, capture_output=True, text=True)
                 return result.returncode, (Path(folder) / "calls").read_text().splitlines()
 
         lock = "redis::tests::values_counters_and_lists_keep_what_they_are_given"
-        expected = []
-        for flags in ("", "--tls "):
-            prefix = f"-B tests/redis_server.py {flags}cargo test --locked --release --manifest-path services/Cargo.toml -- "
-            expected.extend([prefix + "--exact " + lock, prefix + "redis:: jobs:: shared:: --skip " + lock])
-        self.assertEqual(run(), (0, expected))
-        for fail in range(1, 5):
-            self.assertEqual(run(fail), (7, expected[:fail]))
-        for count in (0, 2):
-            self.assertNotEqual(run(count=count)[0], 0)
+        for mode, command in (("", "cargo test --locked --release --manifest-path services/Cargo.toml --"),
+                              ("restored", 'bash -c cd services && exec ../prebuilt-native/test-services "$@" test-services')):
+            expected = []
+            for flags in ("", "--tls "):
+                prefix = f"-B tests/redis_server.py {flags}{command} "
+                expected.extend([prefix + "--exact " + lock, prefix + "redis:: jobs:: shared:: --skip " + lock])
+            self.assertEqual(run(mode), (0, expected))
+            for fail in range(1, 5):
+                self.assertEqual(run(mode, fail), (7, expected[:fail]))
+            for count in (0, 2):
+                self.assertNotEqual(run(mode, count=count)[0], 0)
 
     def test_companions_cache_each_cargo_target_separately(self):
         # rust-cache prunes a target to the dependencies of one workspace at a time.
@@ -449,18 +472,65 @@ class Released(unittest.TestCase):
     def test_debian_build_starts_independently_but_tests_still_wait_for_it(self):
         self.assertEqual(self.needs("companion-linux-build"), set())
         for consumer in ("service-shards", "service-relay"):
-            self.assertIn("companion-linux-build", self.needs(consumer))
+            self.assertIn("companion-linux-build", self.jobs[consumer])
             self.assertIn("discover", self.needs(consumer))
             self.assertIn(consumer, self.needs("services"))
         self.assertIn("companion-linux-build", self.needs("programs"))
 
+    def test_preemptive_workers_prepare_before_exact_artifact_handoff(self):
+        sha = "${{ needs.discover.outputs.compiler }}"
+        host = ("host-linux-x64-" + sha, "host")
+        native = ("native-linux-x64", "companion-linux-build")
+        catalog = ("library-catalog", "catalog")
+        jobs = {
+            "desktop-intel": ("*desktop-source", [("desktop-host-macos-x64-" + sha, "desktop-intel-host"),
+                                                 ("native-desktop-macos-x64", "desktop-intel-window")]),
+            "service-relay": ("&service-compiler", [native, host]),
+            "service-shards": ("package: redis-server", [native, host, catalog]),
+            "linux-packages": ("install --with-deps chromium firefox webkit", [catalog, host]),
+            "compiler-tests": ("shared-key: compiler-tests", [catalog]),
+        }
+        for job, (prepare, transfers) in jobs.items():
+            with self.subTest(job):
+                code = self.jobs[job]
+                self.assertEqual(self.needs(job), {"discover"})
+                setup, waiting = code.split("uses: orimovo/scurry/wait-artifacts@", 1)
+                self.assertIn(prepare, setup)
+                self.assertNotIn("download-artifact", setup)
+                block, consume = waiting.split("\n      - ", 1)
+                self.assertIn("timeout: 1200", block)
+                names, producers = block.split("names: |")[1].split("producers: |")
+                self.assertEqual([line.strip() for line in names.strip().splitlines()], [n for n, _ in transfers])
+                self.assertEqual(producers.split(), [p for _, p in transfers])
+                if job == "service-shards":
+                    self.assertIn("*service-native", consume)
+                    self.assertIn("*service-host", consume)
+                    consume += self.jobs["service-relay"]
+                for name, producer in transfers:
+                    self.assertIn("name: " + name, consume)
+                    self.assertIn(producer, self.before("tag"))
+                    self.assertIn(producer, self.needs("ci-ok"))
+        for job, prepare in (("mac-package-shards", "*package-compiler"),
+                             ("libraries", "*package-build"), ("cost", "Build kscript as it is released")):
+            self.assertEqual(self.needs(job), {"discover"})
+            setup, consume = self.jobs[job].split("*wait-catalog")
+            self.assertIn(prepare, setup)
+            self.assertIn("package-catalog", consume)
+        self.assertFalse(self.needs("service-plan"))
+        self.assertIn("tools/compilers.py gate", self.jobs["discover"])
+        for script in ("tests/api_check", "tools/api_check", "tests/builds", "tests/catalog",
+                       "tests/programs", "tests/compiler_range", "tests/orm_sql", "tests/compilers"):
+            self.assertIn("python3 -B " + script + ".py", self.jobs["versions"])
+
     def test_only_the_package_test_hosts_override_release_link_settings(self):
         self.assertEqual({name for name, body in self.jobs.items() if "CARGO_PROFILE_RELEASE_LTO" in body},
-                         {"host", "libraries"})
+                         {"host"})
         self.assertNotIn("CARGO_PROFILE_RELEASE_", self.workflow.split("jobs:\n", 1)[0])
-        for name in ("host", "libraries"):
-            self.assertIn("CARGO_PROFILE_RELEASE_LTO: 'off'", self.jobs[name])
-            self.assertIn("CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'", self.jobs[name])
+        self.assertEqual({name for name, body in self.jobs.items() if "*package-build" in body},
+                         {"libraries", "mac-package-host"})
+        step = self.jobs["host"].split("&package-build", 1)[1].split("\n      - ", 1)[0]
+        self.assertIn("CARGO_PROFILE_RELEASE_LTO: 'off'", step)
+        self.assertIn("CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'", step)
 
     def test_a_tag_and_a_catalogue_wait_for_every_test(self):
         for name in self.publishers:
@@ -468,10 +538,14 @@ class Released(unittest.TestCase):
                 self.assertEqual(self.tests - self.before(name), set())
 
     def test_intel_windows_run_with_both_native_builds_before_packaging(self):
-        self.assertEqual(self.needs("desktop-intel"), {"discover", "desktop-intel-host", "desktop-intel-window"})
+        self.assertEqual(self.needs("desktop-intel"), {"discover"})
         self.assertIn("desktop-intel", self.needs("programs"))
-        for build in ("desktop-intel-window", "desktop-intel-host"):
-            self.assertEqual(self.needs(build), {"discover"})
+        self.assertIn("desktop-intel-tests", self.needs("programs"))
+        self.assertFalse(self.needs("desktop-intel-tests"))
+        self.assertIn("pr_native.py check-desktop", self.jobs["desktop-intel-tests"])
+        self.assertFalse(self.needs("desktop-intel-window"))
+        self.assertEqual(self.needs("desktop-intel-host"), {"discover"})
+        self.assertLessEqual({"desktop-intel-window", "desktop-intel-host"}, self.needs("programs"))
         for name in ("desktop-intel", "desktop-intel-window", "desktop-intel-host"):
             self.assertIn("runs-on: macos-15-intel", self.jobs[name])
         self.assertIn("PLATFORM: macos-x64", self.jobs["desktop-intel-window"])

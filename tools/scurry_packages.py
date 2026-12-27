@@ -12,33 +12,45 @@ from scurry_services import execute, inventory
 
 RELEASE = Path("toolchain/target/release")
 PACKAGES = ["bash", "tools/test_packages.sh", str(RELEASE / "kscript")]
-BINARY = re.compile(r"kscript(?:-[a-zA-Z0-9_-]+)?")
+HOST = "kscript.exe" if os.name == "nt" else "kscript"
 
 
-def bundle(archive, directory=RELEASE):
+def executable(name, host):
+    if host == "kscript.exe":
+        return re.fullmatch(r"kscript(?:-[a-zA-Z0-9_-]+)?[.]exe", name)
+    return re.fullmatch(r"kscript(?:-[a-zA-Z0-9_-]+)?", name)
+
+
+def bundle(archive, directory=RELEASE, host=HOST, expected=None):
     with tarfile.open(archive, "w") as output:
         for path in sorted(directory.glob("kscript*")):
-            if (BINARY.fullmatch(path.name) and not path.is_symlink()
+            if (executable(path.name, host) and not path.is_symlink()
                     and path.is_file() and os.access(path, os.X_OK)):
                 output.add(path, arcname=path.name)
-        if "kscript" not in output.getnames():
+        if expected is not None and set(output.getnames()) != expected:
+            raise ValueError("Unexpected host executable set")
+        if host not in output.getnames():
             raise ValueError("Missing executable host")
 
 
-def install(archive, directory=RELEASE):
+def install(archive, directory=RELEASE, host=HOST, expected=None):
     directory.mkdir(parents=True, exist_ok=True)
     with tarfile.open(archive, "r:") as source:
         size = 0
         for entry in source:
             size += entry.size
+            if expected is not None and entry.name not in expected:
+                raise ValueError("Unexpected host executable")
             if (entry.type not in (tarfile.REGTYPE, tarfile.AREGTYPE) or entry.sparse is not None
-                    or not BINARY.fullmatch(entry.name) or not 0 < entry.size or size > 512 * 1024 * 1024):
+                    or not executable(entry.name, host) or not 0 < entry.size or size > 512 * 1024 * 1024):
                 raise ValueError("Unexpected host archive entry")
             path = directory / entry.name
             with source.extractfile(entry) as binary, path.open("xb") as output:
                 shutil.copyfileobj(binary, output)
             path.chmod(0o755)
-        if "kscript" not in source.getnames():
+        if expected is not None and set(source.getnames()) != expected:
+            raise ValueError("Incomplete host archive")
+        if host not in source.getnames():
             raise ValueError("Missing host")
 
 
