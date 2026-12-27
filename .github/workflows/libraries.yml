@@ -188,10 +188,11 @@ jobs:
       - &native-reuse
         id: native
         if: steps.native-key.outputs.key != ''
-        uses: orimovo/scurry@v0.3.0-beta.3
+        uses: orimovo/scurry@v0.3.0-beta.4
         with:
           role: preflight
           preflight: restore
+          preflight-early: true
           preflight-path: native.tar
           preflight-key: ${{ steps.native-key.outputs.key }}
       - &native-install
@@ -232,6 +233,9 @@ jobs:
             services -> ../target/services
             registry -> ../target/registry
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - uses: ./.github/actions/apt
+        with:
+          package: redis-server
       - run: bash tools/companions.sh test
 
   companions:
@@ -349,10 +353,11 @@ jobs:
       - &reuse-host
         id: reuse
         if: steps.compiler-key.outputs.key != ''
-        uses: orimovo/scurry@v0.3.0-beta.3
+        uses: orimovo/scurry@v0.3.0-beta.4
         with:
           role: preflight
           preflight: restore
+          preflight-early: true
           preflight-key: ${{ steps.compiler-key.outputs.key }}
           preflight-path: test-host.tar
       - &install-host
@@ -883,6 +888,9 @@ jobs:
           name: library-catalog
           path: target/catalog
       - run: chmod +x toolchain/target/release/kscript*
+      - uses: ./.github/actions/apt
+        with:
+          package: redis-server
       - uses: orimovo/scurry@beta
         with:
           role: worker
