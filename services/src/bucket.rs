@@ -120,8 +120,12 @@ pub struct Buckets {
 }
 
 /// The `Host` header for an origin, which has to be written as an origin.
-fn host_of(origin: &str, private: bool) -> Option<(String, String)> {
-    let url = crate::client::address_in(origin, private).ok()?;
+fn host_of(origin: &str, private: bool, bare: bool) -> Option<(String, String)> {
+    let url = match bare {
+        true => crate::client::written(origin),
+        false => crate::client::address_in(origin, private),
+    }
+    .ok()?;
     let written = url.origin().ascii_serialization();
     if written != origin.strip_suffix('/').unwrap_or(origin) {
         return None;
@@ -211,13 +215,23 @@ fn moment(text: &str) -> String {
 }
 
 impl Buckets {
-    pub fn open(settings: BTreeMap<String, Settings>, private: bool) -> Result<Self> {
+    pub fn open(
+        settings: BTreeMap<String, Settings>,
+        private: bool,
+        plain: &[String],
+    ) -> Result<Self> {
         if settings.is_empty() || settings.len() > MAX_PLACES {
             return Err(BAD);
         }
         let mut places = BTreeMap::new();
+        let mut bare = vec![];
         for (name, entry) in settings {
-            let (origin, host) = host_of(&entry.origin, private).ok_or(BAD)?;
+            // Named by the bucket or by its origin in `allowPlainHttp`.
+            let named = plain.iter().any(|one| *one == name || *one == entry.origin);
+            let (origin, host) = host_of(&entry.origin, private, named).ok_or(BAD)?;
+            if named {
+                bare.push(origin.clone());
+            }
             let region = entry.region.unwrap_or_else(|| "us-east-1".into());
             let secret =
                 Secret::new(entry.secret, entry.secret_file, entry.secret_env)?.ok_or(BAD)?;
@@ -248,7 +262,7 @@ impl Buckets {
         }
         let origins: Vec<_> = places.values().map(|p| p.origin.clone()).collect();
         Ok(Self {
-            client: Client::open_in(&origins, private).map_err(|_| BAD)?,
+            client: Client::open_in(&origins, private, &bare).map_err(|_| BAD)?,
             places,
             uploads: BTreeMap::new(),
             last: 0,
@@ -751,7 +765,7 @@ mod tests {
         });
         change(&mut value);
         let entry = serde_json::from_value(value).map_err(|_| BAD)?;
-        Buckets::open(BTreeMap::from([("files".to_owned(), entry)]), false)
+        Buckets::open(BTreeMap::from([("files".to_owned(), entry)]), false, &[])
     }
 
     fn fields(values: &[&str]) -> Vec<String> {

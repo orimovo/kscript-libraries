@@ -11,10 +11,12 @@
 
 ## Plain HTTP to a name
 
-`kscript-services` 0.1.0-rc.44 asks a listed origin or bucket by name over plain HTTP when `privateNetwork` is on. The name must resolve to private or loopback addresses only, checked at each connection, and those addresses are the ones connected to. Private IP addresses written as numbers stay refused. Needs a security review.
+`kscript-services` 0.1.0-rc.44 asks a listed origin or bucket by name over plain HTTP when `privateNetwork` is on. The name must resolve to private or loopback addresses only, checked at each connection, and those addresses are the ones connected to. Private IP addresses written as numbers stay refused.
+
+`allowPlainHttp` in the application's `kscript.json` names buckets or exact origins that are asked over plain HTTP with neither rule. The host records it in the lock, passes it to the provider as `KSCRIPT_ALLOW_PLAIN_HTTP`, and warns for each entry. Both need a security review.
 
 ## Not yet
 
 - `kscript-services` does not speak to MySQL or MariaDB.
-- No key yet lets an operator allow plain HTTP outside a private network.
+- `allowPlainHttp` needs the compiler of the branch `feat/k7-data`, or a release after 0.18.0.
 - `kscript --service` gives the provider no variables, so `secretEnv` cannot serve a sidecar there.
