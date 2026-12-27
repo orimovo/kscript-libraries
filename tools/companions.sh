@@ -14,6 +14,10 @@ esac
 if [[ ${1:-all} != test ]]; then
   mkdir target-artifacts
   for tool in services registry; do
+    if [[ ${NATIVE_MODE:-} == restored ]]; then
+      cp "prebuilt-native/kscript-$tool-$PLATFORM$ext" target-artifacts/
+      continue
+    fi
     manifest="$tool/Cargo.toml"
     build=(cargo build --locked --release --manifest-path "$manifest")
     # rust-cache cleans each workspace using just its own dependencies.
@@ -31,17 +35,31 @@ if [[ ${1:-all} != test ]]; then
     fi
     cp "$built/release/kscript-$tool$ext" "target-artifacts/kscript-$tool-$PLATFORM$ext"
   done
-  if [[ "$RUNNER_OS" == Linux ]]; then
+  if [[ "$RUNNER_OS" == Linux && ${NATIVE_MODE:-} != save ]]; then
     bash tools/debian12_check.sh "target-artifacts/kscript-services-$PLATFORM" "target-artifacts/kscript-registry-$PLATFORM"
   fi
-  if [[ "$PLATFORM" == linux-x64 ]]; then
+  if [[ "$PLATFORM" == linux-x64 && ${NATIVE_MODE:-} != save ]]; then
     python3 -B tests/registry.py "target-artifacts/kscript-registry-$PLATFORM"
   fi
 fi
 if [[ ${1:-all} == build ]]; then exit 0; fi
 
 for tool in services registry; do
-  tests=(cargo test --locked --release --manifest-path "$tool/Cargo.toml" --target-dir "target/$tool")
+  if [[ ${NATIVE_MODE:-} == save ]]; then
+    py=python3; if [[ "$RUNNER_OS" == Windows ]]; then py=python; fi
+    "$py" -B tools/pr_native.py compile-tests "$tool"
+    continue
+  fi
+  run_tests() {
+    if [[ ${NATIVE_MODE:-} == restored ]]; then
+      # Cargo starts a binary's libtest harness in the package directory.
+      (cd "$tool" && "../prebuilt-native/test-$tool$ext" "$@")
+    else
+      local tests=(cargo test --locked --release --manifest-path "$tool/Cargo.toml" --target-dir "target/$tool")
+      if (( $# )); then tests+=(-- "$@"); fi
+      "${tests[@]}"
+    fi
+  }
   isolated=""
   case "$PLATFORM/$tool" in
     # Measure password refusal on an idle Intel runner.
@@ -51,11 +69,11 @@ for tool in services registry; do
   esac
   if [[ -n "$isolated" ]]; then
     mkdir -p target
-    "${tests[@]}" -- --exact "$isolated" | tee target/isolated-test.log
+    run_tests --exact "$isolated" | tee target/isolated-test.log
     grep -Fq "test result: ok. 1 passed;" target/isolated-test.log
-    "${tests[@]}" -- --exact --skip "$isolated"
+    run_tests --exact --skip "$isolated"
   else
-    "${tests[@]}"
+    run_tests
   fi
 done
 if [[ "$PLATFORM" == linux-x64 ]]; then
