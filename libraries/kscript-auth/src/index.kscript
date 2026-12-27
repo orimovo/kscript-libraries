@@ -1006,8 +1006,9 @@ export struct Accounts {
     fn count(): int => owned(this.key->reveal(), "count", []).values[0]->toInt()
 
     /// Up to `limit` accounts, oldest first. For the next page pass the last `id` as `after`.
-    fn list(after: int = 0, limit: PageSize = 50): list<Account> =>
-        many(owned(this.key->reveal(), "list", ["{after}", "{limit}"]))
+    fn list(after: int = 0, limit: PageSize = 50): list<Account> {
+        return many(owned(this.key->reveal(), "list", ["{after}", "{limit}"]))
+    }
 
     /// Open a browser session for a person that your code identified. Returns the session cookie header, or null for an unknown account or a request from another site.
     fn login(request: BrowserRequest, id: int, ttlSeconds: SessionSeconds = defaultSessionSeconds, sameSite: http.SameSite = http.SameSite.Lax, idleSeconds: IdleSeconds? = null): string? {
