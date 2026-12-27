@@ -479,7 +479,9 @@ Put the digest in the provider's configuration. Leave out every power that the a
 
 `fields` names what the application sees of an account: `email`, `name`, `facts`, `createdAt`, `updatedAt` and `verifiedAt`. The number and the subject are always given. **Left out, it names none.** From 0.1.0-rc.42; before that a key saw every field. Without `email`, `findAddress` is refused.
 
-`fields` limits what the key reads. It does not limit what `signIn` or `manage` can do: an application with either can act as a person, and a signed-in person sees their whole account. Give those powers only to an application that may see everything.
+`fields` limits what the key reads. It does not limit what `signIn` or `manage` can do: an application with either can act as a person, and a signed-in person sees their whole account. Give those powers only to an application that may see everything. A key with `manage` or `import` can also learn whether an address has an account, because making a second one answers `duplicate`.
+
+Update all workers before you rely on `deleted`: an older one deletes without recording it.
 
 ⚠️ Keep `accounts.key` in a private folder, mode 0600, and give the application that folder with `--read`. An imported package can send frames to the provider, but it cannot read the file. To replace the key, change the digest and restart.
 
@@ -494,7 +496,7 @@ Update all workers together. An older one refuses the guests of a newer one.
 
 | Case | What the provider does |
 | --- | --- |
-| A deleted account | Its name, address, facts, values and hash are removed from the file and its journal. If another worker is busy, the journal follows with a later write. Backups keep what they had |
+| A deleted account | Its name, address, facts, values and hash are removed from the file and its journal. If another worker is busy, the journal follows with a later write. Its subject and the time of the deletion are kept with no end, for `deleted`. Backups keep what they had |
 | A clock that is set back | Codes, quiet sessions and recent sign-ins from the time ahead do not count. Failed attempts from then lock nobody out. Fixed ends of sessions and tokens move with the clock |
 
 The file also holds the key that proves a guest's form session. Keep the file as private as before. With a copy of the key somebody can pretend to be a new guest, and no more than that.

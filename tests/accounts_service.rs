@@ -662,6 +662,60 @@ fn a_key_sees_only_the_fields_that_it_names() {
     assert_eq!(raw(&store, &mut none, "findSubjects", &many), Err("input"));
 }
 
+#[test]
+fn a_person_who_deletes_their_own_account_is_listed() {
+    let store = Store::new();
+    let mut auth = store.all();
+    let made = register(&mut auth, JO);
+    let session = sign_in(&mut auth, JO, phrase(), "");
+    post(&mut auth, "auth.deleteAccount", &session, &[phrase()]).unwrap();
+    let listed = app(&store, &mut auth, "deleted", &["0", "10"]).unwrap();
+    assert_eq!(listed.len(), 3);
+    assert_eq!(listed[1], made[2]);
+}
+
+#[test]
+fn reading_needs_the_power_and_an_import_shows_the_named_fields_only() {
+    let store = Store::new();
+    let keyed = |allow: &[&str], fields: Value| {
+        let access: Access = serde_json::from_value(json!({
+            "keyDigest": digest(&store.key), "allow": allow, "fields": fields
+        }))
+        .unwrap();
+        store
+            .plain()
+            .with_accounts(Some(access), None, None)
+            .unwrap()
+    };
+    let mut importer = keyed(
+        &["import", "manage", "signIn"],
+        json!(["name", "createdAt"]),
+    );
+    for (op, args) in [
+        ("deleted", vec!["0", "10"]),
+        ("findSubjects", vec!["nobody"]),
+    ] {
+        assert_eq!(raw(&store, &mut importer, op, &args), Err("denied"), "{op}");
+    }
+    let imported = raw(
+        &store,
+        &mut importer,
+        "import",
+        &[JO, "", "Jo", r#"{"plan":"free"}"#, "1600000000000", ""],
+    )
+    .unwrap();
+    assert_eq!(imported.len(), 10);
+    assert!(imported[1].is_empty() && imported[4].is_empty() && imported[6].is_empty());
+    assert_eq!(
+        (
+            imported[3].as_str(),
+            imported[5].as_str(),
+            imported[8].as_str()
+        ),
+        ("Jo", "1600000000000", "name,createdAt")
+    );
+}
+
 /// A frame with the application's key.
 fn raw(
     store: &Store,
