@@ -4,6 +4,7 @@ Run with python3 -B tests/ai_slow.py /path/to/kscript /path/to/kscript-services.
 """
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import tempfile
@@ -146,6 +147,12 @@ def later(app, server):
     assert len(server.asked) == 2 and server.asked[0].body == server.asked[1].body
 
 
+def check(case, app):
+    # Each application gets its own loopback server and scripted answers.
+    with model() as server:
+        case(app, server)
+
+
 if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("Run Python with assertions enabled")
@@ -154,9 +161,13 @@ if __name__ == "__main__":
     parser.add_argument("provider", type=Path)
     args = parser.parse_args()
     cli, provider = args.kscript.resolve(strict=True), args.provider.resolve(strict=True)
-    with tempfile.TemporaryDirectory() as directory, model() as server:
+    with tempfile.TemporaryDirectory() as directory, ThreadPoolExecutor(3) as pool:
         root = Path(directory).resolve()
-        waits(application(cli, provider, root / "waits"), server)
-        pages(application(cli, provider, root / "pages", SITE), server)
-        later(application(cli, provider, root / "later"), server)
+        checks = [
+            pool.submit(check, waits, application(cli, provider, root / "waits")),
+            pool.submit(check, pages, application(cli, provider, root / "pages", SITE)),
+            pool.submit(check, later, application(cli, provider, root / "later")),
+        ]
+        for future in checks:
+            future.result()
     print("Slow and long answers arrived, a page read one later, and a question outlived its program")
