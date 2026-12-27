@@ -512,6 +512,10 @@ jobs:
 
   linux-packages:
     needs: [discover, catalog, host]
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [packages, browsers]
     env:
       KSCRIPT_CATALOG: ${{ github.workspace }}/target/catalog/kscript-libraries-v1.json
     runs-on: ubuntu-24.04
@@ -536,12 +540,14 @@ jobs:
           path: toolchain/target/release
       - run: chmod +x toolchain/target/release/kscript*
       - name: Test packages on VM and standalone executables
+        if: matrix.suite == 'packages'
         shell: bash
         env:
           PYTHONUTF8: "1"
         run: bash tools/test_packages.sh toolchain/target/release/kscript
       # The one dependency has a fixed version and runs no install script.
       - name: Test live components in three browsers
+        if: matrix.suite == 'browsers'
         shell: bash
         env:
           BROWSERS: chromium,firefox,webkit
@@ -549,7 +555,7 @@ jobs:
           set -euo pipefail
           npm install --prefix "$RUNNER_TEMP/browser" --ignore-scripts --no-audit --no-fund playwright@1.62.1
           "$RUNNER_TEMP/browser/node_modules/.bin/playwright" install --with-deps chromium firefox webkit
-          NODE_PATH="$RUNNER_TEMP/browser/node_modules" python3 -B tests/live.py toolchain/target/release/kscript --browser
+          NODE_PATH="$RUNNER_TEMP/browser/node_modules" python3 -B tests/live.py toolchain/target/release/kscript --browser-only
 
   # The tests of the native service, with a private PostgreSQL socket and a
   # Redis. Linux only. They take long, so tools/test_list.sh has parts of them.

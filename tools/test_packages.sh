@@ -30,7 +30,7 @@ checks() {
   for script in "$@"; do "$runner" -B "$script" "$cli" || return $?; done
 }
 
-if [[ "$RUNNER_OS" == Windows && -z "${ECOSYSTEM_OUTPUT:-}${KSCRIPT_TEST_PART:-}" ]]; then
+if [[ ( "$RUNNER_OS" == Windows || "$RUNNER_OS" == Linux ) && -z "${ECOSYSTEM_OUTPUT:-}${KSCRIPT_TEST_PART:-}" ]]; then
   # Four independent groups on one runner. Each has its own temporary
   # projects, config and loopback ports. The native build in failure_log
   # takes about as long as all the other sites and basic checks together.

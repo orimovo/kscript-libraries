@@ -190,7 +190,17 @@ class Workflow(unittest.TestCase):
         self.assertIn("needs: [discover, catalog, host]", job("linux-packages"))
         self.assertIn("name: host-linux-x64-", job("linux-packages"))
         self.assertNotIn("cargo build", job("linux-packages"))
-        self.assertIn("BROWSERS: chromium,firefox,webkit", job("linux-packages"))
+        linux = job("linux-packages")
+        self.assertIn("fail-fast: false", linux)
+        self.assertIn("suite: [packages, browsers]", linux)
+        self.assertIn("if: matrix.suite == 'packages'", linux)
+        self.assertIn("if: matrix.suite == 'browsers'", linux)
+        branch = (ROOT / ".github/workflows/branch.yml").read_text().split("\n  libraries:\n")[1].split("\n  service-build:\n")[0]
+        for checks in (linux, branch):
+            self.assertIn("bash tools/test_packages.sh toolchain/target/release/kscript", checks)
+            self.assertIn("tests/live.py toolchain/target/release/kscript --browser-only", checks)
+            self.assertIn("BROWSERS: chromium,firefox,webkit", checks)
+        self.assertIn("linux-packages", job("ci-ok").split("needs:")[1].splitlines()[0])
         for name in ("compiler-tests", "libraries", "linux-packages"):
             self.assertIn("name: library-catalog", job(name))
             self.assertIn("needs.discover.outputs.compiler", job(name))
