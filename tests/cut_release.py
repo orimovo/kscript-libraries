@@ -113,6 +113,8 @@ class Workflow(unittest.TestCase):
             code = re.sub(r"(?m)^ *#.*$", "", required)
             section = " ".join(" ".join(re.search(rf"(?ms)^  {name}:$(.*?)(?=^  [\w-]+:$|\Z)", code)[1].split()) + " - "
                                for name in names)
+            # Branch tests always build their own host before the same desktop suite.
+            section = section.replace(" ${{ steps.install.outputs.installed == 'true' && '--prebuilt' || '' }}", "")
             commands = set(re.findall(r"(?:cargo (?:test|build|clippy)|bash tools/\w+\.sh) .*?(?= - | \(| \w+: | \|\| |$)", section))
             if job == "services":
                 from scurry_services import COMMAND
@@ -455,11 +457,13 @@ class Released(unittest.TestCase):
 
     def test_only_the_package_test_hosts_override_release_link_settings(self):
         self.assertEqual({name for name, body in self.jobs.items() if "CARGO_PROFILE_RELEASE_LTO" in body},
-                         {"host", "libraries"})
+                         {"host"})
         self.assertNotIn("CARGO_PROFILE_RELEASE_", self.workflow.split("jobs:\n", 1)[0])
-        for name in ("host", "libraries"):
-            self.assertIn("CARGO_PROFILE_RELEASE_LTO: 'off'", self.jobs[name])
-            self.assertIn("CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'", self.jobs[name])
+        self.assertEqual({name for name, body in self.jobs.items() if "*package-build" in body},
+                         {"libraries", "mac-package-host"})
+        step = self.jobs["host"].split("&package-build", 1)[1].split("\n      - ", 1)[0]
+        self.assertIn("CARGO_PROFILE_RELEASE_LTO: 'off'", step)
+        self.assertIn("CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'", step)
 
     def test_a_tag_and_a_catalogue_wait_for_every_test(self):
         for name in self.publishers:

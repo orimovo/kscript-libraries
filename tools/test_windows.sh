@@ -18,6 +18,13 @@ check() {
     echo "Failed: $*" >&2
   }
 }
+build_host() {
+  cargo build --locked --features host,fast-build,lsp --bin kscript --manifest-path toolchain/Cargo.toml
+}
+if [[ "${2:-}" == --build-only ]]; then
+  build_host
+  exit 0
+fi
 case "$RUNNER_OS" in
   Linux)
     sudo apt-get update -qq
@@ -34,8 +41,7 @@ cli="toolchain/target/debug/kscript$ext"
 if [[ "${2:-}" == --prebuilt ]]; then
   chmod +x "$cli"
 else
-  cargo build --locked --features host,fast-build,lsp --bin kscript --manifest-path toolchain/Cargo.toml
-  if [[ "${2:-}" == --build-only ]]; then exit 0; fi
+  build_host
 fi
 window="target-artifacts/kscript-desktop-$1$ext"
 # Artifacts and copies can lose it.

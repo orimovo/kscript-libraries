@@ -135,7 +135,14 @@ Push the branch and read its run:
 
 `gh run list --branch BRANCH` finds a run and `gh run view RUN_ID --log-failed` shows what failed. An older branch needs these files first, so merge main into it. Both runs use the lists in [tools/test_packages.sh](tools/test_packages.sh) and [tools/test_services.sh](tools/test_services.sh). Add a new check there. On branches the service list runs in six jobs. [The planner](tools/service_parts.py) assigns the longest checks first using [recorded seconds](tools/service_times.txt). New checks run on worker 1 until a timing is recorded. Each run names every test with its time and ends with the ten slowest. Update the timings from the service jobs to rebalance the workers. Branch tests and Other KScript build the host, catalogue and native service once for all six jobs. Each job still starts its own stores.
 
-[Scurry Preflight](.github/workflows/prebuild.yml) builds Linux and macOS test hosts on each new head of a same-repository PR to main. The next push cancels older builds. A Mergify queue commit or ordinary non-main benchmark dispatch can reuse a verified host from that PR. The repository tree, compiler commit, Rust and Cargo versions, runner image, OS and architecture must match. A miss or invalid bundle triggers the usual locked build. Windows, main, release requests and custom compiler runs always build their own hosts. Every package and service test still runs against the candidate catalogue.
+[Scurry Preflight](.github/workflows/prebuild.yml) builds each same-repository PR head targeting main. A newer push cancels older builds. The queue and ordinary non-main dispatches can reuse executables from a successful Preflight run. Scurry checks the current PR, source tree, hosted image, OS, architecture and artifact digest. Each host key also binds the build profile, compiler revision, Rust and Cargo versions. Native keys include the platform toolchain. Missing, incomplete or invalid bundles fall back to the locked builds in that run. Main, release requests and custom compiler runs always build their own binaries.
+
+| Preflight build | Checks that still run in CI |
+| --- | --- |
+| Linux, macOS and Windows package hosts | Package commands against the new catalogue, including the Linux browser and service suites |
+| Desktop debug host and window program on all six platforms | Clippy, Cargo tests, window and app checks, and Linux ABI checks |
+| Service and registry executables and native test harnesses | Each native test runs with its original filters. Linux x64 still compiles and runs its live service tests separately. |
+| Linux release-profile cost host | Compare deployed web applications against the baseline with the instruction profiler |
 
 Full CI builds the macOS package host once. Four native Scurry workers use that same executable and the candidate catalogue. The verifier requires one successful receipt per active command from the package script. The [initial durations](.scurry/packages.json) came from job 161239982337. New checks enter through the script, independently of timing history.
 
