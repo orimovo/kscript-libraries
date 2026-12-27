@@ -22,7 +22,7 @@ class Lists(unittest.TestCase):
         shutil.copy2(HELPER, self.root / "tools")
         note = "import sys\nwith open('ran', 'a') as file: print(sys.argv[0], file=file)\n"
         for name in ("worker_deaths", "workers", "other", "client_waits", "ai_slow", "real_images", "search_server",
-                     "new_projects", "make_files", "readme_examples"):
+                     "new_projects", "make_files", "readme_examples", "database_command", "portable", "client_web"):
             (self.root / f"tests/{name}.py").write_text(note, encoding="utf-8")
         (self.root / "tests/bad.py").write_text("raise SystemExit(7)\n", encoding="utf-8")
 
@@ -41,10 +41,12 @@ class Lists(unittest.TestCase):
     def test_the_parts_together_run_every_test_once(self):
         names = ["tests/real_images.py", "tests/other.py", "tests/search_server.py", "tests/client_waits.py",
                  "tests/ai_slow.py", "tests/worker_deaths.py", "tests/workers.py", "tests/new_projects.py",
-                 "tests/make_files.py", "tests/readme_examples.py"]
+                 "tests/make_files.py", "tests/readme_examples.py", "tests/database_command.py",
+                 "tests/portable.py", "tests/client_web.py"]
         lines = "\n".join(f"python3 -B {name}" for name in names)
         parts = {
-            "deaths": ["tests/ai_slow.py", "tests/worker_deaths.py", "tests/new_projects.py", "tests/make_files.py"],
+            "deaths": ["tests/ai_slow.py", "tests/worker_deaths.py", "tests/portable.py", "tests/client_web.py"],
+            "generators": ["tests/new_projects.py", "tests/make_files.py", "tests/database_command.py"],
             "queues": ["tests/real_images.py", "tests/search_server.py", "tests/client_waits.py", "tests/workers.py",
                        "tests/readme_examples.py"],
             "rest": ["tests/other.py"],
@@ -53,6 +55,13 @@ class Lists(unittest.TestCase):
             self.assertEqual(self.run_list(lines, part), (0, expected), part)
         self.assertCountEqual(sum(parts.values(), []), names)
         self.assertEqual(self.run_list(lines), (0, names))
+        # The language repo still calls the original three parts.
+        recorded = []
+        for part in ("deaths", "queues", "rest"):
+            code, ran = self.run_list(lines, part, ecosystem=".")
+            self.assertEqual(code, 0)
+            recorded.extend(ran)
+        self.assertCountEqual(recorded, names)
 
     def test_ecosystem_keeps_the_two_generators_apart(self):
         lines = ("python3 -B tests/make_files.py\npython3 -B tests/new_projects.py\n"
@@ -64,15 +73,20 @@ class Lists(unittest.TestCase):
     def test_service_pairs_keep_every_command_and_propagate_failures(self):
         # Run the actual list after database setup with a recording Python.
         services = HELPER.with_name("test_services.sh").read_text()
-        tail = services[services.index("make_files()"):services.index('exit "$images"')]
+        tail = services[services.index("python3 -B tests/database_command.py"):services.index('exit "$images"')]
         stub = """
-cli=host service=provider postgres=socket
+cli=host service=provider KSCRIPT_TEST_POSTGRES=socket
 redis=(python3 -B tests/redis_server.py python3 -B)
 list_python3() {
   local IFS=,
   echo "$*" >> ran
   local test=$2
   if [[ "$test" == tests/redis_server.py ]]; then test=$5; fi
+  if [[ "$test" == tests/database_command.py ]]; then
+    [[ "$KSCRIPT_TEST_POSTGRES" == socket ]] || return 9
+  elif [[ "$test" == tests/make_files.py ]]; then
+    [[ -z "${KSCRIPT_TEST_POSTGRES:-}" && "$5" == socket ]] || return 9
+  fi
   if [[ "$test" == "$first" || "$test" == "$second" ]]; then
     touch "$test.started"
     for ((i=0; i<200; i++)); do
@@ -91,12 +105,15 @@ list_python3() {
         code, all_args = run("")
         self.assertEqual(code, 0)
         combined = []
-        for part in ("deaths", "queues", "rest"):
+        for part in ("deaths", "generators", "queues", "rest"):
             code, args = run(part)
             self.assertEqual(code, 0)
+            if part == "generators":
+                self.assertIn("tests/database_command.py", args[0])
             combined.extend(args)
         self.assertCountEqual(combined, all_args)
-        for part, left, right in (("queues", "schedule", "readme_examples"),
+        for part, left, right in (("generators", "make_files", "new_projects"),
+                                  ("queues", "schedule", "readme_examples"),
                                   ("queues", "client_waits", "worker_command"), ("rest", "mail_smtp", "rooms")):
             first, second = f"tests/{left}.py", f"tests/{right}.py"
             with self.subTest(pair=(left, right)):
