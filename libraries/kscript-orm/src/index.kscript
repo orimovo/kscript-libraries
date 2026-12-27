@@ -1875,7 +1875,7 @@ export fn dirty(self: Model, record: Self): list<string> {
     let every = (item.stamps ?? {})->has("deleted") ? item->set("trash", "with") : item
     let kept = only(every, keyValue(item, record[item.key])) ?? throw NotFound "No row with this key"
     let times = (item.stamps ?? {})->values()
-    return item.fields->keys()->filter(fn(name) => not (name in times) and opened(record[name]) != opened(kept[name]))
+    return byName(item.fields)->filter(fn(name) => not (name in times) and opened(record[name]) != opened(kept[name]))
 }
 
 /// The stored row of this record again, or null when it is gone: `let now = Book->fresh(book)`.
