@@ -351,4 +351,4 @@ A reviewer sets `ready-to-land` or comments `@mergifyio queue`. The [Mergify que
 
 After successful CI, [cleanup](.github/workflows/artifact-cleanup.yml) removes only the named test transfers from that run. To repeat a successful suite, rerun all jobs together. Failed suites keep transfers until expiry for retries. Timing reports, diagnostics, release files and dependency caches are outside cleanup.
 
-Preflight keeps the latest successful open PR head for up to two days. A completed prebuild or PR closure checks that branch for superseded or failed builds. The cleanup runner reads only the reviewed script on main and GitHub metadata. It never downloads PR code or artifacts.
+Preflight keeps the latest successful open PR head for up to two days. A completed prebuild or PR closure checks that branch for superseded or failed builds. The [Scurry cleanup workflow](https://github.com/orimovo/scurry/blob/v0.3.0-beta.3/.github/workflows/cleanup.yml) reads GitHub metadata with the rules configured on main. Set `dry-run: true` to preview changes to the allowlist. It never downloads PR code or artifacts.

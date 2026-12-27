@@ -6,21 +6,15 @@ on:
 permissions: {}
 jobs:
   cleanup:
-    if: github.ref == 'refs/heads/main' && github.event.workflow_run.head_repository.id == github.event.repository.id
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
     permissions:
       actions: write
-      contents: read
       pull-requests: read
-    steps:
-      # Only the trusted default branch script, never the triggering checkout.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-          sparse-checkout: tools/artifact_cleanup.py
-          sparse-checkout-cone-mode: false
-      - env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 -I tools/artifact_cleanup.py
+    uses: orimovo/scurry/.github/workflows/cleanup.yml@v0.3.0-beta.3
+    with:
+      dry-run: false
+      preflight-workflow: prebuild.yml
+      closed-workflow: cancel-closed.yml
+      groups: 'libraries.yml: mac-packages services'
+      artifacts: |
+        libraries.yml: desktop-host-macos-x64-{sha} host-linux-x64-{sha}
+        branch.yml: service-tests-{n}
