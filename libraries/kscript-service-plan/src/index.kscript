@@ -51,7 +51,7 @@ fn encode(value: any): string {
     if kind == "string" { return '"' + value->replace("\\", "\\\\")->replace('"', '\\"') + '"' }
     if kind == "list" { return '[' + value->map(encode)->join(",") + ']' }
     if kind != "map" => throw Validation "Unsupported Compose value"
-    let fields = value->keys()->map(fn(key) => encode(key) + ":" + encode(value[key]))
+    let fields = value->keys()->sortBy(fn(name) => name)->map(fn(key) => encode(key) + ":" + encode(value[key]))
     return '{' + fields->join(",") + '}'
 }
 

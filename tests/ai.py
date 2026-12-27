@@ -4,6 +4,7 @@ Run with python3 -B tests/ai.py /path/to/kscript /path/to/kscript-services.
 """
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import re
@@ -21,7 +22,7 @@ ai Look(about: "Looks up one order") {
     id: int
     fn run(input: Look): string => input.id > 9 ? missing() : "order {input.id} \\u2600"
 }
-ai Ticket(about: "A report") { summary: string, urgency: Low, note: string? }
+ai Ticket(about: "A report") { note: string?, summary: string, urgency: Low }
 fn missing(): string { throw Missing "No such order" }
 let reply = ai.ask("Hi \\u2600", system: "Be short", messages: [ai.user("a"), ai.assistant("b")], tools: [Look], maxTokens: 900)
 echo [reply.text, reply.model, reply.requestId, reply.inputTokens, reply.outputTokens]->toJson()
@@ -162,12 +163,20 @@ if __name__ == "__main__":
     cli, provider = args.kscript.resolve(strict=True), args.provider.resolve(strict=True)
     with tempfile.TemporaryDirectory() as directory, model() as server:
         root = Path(directory).resolve()
-        scripts(application(cli, provider, root / "scripts"))
-        examples(application(cli, provider, root / "examples"))
-        on_a_page(application(cli, provider, root / "page", SITE))
-        app = application(cli, provider, root / "servers")
-        programs = app.programs("ask", ASK)
-        of_claude(app, server, programs)
-        of_others(app, server, programs)
-        assert KEY.encode() not in app.left()
+
+        def servers():
+            app = application(cli, provider, root / "servers")
+            programs = app.programs("ask", ASK)
+            of_claude(app, server, programs)
+            of_others(app, server, programs)
+            assert KEY.encode() not in app.left()
+
+        # Each has an application of its own, and only one asks the server.
+        with ThreadPoolExecutor(4) as pool:
+            running = [pool.submit(scripts, application(cli, provider, root / "scripts")),
+                       pool.submit(examples, application(cli, provider, root / "examples")),
+                       pool.submit(on_a_page, application(cli, provider, root / "page", SITE)),
+                       pool.submit(servers)]
+            for each in running:
+                each.result()
     print("Declared answers, tools, stops and scripts passed, and three kinds of server got what they expect")

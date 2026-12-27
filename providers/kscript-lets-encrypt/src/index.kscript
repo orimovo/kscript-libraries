@@ -46,7 +46,7 @@ fn contact(address: string) {
 }
 
 fn checked(target: Environment): Environment {
-    if target->keys() != [
+    if target->keys()->sortBy(fn(key) => key) != [
         "agreeTerms", "domains", "email", "every", "image", "name", "scheduled", "staging", "webroot"
     ] => throw Deployment "Unexpected deployment fields"
     label(target.name)
@@ -93,7 +93,7 @@ fn encode(value: any): string {
     }
     if kind == "list" { return '[' + value->map(encode)->join(",") + ']' }
     if kind != "map" => throw Deployment "Unsupported configuration value"
-    let fields = value->keys()->map(fn(key) => encode(key) + ":" + encode(value[key]))
+    let fields = value->keys()->sortBy(fn(name) => name)->map(fn(key) => encode(key) + ":" + encode(value[key]))
     return '{' + fields->join(",") + '}'
 }
 

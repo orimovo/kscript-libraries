@@ -5,6 +5,7 @@ Needs openssl for disposable certificates. No mail leaves the machine.
 """
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -192,21 +193,20 @@ def dripping(tls, closed):
     return listener.getsockname()[1], thread
 
 
-def slow(app, tls):
+def slow(app, tls, program):
     """The time of a send is its end, also inside the provider: while the program goes on, no
     thread stays with a server that only drips."""
     ca = str(app.private / "ca.pem")
-    for program in app.programs("slow", SLOW):
-        closed = []
-        with post() as server:
-            port, thread = dripping(tls, closed)
-            shop = {"transport": "smtp", "host": "127.0.0.1", "port": port, "encryption": "tls", "ca": ca}
-            app.configure({"mail": {"default": "shop", "from": SHOP,
-                                    "mailers": {"shop": shop, "kind": smtp(server, encryption="none")}}})
-            server.slow = 6
-            assert sent(app, program) == ["timeout", ""]
-            thread.join(30)
-        assert closed and closed[0] < 4, closed
+    closed = []
+    with post() as server:
+        port, thread = dripping(tls, closed)
+        shop = {"transport": "smtp", "host": "127.0.0.1", "port": port, "encryption": "tls", "ca": ca}
+        app.configure({"mail": {"default": "shop", "from": SHOP,
+                                "mailers": {"shop": shop, "kind": smtp(server, encryption="none")}}})
+        server.slow = 6
+        assert sent(app, program) == ["timeout", ""]
+        thread.join(30)
+    assert closed and closed[0] < 4, closed
 
 
 def sendgrid(app, program):
@@ -306,16 +306,33 @@ def settings(app):
 
 
 def exercise(cli, provider, root):
-    app = Application(cli, provider, root / "send")
-    for number, program in enumerate(app.programs("send", SEND)):
+    # Each group has an application of its own, which it configures again and
+    # again, so their waits for slow servers overlap.
+    def send(number):
+        app = Application(cli, provider, root / f"send-{number}")
         folder = root / f"certificates-{number}"
         folder.mkdir()
-        tls = servers(app, folder, program)
+        program = list(app.programs("send", SEND))[number]
+        servers(app, folder, program)
         sendgrid(app, program)
-    slow(app, tls)
+
+    def dripped(number):
+        app = Application(cli, provider, root / f"slow-{number}")
+        folder = root / f"drip-{number}"
+        folder.mkdir()
+        tls = certificates(folder)[0]
+        private(app.private / "ca.pem", (folder / "ca.pem").read_text(encoding="utf-8"))
+        slow(app, tls, list(app.programs("slow", SLOW))[number])
+
+    with ThreadPoolExecutor(6) as pool:
+        running = [pool.submit(send, 0), pool.submit(send, 1), pool.submit(dripped, 0), pool.submit(dripped, 1),
+                   pool.submit(queued, cli, provider, root), pool.submit(attached, cli, provider, root)]
+        for each in running:
+            each.result()
+    app = Application(cli, provider, root / "settings")
+    (app.private / "smtp.key").write_text("x\n", encoding="utf-8")
+    (app.private / "smtp.key").chmod(0o600)
     settings(app)
-    queued(cli, provider, root)
-    attached(cli, provider, root)
 
 
 if __name__ == "__main__":

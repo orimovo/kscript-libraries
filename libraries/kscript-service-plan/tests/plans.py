@@ -177,7 +177,7 @@ def exercise(kscript, root, slug):
 
     write(snippet + '''
 let result = environment.deploy("staging", target)
-assert(result->keys() == ["args", "input", "program", "required"])
+assert(result->keys()->sortBy(fn(key) => key) == ["args", "input", "program", "required"])
 assert(result.program == "docker")
 assert(result.args == ["compose", "--project-name", "staging", "--file", "-", "up", "--detach", "--no-build", "--wait"])
 echo result.input''')

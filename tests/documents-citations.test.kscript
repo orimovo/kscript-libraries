@@ -36,6 +36,11 @@ assert(works->map(fn(work) => work.key) == ["miller2020", "brown19", "miller2020
 assert(works[0].title == "Owls of the North" and works[0].publisher == "Lake Press")
 assert(works[1].authors == ["Joe Brown", "Gödel, Kurt", "World Bird Society,"] and works[1].url == "https://doi.org/10.1000/x_1")
 
+// One source with its fields written in another order is not a second source.
+let forward: document.Source = {key: "owl", title: "Owls", authors: [], year: "", journal: "", publisher: "", url: ""}
+let backward: document.Source = {url: "", publisher: "", journal: "", year: "", authors: [], title: "Owls", key: "owl"}
+has(document.new()->markdown("[@owl]", sources: [forward])->references(sources: [backward])->toText(), "[1]")
+
 // Numbers follow the text. A key that is cited twice has one entry.
 let text = "Owls [@miller2020] and rooks [@brown19; @miller2020].\n\nWrite to me@example.org, keep `[@brown19]`, *see [@brown19]* and [a@b]."
 let numbered = document.new()->markdown(text, sources: works)->references()

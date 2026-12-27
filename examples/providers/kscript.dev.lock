@@ -6,10 +6,10 @@
       "imports": {},
       "manifest": {
         "name": "kscript/providers",
-        "sha256": "fb82d28e24d3cd28ab8a6f29745db1dd33445cf15ea894a6fbe7248ce2ce986a",
-        "version": "0.2.5"
+        "sha256": "51a801c07b2c7b9ae9777b2829c239b7aa4a98acb73b0a3c0dc74ca859494f73",
+        "version": "0.2.6"
       },
-      "sha256": "17c70afc55f8b710f8f3c30ee6d6677ab4124f72904fad55a547e373dbeb1e91"
+      "sha256": "5b652d92e4e59d596902a2656c570402f9487212c0eabe8bd0035202be7a045a"
     },
     "plans.kscript": {
       "imports": {

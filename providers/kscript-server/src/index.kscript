@@ -393,7 +393,7 @@ fn checkImage(image: string) {
 }
 
 fn checked(target: Environment): Environment {
-    if target->keys()->filter(fn(key) => key != "stack") != [
+    if target->keys()->filter(fn(key) => key != "stack")->sortBy(fn(key) => key) != [
         "action", "folder", "health", "host", "image", "keep", "name",
         "port", "restart", "secrets", "sitePort", "user", "wait"
     ] => throw Deployment "Unexpected deployment fields"
@@ -583,7 +583,7 @@ export fn policy(target: Environment): string {
 }
 
 // The release whose `remote/receiver.py` belongs to this planner.
-fn release(): string => "server/v0.6.1"
+fn release(): string => "server/v0.6.2"
 
 /// The shell lines that install the receiver on a server, with the policy of the target. Read them,
 /// then run them there. Nothing is run here.
