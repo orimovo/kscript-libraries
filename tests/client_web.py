@@ -4,6 +4,8 @@ Forms and large bodies to another server, tries, cookies and redirects, against
 loopback servers of this test.
 """
 
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from email.parser import BytesParser
 from email.policy import default
 import hashlib
@@ -261,13 +263,62 @@ def switches(kscript, app, service, config):
     proxy.shutdown()
 
 
-def main():
-    kscript, built = (str(Path(argument).resolve()) for argument in sys.argv[1:3])
+@contextmanager
+def setting(kscript, built, root, name):
+    """Two servers, and a provider, a configuration and a project of their own."""
     servers = [ThreadingHTTPServer(("127.0.0.1", 0), Origin) for _ in range(2)]
     one, two = (f"http://127.0.0.1:{server.server_address[1]}" for server in servers)
     for server in servers:
         server.daemon_threads, server.other = True, two
         threading.Thread(target=server.serve_forever, daemon=True).start()
+    folder = root / name
+    (folder / "private").mkdir(parents=True)
+    service = Path(shutil.copy2(built, folder / "private"))
+    service.chmod(0o700)
+    config = folder / "private/kscript-services.json"
+    config.write_text(json.dumps({"origins": [one, two]}))
+    config.chmod(0o600)
+    app = project(folder)
+    (app / "main.kscript").write_text(MAIN.replace("ONE", f'"{one}"').replace("TWO", f'"{two}"'), encoding="utf-8")
+    try:
+        done = subprocess.run([kscript, "lock", "main.kscript"], cwd=app, capture_output=True, text=True)
+        assert done.returncode == 0, done
+        yield servers, one, two, app, service, config
+    finally:
+        for server in servers:
+            server.shutdown()
+            server.server_close()
+
+
+def main():
+    kscript, built = (str(Path(argument).resolve()) for argument in sys.argv[1:3])
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp).resolve()
+        (root / "read").mkdir()
+        (root / "read/film.bin").write_bytes(FILM)
+
+        def program(native):
+            with setting(kscript, built, root, f"program-{native}") as (servers, one, two, app, service, _):
+                run(kscript, root, native, servers, one, two, app, service)
+
+        def waiting():
+            with setting(kscript, built, root, "waits") as (servers, one, _, app, service, _config):
+                waits(kscript, app, service, servers[0], one)
+
+        def switching():
+            with setting(kscript, built, root, "switches") as (*_, app, service, config):
+                switches(kscript, app, service, config)
+
+        # Each has servers and a configuration of its own, so their waits overlap.
+        with ThreadPoolExecutor(4) as pool:
+            running = [pool.submit(program, False), pool.submit(program, True),
+                       pool.submit(waiting), pool.submit(switching)]
+            for each in running:
+                each.result()
+    print("client web: VM and standalone passed")
+
+
+def run(kscript, root, native, servers, one, two, app, service):
     raw = f"{len(FILM)}/{hashlib.sha256(FILM).hexdigest()}"
     expected = [
         f'200/title:None:None:Lunch & "more";note:a %22b%22.txt:text/plain:Tea;film:film.bin:application/octet-stream:{hashlib.sha256(FILM).hexdigest()};t',
@@ -287,41 +338,24 @@ def main():
         "far=1; word=5; plus=6; unread=7; age=8; short=9; huge=10; big=11",
         "far=1; word=5; plus=6; unread=7; age=8; huge=10; big=11",
     ]
-    with tempfile.TemporaryDirectory() as temp:
-        root = Path(temp).resolve()
-        (root / "private").mkdir()
-        (root / "read").mkdir()
-        (root / "read/film.bin").write_bytes(FILM)
-        service = Path(shutil.copy2(built, root / "private"))
-        service.chmod(0o700)
-        config = root / "private/kscript-services.json"
-        config.write_text(json.dumps({"origins": [one, two]}))
-        config.chmod(0o600)
-        app = project(root)
-        (app / "main.kscript").write_text(MAIN.replace("ONE", f'"{one}"').replace("TWO", f'"{two}"'), encoding="utf-8")
-        done = subprocess.run([kscript, "lock", "main.kscript"], cwd=app, capture_output=True, text=True)
-        assert done.returncode == 0, done
+    if native:
         program = app / ("program.exe" if os.name == "nt" else "program")
         subprocess.run([kscript, "build", "main.kscript", "--out", str(program), "--locked"], cwd=app, check=True, capture_output=True)
-        for number, command in enumerate(([kscript, "run", "main.kscript"], [str(program)])):
-            for server in servers:
-                server.busy, server.down, server.missing = [], 0, 0
-            last = [] if number else ["--locked"]
-            done = subprocess.run([*command, "--service", str(service), "--read", str(root / "read"), *last], cwd=app, capture_output=True, text=True, timeout=120)
-            assert done.returncode == 0, (done.stdout, done.stderr)
-            lines = done.stdout.splitlines()
-            if lines[0].startswith("{"):
-                lines = json.loads(lines[0])["result"]["output"].splitlines()
-            assert lines == expected, [pair for pair in zip(lines, expected) if pair[0] != pair[1]] or lines
-            busy = servers[0].busy
-            # The first wait is the given one, the second what Retry-After says.
-            assert len(busy) == 3 and busy[1] - busy[0] >= 0.05 and busy[2] - busy[1] >= 1.0, busy
-            assert servers[0].down == 2 and servers[0].missing == 1
-        waits(kscript, app, service, servers[0], one)
-        switches(kscript, app, service, config)
+        command, last = [str(program)], []
+    else:
+        command, last = [kscript, "run", "main.kscript"], ["--locked"]
     for server in servers:
-        server.shutdown()
-    print("client web: VM and standalone passed")
+        server.busy, server.down, server.missing = [], 0, 0
+    done = subprocess.run([*command, "--service", str(service), "--read", str(root / "read"), *last], cwd=app, capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, (done.stdout, done.stderr)
+    lines = done.stdout.splitlines()
+    if lines[0].startswith("{"):
+        lines = json.loads(lines[0])["result"]["output"].splitlines()
+    assert lines == expected, [pair for pair in zip(lines, expected) if pair[0] != pair[1]] or lines
+    busy = servers[0].busy
+    # The first wait is the given one, the second what Retry-After says.
+    assert len(busy) == 3 and busy[1] - busy[0] >= 0.05 and busy[2] - busy[1] >= 1.0, busy
+    assert servers[0].down == 2 and servers[0].missing == 1
 
 
 if __name__ == "__main__":
