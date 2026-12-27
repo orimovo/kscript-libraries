@@ -51,7 +51,7 @@ fn checkImage(image: string) {
 }
 
 fn checked(target: Environment): Environment {
-    if target->keys() != [
+    if target->keys()->sortBy(fn(key) => key) != [
         "action", "app", "command", "cpus", "every", "health", "https", "image", "machines", "memory",
         "name", "port", "region", "secrets", "stopWhenIdle", "strategy", "timeout", "variables", "volume",
         "volumeSize", "wait"

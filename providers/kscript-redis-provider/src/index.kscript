@@ -6,7 +6,7 @@ export interface Environment {
 }
 
 fn checked(target: Environment): Environment {
-    if target->keys() != ["cache", "image", "name", "passwordEnv", "port", "queue"] => throw Validation "Unexpected service provider fields"
+    if target->keys()->sortBy(fn(key) => key) != ["cache", "image", "name", "passwordEnv", "port", "queue"] => throw Validation "Unexpected service provider fields"
     plan.check(target)
     if target.passwordEnv != "" { plan.variable(target.passwordEnv) }
     return target

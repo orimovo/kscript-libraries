@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "name": "kscript/component",
   "kind": "library",
-  "version": "0.1.0-rc.17",
+  "version": "0.1.0-rc.18",
   "exports": { ".": "src/index.kscript" },
   "parts": ["src/types.kscript", "src/client.kscript"],
   "dependencies": {

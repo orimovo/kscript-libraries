@@ -76,7 +76,7 @@ fn environment(setup: Setup, files: list): map {
 }
 
 fn healthcheck(health: map, port: int): map {
-    if health->keys() != ["every", "path", "timeout", "tries"] => throw Deployment "Expected path, every, timeout and tries for health checks"
+    if health->keys()->sortBy(fn(key) => key) != ["every", "path", "timeout", "tries"] => throw Deployment "Expected path, every, timeout and tries for health checks"
     let path = health.path
     if not (path->type() == "string" and path.length <= 240 and path->startsWith("/")) => throw Deployment "Use an absolute health path of at most 240 characters"
     if path != "/" {
@@ -130,7 +130,7 @@ fn companion(name: string, spec: any, published: bool): map {
     if spec.image->type() != "string" => throw Deployment "Companion service image must be text"
     checkImage(spec.image)
     // An image alone is one that somebody put on this machine.
-    if spec->keys() == ["image"] => return {image: spec.image, pull_policy: "never"}
+    if spec->keys()->sortBy(fn(key) => key) == ["image"] => return {image: spec.image, pull_policy: "never"}
     var result = {image: spec.image, pull_policy: "missing", restart: "unless-stopped", security_opt: ["no-new-privileges:true"]}
     var env = {}
     for key, text in spec->get("variables") ?? {} {
@@ -182,7 +182,7 @@ fn encode(value: any): string {
     if kind == "string" { return value->toJson() }
     if kind == "list" { return '[' + value->map(encode)->join(",") + ']' }
     if kind != "map" => throw Deployment "Unsupported configuration value"
-    let fields = value->keys()->map(fn(key) => encode(key) + ":" + encode(value[key]))
+    let fields = value->keys()->sortBy(fn(name) => name)->map(fn(key) => encode(key) + ":" + encode(value[key]))
     return '{' + fields->join(",") + '}'
 }
 

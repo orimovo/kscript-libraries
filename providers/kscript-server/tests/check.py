@@ -37,7 +37,7 @@ def planner(binary, app, native):
 
     entry.write_text(source + '''
 assert(plan.program == "ssh" and plan.required == [])
-assert(plan->keys() == ["args", "input", "program", "required"])
+assert(plan->keys()->sortBy(fn(key) => key) == ["args", "input", "program", "required"])
 echo plan.args->join("|")
 echo plan.input
 let prior = environment {

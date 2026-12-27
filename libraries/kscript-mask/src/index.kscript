@@ -97,7 +97,7 @@ export fn capture(allowed: list? = null): map {
 fn checkKind(kind: string) { if kind->isBlank() or kind.length > 128 => throw MaskError "Expected a nonblank kind up to 128 characters" }
 
 fn checkDrawing(pattern: map) {
-    if pattern->keys() != ["kind", "layout", "symbols"] => throw MaskError "Invalid drawing fields"
+    if pattern->keys()->sortBy(fn(key) => key) != ["kind", "layout", "symbols"] => throw MaskError "Invalid drawing fields"
     checkKind(pattern.kind)
     checkGrid(pattern.layout, 256)
     let cells = pattern.layout->flatten()->flatten()
@@ -109,7 +109,7 @@ fn checkDrawing(pattern: map) {
             checkOptions(rule)
         } else if rule->type() == "map" {
             if rule != any() {
-                if rule->keys() != ["allowed", "capture"] or rule.capture != true => throw MaskError "Invalid capture rule"
+                if rule->keys()->sortBy(fn(key) => key) != ["allowed", "capture"] or rule.capture != true => throw MaskError "Invalid capture rule"
                 if rule.allowed != null { checkOptions(rule.allowed) }
             }
         } else {
@@ -272,7 +272,7 @@ fn matchAt(data: list, shape: map, x: int, y: int, z: int, repeated: bool, blank
                 return null
             }
         }
-        points = points->push({column: column, row: row, layer: layer, value: value, symbol: symbol})
+        points = points->push({column: column, layer: layer, row: row, symbol: symbol, value: value})
     }
     // A later occurrence can supply an earlier blank capture.
     if blank != null and captures.length > 0 {
@@ -363,7 +363,7 @@ fn period(row: list, pattern: map, backwards: bool, blank: any): map {
             }
             if j < row.length { break }
             let x = backwards ? row.length - 1 - i : i
-            points = points->push({column: x, row: 0, layer: 0, symbol: pattern.symbol, value: value})
+            points = points->push({column: x, layer: 0, row: 0, symbol: pattern.symbol, value: value})
         }
         if points.length == size { break }
     }
@@ -372,7 +372,7 @@ fn period(row: list, pattern: map, backwards: bool, blank: any): map {
 }
 
 fn findRuns(data: list, pattern: map, rotated: bool, repeated: bool, blank: any): list {
-    if pattern->keys() != ["alphabet", "kind", "symbol"] => throw MaskError "Invalid alphabet fields"
+    if pattern->keys()->sortBy(fn(key) => key) != ["alphabet", "kind", "symbol"] => throw MaskError "Invalid alphabet fields"
     run(pattern.kind, pattern.alphabet, pattern.symbol)
     if repeated {
         let row = data[0][0]
@@ -398,7 +398,7 @@ fn findRuns(data: list, pattern: map, rotated: bool, repeated: bool, blank: any)
                     let x = vertical ? line : i
                     let y = vertical ? i : line
                     if i < size and accepts(data[z][y][x], pattern.alphabet, blank) {
-                        points = points->push({column: x, row: y, layer: z, symbol: pattern.symbol, value: data[z][y][x]})
+                        points = points->push({column: x, layer: z, row: y, symbol: pattern.symbol, value: data[z][y][x]})
                     } else if points.length > 0 {
                         if points.length == 1 {
                             let p = points[0]

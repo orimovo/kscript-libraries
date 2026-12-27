@@ -199,6 +199,8 @@ def main():
             lines = done.stdout.splitlines()
             if lines[0].startswith("{"):
                 lines = json.loads(lines[0])["result"]["output"].splitlines()
+            # A record prints its fields by name or as written, by the compiler.
+            lines = ["{" + ", ".join(sorted(line[1:-1].split(", "))) + "}" if line.startswith("{") else line for line in lines]
             assert lines == expected, (lines, done.stderr)
             checked(server.got)
             # A long answer to `start` is not kept, and a slow one is given up

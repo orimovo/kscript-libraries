@@ -766,7 +766,7 @@ export fn bytes(doc: document.Document, font: string = ""): bytes {
     var files: list<zip.File> = []
     let add = fn(name: string, content: string|bytes): zip.File => zip.file("word/" + name, content)
     var refs = ""
-    for tag, line in {header: settings.header, footer: settings.footer} {
+    for tag, line in {footer: settings.footer, header: settings.header} {
         if line == "" { continue }
         let short = tag == "header" ? "hdr" : "ftr"
         files->push(add("{tag}.xml", runningXml(short, tag == "header" ? "Header" : "Footer", line, look)))

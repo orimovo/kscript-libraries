@@ -270,7 +270,9 @@ export fn escapeCss(value: any): string {
 /// escaped. A name that could run or load something is refused.
 export fn attributes(values: map): string {
     var written = ""
-    for name, value in values {
+    // By name, so that a page is the same whatever order its attributes were given in.
+    for name in values->keys()->sortBy(fn(key) => key) {
+        let value = values[name]
         if value == null or value == false => continue
         let known = name in ["action", "checked", "draggable", "enctype", "form", "id", "method", "name", "selected", "tabindex", "value"]
         if not known and not ((name->startsWith("aria-") or name->startsWith("data-")) and name->containsOnly(lower() + "-")) => throw ViewError "A component cannot write this attribute"

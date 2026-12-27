@@ -162,7 +162,7 @@ fn checkProvided(target: Environment, name: string, spec: any) {
 }
 
 fn checked(target: Environment): Environment {
-    if target->keys() != [
+    if target->keys()->sortBy(fn(key) => key) != [
         "action", "app", "command", "context", "cpu", "every", "health", "host", "image", "ingressClass",
         "keep", "memory", "name", "namespace", "port", "pullSecret", "replicas", "secrets",
         "services", "timeout", "tlsSecret", "tries", "variables", "wait"
@@ -406,7 +406,7 @@ fn started(target: Environment, name: string, spec: map): list {
     }
     if mounts.length > 0 { worker = worker->set("volumeMounts", mounts) }
     if variables.length > 0 {
-        worker = worker->set("env", variables->keys()->map(fn(key) => {name: key, value: literal(variables[key])}))
+        worker = worker->set("env", variables->keys()->sortBy(fn(name) => name)->map(fn(key) => {name: key, value: literal(variables[key])}))
     }
     // `args` keeps the entrypoint of the image, as `command` does in Compose.
     if spec->has("command") { worker = worker->set("args", spec.command->map(literal)) }
@@ -452,7 +452,7 @@ fn encode(value: any, open: list<string>, free: bool): string {
     if kind == "list" { return '[' + value->map(fn(item) => encode(item, open, free))->join(",") + ']' }
     if kind != "map" => throw Deployment "Unsupported configuration value"
     let inside = free or value->has("metadata") and (value.metadata->get("name") ?? "") in open
-    let fields = value->keys()->map(fn(key) {
+    let fields = value->keys()->sortBy(fn(name) => name)->map(fn(key) {
         let text = key == "value" or inside and key in ["args", "command"]
         return encode(key, open, false) + ":" + (text ? value[key]->toJson() : encode(value[key], open, inside))
     })
