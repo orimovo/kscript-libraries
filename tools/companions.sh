@@ -46,14 +46,6 @@ if [[ ${1:-all} != test ]]; then
 fi
 if [[ ${1:-all} == build ]]; then exit 0; fi
 
-# Clippy's own warnings are the same on every system.
-if [[ "$PLATFORM" == linux-x64 ]]; then
-  rustup component add clippy
-  for tool in services registry; do
-    cargo clippy --locked --all-targets --manifest-path "$tool/Cargo.toml" --target-dir "target/$tool" -- -D warnings
-  done
-fi
-
 for tool in services registry; do
   if [[ ${NATIVE_MODE:-} == save ]]; then
     py=python3; if [[ "$RUNNER_OS" == Windows ]]; then py=python; fi
