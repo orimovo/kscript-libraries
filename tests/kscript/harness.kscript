@@ -1,0 +1,93 @@
+// What the package tests share: one temporary app, the commands run on it, and
+// the programs it builds. run.sh stages the app. A run cannot start a program
+// that it built, so native.kscript runs those afterwards.
+import "kscript/io" as io
+import "kscript/process" as process
+
+/// `scratch` is the granted folder. The app is in `scratch/app`. Every command
+/// gets `--env mode`, or none when `mode` is null.
+export struct App { scratch: string, entry: string, mode: string? = "prod", limit: duration = 120s }
+
+export fn expect(condition: bool, what: string) {
+    if not condition => throw CheckFailed(message: what)
+}
+
+/// The data of a test: its programs, bad calls and what they must give.
+export fn data(): map => io.readText("data.json")->parseJson()
+
+export fn read(name: string): string => io.readText("app/{name}")
+
+export fn write(name: string, text: string) {
+    if io.exists("app/{name}") {
+        io.replaceText("app/{name}", text)
+    } else {
+        io.writeText("app/{name}", text)
+    }
+}
+
+export fn append(name: string, text: string) {
+    io.appendText("app/{name}", text)
+}
+
+export fn rename(from: string, to: string) {
+    io.move("app/{from}", "app/{to}")
+}
+
+// A program may not set KSCRIPT_HOME or KSCRIPT_ENV: the settings are below
+// HOME, and the environment is named by `--env`.
+export fn environment(app: App): map => {HOME: "{app.scratch}/home"}
+
+/// Runs one command on the entry. It must succeed, or fail with `error` as the
+/// first diagnostic. Gives the result.
+export fn cli(app: App, command: string, extra: list<string> = [], error: string = "", locked: bool? = null, status: int? = null): any {
+    var args = [command, app.entry]
+    for word in extra { args->push(word) }
+    if app.mode != null and not extra->contains("--env") {
+        args->push("--env")
+        args->push(app.mode)
+    }
+    if locked ?? command != "lock" { args->push("--locked") }
+    args->push("--json")
+    let done = process.run(args, program: "kscript", folder: "app", env: environment(app), timeout: app.limit)
+    expect((done.code == 0) == (error == ""), "{command} {app.entry}: {done.code} {done.output} {done.errors}")
+    if status != null => expect(done.code == status, "{command} ended with {done.code}, not {status}")
+    let doc = done.output->parseJson()
+    if error == "" => return doc["result"]
+    let code = doc["diagnostics"][0]["code"]
+    expect(code == error, "{command} gave {code}, not {error}: {read(app.entry)}")
+    return null
+}
+
+/// The package was taken from its folder and asks for no grant.
+export fn localWithoutGrants(app: App, name: string) {
+    let found = cli(app, "tree", ["--why", name])
+    expect(found["origin"] == "local" and found["effectiveGrants"] == [], "{name}: {found}")
+}
+
+/// Builds the entry. `output` is what the program must print, or null when it
+/// must end with KS_THROW.
+export fn build(app: App, name: string, output: string?, flags: list<string> = [], seconds: int = 30) {
+    var extra = ["--out", "{app.scratch}/bin/{name}"]
+    for flag in flags { extra->push(flag) }
+    cli(app, "build", extra)
+    io.writeText("built/{name}.json", {name: name, output: output, env: environment(app), seconds: seconds}->toJson())
+}
+
+/// `run` must print exactly this.
+export fn prints(app: App, output: string, flags: list<string> = []) {
+    let actual = cli(app, "run", flags)["output"]
+    expect(actual == output, "run {app.entry} printed {actual}, not {output}")
+}
+
+/// The source of a package changed after `lock`.
+export fn drifts(app: App, source: string, flags: list<string> = [], status: int? = null) {
+    append(source, "\n// changed after lock\n")
+    cli(app, "run", flags, error: "KS_LOCK_DRIFT", status: status)
+}
+
+/// The names of the functions of a test file that `pattern` finds.
+export fn testNames(source: string, pattern: regex): list<string> {
+    let names = source->findAll(pattern)->map(fn(found) => found["captures"][1])
+    expect(names.length > 0, "no test functions found")
+    return names
+}

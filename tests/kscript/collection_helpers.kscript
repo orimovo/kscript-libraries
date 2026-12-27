@@ -1,0 +1,27 @@
+// tests/collection_helpers.py in KScript.
+import "./harness.kscript" as harness
+
+fn main(scratch: string) {
+    let app = harness.App(scratch: scratch, entry: "main.test.kscript", limit: 300s)
+    let data = harness.data()
+    harness.write("kscript.json", {schemaVersion: 1, dependencies: {"kscript/collections": {path: "kscript-collections"}}}->toJson())
+    fn probe(script: string) {
+        harness.write("main.test.kscript", data["import"] + script + "\n")
+    }
+
+    let example = harness.read("kscript-collections/README.md")->after("````kscript\n")->before("\n````")
+    probe(example->slice(data["import"].length))
+    harness.cli(app, "lock")
+    harness.localWithoutGrants(app, "kscript/collections")
+    harness.cli(app, "check")
+    harness.prints(app, data["expected"])
+    harness.build(app, "app", data["expected"])
+
+    for source in data["invalid"] {
+        probe("echo " + source)
+        harness.cli(app, "run", error: "KS_THROW")
+    }
+    probe("echo " + data["invalid"][0] + " catch CollectionError => \"caught\"")
+    harness.prints(app, "caught")
+    echo "kscript/collections: passed"
+}

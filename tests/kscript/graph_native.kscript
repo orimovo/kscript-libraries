@@ -1,0 +1,14 @@
+// The built programs of graph_check.kscript. A run cannot start a program that it built itself.
+//   kscript graph_native.kscript --exec valid=SCRATCH/valid --exec mixed=SCRATCH/mixed --exec cycle=SCRATCH/cycle
+import "kscript/process" as process
+import "./graph_cases.kscript" as cases
+
+fn main() {
+    let good = process.run([], program: "valid", timeout: 30s)
+    if good.code != 0 or good.output != cases.expected + "\n" => throw CheckFailed "valid: {good.code} {good.output} {good.errors}"
+    for name in ["mixed", "cycle"] {
+        let bad = process.run([], program: name, timeout: 30s)
+        if bad.code == 0 or not bad.errors->contains("KS_THROW") => throw CheckFailed "{name}: {bad.code} {bad.errors}"
+    }
+    echo "3 built programs passed"
+}

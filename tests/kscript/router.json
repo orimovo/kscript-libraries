@@ -1,0 +1,58 @@
+{
+ "import": "import \"kscript/router\" as router\n",
+ "invalid": [
+  "echo router.table([router.route(\"GET\", \"/:x\", \"show\"), router.route(\"GET\", \"/:y\", \"other\")])",
+  "echo router.table([router.route(\"GET\", \"/\", \"a\"), router.route(\"GET\", \"/\", \"b\")])",
+  "echo router.table([router.route(\"TRACE\", \"/\", \"home\")])",
+  "echo router.table([router.route(\"GET\", \"/\", \"bad name\")])",
+  "echo router.table([router.route(\"GET\", \"/\", \"x\"->repeat(65))])",
+  "echo router.table([router.route(\"GET\", \"/a\"->repeat(33), \"long\")])",
+  "echo router.table([router.route(\"GET\", \"/\" + \"a\"->repeat(2048), \"long\")])",
+  "echo router.table(router.group(\"/:x\", [router.route(\"GET\", \"/:x\", \"show\")]))",
+  "echo router.group(\"/../x\", [])",
+  "echo router.group(\"/api\", [router.route(\"GET\", \"x\", \"bad\")])",
+  "echo router.table([router.route(\"GET\", \"/:x*\", \"a\"), router.route(\"GET\", \"/:y*\", \"b\")])",
+  "echo router.table([{}])",
+  "echo router.table([42])",
+  "echo router.table(0..257)",
+  "echo router.table([router.route(\"GET\", \"\", \"bad\")])",
+  "echo router.table([router.route(\"GET\", \"x\", \"bad\")])",
+  "echo router.table([router.route(\"GET\", \"/:\", \"bad\")])",
+  "echo router.table([router.route(\"GET\", \"/:0\", \"bad\")])",
+  "echo router.table([router.route(\"GET\", \"/:a-b\", \"bad\")])",
+  "echo router.table([router.route(\"GET\", \"/:a/:a\", \"bad\")])",
+  "echo router.table([router.route(\"GET\", \"/a:\", \"bad\")])",
+  "echo router.table([router.route(\"GET\", \"/a/\", \"bad\")])",
+  "echo router.table([router.route(\"GET\", \"//x\", \"bad\")])",
+  "echo router.table([router.route(\"GET\", \"/.\", \"bad\")])",
+  "echo router.table([router.route(\"GET\", \"/..\", \"bad\")])",
+  "echo router.table([router.route(\"GET\", \"/%2f\", \"bad\")])",
+  "echo router.table([router.route(\"GET\", \"/x?y\", \"bad\")])",
+  "echo router.table([router.route(\"GET\", \"/#x\", \"bad\")])",
+  "echo router.table([router.route(\"GET\", \"/*\", \"bad\")])",
+  "echo router.table([router.route(\"GET\", \"/:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"bad\")])",
+  "echo router.table([router.route(\"GET\", \"/:a*/x\", \"bad\")])",
+  "echo router.table([router.route(\"GET\", \"/:a*/:b*\", \"bad\")])",
+  "echo router.table([router.route(\"GET\", \"/:*\", \"bad\")])",
+  "echo router.table([router.route(\"GET\", \"/:a**\", \"bad\")])",
+  "echo router.table([router.route(\"GET\", \"/a*\", \"bad\")])"
+ ],
+ "refused": [
+  [
+   "echo router.table(42)",
+   "KS_TYPE"
+  ],
+  [
+   "echo router.match({}, \"GET\", \"/\")",
+   "KS_FIELD"
+  ],
+  [
+   "echo router.segments(\"/\", false)",
+   "KS_PRIVATE"
+  ],
+  [
+   "echo hostRead(\"secret\")",
+   "KS_CALL"
+  ]
+ ]
+}

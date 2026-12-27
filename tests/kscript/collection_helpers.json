@@ -1,0 +1,12 @@
+{
+ "import": "import \"kscript/collections\" as collections\n",
+ "expected": "6\n[1, 2, 3]\n0007\na%20b%26c\nhtml_parser\n[[1, 2], [1, 3], [2, 3]]\n[[a, b], [b, a]]\n{db: {host: a, size: 9}}\n25.0\n[0, 4, 16]",
+ "invalid": [
+  "\"a\"->padStart(3, \"\")",
+  "55296->fromCodePoint()",
+  "1114112->fromCodePoint()",
+  "(0 - 1)->bitAnd(1)",
+  "[1]->combinations(-1)",
+  "[1]->percentile(101)"
+ ]
+}

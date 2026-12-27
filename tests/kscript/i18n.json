@@ -1,0 +1,62 @@
+{
+ "import": "import \"kscript/i18n\" as i18n\n",
+ "invalid": [
+  "i18n.pageLanguage(\"/\", [])",
+  "i18n.pageLanguage(\"/\", [\"en\", \"EN\"])",
+  "i18n.languageRedirect(\"/\", [\"en\", \"fr-//host\"], asked: \"fr\")",
+  "i18n.translate({en: \"bad\"}, \"hello\", \"en\")",
+  "i18n.translate({en: {hello: 42}}, \"hello\", \"en\")",
+  "i18n.plural(1, \"pl\")",
+  "i18n.longDate(\"2026-01-01\", \"cy\")",
+  "i18n.number(1234.5, \"nl\")",
+  "i18n.money(GBP1, \"en_GB\")",
+  "i18n.percent(0.5, \"\")",
+  "i18n.ordinal(1, \"english\")",
+  "i18n.list([\"a\"], \"sv\")",
+  "i18n.timeAgo(1h, \"ar\")",
+  "i18n.longDuration(1h, \"ko\")",
+  "i18n.fileSize(1, \"pl\")",
+  "i18n.fileSize(-1, \"en\")",
+  "i18n.translate({en: {cart: {title: \"Basket\"}}}, \"cart\", \"en\")",
+  "i18n.translate({en: {items: {other: 42}}}, \"items\", \"en\", count: 2)",
+  "i18n.translate({pl: {items: {other: \"x\"}}}, \"items\", \"pl\", count: 2)"
+ ],
+ "refused": [
+  [
+   "i18n.pageLanguage(1, [\"en\"])",
+   "KS_TYPE"
+  ],
+  [
+   "i18n.validTag(\"fr\")",
+   "KS_PRIVATE"
+  ],
+  [
+   "i18n.number(\"1234.5\", \"en\")",
+   "KS_TYPE"
+  ],
+  [
+   "i18n.number(GBP5, \"en\")",
+   "KS_TYPE"
+  ],
+  [
+   "i18n.number(1, \"en\", decimals: 16)",
+   "KS_REFINEMENT"
+  ],
+  [
+   "i18n.percent(0.5, \"en\", decimals: -1)",
+   "KS_REFINEMENT"
+  ],
+  [
+   "i18n.money(9.5, \"en\")",
+   "KS_TYPE"
+  ],
+  [
+   "i18n.timeAgo(3600, \"en\")",
+   "KS_TYPE"
+  ],
+  [
+   "hostRead(\"secret\")",
+   "KS_CALL"
+  ]
+ ]
+}

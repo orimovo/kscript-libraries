@@ -1,0 +1,31 @@
+{
+ "import": "import \"kscript/calendar\" as calendar\n",
+ "expected": "2024-02-29T18:45:00Z\n2024-03-02\nSaturday, 2 March 2024",
+ "assertions": "\nlet sample = itinerary(\"2024-03-01T00:15:00+05:30\", transitDays: 2)\nassert(calendar.formatDateTime(sample?.departure) == \"2024-02-29T18:45:00Z\")\nassert(calendar.dayOfWeek(sample?.arrival) == 6)\nassert(itinerary(\"2023-02-29T12:00:00Z\", 1) == null)\nassert(itinerary(\"2024-03-01T12:00:00Z\", -1) == null)\nassert(itinerary(\"0001-01-01T00:00:00+00:01\", 1) == null)\nassert(itinerary(\"9999-12-31T12:00:00Z\", 1) == null)\nlet overnight = itinerary(\"2024-02-29T23:30:00-02:00\", transitDays: 0)\nassert(calendar.formatDate(overnight?.arrival) == \"2024-03-01\")\necho \"passed\"\n",
+ "refused": [
+  [
+   "calendar.parseDate(2024)",
+   "KS_TYPE"
+  ],
+  [
+   "calendar.formatDate({year: 2000, month: 13})",
+   "KS_FIELD"
+  ],
+  [
+   "calendar.firstDay(null, \"decade\")",
+   "KS_ENUM"
+  ],
+  [
+   "calendar.add(null, 90)",
+   "KS_TYPE"
+  ],
+  [
+   "calendar.fromDayIndex(0)",
+   "KS_PRIVATE"
+  ],
+  [
+   "hostRead(\"secret\")",
+   "KS_CALL"
+  ]
+ ]
+}
