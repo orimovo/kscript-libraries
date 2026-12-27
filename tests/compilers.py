@@ -99,7 +99,8 @@ class Workflows(unittest.TestCase):
         waits = needs("tag")
         # Through `programs`, publishing waits for the rest.
         self.assertEqual(needs("ci-ok") - waits - needs("programs") - {"programs", "discover", "build"}, set())
-        self.assertLessEqual({"relay", "cost", "desktop"}, waits)
+        self.assertLessEqual({"services", "cost", "desktop"}, waits)
+        self.assertIn("python3 -B examples/relay/check.py ", job("libraries", "services"))
 
     def test_the_required_run_tolerates_no_failure(self):
         workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
