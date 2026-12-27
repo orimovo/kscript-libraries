@@ -197,7 +197,10 @@ jobs:
       matrix:
         include:
           - { os: ubuntu-24.04-arm, platform: linux-arm64 }
-          - { os: macos-15-intel, platform: macos-x64 }
+          # Keep the release-profile tests and the distributable binaries on
+          # independent Intel runners. Both must pass before programs runs.
+          - { os: macos-15-intel, platform: macos-x64, task: build }
+          - { os: macos-15-intel, platform: macos-x64, task: test }
           - { os: macos-15, platform: macos-arm64 }
           - { os: windows-2022, platform: windows-x64 }
           - { os: windows-11-arm, platform: windows-arm64 }
@@ -216,13 +219,15 @@ jobs:
           workspaces: |
             services -> ../target/services
             registry -> ../target/registry
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-      - name: Compile and test the optional tools
+          save-if: ${{ matrix.task != 'test' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - name: Native companions
         shell: bash
         env:
           PLATFORM: ${{ matrix.platform }}
-        run: bash tools/companions.sh
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+          TASK: ${{ matrix.task || 'all' }}
+        run: bash tools/companions.sh "$TASK"
+      - if: matrix.task != 'test'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: native-${{ matrix.platform }}
           path: target-artifacts

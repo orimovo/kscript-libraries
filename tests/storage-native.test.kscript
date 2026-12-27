@@ -240,7 +240,12 @@ let shown = Kept->where(secret: GBP9)->toSql()
 assert(shown.params->slice(0, 2) == ["[hidden]", "[hidden]"])
 
 // Made-up records fit their fields.
-let made = Host->fake(3, values: {shop: 3})
+// A random fee can repeat within one shop. Exercise the generated fee
+// separately and leave the three fees empty until each gets its own value.
+let generated = Host->fake(1, values: {shop: 4})
+assert(generated[0].fee->type() == "money")
+let made = Host->fake(3, values: {shop: 3, fee: null})
+assert(made->map(fn(row) => row.fee) == [null, null, null])
 assert(made.length == 3 and made[0].price->type() == "money" and made[0].address->type() == "ip" and made[0].at->type() == "port")
 assert(Host->where(shop: 3)->orderBy(.price)->rows(10).length == 3)
 
