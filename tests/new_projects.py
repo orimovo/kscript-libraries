@@ -22,6 +22,7 @@ import shutil
 import socket
 import subprocess
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -33,6 +34,12 @@ SUFFIX = ".exe" if os.name == "nt" else ""
 WINDOWS = os.name == "nt"
 DATABASES = ["sqlite", "postgres", "none"]
 tried = Counter()
+COUNTING = threading.Lock()
+
+
+def count(what, more=1):
+    with COUNTING:
+        tried[what] += more
 
 
 class Install:
@@ -142,10 +149,10 @@ def matrix(install, quick):
             project.run("lock", "--env", "dev")
             project.run("lock", "--tests")
             assert project.check(True) > first
-            tried["projects that grew"] += 1
-        tried["sets of choices"] += 1
+            count("projects that grew")
+        count("sets of choices")
 
-    with ThreadPoolExecutor(2) as pool:
+    with ThreadPoolExecutor(os.cpu_count()) as pool:
         list(pool.map(one, enumerate(sets)))
 
 
@@ -162,7 +169,7 @@ def refusals(install):
         found = install.run("make", "app", "refused", *words, status=1)
         assert found["code"] == code, (words, found)
         assert not (install.work / "refused").exists(), words
-        tried["refusals"] += 1
+        count("refusals")
     full = install.work / "full"
     full.mkdir()
     (full / "mine").write_text("mine")
@@ -298,18 +305,18 @@ def one_command(install):
     with serving(line, project.root, install.env) as (address, said):
         assert any("0001_create_notes" in each for each in said), said
         guests(address, True)
-        tried["servers"] += 1
+        count("servers")
     while_closing(lambda: shutil.rmtree(project.root / ".kscript/services"))
     assert not (project.root / ".kscript/services").exists()
     opened(project.root)
     with serving(line, project.root, install.env) as (address, said):
         assert any("0001_create_notes" in each for each in said), said
         notes(address, "Milk", True)
-        tried["servers"] += 1
+        count("servers")
     with serving(line, project.root, install.env) as (address, said):
         assert not any("0001_create_notes" in each for each in said), said
         assert "Milk" in ask(address, "/api/notes")[1]
-        tried["servers"] += 1
+        count("servers")
     made = project.root / ".kscript/services"
     settings = json.loads((made / "kscript-services.json").read_text(encoding="utf-8"))
     assert sorted(settings) == ["database", "jobs"], settings
@@ -341,12 +348,12 @@ def one_command(install):
     env = install.env | {"KSCRIPT_ENV": "prod"}
     with serving([str(closed), "--serve", "--listen", "127.0.0.1:0", "--service", str(program)], install.work, env) as (address, _):
         guests(address, True)
-        tried["built programs"] += 1
+        count("built programs")
     built = project.root.with_name(f"shop-built{SUFFIX}")
     project.run("build", "main.kscript", "--out", str(built), "--locked")
     with serving([str(built), "--serve", "--listen", "127.0.0.1:0", "--service", str(program)], install.work, env) as (address, _):
         notes(address, "Bread", True)
-        tried["built programs"] += 1
+        count("built programs")
 
 
 def at_a_terminal(install):
@@ -374,7 +381,7 @@ def at_a_terminal(install):
             shown += part
         assert os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == 0, shown.decode()
         os.close(terminal)
-        tried["times asked at a terminal"] += 1
+        count("times asked at a terminal")
         return install.work / name
 
     def files(root):
@@ -403,7 +410,7 @@ def plan_of(project, target, database):
     assert again["file"].endswith(file) and (project.root / file).read_text(encoding="utf-8") == text
     assert project.run("fmt", file, "--env", "dev")["formatted"] == text
     project.run("check", "main.kscript", "--locked")
-    tried["plans"] += 1
+    count("plans")
     return made, plan
 
 
@@ -482,7 +489,7 @@ def fake_docker(project, plan, name):
 
 def deployments(install, quick):
     """`make docker` and `make deploy` for every target, with every database."""
-    for database in ["sqlite"] if quick else DATABASES:
+    def one(database):
         cache = database == "sqlite"
         base = Project(install, f"base-{database}", "--api", "--database", database, *(["--cache"] if cache else []))
         for target in ["docker", "server", "fly", "kubernetes", "systemd"]:
@@ -520,6 +527,9 @@ def deployments(install, quick):
                 assert plan["program"] == program and all(name in " ".join(made["notes"]) for name in plan["required"])
             if target == "server" and database == "sqlite":
                 as_the_image_does(project)
+
+    with ThreadPoolExecutor(len(DATABASES)) as pool:
+        list(pool.map(one, ["sqlite"] if quick else DATABASES))
     # Each file that lets everybody change the data is named, also a route that asks nobody.
     open_ = Project(install, "open", "--api")
     routes = open_.root / "routes/api.kscript"
@@ -543,7 +553,7 @@ def deployments(install, quick):
     # Two places to deploy to, and still one that `kscript serve` means.
     with serving([str(install.cli), "serve", "--port", "0", "--service", "local"], new.root, install.env) as (address, _):
         notes(address, "Milk", False)
-        tried["servers"] += 1
+        count("servers")
     new.run("deploy", "--env", "production", "--plan")
 
 
@@ -563,7 +573,7 @@ def as_the_image_does(project):
         subprocess.run([bin_ / f"migrate{SUFFIX}", "--service", service], cwd=empty, env=env, check=True, capture_output=True, timeout=60)
         with serving([str(bin_ / f"worker{SUFFIX}"), "--serve", "--listen", "127.0.0.1:0", "--service", service], empty, env) as (address, _):
             notes(address, text, False)
-    tried["built programs"] += 2
+    count("built programs", 2)
 
 
 SETUPS = '''import "kscript/run" as environment
@@ -589,18 +599,18 @@ def production(install):
     line = ["serve", "--port", "0", "--service", "local"]
     for name in ("live", "production"):
         assert project.run(*line, "--env", name, status=1)["code"] == "KS_LOCAL_SERVICE", name
-        tried["refusals"] += 1
+        count("refusals")
     values = project.root / ".env"
     values.write_text("KSCRIPT_ENV=live\n")
     values.chmod(0o600)
     assert project.run(*line, status=1)["code"] == "KS_LOCAL_SERVICE"
-    tried["refusals"] += 1
+    count("refusals")
     values.unlink()
     # Refused before anything was made or migrated.
     assert not made.exists()
     with serving([str(install.cli), *line], project.root, install.env) as (address, _):
         notes(address, "Milk", False)
-        tried["servers"] += 1
+        count("servers")
 
 
 def without_a_store(install):
@@ -615,7 +625,7 @@ def without_a_store(install):
             assert ask(address, "/api/health") == (200, "ok") and ask(address, "/api/hello/Joan") == (200, "Hello Joan")
             status, page = ask(address, "/?name=%3Cb%3E")
             assert status == 200 and "<h1>Hello &lt;b&gt;</h1>" in page, page
-            tried["servers"] += 1
+            count("servers")
     # The port that was chosen, with no flag to repeat.
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -623,7 +633,7 @@ def without_a_store(install):
     own = Project(install, "port", "--api", "--database", "none", "--port", str(port))
     with serving([str(install.cli), *own.made["next"][-1].split()[1:]], own.root, install.env) as (address, _):
         assert address.endswith(f":{port}") and ask(address, "/api/health") == (200, "ok"), address
-        tried["servers"] += 1
+        count("servers")
 
 
 @contextmanager
@@ -679,7 +689,7 @@ def postgres(install, given):
         values.write_text(f"DATABASE_URL=postgresql://app@{place}\nDATABASE_PASSWORD={password}\n")
         found = project.run(*line[1:], status=1)
         assert found["code"] == "KS_LOCAL_SERVICE" and password not in json.dumps(found), found
-        tried["refusals"] += 1
+        count("refusals")
     values.write_text(text)
     values.chmod(0o600)
     with database(given, password) as url:
@@ -693,7 +703,7 @@ def postgres(install, given):
         settings = project.root / ".kscript/services/kscript-services.json"
         assert settings.stat().st_mode & 0o777 == 0o600
         assert not (settings.parent / "database.sqlite").exists()
-        tried["servers with PostgreSQL"] += 1
+        count("servers with PostgreSQL")
 
 
 def main():
@@ -707,14 +717,21 @@ def main():
         return
     with tempfile.TemporaryDirectory() as tmp:
         install = Install(Path(args.cli).resolve(), Path(args.provider).resolve(), Path(tmp).resolve())
-        refusals(install)
-        one_command(install)
-        production(install)
-        without_a_store(install)
-        postgres(install, args.postgres)
+        # It forks, so it goes before any thread.
         at_a_terminal(install)
-        deployments(install, args.quick)
-        matrix(install, args.quick)
+
+        def small():
+            refusals(install)
+            one_command(install)
+            production(install)
+            without_a_store(install)
+            postgres(install, args.postgres)
+
+        # Each makes projects with names of its own.
+        with ThreadPoolExecutor(3) as pool:
+            for running in [pool.submit(small), pool.submit(deployments, install, args.quick),
+                            pool.submit(matrix, install, args.quick)]:
+                running.result()
     print("; ".join(f"{count} {what}" for what, count in tried.items()))
 
 
