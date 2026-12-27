@@ -103,6 +103,7 @@ class Workflow(unittest.TestCase):
         # job to branch.yml or, when it does not belong there, to this list.
         self.assertEqual(jobs["required"] - jobs["branch"], {
             "discover", "build", "catalog", "programs", "versions", "companions", "cost",
+            "service-plan", "service-shards", "service-relay",
             "desktop-intel", "desktop-intel-window", "desktop-intel-host",
             "host", "ci-ok", "tag", "publish", "companion-linux-build", "compiler-tests", "linux-packages"})
         for job in ("libraries", "services", "desktop"):
@@ -112,6 +113,9 @@ class Workflow(unittest.TestCase):
             section = " ".join(" ".join(re.search(rf"(?ms)^  {name}:$(.*?)(?=^  [\w-]+:$|\Z)", code)[1].split()) + " - "
                                for name in names)
             commands = set(re.findall(r"(?:cargo (?:test|build|clippy)|bash tools/\w+\.sh) .*?(?= - | \(| \w+: | \|\| |$)", section))
+            if job == "services":
+                from scurry_services import COMMAND
+                commands.add(" ".join(COMMAND))
             self.assertGreaterEqual(len(commands), 2, job)
             for command in commands:
                 command = command.replace("target/native/kscript-services-linux-x64", "target/native/release/kscript-services")
@@ -128,50 +132,37 @@ class Workflow(unittest.TestCase):
             required = re.search(r"needs: \[(.*?)\]", job(gate))[1].split(", ")
             self.assertIn("companion-linux", required)
             self.assertIn("services", required)
-        services = job("services")
-        self.assertIn("companion-linux-build", re.search(r"needs: \[(.*?)\]", services)[1].split(", "))
-        self.assertIn("name: native-linux-x64", services)
-        self.assertIn("part: [deaths, generators, queues, rest]", services)
-        self.assertIn("python3 -B examples/relay/check.py toolchain/target/release/kscript "
-                      "target/native/kscript-services-linux-x64", services)
-        self.assertIn("KSCRIPT_TEST_PART: ${{ matrix.part }}", services)
-        self.assertNotIn("continue-on-error", services)
+        shards = job("service-shards")
+        self.assertIn("needs: [discover, catalog, companion-linux-build, host, service-plan]", shards)
+        for anchor in ("service-compiler", "service-native", "service-host"):
+            self.assertIn(f"*{anchor}", shards)
+        self.assertIn("name: native-linux-x64", job("service-relay"))
+        self.assertIn("name: library-catalog", shards)
+        self.assertIn("fail-fast: false", shards)
+        for name, role in (("service-plan", "producer"), ("service-shards", "worker"), ("services", "verify")):
+            self.assertIn("uses: orimovo/scurry@beta", job(name))
+            self.assertIn(f"role: {role}", job(name))
+            self.assertIn("config-file: .scurry/services.yml", job(name))
+            self.assertNotIn("continue-on-error", job(name))
 
     def test_relay_runs_once_and_both_failures_block_the_job(self):
         workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
-        services = workflow.split("\n  services:\n")[1].split("\n  cost:\n")[0]
-        script = textwrap.dedent(services.split("        run: |\n")[1].split("\n\n")[0])
-        # Each side waits for the other to start. A serial run would time out.
-        for part, worker, relay in (("deaths", 0, 0), ("deaths", 3, 0), ("deaths", 0, 5),
-                                    ("generators", 0, 0), ("queues", 0, 0), ("rest", 0, 0)):
-            with self.subTest(part=part, worker=worker, relay=relay), tempfile.TemporaryDirectory() as folder:
+        relay = workflow.split("\n  service-relay:\n")[1].split("\n  service-shards:\n")[0]
+        self.assertNotIn("matrix:", relay)
+        self.assertNotIn("KSCRIPT_CATALOG", relay)
+        self.assertEqual(workflow.count("python3 -B examples/relay/check.py"), 1)
+        self.assertIn("needs: [service-plan, service-shards, service-relay]", workflow)
+        script = textwrap.dedent(relay.split("      - run: |\n")[1])
+        for code in (0, 5):
+            with self.subTest(code=code), tempfile.TemporaryDirectory() as folder:
                 root = Path(folder)
-                for name in ("target/native", "tools", "examples/relay"):
+                for name in ("target/native", "toolchain/target/release", "examples/relay"):
                     (root / name).mkdir(parents=True)
                 (root / "target/native/kscript-services-linux-x64").touch()
-                (root / "tools/test_services.sh").write_text("""
-                    touch worker
-                    if [[ "$KSCRIPT_TEST_PART" == deaths ]]; then
-                        until [[ -f relay ]]; do (( SECONDS < 3 )) || exit 9; sleep 0.01; done
-                    fi
-                    exit "$WORKER"
-                """)
-                (root / "examples/relay/check.py").write_text(textwrap.dedent("""
-                    import os, pathlib, time
-                    pathlib.Path("relay").touch()
-                    assert "KSCRIPT_CATALOG" not in os.environ
-                    started = time.monotonic()
-                    while not pathlib.Path("worker").exists():
-                        assert time.monotonic() - started < 3
-                        time.sleep(0.01)
-                    raise SystemExit(int(os.environ["RELAY"]))
-                """))
-                env = dict(os.environ, KSCRIPT_TEST_PART=part, KSCRIPT_CATALOG="catalog",
-                           WORKER=str(worker), RELAY=str(relay))
-                result = subprocess.run(["bash", "-c", script], cwd=root, env=env, timeout=5)
-                self.assertEqual(result.returncode, worker or relay)
-                self.assertTrue((root / "worker").exists())
-                self.assertEqual((root / "relay").exists(), part == "deaths")
+                (root / "toolchain/target/release/kscript").touch()
+                (root / "examples/relay/check.py").write_text(f"raise SystemExit({code})")
+                result = subprocess.run(["bash", "-e", "-c", script], cwd=root, timeout=5)
+                self.assertEqual(result.returncode, code)
 
     def test_a_host_handed_on_is_of_the_compiler_under_test(self):
         workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
@@ -276,10 +267,14 @@ fi
         lists = (ROOT / "tools/test_list.sh").read_text()
         parts = {*re.findall(r'(?m)^list_(\w+)="tests/', lists), "rest"}
         self.assertEqual(len(parts), 4)
-        for name in ("libraries", "branch"):
-            workflow = (ROOT / f".github/workflows/{name}.yml").read_text()
-            matrix = re.search(r"(?m)^        part: \[(.*)\]$", workflow)[1]
-            self.assertEqual(set(matrix.split(", ")), parts, name)
+        branch = (ROOT / ".github/workflows/branch.yml").read_text()
+        matrix = re.search(r"(?m)^        part: \[(.*)\]$", branch)[1]
+        self.assertEqual(set(matrix.split(", ")), parts)
+        full = (ROOT / ".github/workflows/libraries.yml").read_text()
+        config = (ROOT / ".scurry/services.yml").read_text()
+        indices = re.search(r"(?m)^        index: \[(.*)\]$", full)[1]
+        count = int(re.search(r"(?m)^workers: (\d+)$", config)[1])
+        self.assertEqual(list(map(int, indices.split(", "))), list(range(count)))
 
     def test_only_the_required_run_reports_the_required_check(self):
         # The queue and GitHub find a check by its name, so a smaller run with a

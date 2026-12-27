@@ -557,66 +557,95 @@ jobs:
           "$RUNNER_TEMP/browser/node_modules/.bin/playwright" install --with-deps chromium firefox webkit
           NODE_PATH="$RUNNER_TEMP/browser/node_modules" python3 -B tests/live.py toolchain/target/release/kscript --browser-only
 
-  # The tests of the native service, with a private PostgreSQL socket and a
-  # Redis. Linux only. They take long, so tools/test_list.sh has parts of them.
-  services:
-    needs: [discover, catalog, companion-linux-build, host]
-    env:
-      KSCRIPT_CATALOG: ${{ github.workspace }}/target/catalog/kscript-libraries-v1.json
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [deaths, generators, queues, rest]
+  # Enumerate from the existing service script while its binaries build.
+  service-plan:
+    needs: discover
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - &service-source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: orimovo/scurry@beta
+        with:
+          role: producer
+          group: services
+          config-file: .scurry/services.yml
+
+  # Run the real pairing and five-minute idle assertions as soon as both
+  # binaries exist. They neither use the catalogue nor share a test store.
+  service-relay:
+    needs: [discover, companion-linux-build, host]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - *service-source
+      - &service-compiler
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: orimovo/kscript-lang
           ref: ${{ needs.discover.outputs.compiler }}
           path: toolchain
           persist-credentials: false
+      - &service-native
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: native-linux-x64
+          path: target/native
+      - &service-host
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: host-linux-x64-${{ needs.discover.outputs.compiler }}
+          path: toolchain/target/release
+      - run: |
+          chmod +x toolchain/target/release/kscript*
+          chmod 700 target/native/kscript-services-linux-x64
+          python3 -B examples/relay/check.py toolchain/target/release/kscript target/native/kscript-services-linux-x64
+
+  service-shards:
+    needs: [discover, catalog, companion-linux-build, host, service-plan]
+    permissions:
+      actions: read
+      contents: read
+    env:
+      KSCRIPT_CATALOG: ${{ github.workspace }}/target/catalog/kscript-libraries-v1.json
+      STABLE_EDITOR: ${{ inputs.stable_editor }}
+      COMPILER_VERSION: ${{ needs.discover.outputs.version }}
+    strategy:
+      fail-fast: false
+      matrix:
+        index: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - *service-source
+      - *service-compiler
+      - *service-native
+      - *service-host
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: library-catalog
           path: target/catalog
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: native-linux-x64
-          path: target/native
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: host-linux-x64-${{ needs.discover.outputs.compiler }}
-          path: toolchain/target/release
-      # An artifact loses it.
       - run: chmod +x toolchain/target/release/kscript*
-      - name: Test the packaged service and an application with a private PostgreSQL socket
-        shell: bash
-        env:
-          KSCRIPT_TEST_PART: ${{ matrix.part }}
-          STABLE_EDITOR: ${{ inputs.stable_editor }}
-          COMPILER_VERSION: ${{ needs.discover.outputs.version }}
-        # Run the real 30 s pairing and 5 min idle checks on one runner
-        # alongside independent service tests. Both results gate publication.
-        run: |
-          set -euo pipefail
-          relay=""
-          if [[ "$KSCRIPT_TEST_PART" == deaths ]]; then
-            chmod 700 target/native/kscript-services-linux-x64
-            (
-              unset KSCRIPT_CATALOG STABLE_EDITOR COMPILER_VERSION KSCRIPT_TEST_PART
-              python3 -B examples/relay/check.py toolchain/target/release/kscript target/native/kscript-services-linux-x64
-              echo "Relay passed in ${SECONDS}s"
-            ) &
-            relay=$!
-          fi
-          status=0
-          bash tools/test_services.sh toolchain/target/release/kscript target/native/kscript-services-linux-x64 || status=$?
-          if [[ -n "$relay" ]]; then wait "$relay" || status=$?; fi
-          exit "$status"
+      - uses: orimovo/scurry@beta
+        with:
+          role: worker
+          group: services
+          config-file: .scurry/services.yml
+          index: ${{ matrix.index }}
+
+  services:
+    needs: [service-plan, service-shards, service-relay]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - *service-source
+      - uses: orimovo/scurry@beta
+        with:
+          role: verify
+          group: services
+          config-file: .scurry/services.yml
 
   # What the web libraries cost a deployed application: instructions to start and
   # for each request, and memory, against the baseline of the compiler that this
@@ -669,7 +698,7 @@ jobs:
   # The one check the shared Mergify queue requires (orimovo/mergify-config).
   ci-ok:
     if: always()
-    needs: [discover, build, catalog, companion-linux-build, companion-linux, companions, host, desktop, desktop-intel-window, desktop-intel-host, desktop-intel, programs, libraries, compiler-tests, linux-packages, services, cost, versions]
+    needs: [discover, build, catalog, companion-linux-build, companion-linux, companions, host, desktop, desktop-intel-window, desktop-intel-host, desktop-intel, programs, libraries, compiler-tests, linux-packages, service-plan, service-shards, service-relay, services, cost, versions]
     permissions:
       actions: read
     runs-on: ubuntu-24.04

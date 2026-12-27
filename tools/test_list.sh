@@ -59,6 +59,14 @@ list_python() {
         case " $list_queues " in *" $arg "*) part=queues ;; esac ;;
     esac
   done
+  # Use the same command names for discovery, selection and success receipts.
+  if [[ -n "${KSCRIPT_SERVICE_LIST:-}" ]]; then
+    [[ "$name" == tools/* ]] || printf '%s\n' "$name" >> "$KSCRIPT_SERVICE_LIST"
+    return 0
+  fi
+  if [[ -n "${KSCRIPT_SERVICE_SELECTION:-}" && "$name" != tools/* ]]; then
+    grep -Fxq -- "$name" "$KSCRIPT_SERVICE_SELECTION" || return 0
+  fi
   # What a list builds with its own tools, every part needs.
   if [[ -n "${KSCRIPT_TEST_PART:-}" && "$name" != tools/* && "$part" != "$KSCRIPT_TEST_PART" ]]; then
     list_skipped=$((list_skipped + 1))
@@ -67,6 +75,9 @@ list_python() {
   list_python3 "$@" || code=$?
   took=$((SECONDS - begun))
   [[ $code == 0 ]] || word=fail
+  if [[ $code == 0 && -n "${KSCRIPT_SERVICE_TIMINGS:-}" && "$name" != tools/* ]]; then
+    printf '%s\t%s\n' "$took" "$name" >> "$KSCRIPT_SERVICE_TIMINGS"
+  fi
   list_times+="$took s  $name"$'\n'
   # To stderr: what a test prints is read by the caller of the list.
   echo "$word  $took s  $name" >&2

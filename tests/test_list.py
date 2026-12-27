@@ -1,5 +1,6 @@
 """tools/test_list.sh, with made-up lists, in the bash of this system."""
 
+import json
 import os
 from pathlib import Path
 import shutil
@@ -37,6 +38,38 @@ class Lists(unittest.TestCase):
             said.append(done.stderr.decode())
         ran = self.root / "ran"
         return done.returncode, ran.read_text(encoding="utf-8").split() if ran.exists() else []
+
+    def test_scurry_selects_only_assigned_commands_and_rejects_failure(self):
+        selected, timings = self.root / "selected", self.root / "timings"
+        commands = """export KSCRIPT_SERVICE_SELECTION=selected KSCRIPT_SERVICE_TIMINGS=timings
+python3 -B tests/other.py
+python3 -B tests/bad.py
+python3 -B tests/worker_deaths.py"""
+        selected.write_text("tests/other.py\ntests/worker_deaths.py\n")
+        wanted = ["tests/other.py", "tests/worker_deaths.py"]
+        self.assertEqual(self.run_list(commands), (0, wanted))
+        self.assertEqual([row.split("\t")[1] for row in timings.read_text().splitlines()], wanted)
+        selected.write_text("tests/bad.py\n")
+        self.assertEqual(self.run_list(commands), (7, []))
+        self.assertNotIn("bad.py", timings.read_text())
+
+    def test_scurry_inventory_covers_the_service_list_and_all_generator_cases(self):
+        sys.path.insert(0, str(HELPER.parent))
+        self.addCleanup(sys.path.pop, 0)
+        from scurry_services import inventory
+        root = HELPER.parent.parent
+        names = set(inventory())
+        # The historical timings pin the 99 original commands, including all
+        # storage entries. New checks are discovered without a timing sample.
+        seed = json.loads((root / ".scurry/services.json").read_text())
+        self.assertTrue(seed.keys() <= names, seed.keys() - names)
+        generators = {name for name in names if name.startswith("tests/make_files.py")}
+        self.assertEqual(len(generators), 11)
+        self.assertIn("tests/make_files.py --only=served", generators)
+        self.assertIn("tests/storage.py --entry storage-claim.test.kscript --nested-loops", names)
+        self.assertIn("tests/real_images.py", names)
+        self.assertIn("tests/search_server.py --real", names)
+        self.assertIn("tests/worker_deaths.py", names)
 
     def test_the_parts_together_run_every_test_once(self):
         names = ["tests/real_images.py", "tests/other.py", "tests/search_server.py", "tests/client_waits.py",
