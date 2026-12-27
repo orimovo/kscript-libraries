@@ -2479,7 +2479,52 @@ export fn escape(text: string): string {
 
 // What `highlight` marks in each language. Comments and strings come first, so
 // that a word inside them is not marked again.
-fn marksOf(code: string, language: string): list => match {javascript: "js", ts: "js", typescript: "js", shell: "sh", bash: "sh", python: "py"}->get(language) ?? language {
+struct Mark {
+    start: int
+    end: int
+    text: string
+}
+
+// A tag is its name, its quoted values and its end. A comment comes first.
+fn htmlMarks(code: string): list {
+    var marks: list = []
+    for found in code->findAll(/<!--[\s\S]*?(-->|$)|<![A-Za-z][^>]*>|<\/?[A-Za-z][^\s\/<>]*(\s+[^\s"'=<>\/]+(\s*=\s*("[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*\s*\/?>/) {
+        if found.text->startsWith("<!") {
+            marks = marks->push(found)
+            continue
+        }
+        let name = found.text->findAll(/^<\/?[^\s\/<>]+/)[0]
+        let close = found.text->endsWith("/>") ? 2 : 1
+        marks = marks->push(Mark(start: found.start, end: found.start + name.end, text: name.text))
+        for value in found.text->findAll(/"[^"]*"|'[^']*'/) {
+            marks = marks->push(Mark(start: found.start + value.start, end: found.start + value.end, text: value.text))
+        }
+        marks = marks->push(Mark(start: found.end - close, end: found.end, text: found.text->slice(found.text.length - close)))
+    }
+    return marks
+}
+
+// `a:hover {` is a selector and `color:red;` a declaration: a block opens after
+// the first one. Only the next 200 characters are looked at.
+fn cssMarks(code: string): list {
+    var marks: list = []
+    for found in code->findAll(/\/\*[\s\S]*?(\*\/|$)|"(\\.|[^"\\\n])*"|'(\\.|[^'\\\n])*'|@[\w-]+|!important\b|#[0-9a-fA-F]{3,8}\b|-*[A-Za-z_][\w-]*[ \t]*:|\b\d[\w.%]*|[A-Za-z_][\w-]*/) {
+        let first = found.text->slice(0, 1)
+        if found.text->endsWith(":") {
+            if code->slice(found.end, (found.end + 200)->min(code.length))->findAll(/^[^{};]*\{/).length == 0 {
+                let name = found.text->slice(0, found.text.length - 1)->trim()
+                marks = marks->push(Mark(start: found.start, end: found.start + name.length, text: name))
+            }
+        } else if "/\"'@!#0123456789"->contains(first) {
+            marks = marks->push(found)
+        }
+    }
+    return marks
+}
+
+fn marksOf(code: string, language: string): list => match {javascript: "js", ts: "js", typescript: "js", shell: "sh", bash: "sh", python: "py", htm: "html"}->get(language) ?? language {
+    "html" => htmlMarks(code),
+    "css" => cssMarks(code),
     "kscript" => code->findAll(/\/\/[^\n]*|\/\*[\s\S]*?(\*\/|$)|"(\\.|[^"\\\n])*"|'(\\.|[^'\\\n])*'|\b(any|async|await|break|case|catch|const|continue|echo|else|enum|error|export|false|finally|fn|for|if|import|in|interface|let|match|not|null|or|and|return|struct|throw|true|try|type|var|view|while)\b|\b\d[\w.]*/),
     "js" => code->findAll(/\/\/[^\n]*|\/\*[\s\S]*?(\*\/|$)|"(\\.|[^"\\\n])*"|'(\\.|[^'\\\n])*'|`(\\[\s\S]|[^`\\])*`|\b(async|await|break|case|catch|class|const|continue|default|delete|else|export|extends|false|finally|for|from|function|if|import|in|instanceof|interface|let|new|null|of|return|static|switch|this|throw|true|try|type|typeof|undefined|var|void|while|yield)\b|\b\d[\w.]*/),
     "json" => code->findAll(/"(\\.|[^"\\\n])*"|\b(true|false|null)\b|\b\d[\w.+-]*/),
@@ -2489,7 +2534,14 @@ fn marksOf(code: string, language: string): list => match {javascript: "js", ts:
     any => [],
 }
 
-fn markKind(text: string): string {
+fn markKind(text: string, language: string): string {
+    if language == "css" {
+        // `#fff` is a colour here and `--gap` a name.
+        if text->startsWith("/*") => return "comment"
+        if "#0123456789"->contains(text->slice(0, 1)) => return "number"
+        return "\"'"->contains(text->slice(0, 1)) ? "string" : "keyword"
+    }
+    if text->startsWith("<!--") => return "comment"
     if text->startsWith("//") or text->startsWith("/*") or text->startsWith("--") or text->startsWith("#") => return "comment"
     if text->endsWith("#") and text.length == 2 => return "text"
     let first = text->slice(0, 1)
@@ -2510,7 +2562,7 @@ view Highlighted(language: string, pieces: list<Piece>) {
 }
 
 /// Source code as markup a view takes, with `keyword`, `string`, `number` and `comment` spans. It knows kscript, js, ts, json,
-/// sql, sh and python; another language is shown with no spans. Throws MarkdownError from 20,000 characters or 5,000 marks.
+/// sql, sh, python, html and css; another language is shown with no spans. Throws MarkdownError from 20,000 characters or 5,000 marks.
 export fn highlight(code: string, language: string): view.Html {
     if code.length > 19999 => throw MarkdownError "Expected at most 19,999 characters of code"
     let name = language->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789+#-") ? language : ""
@@ -2520,7 +2572,7 @@ export fn highlight(code: string, language: string): view.Html {
     var at = 0
     for mark in marks {
         if mark.start > at { pieces = pieces->push(Piece(kind: "text", text: code->slice(at, mark.start))) }
-        pieces = pieces->push(Piece(kind: markKind(mark.text), text: mark.text))
+        pieces = pieces->push(Piece(kind: markKind(mark.text, name), text: mark.text))
         at = mark.end
     }
     if at < code.length { pieces = pieces->push(Piece(kind: "text", text: code->slice(at))) }

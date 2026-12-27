@@ -32,6 +32,14 @@ assert(marked("if [ $# -gt 1 ]; then echo '#'; fi # done", "sh")->contains("<spa
 assert(not marked("echo $#", "sh")->contains("comment"))
 assert(marked('echo "#a" \'#b\'', "sh")->contains("<span class=\"string\">&quot;#a&quot;</span> <span class=\"string\">&#39;#b&#39;</span>"))
 assert(marked("def f(): return 'a' # b", "python")->contains("<span class=\"keyword\">def</span>"))
+// A tag is marked as its name and end, with each quoted value.
+let tags = marked("<a href=\"/x\" hidden>it's</a><br/><!-- <b> -->", "html")
+assert(tags->contains("<span class=\"keyword\">&lt;a</span> href=<span class=\"string\">&quot;/x&quot;</span> hidden<span class=\"keyword\">&gt;</span>it&#39;s<span class=\"keyword\">&lt;/a</span><span class=\"keyword\">&gt;</span>"))
+assert(tags->contains("<span class=\"keyword\">/&gt;</span><span class=\"comment\">&lt;!-- &lt;b&gt; --&gt;</span></code>"))
+assert(marked("1 < 2 and \"no tag\"", "htm") == "<pre><code class=\"language-htm\">1 &lt; 2 and &quot;no tag&quot;</code></pre>")
+let css = marked("@media screen \{ a:hover \{ color: #fff; --gap:2px !important } } /* x: 1; */", "css")
+assert(css->contains("<span class=\"keyword\">@media</span> screen &#123; a:hover &#123; <span class=\"keyword\">color</span>: <span class=\"number\">#fff</span>; <span class=\"keyword\">--gap</span>:<span class=\"number\">2px</span> <span class=\"keyword\">!important</span>"))
+assert(css->contains("<span class=\"comment\">/* x: 1; */</span>"))
 // Text in a language it does not know is shown, and nothing is marked.
 assert(marked("<b> let 1", "brainfuck") == "<pre><code class=\"language-brainfuck\">&lt;b&gt; let 1</code></pre>")
 assert(marked("<i>", "\"><x")->startsWith("<pre><code>"))

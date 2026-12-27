@@ -47,7 +47,7 @@ echo md.highlight("let n = 2 // twice", "kscript")->toString()
 echo md.render("Note: " + md.escape("*not* bold"))   // <p>Note: *not* bold</p>
 ```
 
-`highlight` puts each keyword, string, number and comment in a `span` of that class name; your style sheet gives the colours. It knows `kscript`, `js` (`ts`), `json`, `sql`, `sh` (`bash`) and `python`. Another language is shown with no spans. It marks by the look of the words and does not parse the code. At most 19,999 characters and 4,999 marks, else `MarkdownError`.
+`highlight` puts each keyword, string, number and comment in a `span` of that class name; your style sheet gives the colours. It knows `kscript`, `js` (`ts`), `json`, `sql`, `sh` (`bash`), `python`, `html` (`htm`) and `css`. In HTML it marks comments, tag names and quoted values; in CSS comments, strings, numbers, colours, at-rules and property names. Another language is shown with no spans. It marks by the look of the words and does not parse the code. At most 19,999 characters and 4,999 marks, else `MarkdownError`.
 
 ## Pages with front matter
 
