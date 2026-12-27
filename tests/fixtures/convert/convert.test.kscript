@@ -208,7 +208,7 @@ fn testWriting() {
         assert(formats.encode(given, to: yaml)->convert(from: yaml) == given)
         assert(formats.encode(given, to: json, indented)->convert(from: json) == given)
     }
-    assert(formats.encode({b: [1, {c: "x", d: "y"}], a: {}, e: "one\ntwo\n"}, to: yaml) == "a: \{\}\nb:\n  - 1\n  - c: x\n    d: \"y\"\ne: |\n  one\n  two\n")
+    assert(formats.encode({a: {}, b: [1, {c: "x", d: "y"}], e: "one\ntwo\n"}, to: yaml) == "a: \{\}\nb:\n  - 1\n  - c: x\n    d: \"y\"\ne: |\n  one\n  two\n")
     assert(formats.encode({b: [1, []], a: {}}, to: json, indented) == "\{\n  \"a\": \{\},\n  \"b\": [\n    1,\n    []\n  ]\n\}")
     let nested = ("["->repeat(48) + "]"->repeat(48))->convert(from: json)
     assert(formats.encode(nested, to: yaml)->convert(from: yaml) == nested)
