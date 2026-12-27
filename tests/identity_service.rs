@@ -650,7 +650,7 @@ fn ed25519_matches_rfc_8032_with_text_messages() {
         let (private, key, signature) = (b64(seed), b64(public), b64(signature));
         assert_eq!(
             crypto(&args(&["crypto.signEd25519", &private, message])).unwrap(),
-            [signature.clone()]
+            std::slice::from_ref(&signature)
         );
         for key in [key.clone(), ssh_line(public, ""), ssh_line(public, " relay@example.test")] {
             assert_eq!(
@@ -695,7 +695,7 @@ fn ed25519_changed_message_key_or_signature_is_false() {
 
 #[test]
 fn ed25519_malformed_or_foreign_keys_are_refused_without_echo() {
-    let (_, public, message, signature) = VECTORS[1];
+    let (_, public, _, signature) = VECTORS[1];
     let signature = b64(signature);
     let rsa = format!("ssh-rsa {}", b64("000000077373682d727361"));
     let wrong_type = format!(
