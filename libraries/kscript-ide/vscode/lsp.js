@@ -136,6 +136,7 @@ function client(executable, { publish, watch, onFailure, folders, extra, trace }
         capabilities: {
           workspace: {
             fileOperations: { willRename: true },
+            workspaceEdit: { documentChanges: true, resourceOperations: ['create'] },
             didChangeWatchedFiles: { dynamicRegistration: folders.length > 0 },
           },
           textDocument: {
