@@ -100,7 +100,9 @@ class Workflows(unittest.TestCase):
         # The service verifier and program packager must both block a tag.
         self.assertLessEqual({"programs", "services"}, waits)
         self.assertEqual(needs("services"), {"service-plan", "service-shards", "service-relay"})
-        covered = waits | needs("programs") | needs("services") | {"discover", "build"}
+        self.assertIn("mac-packages", waits)
+        self.assertEqual(needs("mac-packages"), {"mac-package-host", "mac-package-shards"})
+        covered = waits | needs("mac-packages") | needs("programs") | needs("services") | {"discover", "build"}
         self.assertEqual(needs("ci-ok") - covered, set())
         self.assertLessEqual({"services", "cost", "desktop"}, waits)
         self.assertIn("python3 -B examples/relay/check.py ", job("libraries", "service-relay"))

@@ -1,4 +1,4 @@
-"""Schedule the existing service commands by their test_list.sh names."""
+"""Schedule service and package commands by their test_list.sh names."""
 import json
 import os
 from pathlib import Path
@@ -10,32 +10,32 @@ COMMAND = ["bash", "tools/test_services.sh", "toolchain/target/release/kscript",
            "target/native/kscript-services-linux-x64"]
 
 
-def inventory():
+def inventory(command=COMMAND):
     with tempfile.TemporaryDirectory() as folder:
         listing = Path(folder) / "inventory"
         env = dict(os.environ, KSCRIPT_SERVICE_LIST=str(listing), KSCRIPT_CATALOG="catalogue")
-        subprocess.run(COMMAND, env=env, check=True)
+        subprocess.run(command, env=env, check=True)
         names = listing.read_text().splitlines()
         if not names or len(set(names)) != len(names):
-            raise ValueError("Empty or duplicate service tests")
+            raise ValueError("Empty or duplicate tests")
         return dict.fromkeys(names, {})
 
 
-def execute(selected):
+def execute(selected, command=COMMAND):
     with tempfile.TemporaryDirectory() as folder:
         inputs = Path(folder) / "selected"
         report = Path(folder) / "timings"
         inputs.write_text("".join(name + "\n" for name in selected))
         env = dict(os.environ, KSCRIPT_SERVICE_SELECTION=str(inputs), KSCRIPT_SERVICE_TIMINGS=str(report))
-        subprocess.run(COMMAND, env=env, check=True)
+        subprocess.run(command, env=env, check=True)
         durations = {}
         for line in report.read_text().splitlines():
             seconds, name = line.split("\t", 1)
             if name in durations:
-                raise ValueError(f"Duplicate service result: {name}")
+                raise ValueError(f"Duplicate test result: {name}")
             durations[name] = float(seconds)
         if set(selected) != durations.keys():
-            raise ValueError(f"Service coverage mismatch: {set(selected) ^ durations.keys()}")
+            raise ValueError(f"Test coverage mismatch: {set(selected) ^ durations.keys()}")
         return durations
 
 

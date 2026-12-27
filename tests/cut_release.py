@@ -90,7 +90,7 @@ class Workflow(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
         self.assertIn('"$RELEASE_SHA" != "$GITHUB_SHA"', workflow)
         tag = workflow.split("\n  tag:\n")[1].split("\n  publish:\n")[0]
-        self.assertIn("needs: [libraries, compiler-tests, linux-packages, services, cost, host, desktop, desktop-intel-window, desktop-intel-host, desktop-intel, programs, versions, companion-linux]", tag)
+        self.assertIn("needs: [libraries, mac-packages, compiler-tests, linux-packages, services, cost, host, desktop, desktop-intel-window, desktop-intel-host, desktop-intel, programs, versions, companion-linux]", tag)
         self.assertIn("inputs.release_sha == github.sha", tag)
         self.assertIn("github.ref == 'refs/heads/main'", tag)
 
@@ -103,6 +103,7 @@ class Workflow(unittest.TestCase):
         # job to branch.yml or, when it does not belong there, to this list.
         self.assertEqual(jobs["required"] - jobs["branch"], {
             "discover", "build", "catalog", "programs", "versions", "companions", "cost",
+            "mac-package-host", "mac-package-shards", "mac-packages",
             "service-plan", "service-shards", "service-relay",
             "desktop-intel", "desktop-intel-window", "desktop-intel-host",
             "host", "ci-ok", "tag", "publish", "companion-linux-build", "compiler-tests", "linux-packages"})
@@ -176,7 +177,20 @@ class Workflow(unittest.TestCase):
             return re.search(rf"(?ms)^  {name}:$(.*?)(?=^  [\w-]+:$|\Z)", workflow)[1]
         self.assertIn("os: [ubuntu-24.04, macos-15, windows-2022]", job("compiler-tests"))
         self.assertIn("cargo test --locked", job("compiler-tests"))
-        self.assertIn("os: [macos-15, windows-2022]", job("libraries"))
+        self.assertIn("os: [windows-2022]", job("libraries"))
+        self.assertIn("*package-build", job("mac-package-host"))
+        self.assertIn("*package-compiler", job("mac-package-host"))
+        self.assertIn("*package-compiler", job("mac-package-shards"))
+        self.assertIn("*package-catalog", job("mac-package-shards"))
+        self.assertIn("needs: [discover, catalog]", job("mac-package-shards"))
+        for name, role in (("mac-package-host", "producer"), ("mac-package-shards", "worker"),
+                           ("mac-packages", "verify")):
+            self.assertIn("runs-on: macos-15", job(name))
+            self.assertIn("role: " + role, job(name))
+            self.assertIn("config-file: .scurry/packages.yml", job(name))
+        workers = json.loads(re.search(r"worker: (.*)", job("mac-package-shards"))[1])
+        config = (ROOT / ".scurry/packages.yml").read_text()
+        self.assertEqual(workers, list(range(int(re.search(r"workers: (\d+)", config)[1]))))
         self.assertIn("runs-on: ubuntu-24.04", job("linux-packages"))
         self.assertIn("needs: [discover, catalog, host]", job("linux-packages"))
         self.assertIn("name: host-linux-x64-", job("linux-packages"))
@@ -197,6 +211,53 @@ class Workflow(unittest.TestCase):
             self.assertIn("needs.discover.outputs.compiler", job(name))
         for name in ("libraries", "linux-packages"):
             self.assertIn("bash tools/test_packages.sh", job(name))
+
+    def test_intel_target_identity_and_exact_restore(self):
+        from unittest.mock import patch
+        import intel_cache
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for args in (["init", "-q"], ["config", "user.name", "test"],
+                         ["config", "user.email", "test@example.invalid"]):
+                subprocess.run(["git", *args], cwd=root, check=True)
+            for name in ("desktop", "registry", "services"):
+                (root / name).mkdir()
+                (root / name / "Cargo.lock").write_text("initial")
+            def commit():
+                subprocess.run(["git", "add", "."], cwd=root, check=True)
+                subprocess.run(["git", "commit", "-qm", "fixture"], cwd=root, check=True)
+            commit()
+            self.addCleanup(os.chdir, Path.cwd())
+            os.chdir(root)
+            original = intel_cache.read
+            def tools(*args):
+                return original(*args) if args[0] == "git" else "fixture"
+            with patch.object(intel_cache, "read", tools), patch.dict(os.environ, RUNNER_ARCH="X64"):
+                key = intel_cache.identity("test")
+                window = intel_cache.identity("window")
+                self.assertNotEqual(key, window)
+                source = root / "services/Cargo.lock"
+                timestamp = source.stat().st_mtime
+                with self.assertRaises(ValueError):
+                    intel_cache.prepare("test", window)
+                self.assertEqual(source.stat().st_mtime, timestamp)
+                intel_cache.prepare("test", key)
+                self.assertLess(source.stat().st_mtime, timestamp)
+                source.write_text("changed")
+                with self.assertRaises(subprocess.CalledProcessError):
+                    intel_cache.identity("test")
+                commit()
+                self.assertNotEqual(key, intel_cache.identity("test"))
+                self.assertEqual(window, intel_cache.identity("window"))
+                os.chdir(ROOT)
+
+    def test_intel_hits_still_execute_tests_and_builds(self):
+        workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
+        self.assertIn("if: steps.intel.outputs.cache-hit == 'true'", workflow)
+        self.assertIn("matrix.platform == 'macos-x64' && matrix.task == 'test'", workflow)
+        self.assertIn('      - name: Native companions\n        shell: bash', workflow)
+        self.assertIn('      - *intel-prepare\n      - *window-build\n      - *intel-save', workflow)
+        self.assertIn("github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'", workflow)
 
     def test_intel_companion_build_and_tests_both_gate_packaging(self):
         workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
