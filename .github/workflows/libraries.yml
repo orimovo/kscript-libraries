@@ -74,17 +74,6 @@ jobs:
           set -euo pipefail
           python3 -B tools/compilers.py gate --compiler "$ASKED" | tee -a "$GITHUB_OUTPUT" > "$RUNNER_TEMP/compiler"
           echo "Tested with kscript-lang $(tr '\n' ' ' < "$RUNNER_TEMP/compiler")" | tee -a "$GITHUB_STEP_SUMMARY"
-      - run: test -z "$(git ls-files '*.vsix')"
-      - run: python3 -B tests/api_check.py
-      # An old call must not build and do something else. On main too: a tag
-      # waits for this run's tests, not for those of a pull request.
-      - run: python3 -B tools/api_check.py
-      - run: python3 -B tests/builds.py
-      - run: python3 -B tests/catalog.py
-      - run: python3 -B tests/programs.py
-      - run: python3 -B tests/compiler_range.py
-      - run: python3 -B tests/orm_sql.py
-      - run: python3 -B tests/compilers.py
       - id: list
         run: |
           packages=$(python3 -B tools/builds.py --list)
@@ -215,7 +204,6 @@ jobs:
           if-no-files-found: error
 
   companion-linux:
-    needs: discover
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -240,7 +228,6 @@ jobs:
 
   companions:
     permissions: *native-permissions
-    needs: discover
     strategy:
       fail-fast: false
       matrix:
@@ -477,7 +464,6 @@ jobs:
   # window binary tested below is also the one collected by programs.
   desktop-intel-window:
     permissions: *native-permissions
-    needs: discover
     runs-on: macos-15-intel
     timeout-minutes: 40
     env:
@@ -559,7 +545,8 @@ jobs:
           retention-days: 3
 
   desktop-intel:
-    needs: [discover, desktop-intel-window, desktop-intel-host]
+    needs: discover
+    permissions: *test-host-permissions
     runs-on: macos-15-intel
     timeout-minutes: 40
     env:
@@ -569,6 +556,15 @@ jobs:
       - *desktop-rust
       # app_files compares the installer rules with this compiler's source.
       - *desktop-source
+      - uses: orimovo/scurry/wait-artifacts@v0.3.0-beta.5
+        with:
+          timeout: 1200
+          names: |
+            desktop-host-macos-x64-${{ needs.discover.outputs.compiler }}
+            native-desktop-macos-x64
+          producers: |
+            desktop-intel-host
+            desktop-intel-window
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: desktop-host-macos-x64-${{ needs.discover.outputs.compiler }}
@@ -583,7 +579,7 @@ jobs:
   # The digests of the programs that a command gets from this release. They are
   # part of the catalogue, so its signature covers them.
   programs:
-    needs: [catalog, companions, companion-linux-build, desktop, desktop-intel, desktop-intel-tests]
+    needs: [catalog, companions, companion-linux-build, desktop, desktop-intel-window, desktop-intel-host, desktop-intel, desktop-intel-tests]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -611,7 +607,8 @@ jobs:
   # Exercise the catalogue in debug while the release CLIs build. Both
   # suites gate the queue and publication independently on every platform.
   compiler-tests:
-    needs: [discover, catalog]
+    needs: discover
+    permissions: *test-host-permissions
     env:
       KSCRIPT_CATALOG: ${{ github.workspace }}/target/catalog/kscript-libraries-v1.json
     strategy:
@@ -635,12 +632,20 @@ jobs:
           shared-key: compiler-tests
           workspaces: toolchain -> target
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - &wait-catalog
+        uses: orimovo/scurry/wait-artifacts@v0.3.0-beta.5
+        with:
+          timeout: 1200
+          names: |
+            library-catalog
+          producers: |
+            catalog
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: library-catalog
           path: target/catalog
       # Builds run on Linux only; this keeps the build driver working where
-      # bare "bash" is not the shell on PATH. Linux runs it in discover.
+      # bare "bash" is not the shell on PATH. Linux runs it in versions.
       - if: runner.os == 'Windows'
         shell: bash
         run: python -B tests/builds.py
@@ -656,7 +661,7 @@ jobs:
 
   libraries:
     permissions: *test-host-permissions
-    needs: [discover, catalog]
+    needs: discover
     env:
       KSCRIPT_CATALOG: ${{ github.workspace }}/target/catalog/kscript-libraries-v1.json
     strategy:
@@ -684,12 +689,13 @@ jobs:
       - *reuse-host
       - *install-host
       - *host-cache
+      - *package-build
+      - *wait-catalog
       - &package-catalog
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: library-catalog
           path: target/catalog
-      - *package-build
       - name: Test packages on VM and standalone executables
         shell: bash
         env:
@@ -729,7 +735,7 @@ jobs:
           config-file: .scurry/packages.yml
 
   mac-package-shards:
-    needs: [discover, catalog]
+    needs: discover
     permissions:
       contents: read
       actions: read
@@ -745,6 +751,7 @@ jobs:
     steps:
       - *package-source
       - *package-compiler
+      - *wait-catalog
       - *package-catalog
       - uses: orimovo/scurry@v0.2.0-beta.1
         with:
@@ -767,7 +774,8 @@ jobs:
           config-file: .scurry/packages.yml
 
   linux-packages:
-    needs: [discover, catalog, host]
+    needs: discover
+    permissions: *test-host-permissions
     strategy:
       fail-fast: false
       matrix:
@@ -789,6 +797,23 @@ jobs:
           ref: ${{ needs.discover.outputs.compiler }}
           path: toolchain
           persist-credentials: false
+      # The one dependency has a fixed version and runs no install script.
+      - name: Install the three browsers
+        if: matrix.suite == 'browsers'
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/browser" --ignore-scripts --no-audit --no-fund playwright@1.62.1
+          "$RUNNER_TEMP/browser/node_modules/.bin/playwright" install --with-deps chromium firefox webkit
+      - uses: orimovo/scurry/wait-artifacts@v0.3.0-beta.5
+        with:
+          timeout: 1200
+          names: |
+            library-catalog
+            host-linux-x64-${{ needs.discover.outputs.compiler }}
+          producers: |
+            catalog
+            host
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: library-catalog
@@ -804,7 +829,6 @@ jobs:
         env:
           PYTHONUTF8: "1"
         run: bash tools/test_packages.sh toolchain/target/release/kscript
-      # The one dependency has a fixed version and runs no install script.
       - name: Test live components in three browsers on ${{ matrix.runtime }}
         if: matrix.suite == 'browsers'
         shell: bash
@@ -813,13 +837,10 @@ jobs:
           RUNTIME: ${{ matrix.runtime }}
         run: |
           set -euo pipefail
-          npm install --prefix "$RUNNER_TEMP/browser" --ignore-scripts --no-audit --no-fund playwright@1.62.1
-          "$RUNNER_TEMP/browser/node_modules/.bin/playwright" install --with-deps chromium firefox webkit
           NODE_PATH="$RUNNER_TEMP/browser/node_modules" python3 -B tests/live.py toolchain/target/release/kscript --browser-only --runtime "$RUNTIME"
 
   # Enumerate from the existing service script while its binaries build.
   service-plan:
-    needs: discover
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -836,9 +857,10 @@ jobs:
   # Run the real pairing and five-minute idle assertions as soon as both
   # binaries exist. They neither use the catalogue nor share a test store.
   service-relay:
-    needs: [discover, companion-linux-build, host]
+    needs: discover
+    permissions: *test-host-permissions
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - *service-source
       - &service-compiler
@@ -848,6 +870,15 @@ jobs:
           ref: ${{ needs.discover.outputs.compiler }}
           path: toolchain
           persist-credentials: false
+      - uses: orimovo/scurry/wait-artifacts@v0.3.0-beta.5
+        with:
+          timeout: 1200
+          names: |
+            native-linux-x64
+            host-linux-x64-${{ needs.discover.outputs.compiler }}
+          producers: |
+            companion-linux-build
+            host
       - &service-native
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
@@ -866,7 +897,7 @@ jobs:
           python3 -B examples/relay/check.py toolchain/target/release/kscript target/native/kscript-services-linux-x64 "${args[@]}"
 
   service-shards:
-    needs: [discover, catalog, companion-linux-build, host, service-plan]
+    needs: discover
     permissions:
       actions: read
       contents: read
@@ -879,10 +910,24 @@ jobs:
       matrix:
         index: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - *service-source
       - *service-compiler
+      - uses: ./.github/actions/apt
+        with:
+          package: redis-server
+      - uses: orimovo/scurry/wait-artifacts@v0.3.0-beta.5
+        with:
+          timeout: 1200
+          names: |
+            native-linux-x64
+            host-linux-x64-${{ needs.discover.outputs.compiler }}
+            library-catalog
+          producers: |
+            companion-linux-build
+            host
+            catalog
       - *service-native
       - *service-host
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
@@ -890,9 +935,6 @@ jobs:
           name: library-catalog
           path: target/catalog
       - run: chmod +x toolchain/target/release/kscript*
-      - uses: ./.github/actions/apt
-        with:
-          package: redis-server
       - uses: orimovo/scurry@beta
         with:
           role: worker
@@ -916,7 +958,7 @@ jobs:
   # for each request, and memory, against the baseline of the compiler that this
   # run is tested with.
   cost:
-    needs: [discover, catalog]
+    needs: discover
     permissions: *test-host-permissions
     env:
       SCURRY_HOST_PROFILE: cost
@@ -935,14 +977,9 @@ jobs:
           ref: ${{ needs.discover.outputs.compiler }}
           path: toolchain
           persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      - uses: ./.github/actions/apt
         with:
-          name: library-catalog
-          path: target/catalog
-      - name: Install the instruction profiler
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends valgrind
+          package: valgrind
       - *compiler-key
       - *reuse-host
       - *install-host
@@ -952,18 +989,31 @@ jobs:
         run: |
           rustup target add x86_64-unknown-linux-musl
           cargo build --locked --release --features host,mcp,fmt,lsp,debug,ide,fast-build --bins
+      - *wait-catalog
+      - *package-catalog
       - name: Compare deployed web applications with their baseline
         working-directory: toolchain
         run: python3 -B tools/deployed.py --kscript target/release/kscript --backends fast
 
   versions:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
           persist-credentials: false
+      - run: test -z "$(git ls-files '*.vsix')"
+      - run: python3 -B tests/api_check.py
+      # An old call must not build and do something else. On main too: a tag
+      # waits for this run's tests, not for those of a pull request.
+      - run: python3 -B tools/api_check.py
+      - run: python3 -B tests/builds.py
+      - run: python3 -B tests/catalog.py
+      - run: python3 -B tests/programs.py
+      - run: python3 -B tests/compiler_range.py
+      - run: python3 -B tests/orm_sql.py
+      - run: python3 -B tests/compilers.py
       - run: python3 -B tests/releases.py
       - run: python3 -B tests/cut_release.py
       - run: python3 -B tests/images.py

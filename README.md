@@ -148,6 +148,10 @@ Push the branch and read its run:
 | Service and registry executables and native test harnesses | Each native test runs with its original filters. Linux x64 still compiles and runs its live service tests separately. |
 | Linux release-profile cost host | Compare deployed web applications against the baseline with the instruction profiler |
 
+[Full CI](.github/workflows/libraries.yml) resolves one compiler revision in `discover`. The separate `versions` job runs the API, catalogue, packaging and compiler checks in parallel. Native companion jobs, the Intel window build and the service plan can start immediately. As soon as discovery returns, workers check out that compiler and prepare dependencies. The browser jobs install all three browsers and the service workers install Redis before waiting. Intel application checks prepare their toolchain while the compiler and window build independently.
+
+Scurry waits up to 20 minutes for the exact inputs in this workflow run. Workers download the same immutable artifacts as before. Missing inputs fail the job. On retries Scurry checks each named producer's latest result before allowing the download. Host names include the compiler commit. Run all jobs together to regenerate Scurry plans and results for a new attempt. The merge and publication gates still require both the producers and the workers to pass.
+
 Full CI builds the macOS package host once. Four native Scurry workers use that same executable and the candidate catalogue. The verifier requires one successful receipt per active command from the package script. The [initial durations](.scurry/packages.json) came from job 161239982337. New checks enter through the script, independently of timing history.
 
 Intel companion tests and the desktop release build cache separate Cargo release targets. Exact keys cover tracked crate trees, build scripts, workflow, toolchain, SDK, runner image and paths. Only an exact match resets tracked source timestamps for Cargo. The same locked builds and tests run on hits and misses. Main pushes populate shared entries. Manual non-main runs can warm their own branch.

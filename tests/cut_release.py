@@ -137,7 +137,7 @@ class Workflow(unittest.TestCase):
             self.assertIn("companion-linux", required)
             self.assertIn("services", required)
         shards = job("service-shards")
-        self.assertIn("needs: [discover, catalog, companion-linux-build, host, service-plan]", shards)
+        self.assertIn("needs: discover", shards)
         for anchor in ("service-compiler", "service-native", "service-host"):
             self.assertIn(f"*{anchor}", shards)
         self.assertIn("name: native-linux-x64", job("service-relay"))
@@ -185,7 +185,7 @@ class Workflow(unittest.TestCase):
         self.assertIn("*package-compiler", job("mac-package-host"))
         self.assertIn("*package-compiler", job("mac-package-shards"))
         self.assertIn("*package-catalog", job("mac-package-shards"))
-        self.assertIn("needs: [discover, catalog]", job("mac-package-shards"))
+        self.assertIn("needs: discover", job("mac-package-shards"))
         for name, role in (("mac-package-host", "producer"), ("mac-package-shards", "worker"),
                            ("mac-packages", "verify")):
             self.assertIn("runs-on: macos-15", job(name))
@@ -195,7 +195,7 @@ class Workflow(unittest.TestCase):
         config = (ROOT / ".scurry/packages.yml").read_text()
         self.assertEqual(workers, list(range(int(re.search(r"workers: (\d+)", config)[1]))))
         self.assertIn("runs-on: ubuntu-24.04", job("linux-packages"))
-        self.assertIn("needs: [discover, catalog, host]", job("linux-packages"))
+        self.assertIn("needs: discover", job("linux-packages"))
         self.assertIn("name: host-linux-x64-", job("linux-packages"))
         self.assertNotIn("cargo build", job("linux-packages"))
         linux = job("linux-packages")
@@ -458,10 +458,55 @@ class Released(unittest.TestCase):
     def test_debian_build_starts_independently_but_tests_still_wait_for_it(self):
         self.assertEqual(self.needs("companion-linux-build"), set())
         for consumer in ("service-shards", "service-relay"):
-            self.assertIn("companion-linux-build", self.needs(consumer))
+            self.assertIn("companion-linux-build", self.jobs[consumer])
             self.assertIn("discover", self.needs(consumer))
             self.assertIn(consumer, self.needs("services"))
         self.assertIn("companion-linux-build", self.needs("programs"))
+
+    def test_preemptive_workers_prepare_before_exact_artifact_handoff(self):
+        sha = "${{ needs.discover.outputs.compiler }}"
+        host = ("host-linux-x64-" + sha, "host")
+        native = ("native-linux-x64", "companion-linux-build")
+        catalog = ("library-catalog", "catalog")
+        jobs = {
+            "desktop-intel": ("*desktop-source", [("desktop-host-macos-x64-" + sha, "desktop-intel-host"),
+                                                 ("native-desktop-macos-x64", "desktop-intel-window")]),
+            "service-relay": ("&service-compiler", [native, host]),
+            "service-shards": ("package: redis-server", [native, host, catalog]),
+            "linux-packages": ("install --with-deps chromium firefox webkit", [catalog, host]),
+            "compiler-tests": ("shared-key: compiler-tests", [catalog]),
+        }
+        for job, (prepare, transfers) in jobs.items():
+            with self.subTest(job):
+                code = self.jobs[job]
+                self.assertEqual(self.needs(job), {"discover"})
+                setup, waiting = code.split("uses: orimovo/scurry/wait-artifacts@", 1)
+                self.assertIn(prepare, setup)
+                self.assertNotIn("download-artifact", setup)
+                block, consume = waiting.split("\n      - ", 1)
+                self.assertIn("timeout: 1200", block)
+                names, producers = block.split("names: |")[1].split("producers: |")
+                self.assertEqual([line.strip() for line in names.strip().splitlines()], [n for n, _ in transfers])
+                self.assertEqual(producers.split(), [p for _, p in transfers])
+                if job == "service-shards":
+                    self.assertIn("*service-native", consume)
+                    self.assertIn("*service-host", consume)
+                    consume += self.jobs["service-relay"]
+                for name, producer in transfers:
+                    self.assertIn("name: " + name, consume)
+                    self.assertIn(producer, self.before("tag"))
+                    self.assertIn(producer, self.needs("ci-ok"))
+        for job, prepare in (("mac-package-shards", "*package-compiler"),
+                             ("libraries", "*package-build"), ("cost", "Build kscript as it is released")):
+            self.assertEqual(self.needs(job), {"discover"})
+            setup, consume = self.jobs[job].split("*wait-catalog")
+            self.assertIn(prepare, setup)
+            self.assertIn("package-catalog", consume)
+        self.assertFalse(self.needs("service-plan"))
+        self.assertIn("tools/compilers.py gate", self.jobs["discover"])
+        for script in ("tests/api_check", "tools/api_check", "tests/builds", "tests/catalog",
+                       "tests/programs", "tests/compiler_range", "tests/orm_sql", "tests/compilers"):
+            self.assertIn("python3 -B " + script + ".py", self.jobs["versions"])
 
     def test_only_the_package_test_hosts_override_release_link_settings(self):
         self.assertEqual({name for name, body in self.jobs.items() if "CARGO_PROFILE_RELEASE_LTO" in body},
@@ -479,13 +524,14 @@ class Released(unittest.TestCase):
                 self.assertEqual(self.tests - self.before(name), set())
 
     def test_intel_windows_run_with_both_native_builds_before_packaging(self):
-        self.assertEqual(self.needs("desktop-intel"), {"discover", "desktop-intel-host", "desktop-intel-window"})
+        self.assertEqual(self.needs("desktop-intel"), {"discover"})
         self.assertIn("desktop-intel", self.needs("programs"))
         self.assertIn("desktop-intel-tests", self.needs("programs"))
         self.assertFalse(self.needs("desktop-intel-tests"))
         self.assertIn("pr_native.py check-desktop", self.jobs["desktop-intel-tests"])
-        for build in ("desktop-intel-window", "desktop-intel-host"):
-            self.assertEqual(self.needs(build), {"discover"})
+        self.assertFalse(self.needs("desktop-intel-window"))
+        self.assertEqual(self.needs("desktop-intel-host"), {"discover"})
+        self.assertLessEqual({"desktop-intel-window", "desktop-intel-host"}, self.needs("programs"))
         for name in ("desktop-intel", "desktop-intel-window", "desktop-intel-host"):
             self.assertIn("runs-on: macos-15-intel", self.jobs[name])
         self.assertIn("PLATFORM: macos-x64", self.jobs["desktop-intel-window"])
