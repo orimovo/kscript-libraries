@@ -27,16 +27,19 @@ def bundle(archive, directory=RELEASE):
 
 def install(archive, directory=RELEASE):
     directory.mkdir(parents=True, exist_ok=True)
-    with tarfile.open(archive) as source:
-        if "kscript" not in source.getnames():
-            raise ValueError("Missing host")
+    with tarfile.open(archive, "r:") as source:
+        size = 0
         for entry in source:
-            if not entry.isfile() or not BINARY.fullmatch(entry.name):
+            size += entry.size
+            if (entry.type not in (tarfile.REGTYPE, tarfile.AREGTYPE) or entry.sparse is not None
+                    or not BINARY.fullmatch(entry.name) or not 0 < entry.size or size > 512 * 1024 * 1024):
                 raise ValueError("Unexpected host archive entry")
             path = directory / entry.name
             with source.extractfile(entry) as binary, path.open("xb") as output:
                 shutil.copyfileobj(binary, output)
             path.chmod(0o755)
+        if "kscript" not in source.getnames():
+            raise ValueError("Missing host")
 
 
 if __name__ == "__main__":

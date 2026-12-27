@@ -275,11 +275,15 @@ jobs:
   # Build the Linux CLI once, alongside the Rust host tests and catalogue.
   host:
     needs: discover
+    permissions: &test-host-permissions
+      contents: read
+      actions: read
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          fetch-depth: 2
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -287,12 +291,44 @@ jobs:
           ref: ${{ needs.discover.outputs.compiler }}
           path: toolchain
           persist-credentials: false
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - &compiler-key
+        id: compiler-key
+        if: >-
+          (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/mergify/merge-queue/')) ||
+          (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/') &&
+           github.ref != 'refs/heads/main' && inputs.compiler == '' && !inputs.stable_editor && inputs.release_sha == '')
+        run: |
+          if ! python3 -B tools/pr_host.py key >> "$GITHUB_OUTPUT"; then
+            echo "No host fingerprint. Building locally."
+          fi
+      - &reuse-host
+        id: reuse
+        if: steps.compiler-key.outputs.key != ''
+        uses: orimovo/scurry@v0.3.0-beta.1
+        with:
+          role: preflight
+          preflight: restore
+          preflight-key: ${{ steps.compiler-key.outputs.key }}
+          preflight-path: test-host.tar
+      - &install-host
+        id: install
+        if: steps.reuse.outcome == 'success' && steps.reuse.outputs.preflight-hit == 'true'
+        run: |
+          if python3 -B tools/pr_host.py install; then
+            echo "installed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Invalid host bundle. Building locally."
+          fi
+      - &host-cache
+        if: steps.install.outputs.installed != 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: libraries-no-lto
           workspaces: toolchain -> target
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-      - name: Build the host
+      - &package-build
+        name: Build the host
+        if: steps.install.outputs.installed != 'true'
         working-directory: toolchain
         # Same link settings as the compiler's CI developer tools.
         env:
@@ -527,6 +563,7 @@ jobs:
       - &package-source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          fetch-depth: 2
           persist-credentials: false
       - &package-compiler
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -535,8 +572,7 @@ jobs:
           ref: ${{ needs.discover.outputs.compiler }}
           path: toolchain
           persist-credentials: false
-      - &package-cache
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: libraries-no-lto
           workspaces: toolchain -> target
@@ -546,8 +582,7 @@ jobs:
         with:
           name: library-catalog
           path: target/catalog
-      - &package-build
-        name: Build the host
+      - name: Build the host
         working-directory: toolchain
         # Same link settings as the compiler's CI developer tools.
         env:
@@ -563,12 +598,16 @@ jobs:
   # Compile once while the catalogue and native workers start independently.
   mac-package-host:
     needs: discover
+    permissions: *test-host-permissions
     runs-on: macos-15
     timeout-minutes: 30
     steps:
       - *package-source
       - *package-compiler
-      - *package-cache
+      - *compiler-key
+      - *reuse-host
+      - *install-host
+      - *host-cache
       - *package-build
       - uses: orimovo/scurry@v0.2.0-beta.1
         with:
