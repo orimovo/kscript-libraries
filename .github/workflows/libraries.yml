@@ -555,7 +555,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [deaths, queues, rest]
+        part: [deaths, generators, queues, rest]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
