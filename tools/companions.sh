@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Compile and test the optional native tools. Needs PLATFORM and RUNNER_OS.
 set -euo pipefail
+# A warning stops the build and the tests.
+export RUSTFLAGS="-D warnings"
 ext=""
 if [[ "$RUNNER_OS" == Windows ]]; then ext=.exe; fi
 # Linux x64 can ship the Debian binaries to the service tests while
@@ -43,6 +45,14 @@ if [[ ${1:-all} != test ]]; then
   fi
 fi
 if [[ ${1:-all} == build ]]; then exit 0; fi
+
+# Clippy's own warnings are the same on every system.
+if [[ "$PLATFORM" == linux-x64 ]]; then
+  rustup component add clippy
+  for tool in services registry; do
+    cargo clippy --locked --all-targets --manifest-path "$tool/Cargo.toml" --target-dir "target/$tool" -- -D warnings
+  done
+fi
 
 for tool in services registry; do
   if [[ ${NATIVE_MODE:-} == save ]]; then
