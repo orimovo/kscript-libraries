@@ -3,7 +3,7 @@
 use crate::mail::Mailer;
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier, password_hash::SaltString};
 use hmac::{Hmac, KeyInit, Mac};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use std::{
     path::{Path, PathBuf},
@@ -961,12 +961,15 @@ impl Identity {
 
     /// While the store holds hashes of another system, only `self.turns`
     /// password checks run at once, counted across every worker. Any other is
-    /// refused at once with `busy`.
+    /// refused at once with `busy`. So is one that waited too long to ask.
     fn take_turn(&mut self) -> Result<i64, &'static str> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| "storage")?;
+            .map_err(|error| match error.sqlite_error_code() {
+                Some(ErrorCode::DatabaseBusy) => "busy",
+                _ => "storage",
+            })?;
         // One that ends later than a new turn would was not made by this rule.
         tx.execute(
             "DELETE FROM auth_attempts WHERE digest=?1

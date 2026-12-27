@@ -1538,6 +1538,21 @@ fn forty_callers(checks: i64) {
 }
 
 #[test]
+fn a_turn_that_cannot_be_asked_for_is_busy_and_not_counted() {
+    let store = Store::new();
+    let mut auth = store.all();
+    kept(&store, &mut auth, JO, &made_by_bcrypt(4, phrase()));
+    let writer = Connection::open(store.file()).unwrap();
+    // Longer than the provider waits for the database.
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let sign = |auth: &mut Identity| call(auth, &["auth.login", JO, phrase(), "60"]).map(|_| ());
+    assert_eq!(sign(&mut auth), Err("busy"));
+    writer.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(store.count("auth_attempts"), 0);
+    assert_eq!(sign(&mut auth), Ok(()));
+}
+
+#[test]
 fn each_server_holds_to_the_turns_of_its_own_worker_count() {
     let store = Store::new();
     let mut two = store.all();

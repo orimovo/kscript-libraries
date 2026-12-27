@@ -200,7 +200,7 @@ The database holds up to 16,384 reservations, keyed by a digest of the operation
 
 ### Sign-ins while imported hashes are held
 
-While [imported password hashes](../libraries/kscript-auth/README.md#accounts-of-another-system) remain in the identity file, only a few password checks run at once, so that sign-ins leave a worker free for other requests. A further one is refused at once, and `kscript/auth` answers it with `429` and `Retry-After: 1`. Nothing is checked or counted for it.
+While [imported password hashes](../libraries/kscript-auth/README.md#accounts-of-another-system) remain in the identity file, only a few password checks run at once, so that sign-ins leave a worker free for other requests. A further one is refused at once, and `kscript/auth` answers it with `429` and `Retry-After: 1`. Nothing is checked or counted for it. So it is also for a caller that waited three seconds for the database to ask for its turn.
 
 A worker runs one check at a time, so the limit is one fewer than the workers that serve. The host tells the provider their number in `KSCRIPT_SERVE_WORKERS`.
 
