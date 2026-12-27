@@ -199,7 +199,10 @@ def main():
             for command in commands:
                 data = fill(app, source)
                 before = files(data)
-                done = subprocess.run([*command, *flags], cwd=app, capture_output=True, text=True, timeout=30)
+                try:
+                    done = subprocess.run([*command, *flags], cwd=app, capture_output=True, text=True, timeout=30)
+                except subprocess.TimeoutExpired as error:
+                    raise AssertionError(f"Timed out in file case {index + 1}: {source}") from error
                 if expected.startswith("KS_"):
                     assert done.returncode == 3 and expected in done.stdout + done.stderr, (source, done)
                 else:

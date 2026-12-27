@@ -4,10 +4,11 @@ set -euo pipefail
 ext=""
 if [[ "$RUNNER_OS" == Windows ]]; then ext=.exe; fi
 # Linux x64 can ship the Debian binaries to the service tests while
-# Ubuntu runs its own release-profile tests in a separate job.
+# Ubuntu runs its own release-profile tests in a separate job. Intel macOS
+# also splits these builds, both on the same native platform.
 case ${1:-all} in
   all) ;;
-  build|test) [[ "$PLATFORM" == linux-x64 ]] || exit 2 ;;
+  build|test) [[ "$PLATFORM" == linux-x64 || "$PLATFORM" == macos-x64 ]] || exit 2 ;;
   *) exit 2 ;;
 esac
 if [[ ${1:-all} != test ]]; then
@@ -44,6 +45,7 @@ for tool in services registry; do
   if [[ "$PLATFORM" == macos-x64 && "$tool" == services ]]; then
     # Measure the slowest hash and the refusal on an idle runner. Concurrent
     # password tests can stall only the reference measurement on Intel.
+    mkdir -p target
     timing=identity::accounts_tests::the_wait_is_longer_than_the_slowest_hash_held_takes_here
     "${tests[@]}" -- --exact "$timing" | tee target/refusal-test.log
     grep -Fq "test result: ok. 1 passed" target/refusal-test.log

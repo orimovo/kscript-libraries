@@ -264,6 +264,26 @@ module.exports = ({ origin, open, done, until, loads, text, component, focused, 
         await done(page);
     }
 
+    // WebKit may wrap plain text in a styled <pre>. Only account for
+    // that exact diagnostic after proving the response has no markup.
+    async function webkitText(page, response, url, type, policy, content) {
+        assert.equal(response.url(), url);
+        const headers = response.headers();
+        assert.equal(headers["content-type"], type);
+        assert.equal(headers["content-security-policy"], policy);
+        assert.equal(headers["x-content-type-options"], "nosniff");
+        assert.deepEqual(await response.body(), Buffer.from(content));
+        if (page.faults.length) {
+            const { message, page: faultUrl, source } = page.faults[0];
+            assert.equal(faultUrl, url);
+            assert.equal(source.url, url);
+            assert.equal(source.line, 0);
+            assert.equal(source.column, 0);
+            assert.equal(message, "Refused to apply a stylesheet because its hash, its nonce, or 'unsafe-inline' appears in neither the style-src directive nor the default-src directive of the Content Security Policy.");
+            page.faults.shift();
+        }
+    }
+
     // Playwright's WebKit does not tell of a file that a script leads to. Safari saves it.
     const saves = (page, name) => {
         page.led = 0;
@@ -285,19 +305,7 @@ module.exports = ({ origin, open, done, until, loads, text, component, focused, 
             assert.equal(response.status(), 200);
             const headers = response.headers();
             assert.equal(headers["content-disposition"], 'attachment; filename="sales.csv"');
-            assert.equal(headers["content-type"], "text/csv; charset=utf-8");
-            assert.equal(headers["content-security-policy"], "default-src 'none'; sandbox");
-            assert.equal(headers["x-content-type-options"], "nosniff");
-            assert.deepEqual(await response.body(), Buffer.from("tea,2\n"));
-            if (page.faults.length) {
-                const { message, page: url, source } = page.faults[0];
-                assert.equal(url, origin + "/file");
-                assert.equal(source.url, url);
-                assert.equal(source.line, 0);
-                assert.equal(source.column, 0);
-                assert.equal(message, "Refused to apply a stylesheet because its hash, its nonce, or 'unsafe-inline' appears in neither the style-src directive nor the default-src directive of the Content Security Policy.");
-                page.faults.shift();
-            }
+            await webkitText(page, response, origin + "/file", "text/csv; charset=utf-8", "default-src 'none'; sandbox", "tea,2\n");
         });
     };
 
@@ -461,10 +469,22 @@ module.exports = ({ origin, open, done, until, loads, text, component, focused, 
         const page = await open(browser, "/reader/" + id);
         await button(page, "Erase").click();
         await page.waitForURL(origin + "/order");
-        await page.goto(origin + "/reader/" + (id + 1));
-        const loaded = page.waitForResponse(response => response.status() === 404 && response.request().method() === "GET");
-        await button(page, "Only").click();
-        await loaded;
+        const url = origin + "/reader/" + (id + 1);
+        await page.goto(url);
+        const loaded = page.waitForResponse(response => {
+            const request = response.request();
+            if (response.url() !== url || request.method() !== "GET" ||
+                !request.isNavigationRequest() || request.frame() !== page.mainFrame()) return false;
+            // Both documents have the same URL. No fault from the live
+            // document can count as a style added to the plain 404.
+            assert.deepEqual(page.faults, []);
+            return true;
+        });
+        const [response] = await Promise.all([loaded, button(page, "Only").click()]);
+        assert.equal(response.status(), 404);
+        if (name === "webkit") {
+            await webkitText(page, response, url, "text/plain; charset=utf-8", "default-src 'none'", "404 Not Found");
+        }
         assert.equal(page.posts.length, 2);
         await done(page);
     }

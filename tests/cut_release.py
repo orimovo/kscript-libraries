@@ -197,6 +197,50 @@ class Workflow(unittest.TestCase):
         for name in ("libraries", "linux-packages"):
             self.assertIn("bash tools/test_packages.sh", job(name))
 
+    def test_intel_companion_build_and_tests_both_gate_packaging(self):
+        workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
+        jobs = workflow.split("\n  companions:\n")[1].split("\n  host:\n")[0]
+        intel = [line.strip() for line in jobs.splitlines() if "platform: macos-x64" in line]
+        self.assertEqual(intel, ["- { os: macos-15-intel, platform: macos-x64, task: " + task + " }"
+                                 for task in ("build", "test")])
+        self.assertIn("fail-fast: false", jobs)
+        self.assertIn("TASK: ${{ matrix.task || 'all' }}", jobs)
+        self.assertIn('run: bash tools/companions.sh "$TASK"', jobs)
+        self.assertIn("if: matrix.task != 'test'\n        uses: actions/upload-artifact@", jobs)
+        self.assertIn("companions", workflow.split("\n  programs:\n")[1].splitlines()[0])
+
+    @unittest.skipIf(sys.platform == "win32", "POSIX stand-in for the Intel runner")
+    def test_separate_intel_jobs_run_the_same_commands_and_stage_only_builds(self):
+        def run(task):
+            with tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                cargo = root / "cargo"
+                cargo.write_text("""#!/bin/sh
+echo "$*" >> commands
+if [ "$1" = build ]; then
+    mkdir -p "$7/release"
+    touch "$7/release/kscript-${7#target/}"
+else
+    echo 'test result: ok. 1 passed'
+fi
+""")
+                cargo.chmod(0o755)
+                env = dict(os.environ, PLATFORM="macos-x64", RUNNER_OS="macOS", PATH=f"{root}:/usr/bin:/bin")
+                subprocess.run(["bash", ROOT / "tools/companions.sh", task], cwd=root, env=env,
+                               check=True, capture_output=True, timeout=10)
+                return (root / "commands").read_text().splitlines(), sorted(p.name for p in root.glob("target-artifacts/*"))
+
+        build, binaries = run("build")
+        tests, empty = run("test")
+        self.assertEqual(run("all"), (build + tests, binaries))
+        self.assertEqual(binaries, ["kscript-registry-macos-x64", "kscript-services-macos-x64"])
+        self.assertEqual(empty, [])
+        self.assertEqual(len(build), 2)
+        self.assertEqual(len(tests), 3)
+        self.assertIn("--exact identity::accounts_tests::", tests[0])
+        self.assertIn("--exact --skip identity::accounts_tests::", tests[1])
+        self.assertIn("registry/Cargo.toml", tests[2])
+
     def test_companions_cache_each_cargo_target_separately(self):
         # rust-cache prunes a target to the dependencies of one workspace at a time.
         for workflow, expected in (("branch", 1), ("libraries", 2)):
