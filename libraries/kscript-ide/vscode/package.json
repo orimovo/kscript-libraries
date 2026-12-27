@@ -184,6 +184,18 @@
           "dark": "./icons/kscript-dark.svg"
         },
         "configuration": "./language-configuration.json"
+      },
+      {
+        "id": "kscript-css",
+        "aliases": ["KScript CSS"],
+        "extensions": [".ks.css"],
+        "configuration": "./stylesheet-configuration.json"
+      },
+      {
+        "id": "kscript-scss",
+        "aliases": ["KScript SCSS"],
+        "extensions": [".ks.scss"],
+        "configuration": "./stylesheet-configuration.json"
       }
     ],
     "snippets": [
@@ -210,6 +222,16 @@
           "meta.embedded.block.typescript.kscript": "typescript",
           "meta.embedded.expression.kscript": "kscript"
         }
+      },
+      {
+        "language": "kscript-css",
+        "scopeName": "source.css.kscript",
+        "path": "./syntaxes/kscript-css.tmLanguage.json"
+      },
+      {
+        "language": "kscript-scss",
+        "scopeName": "source.scss.kscript",
+        "path": "./syntaxes/kscript-scss.tmLanguage.json"
       },
       {
         "scopeName": "markdown.kscript.codeblock",

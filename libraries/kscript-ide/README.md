@@ -125,6 +125,10 @@ Inside a route group, complete a child call or type `->` after a route with a na
 
 Blocks tagged `html`, `sql`, `json`, `css`, `scss`, `yaml`, `md`, `xml`, `js` or `ts` take the colours of the editor's own grammar for that language. A filled-in name such as `{id}` or `{$brand}` stands out.
 
+### Stylesheets
+
+`.ks.css` and `.ks.scss` files open as **KScript CSS** and **KScript SCSS**, with the CSS and SCSS colours, `{$name}` slots marked, and the editor's own completion and hover. The editor's CSS error checks do not run in them; `kscript css` reports mistakes.
+
 ### Markdown code blocks
 
 Fenced blocks tagged `kscript` in Markdown files and the Markdown preview use the KScript grammar. [The injection grammar](vscode/syntaxes/kscript.markdown.tmLanguage.json) embeds `source.kscript`, so it follows the generated grammar without a separate snapshot.

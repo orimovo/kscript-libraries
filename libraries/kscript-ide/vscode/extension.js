@@ -14,6 +14,7 @@ const { client } = require('./lsp');
 const project = require('./project');
 const { registerDocs } = require('./docs');
 const { blockFormatter } = require('./fences');
+const stylesheets = require('./stylesheet');
 const { range, registerProviders } = require('./providers');
 const { isTest, registerTests } = require('./testing');
 
@@ -155,6 +156,11 @@ async function activate(context) {
   let index;
   let checked = new WeakMap();
   let documents = new Map();
+  // Whether the running server says that it reads stylesheets.
+  let styled = false;
+  const served = doc => languages.match(selector, doc) || (styled && languages.match(stylesheets.selector, doc));
+  stylesheets.registerStylesheets(context,
+    doc => styled && documents.get(doc.uri.toString()) === doc ? server : undefined);
   const registrations = [];
   const output = window.createOutputChannel('KScript Language Server', { log: true });
   let protocol;
@@ -268,7 +274,7 @@ async function activate(context) {
   }
 
   function sync(doc) {
-    if (!workspace.isTrusted || !languages.match(selector, doc)) return;
+    if (!workspace.isTrusted || !served(doc)) return;
     const uri = doc.uri.toString();
     const textDocument = { uri, version: doc.version };
     const text = doc.getText();
@@ -287,6 +293,7 @@ async function activate(context) {
     docs.connect();
     registrations.splice(0).forEach(item => item.dispose());
     documents.clear();
+    styled = false;
     documents = new Map();
     index = undefined;
     checked = new WeakMap();
@@ -342,6 +349,7 @@ async function activate(context) {
         return;
       }
       connected = true;
+      styled = capabilities.experimental?.kscriptStylesheets === true;
       registerProviders(selector, capabilities, connection, documents, registrations, docs, index);
       refreshBlocks();
       registrations.push(workspace.onDidOpenTextDocument(sync),

@@ -18,7 +18,7 @@ const { extraArguments } = require(path.join(dir, 'lsp.js'));
 assert.deepEqual(extraArguments(['--x', 1]), ['--x']);
 assert.deepEqual(extraArguments(undefined), []);
 assert.throws(() => extraArguments(['--workspace', '/']), /cannot name folders/);
-assert.deepEqual(manifest.contributes.languages.map(l => l.extensions), [['.kscript']]);
+assert.deepEqual(manifest.contributes.languages.map(l => l.extensions), [['.kscript'], ['.ks.css'], ['.ks.scss']]);
 assert.equal(manifest.contributes.keybindings[0].key, 'ctrl+f5');
 // A project must not turn on what a person turned off.
 assert.equal(manifest.contributes.configuration.properties['kscript.project.auto'].scope, 'application');
@@ -108,6 +108,7 @@ const workspace = {
   onWillRenameFiles(cb) { registered.files = cb; return disposable; },
   onDidChangeWorkspaceFolders(cb) { registered.folders = cb; return disposable; }, workspaceFolders: [{ uri: fileUri(root) }],
   onDidChangeConfiguration: noop, onDidOpenTextDocument: noop, onDidCloseTextDocument: noop,
+  registerTextDocumentContentProvider: noop,
   onDidChangeTextDocument(cb) { registered.change = cb; return disposable; },
 };
 const api = {
@@ -204,6 +205,8 @@ child.execFile = (...args) => originalExecFile(...args);
 const extension = require(path.join(dir, 'extension.js'));
 child.execFile = originalExecFile;
 
+const { plain } = require(path.join(dir, 'stylesheet.js'));
+assert.equal(plain('a { color: {$brand}; }'), 'a { color: xxxxxxxx; }');
 const { taskArguments } = require(path.join(dir, 'commands.js'));
 assert.deepEqual(taskArguments({ command: 'check' }), ['check', '.', '--env', 'dev']);
 assert.equal(taskArguments({ command: 'run', file: '--write' }), undefined);
