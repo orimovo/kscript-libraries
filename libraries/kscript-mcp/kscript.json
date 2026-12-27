@@ -2,7 +2,9 @@
   "schemaVersion": 1,
   "name": "kscript/mcp",
   "kind": "library",
-  "version": "0.2.0",
+  "version": "0.2.1",
+  "kscript": ">0.18.0-rc.1",
+  "menu": {"mcp": {"summary": "Start the Model Context Protocol server", "group": "Developer tools"}},
   "exports": { ".": "src/index.kscript" },
   "dependencies": {},
   "capabilities": []

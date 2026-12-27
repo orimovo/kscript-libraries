@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "name": "kscript/web-app",
+  "kind": "library",
+  "version": "0.1.0",
+  "kscript": ">0.18.0-rc.1",
+  "exports": { ".": "src/index.kscript" },
+  "dependencies": {
+    "kscript/routes": {"shared": true},
+    "kscript/web": {"shared": true},
+    "kscript/http": {"shared": true},
+    "kscript/view": {"shared": true},
+    "kscript/component": {"shared": true},
+    "kscript/html": {"shared": true},
+    "kscript/orm": {"shared": true},
+    "kscript/database": {"shared": true},
+    "kscript/migration": {"shared": true},
+    "kscript/policy": {"shared": true}
+  },
+  "bundle": {},
+  "capabilities": []
+}
