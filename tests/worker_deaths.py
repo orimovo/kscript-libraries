@@ -27,7 +27,8 @@ BATCHES = 50
 # The places where programs stop in one store, over all parts. With fewer, a death was left out.
 PLACES = 1012
 # How many parts run at once. Each has a process and a folder of its own, and a new store.
-BESIDE = 4
+# A part mostly waits for its programs, so there are more parts than the four CPUs of a runner.
+BESIDE = 12
 # How the job of a batch ends, and whether the last job forgets the batch.
 KINDS = {"kept": ("Tough", "true"), "gone": ("Tough", "true"), "bad": ("Brittle", "false"), "lost": ("Brittle", "false")}
 FORGETS = ("gone", "lost")
