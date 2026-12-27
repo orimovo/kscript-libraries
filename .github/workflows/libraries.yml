@@ -177,7 +177,7 @@ jobs:
       - &native-reuse
         id: native
         if: steps.native-key.outputs.key != ''
-        uses: orimovo/scurry@v0.3.0-beta.4
+        uses: orimovo/scurry@v0.3.0-beta.5
         with:
           role: preflight
           preflight: restore
@@ -340,7 +340,7 @@ jobs:
       - &reuse-host
         id: reuse
         if: steps.compiler-key.outputs.key != ''
-        uses: orimovo/scurry@v0.3.0-beta.4
+        uses: orimovo/scurry@v0.3.0-beta.5
         with:
           role: preflight
           preflight: restore

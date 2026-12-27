@@ -83,7 +83,7 @@ jobs:
         run: |
           "$PY" -B tools/pr_host.py key >> "$GITHUB_OUTPUT"
           "$PY" -B tools/pr_host.py bundle
-      - uses: orimovo/scurry@v0.3.0-beta.4
+      - uses: orimovo/scurry@v0.3.0-beta.5
         with:
           role: preflight
           preflight: save
@@ -155,7 +155,7 @@ jobs:
             bash tools/companions.sh "$NATIVE_ROLE"
           fi
           ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B tools/pr_native.py pack
-      - uses: orimovo/scurry@v0.3.0-beta.4
+      - uses: orimovo/scurry@v0.3.0-beta.5
         with:
           role: preflight
           preflight: save
