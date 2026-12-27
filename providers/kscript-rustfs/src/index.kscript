@@ -30,13 +30,13 @@ export fn block(
 
 export fn settings(target: Environment, local: bool = true): map {
     let store = checked(target)
-    // The provider asks a server by name only over HTTPS, which this one has not.
-    if not local { return {} }
     // The key and its secret are for the operator to fill in.
     let files = {
-        origin: "http://127.0.0.1:{store.port}", region: "us-east-1", bucket: store.bucket,
-        keyId: "ACCESS_KEY_ID", secret: "SECRET_ACCESS_KEY"
+        origin: local ? "http://127.0.0.1:{store.port}" : "http://rustfs:9000", region: "us-east-1",
+        bucket: store.bucket, keyId: "ACCESS_KEY_ID", secret: "SECRET_ACCESS_KEY"
     }
+    // Beside the program the server is asked by name, which needs a private network.
+    if not local { return {buckets: {files: files}, privateNetwork: true} }
     return {buckets: {files: files}}
 }
 

@@ -120,8 +120,8 @@ pub struct Buckets {
 }
 
 /// The `Host` header for an origin, which has to be written as an origin.
-fn host_of(origin: &str) -> Option<(String, String)> {
-    let url = crate::client::address(origin).ok()?;
+fn host_of(origin: &str, private: bool) -> Option<(String, String)> {
+    let url = crate::client::address_in(origin, private).ok()?;
     let written = url.origin().ascii_serialization();
     if written != origin.strip_suffix('/').unwrap_or(origin) {
         return None;
@@ -211,13 +211,13 @@ fn moment(text: &str) -> String {
 }
 
 impl Buckets {
-    pub fn open(settings: BTreeMap<String, Settings>) -> Result<Self> {
+    pub fn open(settings: BTreeMap<String, Settings>, private: bool) -> Result<Self> {
         if settings.is_empty() || settings.len() > MAX_PLACES {
             return Err(BAD);
         }
         let mut places = BTreeMap::new();
         for (name, entry) in settings {
-            let (origin, host) = host_of(&entry.origin).ok_or(BAD)?;
+            let (origin, host) = host_of(&entry.origin, private).ok_or(BAD)?;
             let region = entry.region.unwrap_or_else(|| "us-east-1".into());
             let secret =
                 Secret::new(entry.secret, entry.secret_file, entry.secret_env)?.ok_or(BAD)?;
@@ -248,7 +248,7 @@ impl Buckets {
         }
         let origins: Vec<_> = places.values().map(|p| p.origin.clone()).collect();
         Ok(Self {
-            client: Client::open(&origins).map_err(|_| BAD)?,
+            client: Client::open_in(&origins, private).map_err(|_| BAD)?,
             places,
             uploads: BTreeMap::new(),
             last: 0,
@@ -751,7 +751,7 @@ mod tests {
         });
         change(&mut value);
         let entry = serde_json::from_value(value).map_err(|_| BAD)?;
-        Buckets::open(BTreeMap::from([("files".to_owned(), entry)]))
+        Buckets::open(BTreeMap::from([("files".to_owned(), entry)]), false)
     }
 
     fn fields(values: &[&str]) -> Vec<String> {

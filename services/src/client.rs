@@ -55,6 +55,9 @@ pub struct Client {
     /// `anyPublicOrigin` of the settings: which addresses a request to an
     /// unlisted origin may reach. Without it there is no such request.
     anywhere: Option<fn(IpAddr) -> bool>,
+    /// Listed names that may be asked over plain HTTP, with `privateNetwork`.
+    /// Each has to resolve to private addresses only, at every connection.
+    beside: Arc<BTreeSet<String>>,
     proxy: Option<Proxy>,
     /// The clients go after a stopped read. The runtime stays: it limits the
     /// threads that wait for the resolver.
@@ -140,12 +143,23 @@ struct Checked {
 
 impl Client {
     pub fn open(origins: &[String]) -> Result<Self> {
+        Self::open_in(origins, false)
+    }
+
+    /// `private` is `privateNetwork` of the settings.
+    pub fn open_in(origins: &[String], private: bool) -> Result<Self> {
         if origins.len() > 128 {
             return Err("invalid_origin");
         }
         let mut allowed = BTreeSet::new();
+        let mut beside = BTreeSet::new();
         for origin in origins {
-            let url = address(origin).map_err(|_| "invalid_origin")?;
+            let url = address_in(origin, private).map_err(|_| "invalid_origin")?;
+            if url.scheme() == "http"
+                && let Some(name) = url.domain()
+            {
+                beside.insert(name.to_owned());
+            }
             // Check the raw input too. URL parsing can normalize '/a/..' to '/'.
             let authority = origin.split_once("://").ok_or("invalid_origin")?.1;
             if authority
@@ -160,6 +174,7 @@ impl Client {
         Ok(Self {
             origins: allowed,
             anywhere: None,
+            beside: Arc::new(beside),
             proxy: None,
             transport: None,
             parts: None,
@@ -210,6 +225,11 @@ impl Client {
             let allowed = self.anywhere.ok_or("denied")?;
             return Ok(builder.dns_resolver(Arc::new(web::Public(allowed))));
         }
+        // The addresses that were checked are the ones connected to.
+        let builder = match self.beside.is_empty() {
+            true => builder,
+            false => builder.dns_resolver(Arc::new(web::Beside(self.beside.clone()))),
+        };
         let Some(proxy) = &self.proxy else {
             return Ok(builder);
         };
@@ -486,7 +506,7 @@ impl Client {
         if raw.len() > MAX_FIELD {
             return Err("limit");
         }
-        let url = address(raw)?;
+        let url = address_in(raw, !self.beside.is_empty())?;
         if self.origins.contains(&url.origin().ascii_serialization()) {
             return Ok((url, false));
         }
@@ -655,6 +675,12 @@ fn number(text: &str, max: usize) -> Result<usize> {
 // Accept only explicit ASCII URLs. Reject ambiguous authority spellings
 // (userinfo, shorthand IPv4, escaped hosts) before checking the origin.
 pub(super) fn address(raw: &str) -> Result<Url> {
+    address_in(raw, false)
+}
+
+/// `address`, where `private` also lets a name be asked over plain HTTP. What
+/// the name resolves to is checked when it is connected to.
+pub(super) fn address_in(raw: &str, private: bool) -> Result<Url> {
     if !raw.bytes().all(|b| b.is_ascii_graphic()) || raw.contains(['#', '\\']) {
         return Err("input");
     }
@@ -692,7 +718,11 @@ pub(super) fn address(raw: &str) -> Result<Url> {
     {
         return Err("input");
     }
-    if scheme == "http" && !ip.is_ok_and(|ip| ip.is_loopback()) {
+    let allowed = match ip {
+        Ok(ip) => ip.is_loopback(),
+        Err(_) => private,
+    };
+    if scheme == "http" && !allowed {
         return Err("denied");
     }
     Ok(url)
@@ -801,6 +831,21 @@ mod tests {
 
     fn fields(values: &[&str]) -> Vec<String> {
         values.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_name_is_asked_over_plain_http_only_where_the_network_is_private() {
+        let listed = ["http://search.invalid:7700".to_owned()];
+        assert!(Client::open(&listed).is_err());
+        let client = Client::open_in(&listed, true).unwrap();
+        assert!(client.beside.contains("search.invalid"));
+        assert!(client.allowed("http://search.invalid:7700/indexes").is_ok());
+        // Only a listed one, and no address of another machine.
+        assert_eq!(client.allowed("http://other.invalid/").unwrap_err(), "denied");
+        for raw in ["http://10.0.0.5/", "http://93.184.216.34/", "http://[fd00::1]/"] {
+            assert!(Client::open_in(&[raw.to_owned()], true).is_err(), "{raw}");
+        }
+        assert!(Client::open_in(&["http://127.0.0.1:9000".to_owned()], false).is_ok());
     }
 
     #[test]

@@ -330,7 +330,7 @@ impl Services {
         let client = if c.origins.is_empty() && !c.any_public_origin && c.proxy.is_none() {
             None
         } else {
-            let mut client = client::Client::open(&c.origins)?;
+            let mut client = client::Client::open_in(&c.origins, c.private_network)?;
             if let Some(address) = &c.proxy {
                 client = client.through(address, sign_in)?;
             }
@@ -396,7 +396,10 @@ impl Services {
             databases,
             redis_named,
             jobs_named,
-            buckets: c.buckets.map(bucket::Buckets::open).transpose()?,
+            buckets: c
+                .buckets
+                .map(|buckets| bucket::Buckets::open(buckets, c.private_network))
+                .transpose()?,
             identity,
             oidc,
             mail,

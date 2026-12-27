@@ -6,11 +6,15 @@
 
 - `settings` of the Postgres, MySQL and MariaDB providers and of `kscript/run`: `database` is one address. On this machine it holds `PASSWORD` for you to fill in. In Docker it has no password, with `databasePasswordFile` and `privateNetwork`.
 - `kscript/run` with Redis or Valkey: `redis`, in the same way. It no longer gives `cache`, `queue` or `auth`, which were never read.
-- Meilisearch: `origins`. RustFS: `buckets`, with the key and secret to fill in. Both give nothing for a program in Docker.
+- Meilisearch: `origins`. RustFS: `buckets`, with the key and secret to fill in. In Docker both are asked by name.
 - `kscript/run` 0.11.0 and the five providers 0.2.0.
+
+## Plain HTTP to a name
+
+`kscript-services` 0.1.0-rc.44 asks a listed origin or bucket by name over plain HTTP when `privateNetwork` is on. The name must resolve to private or loopback addresses only, checked at each connection, and those addresses are the ones connected to. Private IP addresses written as numbers stay refused. Needs a security review.
 
 ## Not yet
 
 - `kscript-services` does not speak to MySQL or MariaDB.
-- A server beside the program in Docker is not asked over plain HTTP by name.
+- No key yet lets an operator allow plain HTTP outside a private network.
 - `kscript --service` gives the provider no variables, so `secretEnv` cannot serve a sidecar there.

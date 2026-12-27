@@ -60,7 +60,7 @@ Create `kscript-services.json` alongside that executable. Use a private director
 | `shared` | [Cache, locks and limits](#share-state-between-workers) shared by all workers, in its own SQLite file, in PostgreSQL or in Redis |
 | `redis` | [Values, counters and lists](../libraries/kscript-redis/README.md) in Redis or Valkey. With `"scripts": true` also [scripts of your own](../libraries/kscript-redis/README.md#scripts-of-your-own), which reach every key. Then every script the program or any package with a service grant sends runs, also one built at run time |
 | `databases`, `redisNamed`, `jobsNamed` | [Further connections by name](#further-connections) |
-| `privateNetwork` | Set to true to allow Redis and PostgreSQL without TLS on private addresses as well as this machine, such as on a container network |
+| `privateNetwork` | Set to true to allow Redis and PostgreSQL without TLS on private addresses as well as this machine, such as on a container network. From 0.1.0-rc.44 a name in `origins` or a bucket’s `origin` may also be asked over plain HTTP, when it resolves to such addresses only. ⚠️ Anybody on that network can read what is sent |
 | `origins` | Array of exact [HTTP client origins](../libraries/kscript-client/README.md) |
 | `anyPublicOrigin` | Set to true to let `kscript/client` call [any public HTTPS address](#call-any-public-address). Off by default |
 | `proxy` | [Proxy](#send-requests-through-a-proxy) of `kscript/client`, with `proxyAuthFile` or `proxyAuthEnv` for its sign-in |
@@ -363,7 +363,7 @@ From 0.1.0-rc.33 the provider signs requests to an S3-compatible server for [ksc
 
 | Setting | Meaning |
 | --- | --- |
-| `origin` | HTTPS, or plain HTTP to a numeric address of this machine. It does not need to be in `origins` |
+| `origin` | HTTPS, or plain HTTP to a numeric address of this machine, or to a name on a `privateNetwork`. It does not need to be in `origins` |
 | `bucket` | The one bucket of this entry |
 | `region` | Default `us-east-1`. `auto` for Cloudflare R2 |
 | `keyId` | The access key id |

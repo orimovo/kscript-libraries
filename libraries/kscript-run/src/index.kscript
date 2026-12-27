@@ -249,18 +249,17 @@ fn resolved(self: Setup): Setup {
                 default: "mailpit", from: {email: "app@example.test"}, mailers: {mailpit: mailer}
             })
         }
-        // The provider asks a server by name only over HTTPS, which these two have not.
+        // Beside the program a server is asked by name, which needs a private network.
+        if name in [meilisearch, rustFs] and self.runtime == docker { settings = settings->set("privateNetwork", true) }
         if name == meilisearch {
-            if self.runtime == host { settings = settings->set("origins", ["http://127.0.0.1:7700"]) }
+            settings = settings->set("origins", ["http://{address}:7700"])
             required = required->push("MEILI_MASTER_KEY")
         }
         if name == rustFs {
-            if self.runtime == host {
-                settings = settings->set("buckets", {files: {
-                    origin: "http://127.0.0.1:9000", region: "us-east-1", bucket: "uploads",
-                    keyId: "ACCESS_KEY_ID", secret: "SECRET_ACCESS_KEY"
-                }})
-            }
+            settings = settings->set("buckets", {files: {
+                origin: "http://{address}:9000", region: "us-east-1", bucket: "uploads",
+                keyId: "ACCESS_KEY_ID", secret: "SECRET_ACCESS_KEY"
+            }})
             required = required->push("RUSTFS_ACCESS_KEY", "RUSTFS_SECRET_KEY")
         }
     }

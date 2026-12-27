@@ -8,7 +8,8 @@ assert(environment.settings(target).buckets.files == {
     origin: "http://127.0.0.1:15432", region: "us-east-1", bucket: "uploads",
     keyId: "ACCESS_KEY_ID", secret: "SECRET_ACCESS_KEY"
 })
-assert(environment.settings(target, local: false) == {})
+assert(environment.settings(target, local: false).buckets.files.origin == "http://rustfs:9000")
+assert(environment.settings(target, local: false).privateNetwork)
 let plan = environment.deploy("shop-stage", target)
 assert(plan.required == ["STORAGE_KEY", "PRIVATE_KEY"])
 echo plan.input

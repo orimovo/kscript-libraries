@@ -5,7 +5,7 @@ let target: environment.Environment = environment {
     name: "shop-stage", image: image, port: 15432, keyEnv: "SEARCH_KEY"
 }
 assert(environment.settings(target) == {origins: ["http://127.0.0.1:15432"]})
-assert(environment.settings(target, local: false) == {})
+assert(environment.settings(target, local: false) == {origins: ["http://meilisearch:7700"], privateNetwork: true})
 let plan = environment.deploy("shop-stage", target)
 assert(plan.required == ["SEARCH_KEY"])
 echo plan.input
