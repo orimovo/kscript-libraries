@@ -2,9 +2,8 @@
 //! people's accounts that an operator can give to one application.
 use super::{
     Identity, Life, NO_PASSWORD, Purpose, Reply, address, attempt_key, bcrypt_hash, bound, digest,
-    guests,
-    hash_password, is_token, mailer, other_profile, own_profile, passkeys, replace_password, revoke,
-    sweep_browsers, token, tokens, validate_new_password, with_tokens,
+    guests, hash_password, is_token, mailer, other_profile, own_profile, passkeys,
+    replace_password, revoke, sweep_browsers, token, tokens, validate_new_password, with_tokens,
 };
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use serde::Deserialize;
@@ -127,6 +126,11 @@ pub(super) fn migrate(db: &mut Connection) -> Result<(), &'static str> {
                 expires_at INTEGER
             ) STRICT;
             CREATE INDEX IF NOT EXISTS token_user ON tokens(user_id);
+            CREATE TABLE IF NOT EXISTS deleted_accounts (
+                position INTEGER PRIMARY KEY AUTOINCREMENT,
+                subject TEXT NOT NULL,
+                deleted_at INTEGER NOT NULL
+            ) STRICT;
         ",
         )?;
         guests::migrate(&tx, &guest_key)?;
@@ -351,7 +355,10 @@ pub(super) fn open_browser(
             [&key, &guest],
         )?;
         if taken == 0 {
-            db.execute("INSERT INTO browsers(digest,expires_at) VALUES(?1,0)", [&key])?;
+            db.execute(
+                "INSERT INTO browsers(digest,expires_at) VALUES(?1,0)",
+                [&key],
+            )?;
         }
         db.execute(
             "UPDATE browsers SET user_id=?2,expires_at=unixepoch('subsec')+?3,idle_seconds=?4,
@@ -466,6 +473,16 @@ fn remove(db: &Connection, user: i64) -> Result<Removed, &'static str> {
         )
         .map_err(|_| "storage")?;
     }
+    // What an application keeps about the person is its own to remove.
+    db.execute(
+        concat!(
+            "INSERT INTO deleted_accounts(subject,deleted_at) VALUES(?1,",
+            now!(),
+            ")"
+        ),
+        [&account[2]],
+    )
+    .map_err(|_| "storage")?;
     db.execute("DELETE FROM users WHERE id=?1", [user])
         .and_then(|_| {
             db.execute(
@@ -559,7 +576,32 @@ impl Identity {
 pub struct Access {
     key_digest: String,
     allow: Vec<Power>,
+    /// The account fields that the application sees. None unless named; the
+    /// number and the subject are always given.
+    #[serde(default)]
+    fields: Vec<Field>,
 }
+
+#[derive(Deserialize, Clone, Copy, PartialEq)]
+#[serde(rename_all = "camelCase")]
+enum Field {
+    Email,
+    Name,
+    Facts,
+    CreatedAt,
+    UpdatedAt,
+    VerifiedAt,
+}
+
+/// The fields in the order of `record`, after its number. The subject has none.
+const COLUMNS: [(usize, Field, &str); 6] = [
+    (1, Field::Email, "email"),
+    (3, Field::Name, "name"),
+    (4, Field::Facts, "facts"),
+    (5, Field::CreatedAt, "createdAt"),
+    (6, Field::UpdatedAt, "updatedAt"),
+    (7, Field::VerifiedAt, "verifiedAt"),
+];
 
 #[derive(Deserialize, Clone, Copy, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -582,6 +624,21 @@ impl Access {
     fn allows(&self, key: &str, power: Power) -> bool {
         is_token(key) && digest(key) == self.key_digest && self.allow.contains(&power)
     }
+
+    /// One record as the application may see it: what it did not name is
+    /// left empty, and a last value says what was given.
+    fn seen(&self, mut account: Vec<String>) -> Vec<String> {
+        let mut given = vec![];
+        for (at, field, name) in COLUMNS {
+            if self.fields.contains(&field) {
+                given.push(name);
+            } else {
+                account[at].clear();
+            }
+        }
+        account.push(given.join(","));
+        account
+    }
 }
 
 fn identifier(text: &str) -> Result<i64, &'static str> {
@@ -603,20 +660,66 @@ impl Identity {
     pub(super) fn accounts(&mut self, op: &str, key: &str, args: &[String]) -> Reply {
         let op = op.strip_prefix("auth.accounts.").ok_or("operation")?;
         let power = match op {
-            "find" | "findAddress" | "findSubject" | "count" | "list" => Power::Read,
+            "find" | "findAddress" | "findSubject" | "findSubjects" | "count" | "list"
+            | "deleted" => Power::Read,
             "login" => Power::SignIn,
             "create" | "update" | "setAddress" | "setPassword" | "markVerified" | "signOut"
             | "delete" | "tokens" | "revokeToken" => Power::Manage,
             "import" => Power::Import,
             _ => return Err("operation"),
         };
-        if !self.access.as_ref().is_some_and(|a| a.allows(key, power)) {
+        let Some(access) = self.access.as_ref().filter(|a| a.allows(key, power)) else {
             return Err("denied");
+        };
+        // Finding a person by the address tells that it has an account.
+        if op == "findAddress" && !access.fields.contains(&Field::Email) {
+            return Err("field");
         }
+        let mut reply = self.account_call(op, args)?;
+        let Some(access) = self.access.as_ref() else {
+            return Err("denied");
+        };
+        match op {
+            "find" | "findAddress" | "findSubject" | "create" | "delete" => {
+                reply = access.seen(reply);
+            }
+            // The last value of an import says whether a password was kept.
+            "import" => {
+                let kept = reply.pop().ok_or("storage")?;
+                reply = access.seen(reply);
+                reply.push(kept);
+            }
+            "list" | "findSubjects" => {
+                reply = reply
+                    .chunks(8)
+                    .flat_map(|account| access.seen(account.to_vec()))
+                    .collect();
+            }
+            _ => {}
+        }
+        Ok(reply)
+    }
+
+    fn account_call(&mut self, op: &str, args: &[String]) -> Reply {
         match (op, args) {
             ("find", [id]) => find(&self.db, identifier(id)?),
             ("findAddress", [email]) => self.look_up("u.address", &address(email)?),
             ("findSubject", [subject]) => self.look_up("u.subject", subject),
+            ("findSubjects", subjects) if subjects.len() <= MAX_PAGE as usize => {
+                let mut found = vec![];
+                for subject in subjects {
+                    match self.look_up("u.subject", subject) {
+                        Ok(account) => found.extend(account),
+                        Err("missing") => {}
+                        Err(error) => return Err(error),
+                    }
+                }
+                Ok(found)
+            }
+            ("findSubjects", _) => Err("input"),
+            ("deleted", [after, limit]) => {
+                self.deleted(bound(after, 0, i64::MAX)?, bound(limit, 1, MAX_PAGE)?)
+            }
             ("count", []) => self
                 .db
                 .query_row("SELECT count(*) FROM users", [], |row| row.get::<_, i64>(0))
@@ -672,9 +775,7 @@ impl Identity {
                 let (keep_old, wanted) = match more {
                     [] => (false, None),
                     [keep, id] if keep == "0" || keep == "1" => {
-                        let id = (!id.is_empty())
-                            .then(|| bound(id, 1, MAX_ID))
-                            .transpose()?;
+                        let id = (!id.is_empty()).then(|| bound(id, 1, MAX_ID)).transpose()?;
                         (keep == "1", id)
                     }
                     _ => return Err("input"),
@@ -754,6 +855,25 @@ impl Identity {
             }
             _ => Err("operation"),
         }
+    }
+
+    /// Who was deleted after the position `after`: position, subject, time.
+    fn deleted(&self, after: i64, limit: i64) -> Reply {
+        let run = || -> rusqlite::Result<Vec<String>> {
+            let mut statement = self.db.prepare(
+                "SELECT position,subject,deleted_at FROM deleted_accounts
+                 WHERE position>?1 ORDER BY position LIMIT ?2",
+            )?;
+            let mut rows = statement.query([after, limit])?;
+            let mut values = vec![];
+            while let Some(row) = rows.next()? {
+                values.push(row.get::<_, i64>(0)?.to_string());
+                values.push(row.get(1)?);
+                values.push(row.get::<_, i64>(2)?.to_string());
+            }
+            Ok(values)
+        };
+        run().map_err(|_| "storage")
     }
 
     fn look_up(&self, column: &'static str, value: &str) -> Reply {

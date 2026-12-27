@@ -523,18 +523,24 @@ import "kscript/io" as io
 fn show() {
     let accounts = auth.accounts(io.readText("accounts.key"))
     echo "{accounts->count()} accounts"
-    for user in accounts->list(limit: 100) {
-        echo "{user.id}: {user.name}, confirmed: {auth.verified(user)}"
+    for account in accounts->list(limit: 100) {
+        echo "{account.id}: {account.name}, confirmed: {account.verifiedAt != null}"
     }
 }
 ```
 
+Each call answers with an `auth.Account`: the number, the subject, and the fields that `accounts.fields` of the provider names. Any other field is null, and a key sees none until the operator names them. `findAddress` needs `email`.
+
+Keep what belongs to your application in a model of its own, keyed on `subject`. `facts` is shared by every application on the same accounts.
+
 | Power | Call | Answer |
 | --- | --- | --- |
-| `read` | `find(id)`, `findAddress(address)`, `findSubject(subject)` | The user, or null |
+| `read` | `find(id)`, `findAddress(address)`, `findSubject(subject)` | The account, or null |
+| | `findSubjects(subjects)` | The accounts of up to 100 subjects, such as those of a page of your own rows |
+| | `deleted(after, limit)` | The subjects of deleted accounts, oldest first. Pass the last `position` as `after` |
 | | `count()`, `list(after, limit)` | `list` gives up to 100, oldest first. Pass the last `id` as `after` |
 | `signIn` | `login(request, id, ttlSeconds, sameSite, idleSeconds)` | A session cookie for a person you identified, or null |
-| `manage` | `create(address, password, name, facts, verified)` | The user, or null when the address is taken |
+| `manage` | `create(address, password, name, facts, verified)` | The account, or null when the address is taken |
 | | `update(id, name, facts)`, `setAddress(id, address)`, `setPassword(id, password)`, `markVerified(id)`, `signOut(id, tokens)` | False when it did not happen |
 | | `tokens(id)`, `revokeToken(id, tokenId)` | The [named tokens](#tokens-for-programs) of the account, and false for an unknown one |
 | | `delete(id)` | The last record, so you can remove rows of your own by `subject` |

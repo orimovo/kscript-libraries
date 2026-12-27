@@ -146,13 +146,13 @@ Starting with `kscript-services` 0.1.0-rc.11, the provider can act as a relying 
 | `issuer` | `https`, or `http` on a loopback address for development. No trailing slash. Discovery must name the same issuer |
 | `scopes` | Defaults to `["profile", "email"]`. `openid` is always sent |
 | `sessionSeconds` | 60 to 2592000, default 2592000 |
-| `signInSeconds` | How long a person has to finish a sign-in at the provider, 60 to 3600, default 600. From 0.1.0-rc.41. Update all workers together before raising it |
+| `signInSeconds` | How long a person has to finish a sign-in at the provider, 60 to 3600, default 600. From 0.1.0-rc.41. Update all workers together before raising it, so that no account deletion is missed |
 | `browserOrigins` | Extra origins allowed for the authorization and logout pages. Token and key requests never leave the issuer's origin |
 | `claims` | Up to 16 further claims of the ID token that the application may read, such as `["picture", "groups"]`. Not `email`. From 0.1.0-rc.37 |
 
 - Starting with `kscript-services` 0.1.0-rc.13, `oidc.begin` takes `prompt` (`login` or empty) and `maxAge` (0 to 2592000 or empty). They are stored with the pending sign-in, sent as `prompt` and `max_age`, and make the callback require a sound `auth_time`. `finish` returns it as an eighth value, empty when absent. Pending sign-ins from an older store gain the two columns on open. See the [step-up rules](../libraries/kscript-oidc/README.md#step-up-sign-in). Tests: `cargo test --locked --manifest-path services/Cargo.toml oidc` and `python3 -B tests/oidc.py KSCRIPT SERVICE`.
 - Sessions live in the identity database. Only digests of session and login secrets are stored.
-- Signed back-channel messages need a `jti` and are accepted once. An account deletion also ends that account's sessions.
+- Signed back-channel messages need a `jti` and are accepted once. An account deletion also ends that account's sessions, and a sign-in of the same subject is refused for 61 minutes after it.
 - Each provider request has a 1.2-second limit, follows no redirect and reads at most 64 KiB.
 - Starting a sign-in needs no credentials. Rate limit the login route, for example with [kscript/shared](../libraries/kscript-shared/README.md). At most 16384 sign-ins are pending. A newer one then drops the oldest.
 - After a failed discovery or key request, the provider waits 10 seconds before trying again.
@@ -465,17 +465,24 @@ Put the digest in the provider's configuration. Leave out every power that the a
   "identity": "/srv/notebook/data/accounts.sqlite",
   "accounts": {
     "keyDigest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "allow": ["read", "signIn"]
+    "allow": ["read", "signIn"],
+    "fields": ["email", "name"]
   }
 }
 ```
 
 | Power | Allows |
 | --- | --- |
-| `read` | Find, count and list accounts. Never a hash, session or code |
+| `read` | Find, count and list accounts, and list the deleted ones. Never a hash, session or code |
 | `signIn` | Open a browser session for any account, without its password |
 | `manage` | Create, change and delete accounts, set passwords, end sessions, list and end named tokens |
 | `import` | Bring in accounts with an Argon2id hash |
+
+`fields` names what the application sees of an account: `email`, `name`, `facts`, `createdAt`, `updatedAt` and `verifiedAt`. The number and the subject are always given. **Left out, it names none.** From 0.1.0-rc.42; before that a key saw every field. Without `email`, `findAddress` is refused.
+
+`fields` limits what the key reads. It does not limit what `signIn` or `manage` can do: an application with either can act as a person, and a signed-in person sees their whole account. Give those powers only to an application that may see everything. A key with `manage` or `import` can also learn whether an address has an account, because making a second one answers `duplicate`.
+
+Update all workers before you rely on `deleted`: an older one deletes without recording it.
 
 ⚠️ Keep `accounts.key` in a private folder, mode 0600, and give the application that folder with `--read`. An imported package can send frames to the provider, but it cannot read the file. To replace the key, change the digest and restart.
 
@@ -490,7 +497,7 @@ Update all workers together. An older one refuses the guests of a newer one.
 
 | Case | What the provider does |
 | --- | --- |
-| A deleted account | Its name, address, facts, values and hash are removed from the file and its journal. If another worker is busy, the journal follows with a later write. Backups keep what they had |
+| A deleted account | Its name, address, facts, values and hash are removed from the file and its journal. If another worker is busy, the journal follows with a later write. Its subject and the time of the deletion are kept with no end, for `deleted`. Backups keep what they had |
 | A clock that is set back | Codes, quiet sessions and recent sign-ins from the time ahead do not count. Failed attempts from then lock nobody out. Fixed ends of sessions and tokens move with the clock |
 
 The file also holds the key that proves a guest's form session. Keep the file as private as before. With a copy of the key somebody can pretend to be a new guest, and no more than that.

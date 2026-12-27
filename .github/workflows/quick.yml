@@ -40,6 +40,13 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      # Its warnings are the same on every system.
+      - name: Clippy for the services and the registry
+        run: |
+          rustup toolchain install 1.91.1 --profile minimal --component clippy
+          for tool in services registry; do
+            cargo +1.91.1 clippy --locked --all-targets --manifest-path "$tool/Cargo.toml" -- -D warnings
+          done
       - id: compiler
         env:
           GH_TOKEN: ${{ github.token }}

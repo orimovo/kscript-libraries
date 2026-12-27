@@ -115,7 +115,8 @@ echo outcome
 
         digest = hashlib.sha256(key.encode()).hexdigest()
         every = ["read", "signIn", "manage", "import"]
-        assert run(command, {"keyDigest": digest, "allow": every}) == "accounts passed"
+        fields = ["email", "name", "facts", "createdAt", "updatedAt", "verifiedAt"]
+        assert run(command, {"keyDigest": digest, "allow": every, "fields": fields}) == "accounts passed"
         assert run(denied[index], {"keyDigest": digest, "allow": ["read"]}) == "allowed"
         for access in (None, {"keyDigest": digest, "allow": every[1:]},
                        {"keyDigest": hashlib.sha256(b"x").hexdigest(), "allow": every}):
