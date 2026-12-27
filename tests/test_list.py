@@ -118,13 +118,16 @@ python3 -B tests/worker_deaths.py"""
         # storage entries. New checks are discovered without a timing sample.
         seed = json.loads((root / ".scurry/services.json").read_text())
         self.assertTrue(seed.keys() <= names, seed.keys() - names)
-        generators = {name for name in names if name.startswith("tests/make_files.py")}
-        self.assertEqual(len(generators), 11)
-        self.assertIn("tests/make_files.py --only=served", generators)
+        # Every part that a long script names is a command of its own, and none is lost.
+        for script, count in (("make_files", 16), ("new_projects", 17), ("worker_deaths", 37)):
+            path = f"tests/{script}.py"
+            listed = subprocess.check_output([sys.executable, "-B", path, "--list"], cwd=root, text=True).split()
+            self.assertEqual(len(listed), count, path)
+            found = {name for name in names if name.startswith(path)}
+            self.assertEqual(found, {f"{path} --only={part}" for part in listed})
         self.assertIn("tests/storage.py --entry storage-claim.test.kscript --nested-loops", names)
         self.assertIn("tests/real_images.py", names)
         self.assertIn("tests/search_server.py --real", names)
-        self.assertIn("tests/worker_deaths.py", names)
 
     def test_the_parts_together_run_every_test_once(self):
         names = ["tests/real_images.py", "tests/other.py", "tests/search_server.py", "tests/client_waits.py",
