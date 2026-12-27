@@ -7,6 +7,8 @@
 set -euo pipefail
 
 image=buildpack-deps:bookworm@sha256:7b33840603e93b1a5ce7bcca1ea536e8bfcc2c2916f176a361641678fb125e4a
+# A runner may pull the pinned image while rustup installs the toolchain.
+if [[ ${1:-} == --pull ]]; then exec docker pull "$image"; fi
 # Install the pinned toolchain before it is shared. RUSTUP_HOME may be a link outside HOME.
 rustc --version >&2
 cargo=$(realpath "${CARGO_HOME:-$HOME/.cargo}")

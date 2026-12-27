@@ -302,27 +302,42 @@ class Windows(unittest.TestCase):
                 self.assertEqual(result.returncode, 7)
             self.assertTrue(os.access(root / "toolchain/target/debug/kscript", os.X_OK))
 
-    def test_intel_window_requires_lint_tests_and_release_before_staging(self):
-        for fail in ("clippy", "test", "build", ""):
-            with self.subTest(fail=fail), tempfile.TemporaryDirectory() as folder:
-                root = Path(folder)
-                cargo = root / "cargo"
-                cargo.write_text("""#!/bin/sh
+    def test_native_window_requires_lint_tests_and_release_before_staging(self):
+        for platform in ("macos-x64", "macos-arm64", "windows-x64", "windows-arm64"):
+            for fail in ("clippy", "test", "build", ""):
+                with self.subTest(platform=platform, fail=fail):
+                    self.check_window(platform, fail)
+
+    def check_window(self, platform, fail):
+        windows = platform.startswith("windows-")
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            cargo = root / "cargo"
+            cargo.write_text("""#!/bin/sh
 echo "$1" >> ran
+if [ "$1" = build ] || [ "$1" = clippy ]; then
+  touch "$1"
+  for i in $(seq 1 200); do
+    [ -f clippy ] && [ -f build ] && break
+    sleep 0.01
+  done
+  [ -f clippy ] && [ -f build ] || exit 8
+fi
 if [ "$1" = build ]; then
   mkdir -p target/window/release
-  touch target/window/release/kscript-desktop
+  touch "target/window/release/kscript-desktop$EXT"
 fi
 if [ "$1" = "$FAIL" ]; then exit 7; fi
 """)
-                cargo.chmod(0o755)
-                env = {"PATH": f"{root}:/usr/bin:/bin", "RUNNER_OS": "macOS", "FAIL": fail}
-                result = subprocess.run(["bash", HELPER.parent / "window_program.sh", "macos-x64"],
-                                        cwd=root, env=env, timeout=10)
-                self.assertEqual(result.returncode, 7 if fail else 0)
-                expected = ["clippy", "build"] if fail == "clippy" else ["clippy", "test", "build"]
-                self.assertCountEqual((root / "ran").read_text().split(), expected)
-                self.assertEqual((root / "target-artifacts/kscript-desktop-macos-x64").exists(), not fail)
+            cargo.chmod(0o755)
+            env = {"PATH": f"{root}:/usr/bin:/bin", "RUNNER_OS": "Windows" if windows else "macOS",
+                   "FAIL": fail, "EXT": ".exe" if windows else ""}
+            result = subprocess.run(["bash", HELPER.parent / "window_program.sh", platform],
+                                    cwd=root, env=env, timeout=10)
+            self.assertEqual(result.returncode, 7 if fail else 0)
+            expected = ["clippy", "build"] if fail == "clippy" else ["clippy", "test", "build"]
+            self.assertCountEqual((root / "ran").read_text().split(), expected)
+            self.assertEqual((root / f"target-artifacts/kscript-desktop-{platform}{env['EXT']}").exists(), not fail)
 
     def test_the_first_failure_ends_it_unless_it_carries_on(self):
         self.assertEqual(self.run_windows("", "app_files.py"), (7, ["app_files.py"]))
