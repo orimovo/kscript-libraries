@@ -131,7 +131,7 @@ class Workflow(unittest.TestCase):
         services = job("services")
         self.assertIn("companion-linux-build", re.search(r"needs: \[(.*?)\]", services)[1].split(", "))
         self.assertIn("name: native-linux-x64", services)
-        self.assertIn("part: [deaths, generators, queues, rest]", services)
+        self.assertIn("part: [1, 2, 3, 4, 5, 6]", services)
         self.assertIn("python3 -B examples/relay/check.py toolchain/target/release/kscript "
                       "target/native/kscript-services-linux-x64", services)
         self.assertIn("KSCRIPT_TEST_PART: ${{ matrix.part }}", services)
@@ -142,8 +142,7 @@ class Workflow(unittest.TestCase):
         services = workflow.split("\n  services:\n")[1].split("\n  cost:\n")[0]
         script = textwrap.dedent(services.split("        run: |\n")[1].split("\n\n")[0])
         # Each side waits for the other to start. A serial run would time out.
-        for part, worker, relay in (("deaths", 0, 0), ("deaths", 3, 0), ("deaths", 0, 5),
-                                    ("generators", 0, 0), ("queues", 0, 0), ("rest", 0, 0)):
+        for part, worker, relay in [("1", 3, 0), ("1", 0, 5), *((n, 0, 0) for n in "123456")]:
             with self.subTest(part=part, worker=worker, relay=relay), tempfile.TemporaryDirectory() as folder:
                 root = Path(folder)
                 for name in ("target/native", "tools", "examples/relay"):
@@ -151,7 +150,7 @@ class Workflow(unittest.TestCase):
                 (root / "target/native/kscript-services-linux-x64").touch()
                 (root / "tools/test_services.sh").write_text("""
                     touch worker
-                    if [[ "$KSCRIPT_TEST_PART" == deaths ]]; then
+                    if [[ "$KSCRIPT_TEST_PART" == 1 ]]; then
                         until [[ -f relay ]]; do (( SECONDS < 3 )) || exit 9; sleep 0.01; done
                     fi
                     exit "$WORKER"
@@ -171,7 +170,7 @@ class Workflow(unittest.TestCase):
                 result = subprocess.run(["bash", "-c", script], cwd=root, env=env, timeout=5)
                 self.assertEqual(result.returncode, worker or relay)
                 self.assertTrue((root / "worker").exists())
-                self.assertEqual((root / "relay").exists(), part == "deaths")
+                self.assertEqual((root / "relay").exists(), part == "1")
 
     def test_a_host_handed_on_is_of_the_compiler_under_test(self):
         workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
@@ -273,13 +272,12 @@ fi
         self.assertIn("name: service-tests-${{ needs.service-build.outputs.attempt }}", services)
 
     def test_each_part_of_the_service_tests_has_a_job(self):
-        lists = (ROOT / "tools/test_list.sh").read_text()
-        parts = {*re.findall(r'(?m)^list_(\w+)="tests/', lists), "rest"}
-        self.assertEqual(len(parts), 4)
+        from service_parts import WORKERS
+        parts = [str(i) for i in range(1, WORKERS + 1)]
         for name in ("libraries", "branch"):
             workflow = (ROOT / f".github/workflows/{name}.yml").read_text()
             matrix = re.search(r"(?m)^        part: \[(.*)\]$", workflow)[1]
-            self.assertEqual(set(matrix.split(", ")), parts, name)
+            self.assertCountEqual(matrix.split(", "), parts, name)
 
     def test_only_the_required_run_reports_the_required_check(self):
         # The queue and GitHub find a check by its name, so a smaller run with a
@@ -346,6 +344,20 @@ class Released(unittest.TestCase):
 
     def test_only_the_publishers_can_write(self):
         self.assertEqual({name for name, body in self.jobs.items() if "contents: write" in body}, set(self.publishers))
+
+    def test_debian_build_starts_independently_but_tests_still_wait_for_it(self):
+        self.assertEqual(self.needs("companion-linux-build"), set())
+        self.assertIn("companion-linux-build", self.needs("services"))
+        self.assertIn("companion-linux-build", self.needs("programs"))
+        self.assertIn("discover", self.needs("services"))
+
+    def test_only_the_package_test_hosts_override_release_link_settings(self):
+        self.assertEqual({name for name, body in self.jobs.items() if "CARGO_PROFILE_RELEASE_LTO" in body},
+                         {"host", "libraries"})
+        self.assertNotIn("CARGO_PROFILE_RELEASE_", self.workflow.split("jobs:\n", 1)[0])
+        for name in ("host", "libraries"):
+            self.assertIn("CARGO_PROFILE_RELEASE_LTO: 'off'", self.jobs[name])
+            self.assertIn("CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'", self.jobs[name])
 
     def test_a_tag_and_a_catalogue_wait_for_every_test(self):
         for name in self.publishers:

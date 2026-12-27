@@ -117,7 +117,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: success() || inputs.carry_on && !cancelled()
         with:
-          shared-key: libraries
+          shared-key: libraries-no-lto
           workspaces: toolchain -> target
           save-if: false
       # After rust-cache: a partial cache restore empties target/.
@@ -146,7 +146,7 @@ jobs:
         working-directory: toolchain
         # Same link settings as the compiler's CI developer tools.
         env:
-          CARGO_PROFILE_RELEASE_LTO: thin
+          CARGO_PROFILE_RELEASE_LTO: 'off'
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
         run: cargo build --locked --release --features host,debug,ide,mcp,fast-build --bins
       - name: Test packages on VM and standalone executables
@@ -165,7 +165,7 @@ jobs:
           "$RUNNER_TEMP/browser/node_modules/.bin/playwright" install --with-deps chromium firefox webkit
           NODE_PATH="$RUNNER_TEMP/browser/node_modules" python3 -B tests/live.py toolchain/target/release/kscript --browser-only
 
-  # Compile once for all three service jobs. Keep the compiler checkout at
+  # Compile once for all six service jobs. Keep the compiler checkout at
   # the same commit even if its branch moves while this run is in progress.
   service-build:
     needs: start
@@ -191,7 +191,7 @@ jobs:
         run: echo "commit=$(git -C toolchain rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: libraries
+          shared-key: libraries-no-lto
           workspaces: toolchain -> target
           save-if: false
       # After rust-cache: a partial cache restore empties target/.
@@ -204,7 +204,7 @@ jobs:
           python3 -B tools/catalog.py --editor target/builds/library-ide/kscript-ide.vsix --builds target/builds \
             --tag "catalog/$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" --output target/catalog \
             --compiler "$(python3 -c 'import tomllib; print(tomllib.load(open("toolchain/Cargo.toml","rb"))["package"]["version"])')"
-      # Side by side: each spends much of its time in one last link.
+      # Keep the host flags inside the subshell. Services use their own release profile.
       - name: Build the host and the native service
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target/native
@@ -213,7 +213,7 @@ jobs:
           (
             cd toolchain
             unset CARGO_TARGET_DIR
-            export CARGO_PROFILE_RELEASE_LTO=thin CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+            export CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
             cargo build --locked --release --features host,debug,ide,mcp,fast-build --bins
           ) & host=$!
           rustup toolchain install 1.91.1 --profile minimal
@@ -234,7 +234,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [deaths, generators, queues, rest]
+        part: [1, 2, 3, 4, 5, 6]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:

@@ -148,10 +148,9 @@ jobs:
           path: target/catalog
           if-no-files-found: error
 
-  # The Debian builds never use the Ubuntu target cache. Let service and
-  # relay tests use these binaries as soon as their packaging checks pass.
+  # The Debian build uses neither KScript nor the Ubuntu target cache.
+  # Start alongside discovery. Services and programs still require both.
   companion-linux-build:
-    needs: discover
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -161,7 +160,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - run: rustup toolchain install 1.91.1 --profile minimal
+      - name: Prepare Debian and Rust in parallel
+        shell: bash
+        run: |
+          bash tools/debian12.sh --pull &
+          image=$!
+          status=0
+          rustup toolchain install 1.91.1 --profile minimal || status=$?
+          wait "$image" || status=$?
+          exit "$status"
       - run: bash tools/companions.sh build
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
@@ -250,14 +257,14 @@ jobs:
           persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: libraries
+          shared-key: libraries-no-lto
           workspaces: toolchain -> target
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Build the host
         working-directory: toolchain
         # Same link settings as the compiler's CI developer tools.
         env:
-          CARGO_PROFILE_RELEASE_LTO: thin
+          CARGO_PROFILE_RELEASE_LTO: 'off'
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
         run: cargo build --locked --release --features host,debug,ide,mcp,fast-build --bins
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
@@ -490,7 +497,7 @@ jobs:
           persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: libraries
+          shared-key: libraries-no-lto
           workspaces: toolchain -> target
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
@@ -501,7 +508,7 @@ jobs:
         working-directory: toolchain
         # Same link settings as the compiler's CI developer tools.
         env:
-          CARGO_PROFILE_RELEASE_LTO: thin
+          CARGO_PROFILE_RELEASE_LTO: 'off'
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
         run: cargo build --locked --release --features host,debug,ide,mcp,fast-build --bins
       - name: Test packages on VM and standalone executables
@@ -566,7 +573,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [deaths, generators, queues, rest]
+        part: [1, 2, 3, 4, 5, 6]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -604,7 +611,7 @@ jobs:
         run: |
           set -euo pipefail
           relay=""
-          if [[ "$KSCRIPT_TEST_PART" == deaths ]]; then
+          if [[ "$KSCRIPT_TEST_PART" == 1 ]]; then
             chmod 700 target/native/kscript-services-linux-x64
             (
               unset KSCRIPT_CATALOG STABLE_EDITOR COMPILER_VERSION KSCRIPT_TEST_PART

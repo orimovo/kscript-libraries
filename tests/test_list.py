@@ -9,6 +9,20 @@ import tempfile
 import unittest
 
 HELPER = Path(__file__).resolve().parents[1] / "tools/test_list.sh"
+sys.path.insert(0, str(HELPER.parent))
+from service_parts import WORKERS, plan
+
+
+class Schedule(unittest.TestCase):
+    def test_longest_first_and_shared_images_do_not_depend_on_file_order(self):
+        rows = ["5 tests/real_images.py", "5 tests/search_server.py --real",
+                "8 b", "8 a", "7 c", "3 d", "2 e", "1 f"]
+        expected = {"tests/real_images.py": 1, "tests/search_server.py --real": 1,
+                    "a": 2, "b": 3, "c": 4, "d": 5, "e": 6, "f": 6}
+        self.assertEqual(plan(rows), expected)
+        self.assertEqual(plan(reversed(rows)), expected)
+        with self.assertRaises(ValueError):
+            plan(rows + ["9 a"])
 
 
 @unittest.skipIf(sys.platform == "win32", "The exit statuses in question are those of the old bash of macOS")
@@ -62,6 +76,35 @@ class Lists(unittest.TestCase):
             self.assertEqual(code, 0)
             recorded.extend(ran)
         self.assertCountEqual(recorded, names)
+
+    def test_weighted_workers_cover_the_exact_service_invocations(self):
+        # Record the real script calls without starting databases or containers.
+        for name in ("service_parts.py", "service_times.txt"):
+            shutil.copy2(HELPER.with_name(name), self.root / "tools")
+        services = HELPER.with_name("test_services.sh").read_text()
+        before = services[services.index("python3 -B tests/provider_dispatch.py"):services.index("pgbin=")]
+        after = services[services.index("python3 -B tests/storage.py"):services.index('exit "$images"')]
+        script = """
+cli=host service=provider KSCRIPT_CATALOG=catalog KSCRIPT_TEST_POSTGRES=socket
+docker() { :; }
+redis-server() { :; }
+list_python3() { local IFS=,; echo "$*" >> ran; }
+python3 -B tests/not_yet_timed.py
+""" + before + after
+        code, expected = self.run_list(script)
+        self.assertEqual(code, 0)
+        self.assertIn("-B,tests/not_yet_timed.py", expected)
+        combined = []
+        for worker in range(1, WORKERS + 1):
+            code, commands = self.run_list(script, str(worker))
+            self.assertEqual(code, 0, worker)
+            self.assertEqual("-B,tests/not_yet_timed.py" in commands, worker == 1)
+            self.assertEqual(any("real_images.py" in cmd for cmd in commands),
+                             any("search_server.py" in cmd for cmd in commands))
+            combined.extend(commands)
+        self.assertCountEqual(combined, expected)
+        self.assertEqual(self.run_list("python3 -B tests/bad.py", "1")[0], 7)
+        self.assertEqual(self.run_list(script, str(WORKERS + 1))[0], 2)
 
     def test_ecosystem_keeps_the_two_generators_apart(self):
         lines = ("python3 -B tests/make_files.py\npython3 -B tests/new_projects.py\n"
@@ -259,27 +302,42 @@ class Windows(unittest.TestCase):
                 self.assertEqual(result.returncode, 7)
             self.assertTrue(os.access(root / "toolchain/target/debug/kscript", os.X_OK))
 
-    def test_intel_window_requires_lint_tests_and_release_before_staging(self):
-        for fail in ("clippy", "test", "build", ""):
-            with self.subTest(fail=fail), tempfile.TemporaryDirectory() as folder:
-                root = Path(folder)
-                cargo = root / "cargo"
-                cargo.write_text("""#!/bin/sh
+    def test_native_window_requires_lint_tests_and_release_before_staging(self):
+        for platform in ("macos-x64", "macos-arm64", "windows-x64", "windows-arm64"):
+            for fail in ("clippy", "test", "build", ""):
+                with self.subTest(platform=platform, fail=fail):
+                    self.check_window(platform, fail)
+
+    def check_window(self, platform, fail):
+        windows = platform.startswith("windows-")
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            cargo = root / "cargo"
+            cargo.write_text("""#!/bin/sh
 echo "$1" >> ran
+if [ "$1" = build ] || [ "$1" = clippy ]; then
+  touch "$1"
+  for i in $(seq 1 200); do
+    [ -f clippy ] && [ -f build ] && break
+    sleep 0.01
+  done
+  [ -f clippy ] && [ -f build ] || exit 8
+fi
 if [ "$1" = build ]; then
   mkdir -p target/window/release
-  touch target/window/release/kscript-desktop
+  touch "target/window/release/kscript-desktop$EXT"
 fi
 if [ "$1" = "$FAIL" ]; then exit 7; fi
 """)
-                cargo.chmod(0o755)
-                env = {"PATH": f"{root}:/usr/bin:/bin", "RUNNER_OS": "macOS", "FAIL": fail}
-                result = subprocess.run(["bash", HELPER.parent / "window_program.sh", "macos-x64"],
-                                        cwd=root, env=env, timeout=10)
-                self.assertEqual(result.returncode, 7 if fail else 0)
-                expected = ["clippy", "build"] if fail == "clippy" else ["clippy", "test", "build"]
-                self.assertCountEqual((root / "ran").read_text().split(), expected)
-                self.assertEqual((root / "target-artifacts/kscript-desktop-macos-x64").exists(), not fail)
+            cargo.chmod(0o755)
+            env = {"PATH": f"{root}:/usr/bin:/bin", "RUNNER_OS": "Windows" if windows else "macOS",
+                   "FAIL": fail, "EXT": ".exe" if windows else ""}
+            result = subprocess.run(["bash", HELPER.parent / "window_program.sh", platform],
+                                    cwd=root, env=env, timeout=10)
+            self.assertEqual(result.returncode, 7 if fail else 0)
+            expected = ["clippy", "build"] if fail == "clippy" else ["clippy", "test", "build"]
+            self.assertCountEqual((root / "ran").read_text().split(), expected)
+            self.assertEqual((root / f"target-artifacts/kscript-desktop-{platform}{env['EXT']}").exists(), not fail)
 
     def test_the_first_failure_ends_it_unless_it_carries_on(self):
         self.assertEqual(self.run_windows("", "app_files.py"), (7, ["app_files.py"]))
