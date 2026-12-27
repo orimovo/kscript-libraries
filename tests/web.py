@@ -75,8 +75,11 @@ CASES = [
 
 
 @contextmanager
-def listening(command, cwd):
-    with subprocess.Popen(command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as server:
+def listening(command, cwd, *, socket_clock=False):
+    opts = {}
+    if socket_clock:
+        opts = dict(stdin=subprocess.PIPE, env=dict(os.environ, KSCRIPT_TEST_SOCKET_CLOCK="stdin"))
+    with subprocess.Popen(command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **opts) as server:
         try:
             line = server.stderr.readline().strip()
             match = re.fullmatch(rb"LISTENING 127\.0\.0\.1:(\d+)", line)
