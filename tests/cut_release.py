@@ -131,7 +131,7 @@ class Workflow(unittest.TestCase):
         services = job("services")
         self.assertIn("companion-linux-build", re.search(r"needs: \[(.*?)\]", services)[1].split(", "))
         self.assertIn("name: native-linux-x64", services)
-        self.assertIn("part: [deaths, queues, rest]", services)
+        self.assertIn("part: [deaths, generators, queues, rest]", services)
         self.assertIn("python3 -B examples/relay/check.py toolchain/target/release/kscript "
                       "target/native/kscript-services-linux-x64", services)
         self.assertIn("KSCRIPT_TEST_PART: ${{ matrix.part }}", services)
@@ -143,7 +143,7 @@ class Workflow(unittest.TestCase):
         script = textwrap.dedent(services.split("        run: |\n")[1].split("\n\n")[0])
         # Each side waits for the other to start. A serial run would time out.
         for part, worker, relay in (("deaths", 0, 0), ("deaths", 3, 0), ("deaths", 0, 5),
-                                    ("queues", 0, 0), ("rest", 0, 0)):
+                                    ("generators", 0, 0), ("queues", 0, 0), ("rest", 0, 0)):
             with self.subTest(part=part, worker=worker, relay=relay), tempfile.TemporaryDirectory() as folder:
                 root = Path(folder)
                 for name in ("target/native", "tools", "examples/relay"):
@@ -221,7 +221,7 @@ class Workflow(unittest.TestCase):
     def test_each_part_of_the_service_tests_has_a_job(self):
         lists = (ROOT / "tools/test_list.sh").read_text()
         parts = {*re.findall(r'(?m)^list_(\w+)="tests/', lists), "rest"}
-        self.assertEqual(len(parts), 3)
+        self.assertEqual(len(parts), 4)
         for name in ("libraries", "branch"):
             workflow = (ROOT / f".github/workflows/{name}.yml").read_text()
             matrix = re.search(r"(?m)^        part: \[(.*)\]$", workflow)[1]

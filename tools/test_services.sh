@@ -94,7 +94,7 @@ make_files() { python3 -B tests/make_files.py "$cli" "$service" "$postgres"; }
 new_projects() { python3 -B tests/new_projects.py "$cli" "$service"; }
 # The ecosystem recorder needs each check in its original order.
 parallel_part() { [[ "${KSCRIPT_TEST_PART:-}" == "$1" && -z "${ECOSYSTEM_OUTPUT:-}" ]]; }
-if parallel_part deaths; then
+if parallel_part generators; then
   list_together make_files new_projects
 else
   make_files

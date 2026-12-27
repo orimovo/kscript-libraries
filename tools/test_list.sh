@@ -8,16 +8,20 @@
 #
 # KSCRIPT_TEST_PART is one part of a list, so that CI can run the parts side by
 # side, here and in kscript-lang. Empty runs all. `rest` has every test that is
-# not named below, also a new one. Use the times from all three jobs to spread the slow tests.
-list_deaths="tests/worker_deaths.py tests/make_files.py tests/ai_slow.py"
+# not named below, also a new one. Use the times from all jobs to spread the slow tests.
+list_deaths="tests/worker_deaths.py tests/ai_slow.py"
+list_generators="tests/database_command.py tests/make_files.py tests/new_projects.py"
 # The two image tests share the Meilisearch download.
 list_queues="tests/queue_insight.py tests/queue_ops.py tests/schedule.py tests/shared_state.py tests/worker_command.py tests/workers.py tests/real_images.py tests/search_server.py"
-# The ecosystem recorder needs serial runs, so keep the generators apart there.
+# Language compatibility uses three parts and records the original serial list.
 if [[ -n "${ECOSYSTEM_OUTPUT:-}" ]]; then
-  list_deaths+=" tests/client_waits.py"
+  list_generators=""
+  list_deaths+=" tests/make_files.py tests/client_waits.py"
   list_queues+=" tests/new_projects.py"
 else
-  list_deaths+=" tests/new_projects.py"
+  # Use the relay's idle wait for independent checks. Give the generators
+  # their own runner and PostgreSQL instance, separate from worker restarts.
+  list_deaths+=" tests/portable.py tests/client_web.py"
   list_queues+=" tests/client_waits.py tests/readme_examples.py"
 fi
 # Seconds after which a test is a warning in the run.
@@ -29,8 +33,8 @@ list_failed=""
 if [[ -n "${KSCRIPT_TEST_CARRY_ON:-}" ]]; then list_failed=$(mktemp); fi
 
 case "${KSCRIPT_TEST_PART:-}" in
-  "" | deaths | queues | rest) ;;
-  *) echo "KSCRIPT_TEST_PART is deaths, queues or rest, not ${KSCRIPT_TEST_PART}" >&2; exit 2 ;;
+  "" | deaths | generators | queues | rest) ;;
+  *) echo "KSCRIPT_TEST_PART is deaths, generators, queues or rest, not ${KSCRIPT_TEST_PART}" >&2; exit 2 ;;
 esac
 
 # kscript-lang's tools/ecosystem.py has a `python3` of its own. It stays in use.
@@ -51,6 +55,7 @@ list_python() {
       *.py | --* | *.kscript)
         name="${name:+$name }$arg"
         case " $list_deaths " in *" $arg "*) part=deaths ;; esac
+        case " $list_generators " in *" $arg "*) part=generators ;; esac
         case " $list_queues " in *" $arg "*) part=queues ;; esac ;;
     esac
   done
