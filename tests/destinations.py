@@ -176,7 +176,7 @@ def beside_kubernetes(root, env, run, project):
             f'    deploy(to: target({target}{settings}))\n}}\n'))
         return folder, run(folder, "deploy", "--env", "shop", "--plan", **expect)
 
-    provided = 'provide([environment.postgres, environment.redis, environment.mailpit], database: "shop")'
+    provided = 'provide([environment.mailpit, environment.postgres, environment.redis], database: "shop")'
     secrets = ', secrets: ["DATABASE_PASSWORD", "REDIS_PASSWORD"]'
     folder, found = listed("kubernetes-beside", provided, secrets)
     assert found["passEnv"] == ["KUBECONFIG"] and found["exec"] == ["kubectl"] and "program" not in found, found

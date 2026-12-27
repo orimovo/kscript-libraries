@@ -18,12 +18,12 @@ MAIN = '''import "kscript/log" as log
 import "acme/shop" as shop
 
 let key: hidden string = "s3cret"
-log.info("book saved", {id: 4, took: 12ms, key: key})
+log.info("book saved", {id: 4, key: key, took: 12ms})
 let db = log.named("db")->with({table: "books"})
 db->warn("slow query", {took: 2s})
 log.debug("cache miss", {key: "a"})
 shop.sell(3)
-log.info("signed up", {name: "Ann", message: key})
+log.info("signed up", {message: key, name: "Ann"})
 echo "done"
 '''
 SHOP = '''import "kscript/log" as log

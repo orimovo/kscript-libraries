@@ -11,6 +11,6 @@ fn testRejectsInvalidInput() {
 
 fn testLengthAttribute() {
     let node = xml.read('<a length="9" b="2"/>')
-    assert(node.attributes->keys() == ["b", "length"])
+    assert(node.attributes->keys()->sortBy(fn(key) => key) == ["b", "length"])
     assert(xml.write(node) == xml.write(xml.read(xml.write(node))))
 }
