@@ -22,6 +22,13 @@ assert.deepEqual(manifest.contributes.languages.map(l => l.extensions), [['.kscr
 assert.equal(manifest.contributes.keybindings[0].key, 'ctrl+f5');
 // A project must not turn on what a person turned off.
 assert.equal(manifest.contributes.configuration.properties['kscript.project.auto'].scope, 'application');
+// Lines copied from `kscript check` in a terminal.
+const [list, single] = manifest.contributes.problemMatchers;
+const line = new RegExp(list.pattern.regexp).exec('main.kscript:5:18     KS_NAME  Unknown name nope');
+assert.deepEqual(line.slice(1), ['main.kscript', '5', '18', 'KS_NAME', 'Unknown name nope']);
+assert(!new RegExp(list.pattern.regexp).test('2 mistakes in 2 files'));
+assert.match('error[KS_NAME]: Unknown name', new RegExp(single.pattern[0].regexp));
+assert.deepEqual(new RegExp(single.pattern[1].regexp).exec('  --> one.kscript:1:6').slice(1), ['one.kscript', '1', '6']);
 const file = path.join(root, 'file with spaces.kscript');
 const doc = {
   version: 1, languageId: 'kscript', text: 'let who: email = "Joan@Example.COM"\r\necho "🧭"; echo who.doman',
@@ -196,6 +203,11 @@ const originalExecFile = child.execFile;
 child.execFile = (...args) => originalExecFile(...args);
 const extension = require(path.join(dir, 'extension.js'));
 child.execFile = originalExecFile;
+
+const { taskArguments } = require(path.join(dir, 'commands.js'));
+assert.deepEqual(taskArguments({ command: 'check' }), ['check', '.', '--env', 'dev']);
+assert.equal(taskArguments({ command: 'run', file: '--write' }), undefined);
+assert.equal(taskArguments({ command: 'update' }), undefined);
 
 async function waitFor(find, what) {
   for (let n = 0; n < 200; ++n) {
