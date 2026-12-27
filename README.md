@@ -346,3 +346,9 @@ Review the program, arguments, input and required variable names for each plan. 
 The [dispatch test](tests/provider_dispatch.py) checks all 17 providers together on Linux using disposable executables. Live deployments, image publishing and cross-provider recovery are outside that test.
 
 A reviewer sets `ready-to-land` or comments `@mergifyio queue`. The [Mergify queue](.mergify.yml) takes one candidate at a time after GitHub Actions `ci-quick` passes. A push under `mergify/merge-queue/` starts every platform and service check. Only `ci-ok` on the candidate allows the queue to merge. PRs changing the policy run both stages because Mergify uses the policy on main. Tags and publication still wait for a successful full run on main.
+
+### Temporary test artifacts
+
+After successful CI, [cleanup](.github/workflows/artifact-cleanup.yml) removes only the named test transfers from that run. To repeat a successful suite, rerun all jobs together. Failed suites keep transfers until expiry for retries. Timing reports, diagnostics, release files and dependency caches are outside cleanup.
+
+Preflight keeps the latest successful open PR head for up to two days. A completed prebuild or PR closure checks that branch for superseded or failed builds. The cleanup runner reads only the reviewed script on main and GitHub metadata. It never downloads PR code or artifacts.

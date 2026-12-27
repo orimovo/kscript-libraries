@@ -338,6 +338,7 @@ jobs:
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: host-linux-x64-${{ needs.discover.outputs.compiler }}
+          retention-days: 2
           path: toolchain/target/release/kscript*
           if-no-files-found: error
 
