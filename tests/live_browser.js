@@ -82,10 +82,19 @@ async function open(browser, at, options, again = true) {
     page.on("request", request => { if (request.method() === "POST") page.posts.push(request); });
     try {
         if (browser.browserType().name() === "firefox") {
-            // Firefox can send Playwright the initial about:blank load and
-            // miss the real one. Wait for the requested document's own load
-            // event to finish, including scripts and other resources.
-            await page.goto(origin + at, { waitUntil: "commit" });
+            // Firefox can miss the commit notification even after the server
+            // answered. Only recover that timeout for the expected top-level
+            // response. Always check the actual document and its load event.
+            let answered = false;
+            page.once("response", response => {
+                answered = response.url() === origin + at && response.status() === 200 &&
+                    response.request().isNavigationRequest() && response.frame() === page.mainFrame();
+            });
+            try {
+                await page.goto(origin + at, { waitUntil: "commit" });
+            } catch (error) {
+                if (!(error instanceof playwright.errors.TimeoutError) || !answered) throw error;
+            }
             await page.waitForFunction(url => location.href === url &&
                 document.readyState === "complete" &&
                 performance.getEntriesByType("navigation")[0]?.loadEventEnd > 0, origin + at);
