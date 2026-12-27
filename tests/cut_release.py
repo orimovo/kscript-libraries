@@ -271,9 +271,9 @@ class Workflow(unittest.TestCase):
         self.assertIn("if: matrix.task != 'test'\n        uses: actions/upload-artifact@", jobs)
         self.assertIn("companions", workflow.split("\n  programs:\n")[1].splitlines()[0])
 
-    @unittest.skipIf(sys.platform == "win32", "POSIX stand-in for the Intel runner")
+    @unittest.skipIf(sys.platform == "win32", "POSIX stand-in for native runners")
     def test_separate_intel_jobs_run_the_same_commands_and_stage_only_builds(self):
-        def run(task):
+        def run(task, platform="macos-x64", count=1):
             with tempfile.TemporaryDirectory() as folder:
                 root = Path(folder)
                 cargo = root / "cargo"
@@ -281,13 +281,15 @@ class Workflow(unittest.TestCase):
 echo "$*" >> commands
 if [ "$1" = build ]; then
     mkdir -p "$7/release"
-    touch "$7/release/kscript-${7#target/}"
+    touch "$7/release/kscript-${7#target/}$EXT"
 else
-    echo 'test result: ok. 1 passed'
+    echo "test result: ok. $COUNT passed;"
 fi
 """)
                 cargo.chmod(0o755)
-                env = dict(os.environ, PLATFORM="macos-x64", RUNNER_OS="macOS", PATH=f"{root}:/usr/bin:/bin")
+                windows = platform.startswith("windows")
+                env = dict(os.environ, PLATFORM=platform, RUNNER_OS="Windows" if windows else "macOS",
+                           EXT=".exe" if windows else "", COUNT=str(count), PATH=f"{root}:/usr/bin:/bin")
                 subprocess.run(["bash", ROOT / "tools/companions.sh", task], cwd=root, env=env,
                                check=True, capture_output=True, timeout=10)
                 return (root / "commands").read_text().splitlines(), sorted(p.name for p in root.glob("target-artifacts/*"))
@@ -302,6 +304,47 @@ fi
         self.assertIn("--exact identity::accounts_tests::", tests[0])
         self.assertIn("--exact --skip identity::accounts_tests::", tests[1])
         self.assertIn("registry/Cargo.toml", tests[2])
+
+        key = "jobs::tests::a_key_stands_for_one_outstanding_job"
+        arm, _ = run("all", "windows-arm64")
+        self.assertEqual(arm, build + [tests[0].split(" -- ")[0] + " -- --exact " + key,
+                                       tests[1].split(" -- ")[0] + " -- --exact --skip " + key, tests[2]])
+        for count in (0, 2):
+            with self.assertRaises(subprocess.CalledProcessError):
+                run("all", "windows-arm64", count)
+        x64, _ = run("all", "windows-x64")
+        self.assertEqual(x64, build + [tests[0].split(" -- ")[0], tests[2]])
+
+    @unittest.skipIf(sys.platform == "win32", "POSIX stand-in for the Linux runner")
+    def test_redis_lock_runs_alone_in_both_modes_and_all_failures_count(self):
+        script = (ROOT / "tools/companions.sh").read_text()
+        live = script[script.index("  redis=(python3"):].rsplit("\nfi", 1)[0]
+        stub = """set -euo pipefail
+mkdir target
+cargo() { echo 'test result: ok. 1 passed;'; }
+python3() {
+    echo "$*" >> calls
+    if [[ $(wc -l < calls) -eq $FAIL ]]; then return 7; fi
+    echo "test result: ok. $COUNT passed;"
+}
+"""
+        def run(fail=0, count=1):
+            with tempfile.TemporaryDirectory() as folder:
+                env = dict(os.environ, FAIL=str(fail), COUNT=str(count))
+                result = subprocess.run(["bash", "-c", stub + live], cwd=folder, env=env,
+                                        timeout=10, capture_output=True, text=True)
+                return result.returncode, (Path(folder) / "calls").read_text().splitlines()
+
+        lock = "redis::tests::values_counters_and_lists_keep_what_they_are_given"
+        expected = []
+        for flags in ("", "--tls "):
+            prefix = f"-B tests/redis_server.py {flags}cargo test --locked --release --manifest-path services/Cargo.toml -- "
+            expected.extend([prefix + "--exact " + lock, prefix + "redis:: jobs:: shared:: --skip " + lock])
+        self.assertEqual(run(), (0, expected))
+        for fail in range(1, 5):
+            self.assertEqual(run(fail), (7, expected[:fail]))
+        for count in (0, 2):
+            self.assertNotEqual(run(count=count)[0], 0)
 
     def test_companions_cache_each_cargo_target_separately(self):
         # rust-cache prunes a target to the dependencies of one workspace at a time.
