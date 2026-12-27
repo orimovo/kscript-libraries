@@ -1,0 +1,183 @@
+name: Weighted service trial
+on:
+  push:
+    branches: [perf/weighted-workers-trial]
+    paths: ['.github/weighted/**', '.github/workflows/weighted.yml', 'tools/test_list.sh']
+permissions:
+  contents: read
+env:
+  KSCRIPT_CATALOG: ${{ github.workspace }}/target/catalog/kscript-libraries-v1.json
+
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - &compiler
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: orimovo/kscript-lang
+          ref: 07d7f9440dc705b13e875c5e7ec7b7e138808f9c
+          path: toolchain
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          shared-key: libraries
+          workspaces: toolchain -> target
+          save-if: false
+      - name: Build the host
+        working-directory: toolchain
+        env:
+          CARGO_PROFILE_RELEASE_LTO: thin
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+        run: cargo build --locked --release --features host,debug,ide,mcp,fast-build --bins
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: input-${{ github.run_attempt }}-host
+          path: toolchain/target/release/kscript*
+          if-no-files-found: error
+          retention-days: 1
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      PLATFORM: linux-x64
+      RUSTUP_TOOLCHAIN: 1.91.1
+    steps:
+      - *checkout
+      - run: rustup toolchain install 1.91.1 --profile minimal
+      - run: bash tools/companions.sh build
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: input-${{ github.run_attempt }}-native
+          path: target-artifacts
+          if-no-files-found: error
+          retention-days: 1
+  catalog:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - *compiler
+      - name: Build the catalogue
+        run: |
+          set -euo pipefail
+          packages=$(python3 -B tools/builds.py --list)
+          for library in $(jq -r '.[]' <<< "$packages"); do
+            python3 -B tools/builds.py "$library" --output "target/builds/library-$library"
+          done
+          python3 -B tools/catalog.py --editor target/builds/library-ide/kscript-ide.vsix --builds target/builds \
+            --tag "catalog/$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" --output target/catalog \
+            --compiler "$(python3 -c 'import tomllib; print(tomllib.load(open("toolchain/Cargo.toml","rb"))["package"]["version"])')"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: input-${{ github.run_attempt }}-catalog
+          path: target/catalog
+          if-no-files-found: error
+          retention-days: 1
+  warm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      actions: read
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [warm]
+        shard: [1, 2, 3, 4, 5, 6]
+    env: &worker
+      MODE: ${{ matrix.mode }}
+      SHARD: ${{ matrix.shard }}
+      KSCRIPT_TEST_CARRY_ON: '1'
+    steps:
+      - *checkout
+      - *compiler
+      - &prepare
+        name: Prepare worker
+        run: bash .github/weighted/prepare.sh
+      - name: Wait for this attempt's inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/weighted/wait.sh
+      - &download
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: input-${{ github.run_attempt }}-*
+          path: inputs
+      - &install
+        name: Install shared inputs
+        run: |
+          mkdir -p target toolchain/target
+          mv "inputs/input-$GITHUB_RUN_ATTEMPT-host" toolchain/target/release
+          mv "inputs/input-$GITHUB_RUN_ATTEMPT-native" target/native
+          mv "inputs/input-$GITHUB_RUN_ATTEMPT-catalog" target/catalog
+          chmod 700 toolchain/target/release/kscript* target/native/kscript-services-linux-x64
+      - &test
+        name: Run service tests
+        run: bash .github/weighted/run.sh
+      - &report
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: report-${{ matrix.mode }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/tests.tsv
+          if-no-files-found: error
+          retention-days: 1
+  delayed:
+    needs: [host, native, catalog]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [weighted]
+        shard: [1, 2, 3, 4, 5, 6]
+        include:
+          - {mode: current, shard: deaths}
+          - {mode: current, shard: generators}
+          - {mode: current, shard: queues}
+          - {mode: current, shard: rest}
+    env: *worker
+    steps:
+      - *checkout
+      - *compiler
+      - *prepare
+      - *download
+      - *install
+      - *test
+      - *report
+  relay:
+    needs: [host, native, catalog]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - *checkout
+      - *compiler
+      - *download
+      - *install
+      - name: Exercise real pairing and idle timeouts once for all arms
+        run: |
+          unset KSCRIPT_CATALOG
+          python3 -B examples/relay/check.py toolchain/target/release/kscript target/native/kscript-services-linux-x64
+  verify:
+    if: always()
+    needs: [host, native, catalog, warm, delayed, relay]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - *checkout
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: report-*
+          path: results
+      - run: python3 -B .github/weighted/plan.py verify
+      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')
+        run: exit 1

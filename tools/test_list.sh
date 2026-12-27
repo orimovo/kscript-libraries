@@ -60,13 +60,24 @@ list_python() {
     esac
   done
   # What a list builds with its own tools, every part needs.
-  if [[ -n "${KSCRIPT_TEST_PART:-}" && "$name" != tools/* && "$part" != "$KSCRIPT_TEST_PART" ]]; then
+  if [[ -n "${TRIAL_PLAN:-}" ]]; then
+    # A new invocation belongs to worker one. Always compare against the original four parts.
+    local assigned
+    assigned=$(awk -F '\t' -v name="$name" '$2 == name {print $1}' "$TRIAL_PLAN")
+    if [[ "${assigned:-1}" != "$TRIAL_WORKER" ]]; then
+      list_skipped=$((list_skipped + 1))
+      return 0
+    fi
+  elif [[ -n "${KSCRIPT_TEST_PART:-}" && "$name" != tools/* && "$part" != "$KSCRIPT_TEST_PART" ]]; then
     list_skipped=$((list_skipped + 1))
     return 0
   fi
   list_python3 "$@" || code=$?
   took=$((SECONDS - begun))
   [[ $code == 0 ]] || word=fail
+  if [[ -n "${TRIAL_REPORT:-}" ]]; then
+    printf '%s\t%s\t%s\n' "$word" "$took" "$name" >> "$TRIAL_REPORT"
+  fi
   list_times+="$took s  $name"$'\n'
   # To stderr: what a test prints is read by the caller of the list.
   echo "$word  $took s  $name" >&2
