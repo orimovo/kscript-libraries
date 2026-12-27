@@ -43,7 +43,7 @@ export fn register(address: email, password: string, name: string = "", facts: m
 
 /// Open a session for the credentials. Returns null when they are wrong. The session token is a 64 digit hex string.
 export fn login(address: email, password: string, ttlSeconds: SessionSeconds = defaultSessionSeconds): Session? {
-    let reply = service.call(["auth.login", "{address}", password, "{ttlSeconds}"])
+    let reply = taken(service.call(["auth.login", "{address}", password, "{ttlSeconds}"]))
     if not reply.ok and reply.code == "credentials" { return null }
     if not reply.ok or reply.values.length != 3 => throw AuthService "Expected a login session"
     let id = reply.values[0]->toInt(0)
@@ -94,7 +94,7 @@ fn tokenList(reply: service.Reply): list<Token> {
 
 /// Make a named token for a program that has the address and the password. It works as `login` does, and lasts until it is revoked unless `ttlSeconds` says otherwise. Null for wrong credentials, a name that is empty or over 64 characters, or 50 live tokens.
 export fn token(address: email, password: string, name: string, ttlSeconds: TokenSeconds? = null): NewToken? {
-    let reply = service.call(["auth.token.login", "{address}", password, name, seconds(ttlSeconds)])
+    let reply = taken(service.call(["auth.token.login", "{address}", password, name, seconds(ttlSeconds)]))
     if not reply.ok and not (reply.code in ["credentials", "input", "full"]) => throw AuthService "Expected a new token"
     return newToken(reply)
 }
@@ -379,6 +379,12 @@ export fn fromLink(request: BrowserRequest): bool {
     return linked(request)
 }
 
+// `busy`: the password was not looked at and no attempt was counted.
+fn taken(reply: service.Reply): service.Reply {
+    if not reply.ok and reply.code == "busy" => throw TooManyRequests "Try again shortly" { retryAfter: 1s }
+    return reply
+}
+
 fn post(request: BrowserRequest, csrf: string, operation: string, args: list<string>): service.Reply {
     known(request)
     let denied: service.Reply = {ok: false, code: "credentials", values: []}
@@ -387,7 +393,7 @@ fn post(request: BrowserRequest, csrf: string, operation: string, args: list<str
     if secret == null or secret == "" { return denied }
     var fields = [operation, secret, csrf]
     for arg in args { fields = fields->push(arg) }
-    let reply = service.call(fields)
+    let reply = taken(service.call(fields))
     if operation->startsWith("auth.passkey.") => passkeysOn(reply)
     if not reply.ok and not (reply.code in ["credentials", "input", "duplicate", "missing", "full"]) => throw AuthService "Browser operation failed"
     return reply
