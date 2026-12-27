@@ -88,8 +88,16 @@ python3 -B tests/database_command.py "$cli" "$service"
 python3 -B tests/named_database.py "$cli" "$service"
 postgres=$KSCRIPT_TEST_POSTGRES
 unset KSCRIPT_TEST_POSTGRES
-python3 -B tests/make_files.py "$cli" "$service" "$postgres"
-python3 -B tests/new_projects.py "$cli" "$service"
+# Each generator has a temporary home. Only make_files uses our PostgreSQL
+# socket. new_projects starts a server of its own.
+make_files() { python3 -B tests/make_files.py "$cli" "$service" "$postgres"; }
+new_projects() { python3 -B tests/new_projects.py "$cli" "$service"; }
+if [[ "${KSCRIPT_TEST_PART:-}" == deaths && -z "${ECOSYSTEM_OUTPUT:-}" ]]; then
+  list_together make_files new_projects
+else
+  make_files
+  new_projects
+fi
 python3 -B tests/identity.py "$cli" "$service"
 python3 -B tests/crypto.py "$cli" "$service"
 python3 -B tests/signed_links.py "$cli" "$service"
