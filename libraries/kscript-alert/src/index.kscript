@@ -1,0 +1,86 @@
+import "kscript/client" as client
+
+/// Where Sentry takes events, and the key that goes with each one.
+struct Sentry { url: string, key: string }
+
+/// A DSN is `https://KEY@HOST/PROJECT`. Null for any other text.
+fn sentryAt(dsn: string): Sentry? {
+    if not dsn->startsWith("https://") => return null
+    let rest = dsn->slice(8)
+    if not rest->contains("@") or not rest->contains("/") => return null
+    let key = rest->before("@")
+    let place = rest->after("@")
+    let project = place->split("/")->last()
+    if key == "" or key->contains(":") or project == "" or not project->containsOnly("0123456789") => return null
+    let host = place->slice(0, place.length - project.length - 1)
+    if host == "" => return null
+    return Sentry(url: "https://{host}/api/{project}/store/", key: key)
+}
+
+// Sends one JSON body and says whether it was taken. It never throws, so the
+// failure that is reported is never hidden behind another one.
+fn posted(url: string, body: map, headers: list<list<string>>): bool {
+    try {
+        var all = headers
+        all->push(["content-type", "application/json"])
+        let answer = client.post(url, body->toJson(), headers: all, timeout: 2s)
+        let status = answer.status
+        return status != null and status >= 200 and status < 300
+    } catch { return false }
+}
+
+fn text(value: any, most: int): string => "{value}"->slice(0, most)
+
+// The type, code and message of a caught error, and nothing else of it.
+fn told(err: any, where: string, fields: map): map {
+    let code = err->has("code") and not err.code->isHidden() ? text(err.code, 100) : ""
+    return {
+        level: "error", type: text(err.type, 100), code: code,
+        message: text(err.message, 500), where: where, fields: fields
+    }
+}
+
+fn event(sentry: Sentry, level: string, type: string, message: string, tags: map, fields: map): bool {
+    var body: map = {platform: "other", level: level, tags: tags, extra: fields}
+    if type == "" { body = body->set("message", message) }
+    else { body = body->set("exception", {values: [{type: type, value: message}]}) }
+    let proof = "Sentry sentry_version=7, sentry_client=kscript-alert/0.1, sentry_key={sentry.key}"
+    return posted(sentry.url, body, [["x-sentry-auth", proof]])
+}
+
+/// Sends a caught error to a web address as JSON: `level`, `type`, `code`, `message`, `where`
+/// and `fields`. False when it was not taken. Never throws.
+export fn webhook(url: string, err: any, where: string = "", fields: map = {}): bool {
+    return posted(url, told(err, where, fields), [])
+}
+
+/// Sends a log line to a web address as JSON: `level`, `message` and `fields`.
+export fn line(url: string, level: string, message: string, fields: map = {}): bool {
+    return posted(url, {level: level, message: text(message, 500), fields: fields}, [])
+}
+
+/// Sends a caught error to Sentry. `dsn` is the address that Sentry gives for the project.
+export fn sentry(dsn: string, err: any, where: string = "", fields: map = {}): bool {
+    let at = sentryAt(dsn)
+    if at == null => return false
+    let what = told(err, where, fields)
+    let tags = what.code == "" ? {where: where} : {where: where, code: what.code}
+    return event(at, "error", what.type, what.message, tags, fields)
+}
+
+/// Sends a log line to Sentry. A `warn` line is a warning there.
+export fn sentryLine(dsn: string, level: string, message: string, fields: map = {}): bool {
+    let at = sentryAt(dsn)
+    if at == null => return false
+    let named = level == "warn" ? "warning" : level
+    return event(at, named, "", text(message, 500), {}, fields)
+}
+
+/// `fn checkout(id: int): Order->watched(url, "checkout") { … }` sends every failure of the
+/// function that can be caught to a web address, and passes it on.
+export modifier watched<T>(url: string, where: string = "") on fn(..): T {
+    try { return next() } catch err {
+        let sent = webhook(url, err, where)
+        throw
+    }
+}
