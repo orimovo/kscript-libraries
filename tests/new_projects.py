@@ -71,11 +71,22 @@ class Install:
         self.env |= {"KSCRIPT_HOME": str(work / "home")}
 
     def run(self, *args, cwd=None, status=0, env=None):
+        # The released compiler has no sign-in in `make app`, so no flag to leave it out.
+        if args[:2] == ("make", "app") and "--no-auth" in args and not self.signs_in():
+            args = tuple(word for word in args if word != "--no-auth")
         done = subprocess.run([self.cli, *args, "--json"], cwd=cwd or self.work, capture_output=True, text=True,
                               stdin=subprocess.DEVNULL, timeout=600, env=self.env | (env or {}))
         assert (done.returncode == 0) == (status == 0), (args, done.stdout[-3000:], done.stderr[-2000:])
         data = json.loads(done.stdout)
         return data["result"] if status == 0 else data["diagnostics"][0]
+
+
+    def signs_in(self):
+        if not hasattr(self, "_signs_in"):
+            probe = [self.cli, "make", "app", "probe", "--api", "--no-auth", "--dry-run", "--json"]
+            found = subprocess.run(probe, cwd=self.work, capture_output=True, stdin=subprocess.DEVNULL, timeout=600, env=self.env)
+            self._signs_in = found.returncode == 0
+        return self._signs_in
 
 
 class Project:
