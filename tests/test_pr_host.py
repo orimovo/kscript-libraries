@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import pr_host
 import package_rust
+from preflight_groups import CALLER, PACKAGE, groups
 from scurry_packages import bundle, install
 
 
@@ -33,7 +34,7 @@ class Hosts(unittest.TestCase):
                                              "minimal", "--no-self-update"], check=True)
             self.assertEqual(output.read_text(), "OTHER=1\nRUSTUP_TOOLCHAIN=1.95.0\n")
         workflows = ROOT / ".github/workflows"
-        prepare = (workflows / "prebuild.yml").read_text().split("\n  native:")[0]
+        prepare = PACKAGE.split("\n  native:")[0]
         full = (workflows / "libraries.yml").read_text()
         self.assertLess(prepare.index("tools/package_rust.py"), prepare.index("Swatinem/rust-cache"))
         self.assertLess(full.index("tools/package_rust.py"), full.index("      - &compiler-key"))
@@ -96,7 +97,7 @@ class Hosts(unittest.TestCase):
                              {"kscript.exe", "kscript-fmt.exe", "kscript-css.exe"})
 
     def test_deployed_checks_need_the_full_release_build(self):
-        source = (ROOT / ".github/workflows/prebuild.yml").read_text()
+        source = PACKAGE
         full = (ROOT / ".github/workflows/libraries.yml").read_text().split("\n  cost:\n")[1].split("\n  versions:")[0]
         self.assertIn("SCURRY_HOST_PROFILE: cost", full)
         self.assertIn("matrix.profile == 'cost' && 'libraries-cost'", source)
@@ -165,8 +166,34 @@ class Hosts(unittest.TestCase):
                     pr_host.stage(archive, dest, "desktop")
                 self.assertEqual(list(dest.parent.iterdir()), [])
 
+    def test_grouped_preflight_keeps_all_hosts_and_pr_guards(self):
+        self.assertCountEqual([(group, runner, platform) for group, runner, platform, _, _ in groups()], [
+            ("linux-x64", "ubuntu-24.04", "linux-x64"),
+            ("linux-arm64", "ubuntu-24.04-arm", "linux-arm64"),
+            ("macos-arm64", "macos-15", "macos-arm64"),
+            ("intel", "macos-15-intel", "macos-x64"),
+            ("windows-x64", "windows-2022", "windows-x64"),
+            ("windows-arm64", "windows-11-arm", "windows-arm64")])
+        self.assertCountEqual([(runner, profile) for _, runner, _, profiles, _ in groups() for profile in profiles],
+                              [(runner, "desktop") for runner in ("ubuntu-24.04", "ubuntu-24.04-arm", "macos-15",
+                                                                  "macos-15-intel", "windows-2022", "windows-11-arm")]
+                              + [(runner, "packages") for runner in ("ubuntu-24.04", "macos-15", "windows-2022")]
+                              + [("ubuntu-24.04", "cost")])
+        self.assertEqual(CALLER.count("uses: ./.github/workflows/prebuild-package.yml"), 6)
+        self.assertIn("if: &same-repo github.event.pull_request.head.repo.id == github.event.repository.id", CALLER)
+        self.assertEqual(CALLER.count("if: *same-repo"), 5)
+        self.assertIn("cancel-in-progress: true", CALLER)
+        self.assertIn("github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main'", PACKAGE)
+        self.assertIn("if: *eligible", PACKAGE)
+        self.assertEqual(PACKAGE.count("ref: ${{ github.event.pull_request.head.sha }}"), 2)
+        self.assertEqual(PACKAGE.count("fail-fast: false"), 2)
+        self.assertIn("profile: ${{ fromJSON(inputs.hosts) }}", PACKAGE)
+        self.assertIn("role: ${{ fromJSON(inputs.native) }}", PACKAGE)
+        self.assertNotIn("needs:", CALLER + PACKAGE)
+        self.assertNotIn(": write", CALLER + PACKAGE)
+
     def test_same_build_flags_and_no_privileged_consumer(self):
-        source = (ROOT / ".github/workflows/prebuild.yml").read_text()
+        source = PACKAGE
         full = (ROOT / ".github/workflows/libraries.yml").read_text()
         self.assertNotIn(": write", source)
         self.assertIn("github.event.pull_request.head.repo.id == github.event.repository.id", source)
@@ -176,7 +203,7 @@ class Hosts(unittest.TestCase):
                      "run: cargo build --locked --release --features host,"):
             line, = [s.strip() for s in package.splitlines() if step in s]
             self.assertEqual(full.count(line), 1)
-        self.assertIn("run-name: Scurry PR ${{ github.event.pull_request.number }} at ${{ github.sha }}", source)
+        self.assertIn("run-name: Scurry PR ${{ github.event.pull_request.number }} at ${{ github.sha }}", CALLER)
         self.assertEqual(full.count("preflight-merged: true"), 1)
         self.assertIn("preflight-merged: true", full.split("      - &reuse-host")[1].split("      - &install-host")[0])
         self.assertNotIn("preflight-merged:", full.split("  host:\n")[0])
@@ -185,11 +212,6 @@ class Hosts(unittest.TestCase):
         self.assertIn("github.ref != 'refs/heads/main' && inputs.compiler == '' && !inputs.stable_editor", full)
         self.assertNotIn("reuse-host", full.split("\n  tag:\n")[1])
         self.assertIn("steps.reuse.outputs.preflight-hit == 'true'", full)
-        for runner in ["ubuntu-24.04", "ubuntu-24.04-arm", "macos-15", "macos-15-intel",
-                       "windows-2022", "windows-11-arm"]:
-            self.assertIn(f"os: {runner}, profile: desktop", source)
-        for runner in ["ubuntu-24.04", "macos-15", "windows-2022"]:
-            self.assertIn(f"os: {runner}, profile: packages", source)
         self.assertEqual(full.count("*reuse-host"), 5)
         self.assertEqual(full.count("*package-build"), 2)
         self.assertEqual(full.count("SCURRY_HOST_PROFILE: desktop"), 2)
