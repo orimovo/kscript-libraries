@@ -337,6 +337,7 @@ For a tool bar or a side panel somewhere else, put a second component there that
 
 | Write in the action | Effect |
 | --- | --- |
+| `component.unchanged()` | The page stays as it is and nothing is drawn. For an action that changes no value the component shows or keeps |
 | `component.go(routes.url(show, id: note.id))` | The browser goes to that page of this site. An address that answers with a file becomes a download. It also works when the action removed what the page shows |
 | `component.download("sales.csv", text->toBytes())` | Gives a file of up to 512 KiB. Other letters than `a-z`, `0-9`, `.` and `_` in the name become `-` |
 
@@ -479,3 +480,8 @@ fn home(request: http.Request) => ```html
 
 routes { get("/", home) }
 ````
+
+## Text as it is made
+
+`<p data-stream="/answer/7"></p>` opens a `kscript/socket` route of this site and adds each message to the element as text. A redraw leaves what has arrived while the address is the same. It works on a page that holds a live component. The program takes the socket with `socket.receive()` and `socket.accept`, listing the site in `origins`, and sends the pieces with `socket.send`.
+

@@ -90,7 +90,7 @@ class Workflow(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
         self.assertIn('"$RELEASE_SHA" != "$GITHUB_SHA"', workflow)
         tag = workflow.split("\n  tag:\n")[1].split("\n  publish:\n")[0]
-        self.assertIn("needs: [libraries, mac-packages, compiler-tests, linux-packages, services, cost, host, desktop, desktop-intel-window, desktop-intel-host, desktop-intel-tests, desktop-intel, programs, versions, companion-linux]", tag)
+        self.assertIn("needs: [libraries, mac-packages, compiler-tests, linux-packages, services, cost, host, desktop, desktop-intel-window, desktop-intel-host, desktop-intel-tests, desktop-intel, programs, versions, companion-linux, typed-servers]", tag)
         self.assertIn("inputs.release_sha == github.sha", tag)
         self.assertIn("github.ref == 'refs/heads/main'", tag)
 
@@ -105,6 +105,8 @@ class Workflow(unittest.TestCase):
             "discover", "build", "catalog", "programs", "versions", "companions", "cost",
             "mac-package-host", "mac-package-shards", "mac-packages",
             "service-plan", "service-shards", "service-relay", "relay-clock",
+            # branch.yml runs these in the first part of its services job.
+            "typed-servers",
             "desktop-intel", "desktop-intel-window", "desktop-intel-host", "desktop-intel-tests",
             "host", "ci-ok", "tag", "publish", "companion-linux-build", "compiler-tests", "linux-packages"})
         for job in ("libraries", "services", "desktop"):
@@ -149,6 +151,12 @@ class Workflow(unittest.TestCase):
             required = re.search(r"needs: \[(.*?)\]", job(gate))[1].split(", ")
             self.assertIn("companion-linux", required)
             self.assertIn("services", required)
+            self.assertIn("typed-servers", required)
+        servers = job("typed-servers")
+        self.assertIn("bash tools/test_servers.sh", servers)
+        for wanted in ("image: mariadb:11.8@sha256:", "image: mysql:8.4@sha256:",
+                       "KSCRIPT_TEST_MYSQL: mysql://", "KSCRIPT_TEST_MYSQL84: mysql://"):
+            self.assertIn(wanted, servers)
         shards = job("service-shards")
         self.assertIn("needs: discover", shards)
         for anchor in ("service-compiler", "service-native", "service-host"):

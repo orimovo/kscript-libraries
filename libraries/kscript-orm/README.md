@@ -522,7 +522,7 @@ It prints `2` and `3`.
 | Many callers | No two get the same row. PostgreSQL skips rows that another caller holds, so nobody waits |
 | `orderBy` | Says which rows are taken first. The rows come back in no fixed order |
 | `where` | Needed. ⚠️ Change a field that it reads, or the next call takes the same rows |
-| Read, then decide | For a change that depends on what you read, use `->atomic()` of [kscript/sql](../kscript-sql/README.md#read-decide-and-write-as-one-change) |
+| Read, then decide | For a change that depends on what you read, use `->atomic()` of [kscript/sql](../kscript-sql/README.md#read-decide-and-write-as-one-change). ⚠️ Without it another caller can write between your read and your write, and is overwritten |
 | Jobs | For work that needs retries and waits, use [kscript/queue](../kscript-queue/README.md) |
 
 ## Search by words
@@ -675,7 +675,7 @@ Tested on SQLite and PostgreSQL 17 with `python3 -B tests/storage.py KSCRIPT SER
 The same models work on a `mysql://` or `mariadb://` [database](../kscript-sql/README.md#mysql-and-mariadb). Needs `kscript-services` 0.1.0-rc.48. What differs:
 
 - `create`, `update` and `claim` write and then read the row back as one `atomic` change, as neither server returns every row it writes.
-- A unique email field ignores letter case by the way its column compares, so every comparison of it does.
+- A unique email field ignores letter case by the way its column compares, so every comparison of it does, [by Unicode rules](../kscript-migration/README.md#what-ignorecase-takes-as-equal).
 - `ignoreCase` in a condition folds A to Z, as elsewhere.
 - An owner of `ownedBy` is compared byte for byte, whatever the collation of the table.
 - A sum too large for an `int` throws `Unavailable`, as elsewhere. A `rule` of a field that a deleted row changes or removes is checked by the model and not by the table.

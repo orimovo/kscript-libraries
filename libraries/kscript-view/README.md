@@ -28,6 +28,7 @@ A `view` declaration returns `view.Html`, markup that is safe to nest. It needs 
 | `view.control(name)` | The `name` and `value` attributes that `view.declare` writes for `on={close}` |
 | `view.attributes(map)` | The attributes of a map, escaped, for the [component library](../kscript-component/README.md). `true` writes the name alone, and `false` or `null` nothing |
 | `view.escapeValue`, `escapeUrl`, `escapePath`, `escapeCss`, `escapeAsset` | What the compiler calls for slots. They return `string` |
+| `view.openUrl`, `tryCss` | The same for a slot, but null for a refused value. The page is drawn without that attribute or declaration, and a warning is logged |
 
 | Escaper | Accepts, and throws for anything else |
 |---|---|

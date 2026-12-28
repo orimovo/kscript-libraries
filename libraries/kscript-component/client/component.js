@@ -121,6 +121,8 @@ function morph(from, to) {
     }
     // A player or a map goes on: the author says that nothing in here changes.
     if (attribute(from, "data-keep") !== null && attribute(to, "data-keep") !== null) return;
+    // What has streamed in stays while the address is the same.
+    if (attribute(from, "data-stream") !== null && attribute(from, "data-stream") === attribute(to, "data-stream")) return;
     // A person opened it, so an update never closes it.
     const held = name => name === "open" && ["DETAILS", "DIALOG"].includes(nodeName(from));
     // A field that grew stays as tall until it is measured again.
@@ -387,7 +389,8 @@ async function send(press) {
     if (!node?.isConnected) return;
     for (const part of [node, press.button]) if (part) removeAttribute(part, "aria-busy");
     // A timer that did not get through tries again by itself.
-    if (!press.quiet || parts.length) show(node, id, call, parts.length || link ? ([403, 409].includes(status) && !press.quiet ? "changed" : "") : status === 413 ? "" : "failed");
+    // 204: the action ran and asked to leave the page as it is.
+    if (!press.quiet || parts.length) show(node, id, call, parts.length || link || status === 204 ? ([403, 409].includes(status) && !press.quiet ? "changed" : "") : status === 413 ? "" : "failed");
     for (const bar of bars) removeAttribute(bar, "value");
     if (status === 200) writeAddress();
     if (parts.length) remember();
@@ -598,10 +601,22 @@ const placeOf = node => {
     return top;
 };
 
+// `data-stream="/answer/7"`: what a socket of this site sends is added as text.
+const streamed = new WeakSet();
+function stream(node) {
+    const url = new URL(attribute(node, "data-stream"), location.href);
+    if (streamed.has(node) || url.host !== location.host) return;
+    streamed.add(node);
+    url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+    const socket = new WebSocket(url);
+    socket.onmessage = event => node.isConnected ? node.append(event.data) : socket.close();
+}
+
 // After each drawing: starts what runs by itself, and stops what is gone.
 function settle(drawn) {
     signs();
     all("textarea[data-grow]").forEach(grow);
+    all("[data-stream]").forEach(stream);
     widen();
     const now = new Set();
     for (const node of listening()) for (const on of heard(node)) {

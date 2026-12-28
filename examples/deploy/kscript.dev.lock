@@ -9,7 +9,7 @@
       },
       "manifest": {
         "name": null,
-        "sha256": "96f4568dc524a2415c9fcb445686f61c1099d9e7048084b817f411f0b2319aef",
+        "sha256": "33cd42eb840581d8c262b7e0abefc745a80eb33f118c2056959e2b3c3edc859c",
         "version": null
       }
     },
@@ -17,10 +17,10 @@
       "imports": {},
       "manifest": {
         "name": "kscript/docker",
-        "sha256": "0aee7414e8bfc3ebbb4b624d3392ad014740e1a6852c3521b58e8dbe8ae6aaf0",
-        "version": "0.6.1"
+        "sha256": "2c6ba524697664de515a7de55abe18050c71c1ad055a77f3aa4ed9c7f3518235",
+        "version": "0.7.0"
       },
-      "sha256": "e958e85f3ed1a44f9b55be995b03979effdc70be0347cd4e2d669f1764526b27"
+      "sha256": "a4e9a59f03cf0152714cf4aba907ce46f370763133efdc0fd178a21ee0813e1c"
     },
     "libraries/kscript-providers/src/index.kscript": {
       "imports": {},

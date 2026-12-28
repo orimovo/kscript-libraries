@@ -106,6 +106,13 @@ fn listed(key: string): list<string> {
     return values
 }
 
+// The page of `errorPage` in kscript.json, which the compiler reads into one
+// line, or an empty text.
+fn errorPage(): string {
+    let given = listed("errorPage")
+    return given.length == 0 ? "" : given[0]->replace("\u{1}", "\n")
+}
+
 // A size in bytes, or `usual` when kscript.json has none.
 fn limit(key: string, usual: int): int {
     let given = listed(key)
@@ -306,6 +313,8 @@ fn usualBody(): int => 917504
 /// with 413 unless it holds at most `largest` bytes: see `accept`.
 export fn receive(largest: int = 0): Request {
     let head = hostReceive("\r\n\r\n")
+    // The host shows it where the program ends before it answers.
+    if errorPage() != "" { hostErrorPage(errorPage()) }
     if head->countOf("\r\n") > 102 { return rejected(requestHeaderFieldsTooLarge) }
     let lines = head->split("\r\n")
     if lines.length < 4 { return rejected(badRequest) }
@@ -454,6 +463,12 @@ fn validSessionCookie(value: string): bool {
 
 fn declared(key: string, value: string): bool => value in listed(key)
 
+// A value that lets no shared cache keep the answer needs no declaring.
+fn ownCache(value: string): bool {
+    let parts = value->split(",")->map(->trim())
+    return parts[0] == "private" and parts->slice(1)->count(fn(part) => not (part in ["no-cache", "no-store", "immutable", "must-revalidate"] or part->startsWith("max-age=") and decimal(part->slice(8)))) == 0
+}
+
 // Ends this answer. Only the developer's own terminal says why.
 fn refuse(why: string) {
     hostTell(why, false)
@@ -531,7 +546,7 @@ fn checkedHeaders(headers: map, status: StatusCode): map {
         if policies->has(name) {
             let policy = policies[name]
             let given: list = site->get(name, ["", ""])
-            if text != policy[0] and text != given[1] and not (name == "referrer-policy" and text == "no-referrer") and not declared(policy[1], text) => refuse("The header {key} needs this value in {policy[1]} of http in kscript.json")
+            if text != policy[0] and text != given[1] and not (name == "referrer-policy" and text == "no-referrer") and not (name == "cache-control" and ownCache(text)) and not declared(policy[1], text) => refuse("The header {key} needs this value in {policy[1]} of http in kscript.json")
         } else if name in ["retry-after", "ratelimit-limit", "ratelimit-remaining", "ratelimit-reset"] {
             if text.length > 9 or not decimal(text) => refuse("The header {key} needs a whole number")
         } else if name == "www-authenticate" and (status != unauthorized or not validChallenge(text)) {
@@ -857,6 +872,9 @@ export fn respond(request: Request, status: StatusCode, body: string = "", conte
             security = "default-src 'none'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
         }
     }
+    // A browser gets the project's own page, which holds nothing of the failure.
+    let own = failed and status == internalServerError and request.headers->get("accept", "")->contains("text/html") ? errorPage() : ""
+    if own != "" { security = "default-src 'none'; style-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'" }
     var fields = opening(request, status, headers ?? {}, frame, security, cookies ?? [], setCookie, page)
     if status == methodNotAllowed {
         if allow.length > 128 => throw HttpResponse "Allow header exceeds 128 characters"
@@ -877,9 +895,11 @@ export fn respond(request: Request, status: StatusCode, body: string = "", conte
         if body != "" => refuse("A {status} answer has no body")
         return hostSend("HTTP/1.1 {line}\r\n{fields}\r\n")
     }
-    let text = failed or (status >= badRequest and body == "") ? line->trim() : body
+    var text = failed or (status >= badRequest and body == "") ? line->trim() : body
+    if own != "" { text = own }
+    let kind = own != "" ? "text/html" : mime
     let size = hostByteLength(text)
-    let suffix = (usual ? mime : mime->lower())->startsWith("text/") and not mime->contains(";") ? "; charset=utf-8" : ""
+    let suffix = (usual ? kind : kind->lower())->startsWith("text/") and not kind->contains(";") ? "; charset=utf-8" : ""
     let payload = request.method == Method.HEAD ? "" : text
     // Where `cacheControl` lets a browser keep the answer, it can ask whether it
     // has changed, and then only the answer's head is sent again.
@@ -888,7 +908,7 @@ export fn respond(request: Request, status: StatusCode, body: string = "", conte
         if matchesTag(request.headers->get("if-none-match", ""), tag) => return hostSend("HTTP/1.1 304 Not Modified\r\n{fields}ETag: {tag}\r\n\r\n")
         fields += "ETag: {tag}\r\n"
     }
-    return hostSend("HTTP/1.1 {line}\r\n{fields}Content-Type: {mime}{suffix}\r\nContent-Length: {size}\r\n\r\n{payload}")
+    return hostSend("HTTP/1.1 {line}\r\n{fields}Content-Type: {kind}{suffix}\r\nContent-Length: {size}\r\n\r\n{payload}")
 }
 
 /// The Content-Security-Policy of a page with a live component. It adds the
@@ -1090,6 +1110,15 @@ fn matchesTag(value: string, tag: string): bool {
     return false
 }
 
+/// The address of a file of the `--public` folder with its version, such as
+/// `/static/site.css?v=4f2a0c81d9b3e7a6`. `serveFile` lets a browser keep that
+/// address for a year. A missing or large file gets the plain address.
+export fn assetUrl(name: string, prefix: string = "/static/"): string {
+    let info = fileType(name) == "" ? null : hostFileInfo(name)
+    let sha256: string = info == null ? "" : info->get("sha256", "")
+    return sha256 == "" ? prefix + name : "{prefix}{name}?v={sha256->slice(0, 16)}"
+}
+
 /// The start of a path that no route answers and that names a file of the
 /// `--public` folder: `/static/` for `/static/site.css` and `/` for
 /// `/robots.txt`. Null when there is no such file.
@@ -1151,6 +1180,41 @@ export fn serveFile(request: Request, prefix: string = "/static/", headers?: map
         if not respond(request, serviceUnavailable) => throw HttpWrite "Could not send response"
     }
     return true
+}
+
+// The files that can answer a path, the plainest first: the page of this name,
+// the index of this folder, then the same with one part taken by `[id]`.
+fn pageNames(path: string): list<string> {
+    let rest = path->slice(1)
+    if rest == "" { return ["index.html"] }
+    let parts = rest->split("/")
+    if parts.length > 8 or "" in parts or "." in parts or ".." in parts { return [] }
+    var names = [rest + ".html", rest + "/index.html"]
+    for back in 0..parts.length {
+        let at = parts.length - 1 - back
+        var other: list<string> = []
+        for i in 0..parts.length { other = other->push(i == at ? "[id]" : parts[i]) }
+        let name = other->join("/")
+        names = names->push(name + ".html")->push(name + "/index.html")
+    }
+    return names
+}
+
+/// Serves GET and HEAD from a folder of pages below the `--public` grant:
+/// `/about` is `about.html`, `/people` is `people/index.html`, and `/people/7`
+/// is `people/[id].html` when there is no `people/7.html`. A page reads the
+/// value from its own address. `folder` is empty or ends with a slash. Returns
+/// false, sending nothing, when no page answers.
+export fn servePage(request: Request, folder: string = "", headers?: map, cookies?: list<Cookie>): bool {
+    if folder != "" and not folder->endsWith("/") => throw HttpRoute "A folder of pages ends with a slash"
+    if request.status != ok or not (request.method in [Method.GET, Method.HEAD]) => return false
+    for name in pageNames(request.path) {
+        if hostFileInfo(folder + name) != null {
+            let found: Request = request->set("path", "/" + folder + name)
+            return serveFile(found, "/", headers: headers, cookies: cookies)
+        }
+    }
+    return false
 }
 
 // Existing one-shot HTML pages can keep their original call.
