@@ -588,7 +588,7 @@ impl Provider {
             )
             .map_err(|_| "storage")?;
         let covered = granted.as_deref().is_some_and(|g| covers(g, &scopes));
-        let needed = prompt == "consent" || !client.trusted && !(asked_before && covered);
+        let needed = prompt == "consent" || !(client.trusted || asked_before && covered);
         if needed && prompt == "none" {
             return back("consent_required");
         }
