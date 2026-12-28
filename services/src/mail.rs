@@ -323,9 +323,14 @@ impl Mail {
                 reports::add(self.db()?, &report)?;
                 // Long enough for a program that ends with this failure, and
                 // short enough for a page that shows it.
-                tasks.start_waiting(Duration::from_secs(30), first, move |stop| {
+                let started = tasks.start_waiting(Duration::from_secs(30), first, move |stop| {
                     reports::pass(&office, stop).map(|()| vec!["reported".into()])
-                })
+                });
+                match started {
+                    // The failure is stored, and a later pass sends it.
+                    Err("busy") => Ok(vec!["kept".into()]),
+                    other => other,
+                }
             }
             _ => Err("operation"),
         }

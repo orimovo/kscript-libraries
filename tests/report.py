@@ -99,6 +99,14 @@ WAITS = [
     ('let many = mail->sendAll([report.entry("a"), report.entry("b")], timeout: 1s)\necho "{many.ok} {many.code} {many.sent}"', "false timeout 1"),
 ]
 
+MANY = """import "kscript/report" as report
+import "kscript/mail" as mail
+
+let failures = report.to("mail")
+for i in 0..300 { let told = failures->start(report.entry("x")) }
+echo mail.compose(to: "ann@books.test", subject: "Sign in", text: "Here")->send(timeout: 1s).code
+"""
+
 # What nobody outside kscript/report reads.
 PEEK = """import "kscript/report" as report
 echo report.webhook("http://127.0.0.1:9/").URL
@@ -278,6 +286,24 @@ def main():
             assert done.returncode == 0, (done.stdout, done.stderr)
             output = json.loads(done.stdout)["result"]["output"] if done.stdout.startswith("{") else done.stdout
             assert output.strip() == answer, (written, output, done.stderr)
+        # Many reports that nobody waits for leave room for other mail.
+        other = root / "many"
+        other.mkdir()
+        dependencies = {}
+        for slug in (*SLUGS, "mail", "terminal"):
+            shutil.copytree(LIBRARIES / f"kscript-{slug}", other / f"kscript-{slug}")
+            dependencies[f"kscript/{slug}"] = {"path": f"kscript-{slug}"}
+        for slug in ("client", "report", "mail"):
+            dependencies[f"kscript/{slug}"]["service"] = True
+        (other / "kscript.json").write_text(json.dumps({"schemaVersion": 1, "dependencies": dependencies}))
+        (other / "many.kscript").write_text(MANY, encoding="utf-8")
+        locked = call(other, kscript, "lock", "many.kscript")
+        assert locked.returncode == 0, locked.stdout
+        state.unlink(missing_ok=True)
+        done = call(other, kscript, "run", "many.kscript", "--service", service, "--locked")
+        assert done.returncode == 0, (done.stdout, done.stderr)
+        output = json.loads(done.stdout)["result"]["output"] if done.stdout.startswith("{") else done.stdout
+        assert output.strip() == "timeout", (output, done.stderr)
         silent.close()
         config.write_text(json.dumps({"origins": [f"http://{base}", "http://127.0.0.1:9"]}))
         site = project(root, "site", ROUTES)

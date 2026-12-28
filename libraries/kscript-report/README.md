@@ -120,7 +120,7 @@ The operator lists the host in `kscript-services.json`, as for any call of `kscr
 | The target | Its address and headers cannot be read or printed, so a key stays in it |
 | ⚠️ Secrets | A message that your code put a revealed secret into goes out as it is |
 | `mail` | `code` is `off` when `mail.errors` names nobody, else the code of the provider. A provider that only logs mail writes one `warn` line |
-| Mail and time | `timeout` is for all entries together. When the mail server has not answered in it, the answer is `ok` with `code` `pending`: the provider has the failure and sends it. Entries for which no time was left are not handed over: `code` `timeout`, and `sent` says how many were. `start` does not wait for the mail server |
+| Mail and time | `timeout` is for all entries together. When the mail server has not answered in it, the answer is `ok` with `code` `pending`: the provider has the failure and sends it. Entries for which no time was left are not handed over: `code` `timeout`, and `sent` says how many were. `start` does not wait for the mail server. With an older service program the first answer can take up to 4 s |
 | A DSN | Anything else is `ReportError` with `code` `dsn`. The old secret part of a DSN is not sent |
 | `start` | It is sent once, waits at most 3.5 s and keeps at most 4 KiB of the answer, which nobody reads. A script that ends right after may not send it: use `send` there |
 | Sizes | A message is cut at 8,000 characters. ⚠️ Entries whose JSON is over 1 MiB stop the program with `KS_VALUE_LIMIT`: send fewer at once |
