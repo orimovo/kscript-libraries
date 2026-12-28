@@ -1,6 +1,6 @@
-# Failures and log lines to Sentry, a web address or a file
+# Failures and log lines to Sentry, a web address, mail or a file
 
-`kscript/report` sends what you caught to Sentry or to an address of your own, through [`kscript/client`](../kscript-client/README.md).
+`kscript/report` sends what you caught to Sentry or to an address of your own, through [`kscript/client`](../kscript-client/README.md), by [mail](../kscript-mail/README.md) or to the log.
 
 ```kscript
 import "kscript/report" as report
@@ -24,15 +24,35 @@ try {
 
 | Call | Does |
 | --- | --- |
+| `report.to(target, environment:, release:)` | The target that one setting names, see below |
 | `report.sentry(dsn, environment:, release:)` | Sentry, or a server that speaks its protocol |
 | `report.webhook(url, headers:)` | Gets `{"entries": [..]}` as JSON, with `Content-Type: application/json` unless you give one |
 | `report.failure(err, where:, fields:, message:)` | An entry of a caught error: its type, code and message, nothing else of it. `message: false` leaves the text out |
 | `fn f(..)->watched(url, where)` or `->watchedBySentry(dsn, where)`, with `import "kscript/report" as report { watched }` | Sends every failure of `f` that can be caught, then passes it on. A failure that cannot be caught, such as a wrong index in `list[5]`, is not sent. The address is written in the program or is a `const`. It waits at most 2 s. Without `--service` the program stops with `KS_GRANT`. Not for a route that anyone can call |
 | `report.entry(message, level:, where:, fields:)` | A line to send: `debug`, `info`, `warn` or `error` |
 | `target->send(entry)` | Waits for the answer. `ok`, `code`, `status`, `sent` |
-| `target->sendAll(entries)` | At most 100. One request to a web address, one for each entry to Sentry |
+| `target->sendAll(entries)` | At most 100. One request to a web address, one for each entry elsewhere |
 | `target->start(entry)` | Does not wait, so a page answers at once. It is given up after 3.5 s. False when it was not sent |
 | `entry->line()` | The entry as one line of JSON, with its time |
+
+## One setting
+
+```kscript
+import "kscript/report" as report
+const ERRORS_TO = "mail"
+
+let errors = report.to(ERRORS_TO)
+let sent = errors->send(report.entry("Stock is low", level: "warn"))
+```
+
+| The setting | Goes to | Grant it with |
+| --- | --- | --- |
+| `https://KEY@host/PROJECT` | Sentry | The host in `origins` of `kscript-services.json` |
+| Another `https://` or `http://` address | That address | The host in `origins` |
+| `mail` | The people of `mail.errors`, grouped, see [failures by mail](../kscript-mail/README.md#failures-by-mail). Type, code, place and message only, no fields | `mail` in `kscript-services.json` |
+| `log` or "" | A line of [`kscript/log`](../kscript-log/README.md): standard error, or the file of `--log-file` | `--log-file` for a file |
+
+Another text is `ReportError` with `code` `target`. The text is not in the error.
 
 ## A file for each day
 
@@ -57,6 +77,7 @@ Run it with `--edit logs`, the folder that takes the files.
   "kscript/client": {"path": "kscript-client", "service": true},
   "kscript/calendar": {"path": "kscript-calendar"},
   "kscript/http": {"path": "kscript-http"},
+  "kscript/log": {"path": "kscript-log"},
   "kscript/random": {"path": "kscript-random"},
   "kscript/service": {"path": "kscript-service"}
 }
@@ -72,6 +93,7 @@ The operator lists the host in `kscript-services.json`, as for any call of `kscr
 | Hidden values | Left out of `fields`. Other fields of an error are never sent. A code that is no text or number is left out |
 | The target | Its address and headers cannot be read or printed, so a key stays in it |
 | ⚠️ Secrets | A message that your code put a revealed secret into goes out as it is |
+| `mail` | `code` is `off` when `mail.errors` names nobody, else the code of the provider. A provider that only logs mail writes one `warn` line |
 | A DSN | Anything else is `ReportError` with `code` `dsn`. The old secret part of a DSN is not sent |
 | `start` | It is sent once, waits at most 3.5 s and keeps at most 4 KiB of the answer, which nobody reads. A script that ends right after may not send it: use `send` there |
 | Sizes | A message is cut at 8,000 characters. ⚠️ Entries whose JSON is over 1 MiB stop the program with `KS_VALUE_LIMIT`: send fewer at once |

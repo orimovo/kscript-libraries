@@ -1,9 +1,11 @@
 import "kscript/calendar" as calendar
 import "kscript/client" as client
 import "kscript/http" as http
+import "kscript/log" as log
 import "kscript/random" as random
+import "kscript/service" as service
 
-/// A report that cannot be made. `code` says why: `dsn` or `limit`.
+/// A report that cannot be made. `code` says why: `dsn`, `limit` or `target`.
 export error ReportError { code: string }
 
 export type Level with [string] { oneOf: ["debug", "info", "warn", "error"] }
@@ -64,13 +66,15 @@ export fn failure(err: any, where: string = "", fields: map = {}, message: bool 
 
 /// What became of a report. A delivery that fails is an answer and no error, so
 /// it cannot hide the failure that you report. `code` is "" or the one of
-/// `kscript/client`, `input` for fields that JSON cannot hold, and `sent` says
-/// how many entries the other server took.
+/// `kscript/client` or of the mail provider, `input` for fields that JSON cannot
+/// hold, `off` when the configuration names nobody to mail, and `sent` says how
+/// many entries were taken.
 export struct Delivery { ok: bool, code: string, status: int?, sent: int }
 
-/// Where reports go. Make one with `sentry` or `webhook`.
+/// Where reports go. Make one with `to`, `sentry` or `webhook`.
 export struct Target {
     sentry: private set bool
+    by: private set string
     url: private string
     headers: private list<list<string>>
     environment: private set string
@@ -80,13 +84,15 @@ export struct Target {
     fn send(entry: Entry, timeout: duration = 3.5s): Delivery => sendAll(this, [entry], timeout)
 
     /// Several entries at once, at most 100, more is `ReportError`. A webhook
-    /// gets one request, Sentry one for each, and the first that fails ends it.
+    /// gets one request; Sentry, mail and the log take one entry at a time, and
+    /// the first that fails ends it.
     fn sendAll(entries: list<Entry>, timeout: duration = 3.5s): Delivery => sendAll(this, entries, timeout)
 
     /// Sends one entry and does not wait, so a page answers at once. False when
     /// it could not be sent. Nobody learns what the other server said, and a
     /// script that ends right after may not send it: use `send` there.
     fn start(entry: Entry): bool {
+        if this.by != "" => return sendAll(this, [entry], 3.5s).ok
         try {
             // Nobody reads the answer, so little of it is kept: what waits
             // there takes room from the requests of your own.
@@ -134,6 +140,7 @@ fn sendAll(target: Target, entries: list<Entry>, timeout: duration): Delivery {
     if entries.length > mostEntries() => throw ReportError "At most 100 entries go at once" {code: "limit"}
     var sent = 0
     var status: int? = null
+    if target.by != "" => return local(target.by, entries)
     let size = target.sentry ? 1 : entries.length->max(1)
     for group in entries->chunk(size) {
         try {
@@ -150,18 +157,55 @@ fn sendAll(target: Target, entries: list<Entry>, timeout: duration): Delivery {
     return {ok: true, code: "", status: status, sent: sent}
 }
 
+// Mail and the log: no address of the program's own, one entry at a time.
+fn local(by: string, entries: list<Entry>): Delivery {
+    var sent = 0
+    for entry in entries {
+        let code = by == "mail" ? mailed(entry) : written(entry)
+        if code != "" => return {ok: false, code: code, status: null, sent: sent}
+        sent += 1
+    }
+    return {ok: true, code: "", status: null, sent: sent}
+}
+
+// The provider groups them and decides who gets them: `mail.errors`.
+fn mailed(entry: Entry): string {
+    let kind = entry.type == "" ? entry.level : entry.type
+    var reply = service.call(["mail.report", kind, entry.code, entry.where, entry.message])
+    while reply.ok and reply.values.length == 2 and reply.values[0] == "running" {
+        reply = service.call(["task.wait", reply.values[1], "4000"])
+    }
+    if not reply.ok => return reply.code
+    if reply.values[0] == "off" => return "off"
+    if reply.values[0] == "logged" {
+        log.warn("No mail is sent: the configuration only logs it", {to: reply.values[1], subject: reply.values[2]})
+    }
+    return ""
+}
+
+fn written(entry: Entry): string {
+    // Fields that JSON cannot hold are refused here as for every target.
+    try { let checked = entry->line() } catch failure { return "input" }
+    let fields = wire(entry)->remove("time")->remove("level")->remove("message")
+    if entry.level == "debug" { log.debug(entry.message, fields) }
+    else if entry.level == "info" { log.info(entry.message, fields) }
+    else if entry.level == "warn" { log.warn(entry.message, fields) }
+    else { log.error(entry.message, fields) }
+    return ""
+}
+
 fn reported(to: Target, err: any, where: string, message: bool) {
     // What goes wrong here must not take the place of the failure.
     try { let sent = to->send(failure(err, where: where, message: message), timeout: 2s) } catch other {}
 }
 
 /// `fn checkout(id: int): Order->watched("https://…", "checkout") { … }` sends every failure of
-/// the function that can be caught to a web address, and passes it on. With `message: false` the
+/// the function that can be caught to a target of `to`, and passes it on. With `message: false` the
 /// error's text is left out. Do not put it on a route that anyone can call: each failure is a
 /// request of its own, and the caller waits for it.
 export modifier watched<T>(url: string, where: string = "", message: bool = true) on fn(..): T {
     try { return next() } catch err {
-        reported(webhook(url), err, where, message)
+        try { reported(chosen(url), err, where, message) } catch other {}
         throw
     }
 }
@@ -192,7 +236,7 @@ export fn sentry(dsn: string, environment: string = "", release: string = ""): T
     let badHost = base == "" or base->contains("@") or base->contains("?") or base->contains("#")
     if key == "" or key.length > 128 or not key->containsOnly(letters) or project == "" or not project->containsOnly(letters + "-_") or badHost => notDsn()
     let auth = "Sentry sentry_version=7, sentry_client=kscript-report/0.1, sentry_key={key}"
-    return Target(sentry: true, url: "{scheme}://{base}/api/{project}/envelope/",
+    return Target(sentry: true, by: "", url: "{scheme}://{base}/api/{project}/envelope/",
         headers: [["Content-Type", "application/x-sentry-envelope"], ["X-Sentry-Auth", auth]],
         environment: environment, release: release)
 }
@@ -204,5 +248,26 @@ export fn webhook(url: string, headers: list<list<string>> = []): Target {
     if headers->filter(fn(pair) => pair.length > 0 and pair[0]->lower() == "content-type").length == 0 {
         sent = headers->push(["Content-Type", "application/json"])
     }
-    return Target(sentry: false, url: url, headers: sent, environment: "", release: "")
+    return Target(sentry: false, by: "", url: url, headers: sent, environment: "", release: "")
+}
+
+/// One setting for where failures go: a DSN `https://KEY@host/PROJECT` is
+/// Sentry, another `https://` address is a web address, `mail` mails the people
+/// of `mail.errors`, and `log` or "" writes a log line, which `--log-file` puts
+/// in a file. Each needs its own grant. Another text is `ReportError` with `code`
+/// `target`, without the text, which may hold a key.
+export fn to(target: string, environment: string = "", release: string = ""): Target => chosen(target, environment, release)
+
+fn chosen(target: string, environment: string = "", release: string = ""): Target {
+    if target == "mail" => return inside("mail")
+    if target == "" or target == "log" => return inside("log")
+    if not target->startsWith("https://") and not target->startsWith("http://") {
+        throw ReportError "Expected a DSN, a web address, mail or log" {code: "target"}
+    }
+    let host = target->after("://")->before("/")
+    return host->contains("@") ? sentry(target, environment: environment, release: release) : webhook(target)
+}
+
+fn inside(by: string): Target {
+    return Target(sentry: false, by: by, url: "", headers: [], environment: "", release: "")
 }
