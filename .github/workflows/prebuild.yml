@@ -10,6 +10,9 @@ concurrency:
   cancel-in-progress: true
 jobs:
   package-linux-x64:
+    permissions:
+      contents: read
+      actions: read
     if: &same-repo github.event.pull_request.head.repo.id == github.event.repository.id
     uses: ./.github/workflows/prebuild-package.yml
     with:

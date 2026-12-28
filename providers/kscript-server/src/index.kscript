@@ -583,7 +583,7 @@ export fn policy(target: Environment): string {
 }
 
 // The release whose `remote/receiver.py` belongs to this planner.
-fn release(): string => "server/v0.6.5"
+fn release(): string => "server/v0.7.0"
 
 /// The shell lines that install the receiver on a server, with the policy of the target. Read them,
 /// then run them there. Nothing is run here.
@@ -787,34 +787,56 @@ fn docker(args: list<string>, input: string, values: list<string>, timeout: int)
     return {program: "docker", args: joined(["--config", '${temp:DOCKER}'], args), input: input, required: [], values: values, timeout: timeout}
 }
 
+fn login(registry: Registry, host: string): map {
+    return docker(
+        ["login", host, "--username", '${env:' + registry.userVar + '}', "--password-stdin"],
+        '${env:' + registry.tokenVar + '}', [registry.userVar, registry.tokenVar], 60
+    )
+}
+
+// Build one image, push it and keep the digest that the registry gave it.
+fn imageSteps(name: string, spec: Container, build: Build, reads: list<string>): list {
+    let tag = build.repository + ':${part:' + build.releaseVar + '}' + (name == "worker" ? "" : "-" + name)
+    var steps = [docker(
+        ["build", "--platform", build.platform, "--provenance=false", "--file", "-", "--tag", tag, '${folder:' + build.rootVar + '}'],
+        dockerfile(build, spec, reads), [build.rootVar, build.releaseVar], 900
+    )]
+    steps = steps->push(docker(["push", "--quiet", tag], "", [build.releaseVar], 600))
+    // The digest that the registry gave this image in this repository. Two of
+    // them, or none, is not one digest and ends the deployment.
+    let format = '{{range .RepoDigests}}{{$p := split . "@"}}{{if eq (index $p 0) "' + build.repository + '"}}{{index $p 1}}{{end}}{{end}}'
+    let read = docker(["image", "inspect", "--format", format, tag], "", [build.releaseVar], 60)
+    return steps->push(read->set("digest", digestName(name)))
+}
+
 fn publish(target: Environment, stack: Stack): list {
     var steps = []
     let registry = stack.registry
-    if registry != null {
-        steps = steps->push(docker(
-            ["login", registryHost(stack), "--username", '${env:' + registry.userVar + '}', "--password-stdin"],
-            '${env:' + registry.tokenVar + '}', [registry.userVar, registry.tokenVar], 60
-        ))
-    }
+    if registry != null => steps = steps->push(login(registry, registryHost(stack)))
     for name, spec in stack.containers {
         let build = spec.build
-        if build != null {
-            let tag = build.repository + ':${part:' + build.releaseVar + '}' + (name == "worker" ? "" : "-" + name)
-            steps = steps->push(docker(
-                ["build", "--platform", build.platform, "--provenance=false", "--file", "-", "--tag", tag, '${folder:' + build.rootVar + '}'],
-                dockerfile(build, spec, name == "worker" ? joined(target.secrets, stack.variables) : []),
-                [build.rootVar, build.releaseVar], 900
-            ))
-            steps = steps->push(docker(["push", "--quiet", tag], "", [build.releaseVar], 600))
-            // The digest that the registry gave this image in this repository. Two of
-            // them, or none, is not one digest and ends the deployment.
-            let format = '{{range .RepoDigests}}{{$p := split . "@"}}{{if eq (index $p 0) "' + build.repository + '"}}{{index $p 1}}{{end}}{{end}}'
-            let read = docker(["image", "inspect", "--format", format, tag], "", [build.releaseVar], 60)
-            steps = steps->push(read->set("digest", digestName(name)))
-        }
+        if build != null => steps = [steps, imageSteps(name, spec, build, name == "worker" ? joined(target.secrets, stack.variables) : [])]->flatten()
     }
     return steps
 }
+
+/// The steps that build the application and push it, for a destination that starts an image. A step after them names
+/// what they pushed with `builtImage(build)`. The application listens on `port` and finds `reads` in its environment.
+export fn publishing(build: Build, registry: Registry? = null, port: SitePort = 0, folders: list<string>? = null, reads: list<string>? = null): list {
+    checkBuild(build)
+    var volumes = {}
+    for folder in texts(folders) {
+        inside(folder)
+        volumes = volumes->set("v" + volumes.length->toString(), folder)
+    }
+    for key in texts(reads) { variable(key) }
+    var steps = []
+    if registry != null => steps = steps->push(login(registry, build.repository->split("/")[0]))
+    return [steps, imageSteps("worker", Container(build: build, port: port, volumes: volumes), build, texts(reads))]->flatten()
+}
+
+/// The image that `publishing` pushes, by the digest of this run.
+export fn builtImage(build: Build): string => build.repository + '@${digest:IMAGE_WORKER}'
 
 fn hostText(target: Environment, access: Access?): string {
     if access != null => return '${host:' + access.hostVar + '}'

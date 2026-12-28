@@ -77,3 +77,19 @@ The plans are checked, and the images were started with Docker as Fly starts the
 - Your application reaches each service by its `.internal` name over the private network, MailPit and Meilisearch included.
 - Each service reads its password file in the machine, and stops if it cannot.
 
+## Build and push in the same plan
+
+In a `kscript/run` environment, name what to build in place of the image. Add `kscript lib add kscript/server`, whose [build settings](../kscript-server/README.md) these are:
+
+```
+import "kscript/server" as images
+
+deploy(to: fly(..., registry: images.Registry(),
+    build: images.Build(repository: "registry.fly.io/acme-shop-stage", base: BASE_PINNED_BY_DIGEST,
+        entry: "web.kscript", compiler: {version: "0.18.0", sha256: ZIP_SHA256})))
+```
+
+The plan builds the image with Docker, pushes it and then deploys the digest that the registry gave it. Run it with `--exec` for `docker` and `flyctl`, and grant each name in `passEnv`. `DEPLOY_ROOT` is the folder of your project and `DEPLOY_RELEASE` the tag. A rollback takes `image:`.
+
+
+The push needs a token in a variable of its own: `images.Registry(userVar: "FLY_REGISTRY_USER", tokenVar: "FLY_REGISTRY_TOKEN")`, with any user name. A variable that is passed to `flyctl` cannot also be a value of the plan, so `FLY_API_TOKEN` does not do. Nothing was pushed to Fly to check this.

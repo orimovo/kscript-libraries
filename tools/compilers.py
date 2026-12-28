@@ -32,7 +32,7 @@ VERSION = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
 
 
 def gh(*args):
-    return subprocess.check_output(["gh", *args], text=True).strip()
+    return subprocess.check_output(["gh", *args], encoding="utf-8").strip()
 
 
 def number(version):
@@ -95,10 +95,12 @@ def resolve(side, asked, root, tags, ask=gh):
 
 
 def read_pin(temp):
-    """Only accept the single, fixed-size file written by discovery."""
+    """Require the fixed-size pin and allow only its optional Git pack."""
     folder = temp / "compiler-pin"
     pin = folder / "compiler.sha"
-    if (folder.is_symlink() or list(folder.iterdir()) != [pin] or pin.is_symlink()
+    pack = folder / "compiler.pack"
+    if (folder.is_symlink() or set(folder.iterdir()) - {pin, pack} or pin.is_symlink()
+            or pack.is_symlink() or (pack.exists() and not pack.is_file())
             or not pin.is_file() or pin.stat().st_size != 40):
         raise ValueError("Invalid compiler discovery artifact")
     return pin.read_bytes().decode("ascii")
@@ -155,14 +157,24 @@ def checkout(root, temp, ref, event, payload, ask=gh, *, host_sha=None):
         if os.name == "nt":
             options += ["-c", "http.sslBackend=schannel", "-c", "core.longpaths=true"]
 
-        def run(*args):
+        def run(*args, stdin=subprocess.DEVNULL):
             return subprocess.check_output(["git", *options, *args], cwd=target, env=env,
-                                           stdin=subprocess.DEVNULL, text=True).strip()
+                                           stdin=stdin, encoding="utf-8").strip()
 
         run("init", "--quiet", "--template=")
-        run("fetch", "--quiet", "--depth=1", "--no-tags", "--no-recurse-submodules",
-            "https://github.com/orimovo/kscript-lang.git", sha)
-        if run("rev-parse", "--verify", "FETCH_HEAD^{commit}") != sha:
+        pack = temp / "compiler-pin" / "compiler.pack"
+        if pack.is_file():
+            # The pack carries objects only, never hooks, refs, config or a
+            # working tree. Its single commit intentionally omits its parents.
+            (target / ".git" / "shallow").write_bytes((sha + "\n").encode("ascii"))
+            with pack.open("rb") as source:
+                run("index-pack", "--strict", "--stdin", stdin=source)
+            revision = sha
+        else:
+            run("fetch", "--quiet", "--depth=1", "--no-tags", "--no-recurse-submodules",
+                "https://github.com/orimovo/kscript-lang.git", sha)
+            revision = "FETCH_HEAD"
+        if run("rev-parse", "--verify", revision + "^{commit}") != sha:
             raise ValueError("Fetched KScript revision differs from discovery")
         run("checkout", "--quiet", "--detach", "--no-recurse-submodules", sha, "--")
         if run("rev-parse", "--verify", "HEAD") != sha:

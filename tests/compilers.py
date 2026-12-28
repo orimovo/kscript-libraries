@@ -24,6 +24,16 @@ class Choice(unittest.TestCase):
         (self.root / "libraries").mkdir()
         self.releases = ["v0.9.0", "v0.17.0", "v0.16.0"]
 
+    def test_github_compare_uses_utf8_even_on_windows(self):
+        # GitHub includes commit messages and patch text in its JSON response.
+        raw = '{"message":"⚠️"}'.encode("utf-8")
+
+        def output(command, **kwargs):
+            return raw.decode(kwargs.get("encoding", "cp1252"))
+
+        with patch.object(subprocess, "check_output", side_effect=output):
+            self.assertEqual(json.loads(compilers.gh("api", "compare"))["message"], "⚠️")
+
     def ask(self, *args):
         if args[:2] == ("release", "list"):
             self.assertIn("--exclude-drafts", args)
@@ -144,6 +154,54 @@ class Choice(unittest.TestCase):
             ["checkout", "--quiet", "--detach", "--no-recurse-submodules", sha, "--"],
             ["rev-parse", "--verify", "HEAD"],
         ])
+
+    def compiler_objects(self):
+        """Make the same shallow object pack as discovery, without the network."""
+        upstream = self.root / "upstream"
+        upstream.mkdir()
+
+        def git(*args):
+            return subprocess.check_output(["git", *args], cwd=upstream).decode().strip()
+
+        git("init", "--quiet", "--template=")
+        for text in ("parent", "child"):
+            (upstream / "source").write_bytes(text.encode())
+            git("add", "source")
+            git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", text)
+        sha = git("rev-parse", "HEAD")
+        objects = self.root / "objects"
+        git("init", "--quiet", "--bare", "--template=", str(objects))
+        git("-C", str(objects), "fetch", "-q", "--depth=1", "--no-tags", "--no-recurse-submodules",
+            upstream.as_uri(), sha)
+        folder = self.root / "compiler-pin"
+        folder.mkdir()
+        pack = folder / "compiler.pack"
+        pack.write_bytes(subprocess.check_output(["git", "pack-objects", "--revs", "--stdout"],
+                                                 cwd=objects, input=(sha + "\n").encode()))
+        return sha
+
+    def test_shared_pack_checks_out_the_detached_shallow_commit_offline(self):
+        sha = self.compiler_objects()
+        with patch.dict(SHA, {"tags/v0.17.0": sha}):
+            self.checkout(sha, host_sha=sha)
+        target = self.root / "toolchain"
+        self.assertEqual((target / "source").read_bytes(), b"child")
+        self.assertEqual((target / ".git" / "HEAD").read_text().strip(), sha)
+        self.assertEqual((target / ".git" / "shallow").read_text().strip(), sha)
+        self.assertFalse((target / ".git" / "FETCH_HEAD").exists())
+
+    def test_wrong_pack_does_not_replace_the_verified_revision(self):
+        self.compiler_objects()
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.checkout()
+        self.assertFalse((self.root / "toolchain" / "source").exists())
+
+    def test_pack_cannot_be_a_link(self):
+        folder = self.root / "compiler-pin"
+        folder.mkdir()
+        (folder / "compiler.pack").symlink_to(self.root / "missing")
+        with self.assertRaisesRegex(ValueError, "Invalid compiler discovery artifact"):
+            self.checkout()
 
     def test_host_artifact_must_match_the_verified_revision_before_checkout(self):
         for host in ("", "main", "2" * 40):

@@ -32,7 +32,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B tools/compilers.py checkout
-      - uses: orimovo/scurry/wait-artifacts@v0.3.0-beta.5
+      - uses: orimovo/scurry/wait-artifacts@v0.3.0-beta.8
         with:
           timeout: 1200
           names: |
