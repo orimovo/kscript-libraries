@@ -541,7 +541,7 @@ fn escaped_identifiers_cannot_hide_the_history_table() {
 #[test]
 #[ignore = "requires KSCRIPT_TEST_POSTGRES pointing at a disposable empty PostgreSQL database"]
 fn postgres_queries_cannot_write() {
-    let mut db = Storage::open(&std::env::var("KSCRIPT_TEST_POSTGRES").unwrap()).unwrap();
+    let url = std::env::var("KSCRIPT_TEST_POSTGRES").unwrap();
     // Every step creates one object, so none needs a semicolon.
     let setup = [
         "sql.migrate",
@@ -562,7 +562,15 @@ fn postgres_queries_cannot_write() {
         "1",
         "DROP FUNCTION ksql_ro_write",
     ];
-    call(&mut db, &setup).unwrap();
+    // Only an operator migration may create the fixture function. Exercise
+    // query restrictions on a fresh application connection.
+    assert_eq!(call(&mut Storage::open(&url).unwrap(), &setup).unwrap_err(), INVALID);
+    {
+        let mut operator = Storage::open(&url).unwrap();
+        operator.by_operator();
+        call(&mut operator, &setup).unwrap();
+    }
+    let mut db = Storage::open(&url).unwrap();
     let query = |db: &mut Storage, sql: &str| call(db, &["sql.query", sql, "0"]);
 
     for sql in [
