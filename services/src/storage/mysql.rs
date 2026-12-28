@@ -259,7 +259,15 @@ impl Mysql {
         Ok(())
     }
 
-    /// Ends the session, and with it all that it had not saved.
+    /// Closes a session that the server or the connection ended, or that
+    /// answered. Closing it takes back what it had not saved. No `KILL`: after
+    /// a restart its number can be that of another worker's new session.
+    fn close_session(&mut self, conn: Conn) {
+        self.runtime.block_on(async move { drop(conn) });
+    }
+
+    /// Ends a session that was left in the middle of a statement, and with it
+    /// all that it had not saved.
     fn drop_session(&mut self, conn: Conn) {
         let (opts, address, id) = (self.target.opts.clone(), self.address, conn.id());
         self.runtime.block_on(async move {
@@ -282,7 +290,7 @@ impl Mysql {
                 Ok(())
             }
             Ok(Err(code)) => {
-                self.drop_session(conn);
+                self.close_session(conn);
                 Err(code)
             }
             Err(_) => {
@@ -344,7 +352,7 @@ impl Mysql {
             Ok(result) => {
                 // The next request connects again after a session that broke.
                 if BROKEN.get() {
-                    self.drop_session(conn);
+                    self.close_session(conn);
                 } else {
                     self.conn = Some(conn);
                 }
@@ -385,9 +393,12 @@ impl Mysql {
             Ok(false) => Err("sql_busy"),
             Err(code) => Err(code),
         };
-        if session.lost || BROKEN.get() {
+        if session.lost {
             let conn = session.conn;
             self.drop_session(conn);
+        } else if BROKEN.get() {
+            let conn = session.conn;
+            self.close_session(conn);
         } else {
             self.conn = Some(session.conn);
         }

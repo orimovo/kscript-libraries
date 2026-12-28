@@ -363,15 +363,31 @@ fn a_session_that_is_lost_is_replaced() {
     let mut db = Storage::open(&url).unwrap();
     let own = ["sql.query", "SELECT CONNECTION_ID() AS id", "0"];
     let one = ["sql.query", "SELECT 1 AS n", "0"];
+    // How many `KILL`s the server has been sent.
+    let kills = || {
+        let mut mysql = Mysql::open(&url, None, false).unwrap();
+        let conn = mysql.conn.as_mut().unwrap();
+        let row: Option<(String, String)> = mysql
+            .runtime
+            .block_on(conn.query_first("SHOW GLOBAL STATUS LIKE 'Com_kill'"))
+            .unwrap();
+        row.unwrap().1.parse::<u64>().unwrap()
+    };
     let id = call(&mut db, &own).unwrap()[2][1..].to_owned();
     // Ended by the server: an idle limit and a restart look the same.
     prepare(&url, &[&format!("KILL CONNECTION {id}")]);
+    let before = kills();
     assert!(call(&mut db, &one).is_err());
     assert_eq!(call(&mut db, &one).unwrap(), ["1", "n", "i1"]);
     // A row over the 4 MiB that a packet may have.
     let large = ["sql.query", "SELECT REPEAT('x', 5000000) AS x", "0"];
     assert!(call(&mut db, &large).is_err());
     assert_eq!(call(&mut db, &one).unwrap(), ["1", "n", "i1"]);
+    // Neither session was left running, so no number was sent to be killed.
+    assert_eq!(kills(), before);
+    let slow = ["sql.query", "SELECT SLEEP(20) AS x", "0"];
+    assert_eq!(call(&mut db, &slow).unwrap_err(), "sql_limit");
+    assert_eq!(kills(), before + 1);
 }
 
 #[test]
