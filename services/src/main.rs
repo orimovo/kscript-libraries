@@ -900,9 +900,14 @@ fn start(
 
 fn run() -> Result<(), &'static str> {
     let mut args = std::env::args_os().skip(1);
-    let checks = match (args.next(), args.next()) {
-        (None, _) => false,
-        (Some(word), None) if word == "check" => true,
+    let checks = match (args.next(), args.next(), args.next()) {
+        (None, ..) => false,
+        (Some(word), None, _) if word == "check" => true,
+        // A signing key for `oidcProvider`. Only its `kid` is printed.
+        (Some(word), Some(file), None) if word == "new-key" => {
+            println!("{}", idp::keys::create(file.to_str().ok_or("arguments")?)?);
+            return Ok(());
+        }
         _ => return Err("arguments"),
     };
     let path = std::env::current_exe()
