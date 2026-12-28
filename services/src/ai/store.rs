@@ -255,6 +255,14 @@ pub(super) fn script(db: &mut Connection, answers: &[Value]) -> Result<()> {
     tx.commit().map_err(storage)
 }
 
+/// One more answer for the next question, beside those of the script.
+pub(super) fn one_more(db: &mut Connection, answer: &Value) -> Result<()> {
+    let tx = write(db)?;
+    keep(&tx, "answer", answer)?;
+    set_mark(&tx, FAKE_UNTIL, now_ms() + FAKE_MS)?;
+    tx.commit().map_err(storage)
+}
+
 fn keep(db: &Connection, kind: &str, body: &Value) -> Result<()> {
     let text = body.to_string();
     let (count, size): (i64, i64) = db
