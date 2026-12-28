@@ -600,9 +600,17 @@ impl Sender {
     fn submit(&self, message: &Value) -> Result<Outcome, &'static str> {
         let text = |name: &str| message[name].as_str().map(str::to_owned).ok_or("input");
         let person = |name: &str| {
-            text(name).map(|email| Person { email, name: String::new() })
+            text(name).map(|email| Person {
+                email,
+                name: String::new(),
+            })
         };
-        let note = Note::plain(person("from")?, person("address")?, text("subject")?, text("text")?);
+        let note = Note::plain(
+            person("from")?,
+            person("address")?,
+            text("subject")?,
+            text("text")?,
+        );
         let until = Instant::now() + SEND_TIMEOUT;
         self.mailer.send(&note, until, &Stop::default())
     }

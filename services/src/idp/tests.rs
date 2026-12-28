@@ -112,7 +112,10 @@ impl Setup {
     }
 
     fn refresh(&mut self, token: &Value) -> (String, Value) {
-        let form = format!("grant_type=refresh_token&refresh_token={}", token.as_str().unwrap());
+        let form = format!(
+            "grant_type=refresh_token&refresh_token={}",
+            token.as_str().unwrap()
+        );
         self.token("shop", &form)
     }
 
@@ -146,7 +149,10 @@ fn a_code_works_once_for_its_application_address_and_verifier() {
     let code = setup.code();
     for (client, form) in [
         ("other", Setup::exchange(&code)),
-        ("shop", Setup::exchange(&code).replace("callback", "elsewhere")),
+        (
+            "shop",
+            Setup::exchange(&code).replace("callback", "elsewhere"),
+        ),
     ] {
         assert_eq!(setup.token(client, &form).0, "400", "{client}");
     }
@@ -244,7 +250,10 @@ fn a_trusted_application_is_recorded_and_can_be_disconnected() {
     let grants = grants_of(db, 1).unwrap();
     assert_eq!(grants[0].0, "shop");
     let wider = Setup::query("shop", CALLBACK).replace("openid%20", "openid%20profile%20");
-    assert_eq!(setup.call(&["idp.authorize", &wider, SESSION])[0], "redirect");
+    assert_eq!(
+        setup.call(&["idp.authorize", &wider, SESSION])[0],
+        "redirect"
+    );
     let grants = grants_of(setup.identity.connection(), 1).unwrap();
     assert!(grants[0].1.contains("profile"), "{grants:?}");
     disconnect(setup.identity.connection(), 1, "shop").unwrap();
@@ -278,7 +287,10 @@ fn wrong_secrets_never_lock_the_application_out() {
     let statuses: Vec<String> = (0..40)
         .map(|_| setup.call(&["idp.token", &wrong, ""])[0].clone())
         .collect();
-    assert_eq!((statuses[0].as_str(), statuses[39].as_str()), ("401", "429"));
+    assert_eq!(
+        (statuses[0].as_str(), statuses[39].as_str()),
+        ("401", "429")
+    );
     assert_eq!(setup.token("shop", &Setup::exchange(&code)).0, "200");
 }
 

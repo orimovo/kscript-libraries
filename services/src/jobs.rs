@@ -66,13 +66,7 @@ trait Store: Send {
     /// `conflict` when the key holds another job.
     fn enqueue(&mut self, job: New<'_>, delay: i64, key: &str) -> Result<i64>;
     /// `empty` when no job is due.
-    fn reserve(
-        &mut self,
-        name: &str,
-        ttl: i64,
-        lease: &str,
-        fence: Fence<'_>,
-    ) -> Result<Taken>;
+    fn reserve(&mut self, name: &str, ttl: i64, lease: &str, fence: Fence<'_>) -> Result<Taken>;
     fn ack(&mut self, id: i64, lease: &str) -> Result<bool>;
     fn retry(&mut self, id: i64, lease: &str, delay: i64) -> Result<bool>;
     /// Ends a job where it is: it counts as failed, with its ID and key. Also after the lease, while

@@ -3,16 +3,16 @@
 //! so a name cannot answer one way to the check and another to the request.
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use std::{
-    sync::Arc,
     collections::BTreeSet,
     error::Error,
     fmt,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs, UdpSocket},
+    sync::Arc,
 };
 
 /// Whether a request to an unlisted origin may go to this address: a public
 /// one that is not this machine's own.
-pub(super) fn reachable(address: IpAddr) -> bool {
+pub(crate) fn reachable(address: IpAddr) -> bool {
     public(address) && !own(address)
 }
 
@@ -93,7 +93,7 @@ pub(super) fn refused(error: &reqwest::Error) -> bool {
 }
 
 /// The resolver of requests to unlisted origins.
-pub(super) struct Public(pub(super) fn(IpAddr) -> bool);
+pub(crate) struct Public(pub(crate) fn(IpAddr) -> bool);
 
 impl Resolve for Public {
     fn resolve(&self, name: Name) -> Resolving {
@@ -139,10 +139,16 @@ mod tests {
             .unwrap();
         let beside = Beside(Arc::new(BTreeSet::from(["localhost".to_owned()])));
         let ask = |name: &str| runtime.block_on(beside.resolve(name.parse().unwrap()));
-        assert!(ask("localhost").is_ok_and(|found| found.into_iter().all(|a| a.ip().is_loopback())));
+        assert!(
+            ask("localhost").is_ok_and(|found| found.into_iter().all(|a| a.ip().is_loopback()))
+        );
         // A public address for such a name refuses it, whatever it was before.
         let refused = Beside(Arc::new(BTreeSet::from(["93.184.216.34".to_owned()])));
-        assert!(runtime.block_on(refused.resolve("93.184.216.34".parse().unwrap())).is_err());
+        assert!(
+            runtime
+                .block_on(refused.resolve("93.184.216.34".parse().unwrap()))
+                .is_err()
+        );
     }
 
     #[test]

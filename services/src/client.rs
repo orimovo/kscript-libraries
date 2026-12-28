@@ -1,7 +1,7 @@
 //! Per-worker, origin-scoped HTTP transport. All callers, including raw
 //! service messages, go through the same checks before opening a connection.
 mod later;
-mod web;
+pub(crate) mod web;
 
 pub(crate) use later::Later;
 
@@ -632,7 +632,7 @@ pub(crate) fn pause(millis: &str) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn http_client() -> reqwest::ClientBuilder {
+pub(crate) fn http_client() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .http1_only()
         // Some servers refuse a request without a name. A caller's own header wins.
@@ -867,21 +867,37 @@ mod tests {
         assert!(client.beside.contains("search.invalid"));
         assert!(client.allowed("http://search.invalid:7700/indexes").is_ok());
         // Only a listed one, and no address of another machine.
-        assert_eq!(client.allowed("http://other.invalid/").unwrap_err(), "denied");
-        for raw in ["http://10.0.0.5/", "http://93.184.216.34/", "http://[fd00::1]/"] {
-            assert!(Client::open_in(&[raw.to_owned()], true, &[]).is_err(), "{raw}");
+        assert_eq!(
+            client.allowed("http://other.invalid/").unwrap_err(),
+            "denied"
+        );
+        for raw in [
+            "http://10.0.0.5/",
+            "http://93.184.216.34/",
+            "http://[fd00::1]/",
+        ] {
+            assert!(
+                Client::open_in(&[raw.to_owned()], true, &[]).is_err(),
+                "{raw}"
+            );
         }
         assert!(Client::open_in(&["http://127.0.0.1:9000".to_owned()], false, &[]).is_ok());
 
         // `allowPlainHttp` names it, and then neither rule holds for it.
-        let listed = ["http://10.0.0.5:9000".to_owned(), "http://far.invalid".to_owned()];
+        let listed = [
+            "http://10.0.0.5:9000".to_owned(),
+            "http://far.invalid".to_owned(),
+        ];
         assert!(Client::open_in(&listed, false, &[]).is_err());
         let named = [listed[0].clone(), listed[1].clone()];
         let client = Client::open_in(&listed, false, &named).unwrap();
         assert!(client.allowed("http://10.0.0.5:9000/x").is_ok());
         assert!(client.allowed("http://far.invalid/x").is_ok());
         // Another port of it is another origin.
-        assert_eq!(client.allowed("http://10.0.0.5:9001/").unwrap_err(), "denied");
+        assert_eq!(
+            client.allowed("http://10.0.0.5:9001/").unwrap_err(),
+            "denied"
+        );
         // An entry that is not listed gives nothing.
         assert!(Client::open_in(&listed[..1], false, &named[1..]).is_err());
     }

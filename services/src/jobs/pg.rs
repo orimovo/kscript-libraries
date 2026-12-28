@@ -56,11 +56,7 @@ macro_rules! now {
 }
 
 impl Postgres {
-    pub(super) fn open(
-        url: &str,
-        ca: (Option<&str>, bool),
-        name: Option<&str>,
-    ) -> Result<Self> {
+    pub(super) fn open(url: &str, ca: (Option<&str>, bool), name: Option<&str>) -> Result<Self> {
         Tables::open(url, ca, &schema("jobs", name)?, &STEPS).map(Self)
     }
 
@@ -206,7 +202,8 @@ impl Store for Postgres {
     }
 
     fn give_up(&mut self, id: i64, lease: &str) -> Result<bool> {
-        let sql = "UPDATE jobs SET attempts=max_attempts, lease_hash=NULL, available_at=clock_timestamp()
+        let sql =
+            "UPDATE jobs SET attempts=max_attempts, lease_hash=NULL, available_at=clock_timestamp()
              WHERE id=$1 AND lease_hash=$2";
         Ok(self.change(sql, &[&id, &lease])? > 0)
     }

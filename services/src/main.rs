@@ -1,8 +1,8 @@
 //! Optional, application-specific provider process. One private stdio channel
 //! per worker. No listener, environment credentials or script-selected paths.
 #![forbid(unsafe_code)]
-mod ai;
 mod address;
+mod ai;
 mod bucket;
 mod client;
 mod desktop;
@@ -371,9 +371,7 @@ impl Services {
         if accounts && c.identity.is_none() {
             return Err("configuration");
         }
-        if (c.identity_ca.is_some()
-            || c.identity_name.is_some()
-            || c.identity_sessions.is_some())
+        if (c.identity_ca.is_some() || c.identity_name.is_some() || c.identity_sessions.is_some())
             && c.identity.is_none()
         {
             return Err("configuration");
@@ -406,10 +404,10 @@ impl Services {
                 c.jobs.as_ref(),
                 shared.and_then(|s| s.url.as_ref()),
             ]
-                .into_iter()
-                .flatten()
-                .chain(jobs_named.values())
-                .any(|own| storage::pg::same(own, database))
+            .into_iter()
+            .flatten()
+            .chain(jobs_named.values())
+            .any(|own| storage::pg::same(own, database))
             {
                 return Err("configuration");
             }
@@ -583,7 +581,14 @@ impl Services {
             database: c
                 .database
                 .as_deref()
-                .map(|url| storage::Storage::open_logged(url, c.database_ca.as_deref(), c.private_network, log))
+                .map(|url| {
+                    storage::Storage::open_logged(
+                        url,
+                        c.database_ca.as_deref(),
+                        c.private_network,
+                        log,
+                    )
+                })
                 .transpose()?,
             crypto: c.crypto,
             desktop: c.desktop,
@@ -706,20 +711,27 @@ impl Services {
             "auth" => self.identity.as_mut().ok_or("denied")?.call(args),
             // These end in the sessions of the identity store.
             "oidc"
-                if ["oidc.signIn", "oidc.connect", "oidc.links", "oidc.disconnect"]
-                    .contains(&args[0].as_str()) =>
+                if [
+                    "oidc.signIn",
+                    "oidc.connect",
+                    "oidc.links",
+                    "oidc.disconnect",
+                ]
+                .contains(&args[0].as_str()) =>
             {
                 let oidc = self.oidc.as_mut().ok_or("denied")?;
                 self.identity.as_mut().ok_or("denied")?.outside(oidc, args)
             }
-            "oidc" => self.oidc.as_mut().ok_or("denied")?.call(
-                args,
-                self.identity.as_ref().ok_or("denied")?.connection(),
-            ),
-            "idp" => self.idp.as_mut().ok_or("denied")?.call(
-                args,
-                self.identity.as_ref().ok_or("denied")?.connection(),
-            ),
+            "oidc" => self
+                .oidc
+                .as_mut()
+                .ok_or("denied")?
+                .call(args, self.identity.as_ref().ok_or("denied")?.connection()),
+            "idp" => self
+                .idp
+                .as_mut()
+                .ok_or("denied")?
+                .call(args, self.identity.as_ref().ok_or("denied")?.connection()),
             "crypto" if self.crypto => identity::crypto(args),
             "queue" if matches!(args, [op] if op == "queue.held" || op == "queue.holding") => {
                 self.running(args)

@@ -1,8 +1,8 @@
 use super::migrations::Plan;
 use super::open::Levels;
 use super::{
-    BIND, CACHE_SIZE, Driver, ERROR, INVALID, LIMIT, LONG, MAX_PARAMS, MAX_SQL, Request, Result, Rows,
-    UNAVAILABLE, UNDONE, Value, makes_view,
+    BIND, CACHE_SIZE, Driver, ERROR, INVALID, LIMIT, LONG, MAX_PARAMS, MAX_SQL, Request, Result,
+    Rows, UNAVAILABLE, UNDONE, Value, makes_view,
 };
 use crate::flight::Flight;
 use rusqlite::{
@@ -278,10 +278,8 @@ impl Sqlite {
             Request::Migrations(plan) if plan.patient() => LONG,
             _ => STATEMENT,
         };
-        self.db.progress_handler(
-            10000,
-            Some(move || start.elapsed() > limit),
-        );
+        self.db
+            .progress_handler(10000, Some(move || start.elapsed() > limit));
         self.internal.store(false, Ordering::Relaxed);
         if !request.atomic() {
             return request.apply(&mut &self.db);
@@ -614,7 +612,10 @@ impl Driver for &Connection {
         renamed?;
         let after = columns(self, table)?;
         let told: Vec<_> = dropped.split(',').collect();
-        if before.iter().any(|name| !after.contains(name) && !told.contains(&name.as_str())) {
+        if before
+            .iter()
+            .any(|name| !after.contains(name) && !told.contains(&name.as_str()))
+        {
             return Err("sql_column");
         }
         for text in indexes.cells() {
@@ -624,7 +625,8 @@ impl Driver for &Connection {
     }
 
     fn drop_table(&mut self, quoted: &str) -> Result<()> {
-        self.execute(&format!("DROP TABLE {quoted}"), &[]).map(|_| ())
+        self.execute(&format!("DROP TABLE {quoted}"), &[])
+            .map(|_| ())
     }
 
     fn drop_views(&mut self, statements: &[&str]) -> Result<()> {

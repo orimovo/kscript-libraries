@@ -1,7 +1,7 @@
 //! Named tokens for programs. A person makes them, sees when each was used
 //! last, and takes one back without touching the others.
-use super::{Identity, Reply, accounts, bound, digest, is_token, token};
 use super::db::{self, Db, OptionalExtension, params};
+use super::{Identity, Reply, accounts, bound, digest, is_token, token};
 use serde::Deserialize;
 
 const MAX_LIVE: i64 = 50;
@@ -185,17 +185,17 @@ impl Identity {
             return accounts::find(&self.db, user);
         }
         const OF_TOKEN: &str = concat!(
-                "SELECT ",
-                accounts::columns!(),
-                ",s.token,s.stale FROM (
+            "SELECT ",
+            accounts::columns!(),
+            ",s.token,s.stale FROM (
                     SELECT user_id,NULL AS token,FALSE AS stale FROM sessions
                     WHERE digest=?1 AND expires_at>unixepoch('subsec')
                     UNION ALL
                     SELECT user_id,id,coalesce(last_used_at<=",
-                accounts::now!(),
-                "-?2,TRUE) FROM tokens WHERE digest=?1 AND ",
-                unended!(),
-                ") s JOIN users u ON u.id=s.user_id"
+            accounts::now!(),
+            "-?2,TRUE) FROM tokens WHERE digest=?1 AND ",
+            unended!(),
+            ") s JOIN users u ON u.id=s.user_id"
         );
         let (values, used): (Vec<String>, Option<i64>) = self
             .db
@@ -250,7 +250,10 @@ impl Identity {
         if let Some(kept) = self.db.kept()
             && let Some((_, ends, now)) = kept.bearer(&self.db, token)?
         {
-            return Ok(vec![ends.to_string(), ((ends - now) / 1000).max(1).to_string()]);
+            return Ok(vec![
+                ends.to_string(),
+                ((ends - now) / 1000).max(1).to_string(),
+            ]);
         }
         self.db
             .query_row(
