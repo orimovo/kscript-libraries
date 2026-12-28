@@ -64,4 +64,5 @@ In the private settings file of the service. Everything is off without `oidcProv
 | Consent | Asked once for each application and new scope, kept a year at most. A `trusted` application is not asked |
 | End of a grant | Signing out of the session it came from, a password change, account deletion and disconnecting. A session that only runs out leaves it |
 | Claims | `sub` is the account subject, the same for every application. `email` only when verified, and nobody unverified is signed in anywhere |
-| `prompt=login` | A sign-in of the last 60 seconds counts |
+| `prompt=login`, `max_age` | A sign-in of the last 60 seconds counts as fresh, also for `max_age=0`. An application that needs more checks `auth_time` itself |
+| Wrong secrets | After 20 in a minute a wrong one is answered 429. The right one always works |

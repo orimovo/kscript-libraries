@@ -74,7 +74,8 @@ impl Store {
     fn grant(&self, user: i64, client: &str) {
         self.db
             .execute(
-                "INSERT INTO oidc_grants VALUES (?1,?2,'openid profile',100,9999999999)",
+                "INSERT INTO oidc_grants(user_id,client,scopes,granted_at,expires_at)
+                 VALUES (?1,?2,'openid profile',100,9999999999)",
                 params![user, client],
             )
             .unwrap();
