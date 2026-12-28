@@ -21,6 +21,7 @@ use std::{
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
+pub(crate) mod apps;
 pub(crate) mod keys;
 #[cfg(test)]
 mod tests;
@@ -66,6 +67,10 @@ pub(crate) const FILE_TABLES: &str = "
     CREATE INDEX IF NOT EXISTS oidc_issued_user ON oidc_issued(user_id, client);
     CREATE INDEX IF NOT EXISTS oidc_issued_expiry ON oidc_issued(expires_at);
     CREATE INDEX IF NOT EXISTS oidc_issued_session ON oidc_issued(sid);
+    CREATE TABLE IF NOT EXISTS oidc_notices (
+        client TEXT NOT NULL, subject TEXT NOT NULL, tries INTEGER NOT NULL DEFAULT 0,
+        due_at INTEGER NOT NULL, PRIMARY KEY (client, subject)
+    ) STRICT;
     CREATE TRIGGER IF NOT EXISTS oidc_signed_out_drop AFTER DELETE ON browsers
         WHEN OLD.sid IS NOT NULL AND OLD.user_id IS NOT NULL AND OLD.expires_at > unixepoch('subsec')
         BEGIN DELETE FROM oidc_issued WHERE sid=OLD.sid; END;
@@ -469,8 +474,39 @@ impl Provider {
             ["idp.userinfo", authorization] => self.userinfo(db, authorization),
             ["idp.revoke", authorization, form] => self.revoke(db, authorization, form),
             ["idp.endSession", query] => self.end_session(query),
+            ["idp.apps", session] => apps::listed(db, session, &self.apps()),
+            ["idp.apps.disconnect", session, proof, client] => {
+                apps::disconnect_own(db, session, proof, client)
+            }
+            ["idp.apps.ask", session, proof, client, kind] => {
+                let out = apps::Outbound::new()?;
+                apps::ask(db, session, proof, &self.apps(), &self.settings.issuer, client, kind,
+                    &|typ, claims| self.keys.sign(typ, claims),
+                    &|url, content, body| out.post(url, content, body))
+            }
+            ["idp.apps.notify"] => {
+                let out = apps::Outbound::new()?;
+                apps::notify(db, &self.apps(), &self.settings.issuer,
+                    &|typ, claims| self.keys.sign(typ, claims),
+                    &|url, content, body| out.post(url, content, body))
+            }
             _ => Err("operation"),
         }
+    }
+
+    fn apps(&self) -> Vec<apps::App<'_>> {
+        self.settings
+            .clients
+            .iter()
+            .map(|c| apps::App {
+                id: &c.id,
+                name: &c.name,
+                notice: c.notice_uri.as_deref(),
+                export: c.export_uri.as_deref(),
+                subscriptions: c.subscriptions_uri.as_deref(),
+                trusted: c.trusted,
+            })
+            .collect()
     }
 
     /// Every address comes from the settings, never from a request.

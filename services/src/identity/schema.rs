@@ -220,6 +220,11 @@ pub(super) const STEPS: &[&str] = &["
     CREATE INDEX oidc_issued_user ON oidc_issued (user_id, client);
     CREATE INDEX oidc_issued_expiry ON oidc_issued (expires_at);
     CREATE INDEX oidc_issued_session ON oidc_issued (sid);
+    CREATE TABLE oidc_notices (
+        client text COLLATE \"C\" NOT NULL, subject text COLLATE \"C\" NOT NULL,
+        tries bigint NOT NULL DEFAULT 0, due_at bigint NOT NULL,
+        PRIMARY KEY (client, subject)
+    );
     CREATE FUNCTION oidc_signed_out() RETURNS trigger LANGUAGE plpgsql SET search_path FROM CURRENT AS
         $$ BEGIN
             IF OLD.sid IS NOT NULL AND OLD.user_id IS NOT NULL THEN

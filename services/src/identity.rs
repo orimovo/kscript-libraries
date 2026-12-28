@@ -23,7 +23,7 @@ macro_rules! live {
     };
 }
 
-mod accounts;
+pub(crate) mod accounts;
 mod codes;
 pub(crate) mod db;
 mod guests;
@@ -168,7 +168,7 @@ pub(crate) fn csrf(secret: &str) -> String {
     digest(&format!("kscript.auth.csrf.v1\0{secret}"))
 }
 
-fn proof(secret: &str, submitted: &str) -> Result<(), &'static str> {
+pub(crate) fn proof(secret: &str, submitted: &str) -> Result<(), &'static str> {
     if is_token(secret) && is_token(submitted) && digest(&csrf(secret)) == digest(submitted) {
         Ok(())
     } else {

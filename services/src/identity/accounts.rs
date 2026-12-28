@@ -462,7 +462,7 @@ pub(super) fn drop_browser(db: &Db, secret: &str) -> Result<(), &'static str> {
         .map_err(|_| "storage")
 }
 
-pub(super) fn signed_in(db: &Db, secret: &str) -> Result<i64, &'static str> {
+pub(crate) fn signed_in(db: &Db, secret: &str) -> Result<i64, &'static str> {
     if let Some(kept) = db.kept() {
         let session = kept.visit(db, secret)?;
         let account = session.and_then(|session| session.account);
@@ -591,6 +591,8 @@ fn remove(db: &Db, user: i64) -> Result<Removed, &'static str> {
         )
         .map_err(|_| "storage")?;
     }
+    // Before the row goes: the apps to tell, and the end of what they hold.
+    crate::idp::apps::gone(db, user)?;
     // What an application keeps about the person is its own to remove.
     db.execute(
         concat!(
