@@ -113,6 +113,7 @@ echo environment.deploy("staging", target->set("services", beside)).input
         {"variables": {"STORE_PASSWORD": "open"}}, {"secretFiles": {"STORE_PASSWORD_FILE": "OTHER"}},
         {"privileged": True}, {"volumes": ["/:/host"]}, {"data": "/run/secrets"},
         {"variables": {"STORE_URL": "postgres://app:open@db/shop"}}, {"variables": {"STORE_URL": "db?password=open"}},
+        {"variables": {"STORE_URL": "postgres://app@corp:open@db/shop"}},
         {"variables": {"STORE_USER": "app\r"}},
     ]
     for change in broken:
@@ -163,6 +164,7 @@ def beside(receiver, folder, policy):
     for change in [{"image": "store:latest"}, {"user": "0:0"}, {"ports": ["8080:1"]}, {"data": "/a/../b"},
                    {"variables": {"STORE_TOKEN": "x"}}, {"secretFiles": {"F": "OTHER"}}, {"privileged": True},
                    {"data": "/run/secrets"}, {"data": "/run"}, {"variables": {"STORE_URL": "postgres://app:open@db/shop"}},
+                   {"variables": {"STORE_URL": "postgres://app@corp:open@db/shop"}},
                    {"variables": {"STORE_URL": "db?Password=open"}}, {"variables": {"A": "x\r"}}, {"command": ["a\r"]}]:
         refused(receiver.validate, dict(policy, services={"store": dict(store, **change)}))
     refused(receiver.validate, dict(policy, services={"--privileged": store}))
