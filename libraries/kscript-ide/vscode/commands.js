@@ -7,6 +7,17 @@ const path = require('node:path');
 const { example, sourceIn } = require('./helpers');
 const { readCatalog, pickCommand } = require('./commandPicker');
 
+// `check` prints one line for each mistake, or one framed report for a single one.
+const matchers = ['$kscript', '$kscript-single'];
+const taskCommands = ['check', 'test', 'run', 'serve'];
+
+// A task of type kscript from tasks.json. Only these commands and one path
+// reach the CLI; a word that starts with `-` would be read as an option.
+function taskArguments({ command, file = '.' }) {
+  if (!taskCommands.includes(command) || typeof file !== 'string' || file.startsWith('-')) return;
+  return [command, file, '--env', 'dev'];
+}
+
 const installGuide = 'https://github.com/orimovo/kscript-lang#install-kscript';
 const local = uri => uri?.scheme === 'file' && path.isAbsolute(uri.fsPath);
 
@@ -90,12 +101,27 @@ function registerCommands(vscode, context, { executable, execFile, activeFile, f
     const cwd = folder?.uri.fsPath || path.dirname(file);
     const execution = new vscode.ProcessExecution(executable(), args, { cwd });
     const item = new vscode.Task({ type: 'kscript', command: name, file },
-      folder || vscode.TaskScope.Global, file ? 'run ' + path.basename(file) : name, 'kscript', execution, []);
+      folder || vscode.TaskScope.Global, file ? 'run ' + path.basename(file) : name, 'kscript', execution, matchers);
     item.isBackground = name === 'serve';
     item.presentationOptions = {
       reveal: vscode.TaskRevealKind.Always, clear: true, focus: name === 'run', showReuseMessage: false,
     };
     return vscode.tasks.executeTask(item);
+  }
+
+  function resolved(definition, folder) {
+    const args = workspace.isTrusted && local(folder?.uri) && taskArguments(definition);
+    if (!args) return;
+    const execution = new vscode.ProcessExecution(executable(), args, { cwd: folder.uri.fsPath });
+    const item = new vscode.Task(definition, folder, definition.command + ' ' + args[1], 'kscript', execution, matchers);
+    item.isBackground = definition.command === 'serve';
+    return item;
+  }
+  if (vscode.tasks?.registerTaskProvider) {
+    context.subscriptions.push(vscode.tasks.registerTaskProvider('kscript', {
+      provideTasks: () => folders().map(folder => resolved({ type: 'kscript', command: 'check' }, folder)).filter(Boolean),
+      resolveTask: task => resolved(task.definition, task.scope),
+    }));
   }
 
   async function runUntitled(doc) {
@@ -264,4 +290,4 @@ function registerCommands(vscode, context, { executable, execFile, activeFile, f
   }
 }
 
-module.exports = { registerCommands };
+module.exports = { registerCommands, taskArguments };

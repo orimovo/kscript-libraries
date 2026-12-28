@@ -20,3 +20,9 @@ fn testWarningSeverity() {
 fn testCleared() {
     assert(publish({uri: "file:///a", version: null, issue: null}) == [])
 }
+
+fn testWholeAction() {
+    let action = {kind: "refactor.move", title: "Move P to p.kscript", edit: {documentChanges: []}}
+    let answer = lsp.reply(1, "textDocument/codeAction", {uri: "file:///a", actions: [action]})
+    assert(answer.result[0].title == "Move P to p.kscript" and answer.result[0].edit.documentChanges == [])
+}

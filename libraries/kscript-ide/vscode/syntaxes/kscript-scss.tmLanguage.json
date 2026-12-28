@@ -1,0 +1,19 @@
+{
+  "name": "KScript SCSS",
+  "scopeName": "source.scss.kscript",
+  "injections": {
+    "L:source.scss.kscript - comment": {
+      "patterns": [
+        {
+          "name": "variable.other.slot.kscript",
+          "match": "\\{\\$[A-Za-z_][\\w.]*\\}"
+        }
+      ]
+    }
+  },
+  "patterns": [
+    {
+      "include": "source.css.scss"
+    }
+  ]
+}

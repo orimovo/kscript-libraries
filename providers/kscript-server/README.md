@@ -128,14 +128,14 @@ let target = server {
 | Setting | Meaning |
 | --- | --- |
 | `services.release`, `sha256` | The tag of a library catalogue, and the sum of its `kscript-services-linux-x64` (or `-arm64`). The build stops at another sum |
-| `services.stores` | `database`, `jobs` and `shared`, each a SQLite file in `/data`. That folder has to be a volume |
+| `services.stores` | `database`, `identity` (the accounts of sign-in), `jobs` and `shared`, each a SQLite file in `/data`. That folder has to be a volume |
 | `services.database`, `redis` | An address without a password: `postgresql://app@shop-database:5432/shop`. The password is the secret file `DATABASE_PASSWORD` or `REDIS_PASSWORD` |
 | None of these | The configuration lies on the server: `mounts: {"/app/service/kscript-services.json": "kscript-services.json"}`. Write it there before the first deployment, for user 65532 with mode 0600 |
 | `migrate` | One of `programs`. It runs before the application at each start, and a failure keeps the new release from starting |
 
 - A password is refused in the image, as everybody who can pull it can read it. After `?` an address of a database takes `sslmode`, `connect_timeout` and `application_name`, and one of Redis nothing.
 - ⚠️ A rollback starts the release before with the tables of the new one. No migration goes back by itself.
-- ⚠️ No backup is made of the volume.
+- ⚠️ No backup is made of the volume. `/data` holds what the application keeps, the accounts of sign-in too, so treat a backup that you make as a secret.
 - `server.recipe(build, port: 8000, folders: ["/data"])` gives the Dockerfile, for [Docker on your own machine](../kscript-docker/README.md#build-on-this-machine).
 
 `kscript make deploy --to server` writes such a file for a project.

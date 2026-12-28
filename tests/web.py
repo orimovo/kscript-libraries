@@ -74,9 +74,26 @@ CASES = [
 ]
 
 
+def check_uploads(folder, wanted):
+    """Only a host staging file may linger briefly after an HTTP response."""
+    for attempt in range(41):
+        found = set(folder.iterdir())
+        if found == wanted:
+            return
+        extra = found - wanted
+        if wanted - found or any(not re.fullmatch(r"\.kscript-[0-9]+-[0-9]+-[0-9]+\.tmp", p.name) for p in extra):
+            break
+        if attempt < 40:
+            time.sleep(0.05)
+    raise AssertionError({"found": sorted(p.name for p in found), "wanted": sorted(p.name for p in wanted)})
+
+
 @contextmanager
-def listening(command, cwd):
-    with subprocess.Popen(command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as server:
+def listening(command, cwd, *, socket_clock=False):
+    opts = {}
+    if socket_clock:
+        opts = dict(stdin=subprocess.PIPE, env=dict(os.environ, KSCRIPT_TEST_SOCKET_CLOCK="stdin"))
+    with subprocess.Popen(command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **opts) as server:
         try:
             line = server.stderr.readline().strip()
             match = re.fullmatch(rb"LISTENING 127\.0\.0\.1:(\d+)", line)

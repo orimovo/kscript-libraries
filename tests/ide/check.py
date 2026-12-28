@@ -140,6 +140,7 @@ if __name__ == "__main__":
         command(directory / "command", executable, environment)
         subprocess.run(["node", HERE / "check.js", directory, executable], check=True,
                        timeout=45, env=environment)
+        subprocess.run(["node", HERE / "fences.js", directory / "extension"], check=True, timeout=30, env=environment)
         subprocess.run(["node", HERE / "idecommands.js", directory, executable], check=True,
                        timeout=60, env=environment)
         if options.code:

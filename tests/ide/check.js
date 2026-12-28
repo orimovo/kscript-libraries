@@ -11,11 +11,24 @@ const rich = process.env.KSCRIPT_TEST_EDITOR === 'yes';
 const dir = path.join(root, 'extension');
 const manifest = require(path.join(dir, 'package.json'));
 assert.equal(manifest.capabilities.untrustedWorkspaces.supported, false);
-assert.equal(manifest.contributes.configuration.properties['kscript.server.path'].scope, 'machine');
-assert.deepEqual(manifest.contributes.languages.map(l => l.extensions), [['.kscript']]);
+for (const key of ['path', 'extraArgs', 'trace']) {
+  assert.equal(manifest.contributes.configuration.properties['kscript.server.' + key].scope, 'machine');
+}
+const { extraArguments } = require(path.join(dir, 'lsp.js'));
+assert.deepEqual(extraArguments(['--x', 1]), ['--x']);
+assert.deepEqual(extraArguments(undefined), []);
+assert.throws(() => extraArguments(['--workspace', '/']), /cannot name folders/);
+assert.deepEqual(manifest.contributes.languages.map(l => l.extensions), [['.kscript'], ['.ks.css'], ['.ks.scss']]);
 assert.equal(manifest.contributes.keybindings[0].key, 'ctrl+f5');
 // A project must not turn on what a person turned off.
 assert.equal(manifest.contributes.configuration.properties['kscript.project.auto'].scope, 'application');
+// Lines copied from `kscript check` in a terminal.
+const [list, single] = manifest.contributes.problemMatchers;
+const line = new RegExp(list.pattern.regexp).exec('main.kscript:5:18     KS_NAME  Unknown name nope');
+assert.deepEqual(line.slice(1), ['main.kscript', '5', '18', 'KS_NAME', 'Unknown name nope']);
+assert(!new RegExp(list.pattern.regexp).test('2 mistakes in 2 files'));
+assert.match('error[KS_NAME]: Unknown name', new RegExp(single.pattern[0].regexp));
+assert.deepEqual(new RegExp(single.pattern[1].regexp).exec('  --> one.kscript:1:6').slice(1), ['one.kscript', '1', '6']);
 const file = path.join(root, 'file with spaces.kscript');
 const doc = {
   version: 1, languageId: 'kscript', text: 'let who: email = "Joan@Example.COM"\r\necho "🧭"; echo who.doman',
@@ -55,7 +68,11 @@ const results = [];
 const token = { onCancellationRequested: noop };
 const controller = {
   createRunProfile(_title, _kind, cb) { registered.test = cb; },
-  createTestItem(id, label, uri) { return { id, label, uri }; },
+  createTestItem(id, label, uri) {
+    const children = new Map();
+    children.replace = items => { children.clear(); items.forEach(item => children.set(item.id, item)); };
+    return { id, label, uri, children };
+  },
   items: Object.assign(tests, {
     add(item) { tests.set(item.id, item); },
     replace(items) { tests.clear(); items.forEach(item => this.add(item)); },
@@ -78,6 +95,7 @@ const watching = new Map();
 const published = new Map();
 const workspace = {
   isTrusted: false, textDocuments: [doc],
+  fs: { readFile: async uri => fs.readFileSync(uri.fsPath) },
   getConfiguration: () => ({ get: key => key === 'project.auto' ? auto : configured }),
   getWorkspaceFolder: () => ({ uri: fileUri(root) }),
   asRelativePath: uri => path.basename(uri.fsPath),
@@ -90,6 +108,7 @@ const workspace = {
   onWillRenameFiles(cb) { registered.files = cb; return disposable; },
   onDidChangeWorkspaceFolders(cb) { registered.folders = cb; return disposable; }, workspaceFolders: [{ uri: fileUri(root) }],
   onDidChangeConfiguration: noop, onDidOpenTextDocument: noop, onDidCloseTextDocument: noop,
+  registerTextDocumentContentProvider: noop,
   onDidChangeTextDocument(cb) { registered.change = cb; return disposable; },
 };
 const api = {
@@ -185,6 +204,16 @@ const originalExecFile = child.execFile;
 child.execFile = (...args) => originalExecFile(...args);
 const extension = require(path.join(dir, 'extension.js'));
 child.execFile = originalExecFile;
+
+const { checkable, plain } = require(path.join(dir, 'stylesheet.js'));
+const sheet = (languageId, scheme) => checkable({ languageId, uri: { scheme } });
+assert(sheet('kscript-css', 'file') && sheet('kscript-scss', 'untitled'));
+assert(!sheet('css', 'file') && !sheet('kscript', 'file') && !sheet('kscript-css', 'kscript-style'));
+assert.equal(plain('a { color: {$brand}; }'), 'a { color: xxxxxxxx; }');
+const { taskArguments } = require(path.join(dir, 'commands.js'));
+assert.deepEqual(taskArguments({ command: 'check' }), ['check', '.', '--env', 'dev']);
+assert.equal(taskArguments({ command: 'run', file: '--write' }), undefined);
+assert.equal(taskArguments({ command: 'update' }), undefined);
 
 async function waitFor(find, what) {
   for (let n = 0; n < 200; ++n) {
@@ -579,16 +608,23 @@ async function exercise() {
 
   fs.writeFileSync(suite.fsPath, 'fn testPass() { assert(true) }\nfn testFail() { assert(false) }');
   await registered['kscript.runTests']();
+  const failed = 'testFail — KS_ASSERT — Execution failed';
   assert.deepEqual(results, [
-    ['output', 'PASS testPass\r\n'], ['output', 'FAIL testFail\r\n'],
-    ['failed', ['testFail — KS_ASSERT — Execution failed']],
+    ['output', 'PASS testPass\r\n'], ['passed', 'testPass'],
+    ['output', 'FAIL testFail\r\n'], ['failed', [failed]],
+    ['failed', [failed]],
   ]);
+  const [listed] = tests.values();
+  assert.deepEqual([...listed.children.values()].map(t => [t.label, t.range.start]), [['testPass', 0], ['testFail', 1]]);
+  results.length = 0;
+  await registered.test({ include: [[...listed.children.values()][1]] }, token);
+  assert.deepEqual(results, [['output', 'FAIL testFail\r\n'], ['failed', [failed]]]);
   results.length = 0;
   await registered.test({ exclude: [...tests.values()] }, token);
   assert.deepEqual(results, []);
   api.window.activeTextEditor = { document: { ...doc, uri: suite } };
   await registered['kscript.runTest'](suite, 'testPass');
-  assert.deepEqual(results, [['output', 'PASS testPass\r\n'], ['passed', 'sample.test.kscript']]);
+  assert.deepEqual(results, [['output', 'PASS testPass\r\n'], ['passed', 'testPass']]);
   results.length = 0;
   fs.writeFileSync(suite.fsPath, 'assert(true)');
   api.window.activeTextEditor = { document: { ...doc, uri: suite } };

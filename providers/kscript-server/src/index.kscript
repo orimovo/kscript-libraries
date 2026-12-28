@@ -245,7 +245,7 @@ fn checkServices(services: Services) {
     checkAddress(services.redis, "redis", ["redis://", "rediss://", "valkey://", "valkeys://"])
     if services.database != "" and "database" in stores => throw Deployment "The database is a file of stores: or a server, not both"
     // Names only. An address can hold a password, and everybody who can pull an image can read it.
-    if stores->unique() != stores or stores->filter(fn(name) => not (name in ["database", "jobs", "shared"])).length > 0 => throw Deployment "Expected the stores database, jobs or shared"
+    if stores->unique() != stores or stores->filter(fn(name) => not (name in ["database", "identity", "jobs", "shared"])).length > 0 => throw Deployment "Expected the stores database, identity, jobs or shared"
 }
 
 fn checkAddress(address: string, name: string, schemes: list<string>) {
@@ -583,7 +583,7 @@ export fn policy(target: Environment): string {
 }
 
 // The release whose `remote/receiver.py` belongs to this planner.
-fn release(): string => "server/v0.6.2"
+fn release(): string => "server/v0.6.3"
 
 /// The shell lines that install the receiver on a server, with the policy of the target. Read them,
 /// then run them there. Nothing is run here.

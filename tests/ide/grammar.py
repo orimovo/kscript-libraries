@@ -137,6 +137,14 @@ def main():
     end = re.compile(grammar["repository"]["k-tag"]["end"])
     assert end.search("x>") and end.search("x />") and not end.search("x >= 1"), end.pattern
     assert {"include": "#html-fence"} in grammar["patterns"]
+    # Each tagged block uses the editor's own grammar, before the plain string.
+    plain = next(i for i, r in enumerate(grammar["patterns"]) if r.get("name") == "string.quoted.triple.kscript")
+    for tag, scope in [("sql", "source.sql"), ("json", "source.json"), ("yml", "source.yaml"),
+                       ("md", "text.html.markdown"), ("css", "source.css"), ("ts", "source.ts")]:
+        at, rule = next((i, grammar["repository"][r["include"][1:]]) for i, r in enumerate(grammar["patterns"])
+                        if r.get("include", "").endswith("-fence")
+                        and re.search(grammar["repository"][r["include"][1:]]["begin"], "```" + tag))
+        assert at < plain and {"include": scope} in rule["patterns"][0]["patterns"], tag
     print("ide grammar: ok", len(found))
 
 

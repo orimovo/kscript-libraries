@@ -104,7 +104,7 @@ class Workflow(unittest.TestCase):
         self.assertEqual(jobs["required"] - jobs["branch"], {
             "discover", "build", "catalog", "programs", "versions", "companions", "cost",
             "mac-package-host", "mac-package-shards", "mac-packages",
-            "service-plan", "service-shards", "service-relay",
+            "service-plan", "service-shards", "service-relay", "relay-clock",
             "desktop-intel", "desktop-intel-window", "desktop-intel-host", "desktop-intel-tests",
             "host", "ci-ok", "tag", "publish", "companion-linux-build", "compiler-tests", "linux-packages"})
         for job in ("libraries", "services", "desktop"):
@@ -152,13 +152,18 @@ class Workflow(unittest.TestCase):
             self.assertIn("config-file: .scurry/services.yml", job(name))
             self.assertNotIn("continue-on-error", job(name))
 
-    def test_relay_runs_once_and_both_failures_block_the_job(self):
+    def test_released_and_virtual_relay_are_required(self):
         workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
         relay = workflow.split("\n  service-relay:\n")[1].split("\n  service-shards:\n")[0]
         self.assertNotIn("matrix:", relay)
         self.assertNotIn("KSCRIPT_CATALOG", relay)
-        self.assertEqual(workflow.count("python3 -B examples/relay/check.py"), 1)
-        self.assertIn("needs: [service-plan, service-shards, service-relay]", workflow)
+        self.assertEqual(workflow.count("python3 -B examples/relay/check.py"), 2)
+        clock = workflow.split("\n  relay-clock:\n")[1].split("\n  services:\n")[0]
+        self.assertIn("--cfg kscript_socket_test_clock", clock)
+        self.assertIn("--virtual-time", clock)
+        self.assertNotIn("upload-artifact", clock)
+        self.assertIn("--real-time", relay)
+        self.assertIn("needs: [service-plan, service-shards, service-relay, relay-clock]", workflow)
         script = textwrap.dedent(relay.split("      - run: |\n")[1])
         for code in (0, 5):
             with self.subTest(code=code), tempfile.TemporaryDirectory() as folder:
@@ -471,7 +476,7 @@ class Released(unittest.TestCase):
 
     def test_debian_build_starts_independently_but_tests_still_wait_for_it(self):
         self.assertEqual(self.needs("companion-linux-build"), set())
-        for consumer in ("service-shards", "service-relay"):
+        for consumer in ("service-shards", "service-relay", "relay-clock"):
             self.assertIn("companion-linux-build", self.jobs[consumer])
             self.assertIn("discover", self.needs(consumer))
             self.assertIn(consumer, self.needs("services"))

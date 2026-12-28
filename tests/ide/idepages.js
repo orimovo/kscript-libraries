@@ -172,6 +172,20 @@ module.exports = async function idepages({ api, registered, doc, at, change, tok
   await registered['kscript.docs.open']('/guide/for');
   assert.match(page.webview.html, /for item in \[1, 2, 3\]/);
   assert.equal(panels, 1);
+  // Run: only on the click's message, with no rights, and only as text.
+  assert.match(page.webview.html, /id="run"[^>]*>Run</);
+  const run = async code => {
+    const before = page.webview.messages.length;
+    await page.webview.send({ type: 'run', code });
+    return page.webview.messages.slice(before);
+  };
+  assert.deepEqual(await run('echo "<b>ran</b>"'), [{ type: 'ran', code: 'echo "<b>ran</b>"', text: '<b>ran</b>' }]);
+  assert.match((await run('import "kscript/io" as io\necho io.readText("/etc/hostname")'))[0].text, /^KS_GRANT/);
+  assert.match((await run('é'.repeat(32769)))[0].text, /at most 64 KiB/);
+  assert.deepEqual(await run(7), []);
+  workspace.isTrusted = false;
+  assert.deepEqual(await run('echo 1'), []);
+  workspace.isTrusted = true;
   await page.webview.send({ type: 'edit', code: 'echo "try me"' });
   assert.deepEqual(opened.at(-1), { language: 'kscript', content: 'echo "try me"' });
   for (const message of [{ type: 'api', path: '/api/run' }, { type: 'open', href: 'command:kscript.run' },

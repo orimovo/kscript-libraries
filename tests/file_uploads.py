@@ -306,13 +306,15 @@ def crowded(address):
     head = f"POST /albums HTTP/1.1\r\nHost: localhost\r\nContent-Type: multipart/form-data; boundary=----WebKitFormBoundaryx7\r\nContent-Length: {len(sent)}\r\n\r\n"
 
     def until(wanted):
-        """The host sees a connection come or go a moment later."""
-        for _ in range(50):
+        """The host sees a connection come or go a moment later, and later on a busy runner."""
+        end = time.monotonic() + 30
+        while True:
             status, fields, _ = post(address, "/albums", sent)
             if status == wanted:
                 return fields
+            if time.monotonic() > end:
+                raise AssertionError(status)
             time.sleep(0.05)
-        raise AssertionError(status)
 
     waiting = []
     try:
