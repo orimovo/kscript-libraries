@@ -260,11 +260,12 @@ fn built(worker: map, name: string, recipe: string): map {
 export const projectFolder: string = "/app/source"
 
 // The project as it is on this machine, which nothing in the container writes.
-fn mounted(worker: map, secrets: bool): map {
+fn mounted(worker: map): map {
     let project = {type: "bind", source: '${' + root + ':?required}', target: projectFolder, read_only: true}
     let volumes: list = worker->get("volumes", [])
-    // The secret files of the project stay out: the services give what the application needs.
-    let memory = secrets ? ["/tmp", projectFolder + "/.secrets"] : ["/tmp"]
+    // The secret files of the project stay out, also when no service here has any. The folder
+    // has to be there: a mount that nothing writes takes no new one, and Docker then says so.
+    let memory = ["/tmp", projectFolder + "/.secrets"]
     // A development container is no production, and `--env none` needs that said nowhere.
     let environment: map = worker.environment
     return worker->merge({volumes: volumes->push(project), tmpfs: memory, environment: environment->remove("KSCRIPT_ENV")})
@@ -322,7 +323,7 @@ export fn compose(setup: Setup, image: string, host: Host? = null, build: string
         worker = worker->set("depends_on", ready ? waits : names)
     }
     var placed = host == null ? worker : hosted(worker, host)
-    if develop { placed = mounted(placed, files.length > 0) }
+    if develop { placed = mounted(placed) }
     var document = {name: setup.name, services: services->set("worker", placed)}
     if files.length > 0 {
         var secrets = {}

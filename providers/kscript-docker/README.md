@@ -88,7 +88,9 @@ environment dev {
 
 Run `kscript deploy dev --exec "$(realpath "$(command -v docker)")" --pass-env DEPLOY_ROOT`, and run it again after you save: ⚠️ nothing reloads in a container, so each run starts the application again. The program runs with `--locked`, and with `--env none` unless the build names an `environment`.
 
-⚠️ The container reads the whole project folder, `.env` files too. `.secrets` is covered. Use it on your own machine, not on a server.
+The project needs a `.secrets` folder, which may be empty. Without one, Docker does not start the container.
+
+⚠️ The container reads the whole project folder, `.env` files and `.git` too. Only the `.secrets` folder at its top is covered, not one in a subfolder. Use it on your own machine, not on a server.
 
 ### Deploy from a run environment
 
