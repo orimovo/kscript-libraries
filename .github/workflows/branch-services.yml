@@ -1,4 +1,4 @@
-name: Branch services checks
+name: Reusable - Branch service checks
 on:
   workflow_call:
     inputs:

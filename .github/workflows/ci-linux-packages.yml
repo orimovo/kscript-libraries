@@ -1,4 +1,4 @@
-name: linux-packages checks
+name: Reusable - Linux packages
 on:
   workflow_call:
     inputs:
@@ -45,7 +45,7 @@ jobs:
         run: |
           set -euo pipefail
           bash tools/browser_worker.sh prepare
-      - uses: orimovo/scurry/wait-artifacts@v0.3.0-beta.8
+      - uses: orimovo/scurry/wait-artifacts@latest
         with:
           timeout: 1200
           names: |

@@ -9,7 +9,7 @@ jobs:
     permissions:
       actions: write
       pull-requests: read
-    uses: orimovo/scurry/.github/workflows/cleanup.yml@v0.3.0-beta.6
+    uses: orimovo/scurry/.github/workflows/cleanup.yml@latest
     with:
       dry-run: false
       merged-workflow: libraries.yml

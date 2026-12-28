@@ -255,7 +255,7 @@ class Workflow(unittest.TestCase):
         self.assertIn("fail-fast: false", shards)
         for name, role in (("versions", "producer"), ("service-shards", "worker"), ("services", "verify")):
             body = shards if name == "service-shards" else job(name)
-            self.assertIn("uses: orimovo/scurry@beta", body)
+            self.assertIn("uses: orimovo/scurry@latest", body)
             self.assertIn(f"role: {role}", body)
             self.assertIn("config-file: .scurry/services.yml", body)
             self.assertNotIn("continue-on-error", body)
@@ -491,7 +491,7 @@ fi
                 for port in ("3306", "3307"):
                     log = root / port
                     calls = log.read_text().splitlines()
-                    expected = 1 if fail == port else 25
+                    expected = 1 if fail == port else 28
                     self.assertEqual(calls[::2], ["reset"] * expected)
                     self.assertEqual(len(set(calls[1::2])), expected)
                     self.assertEqual(calls[1], "-B tests/claim_race.py cli service")

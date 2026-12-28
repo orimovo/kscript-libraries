@@ -1,4 +1,4 @@
-name: companions checks
+name: Reusable - Native companions
 on:
   workflow_call:
     inputs:
@@ -65,7 +65,7 @@ jobs:
       # build consumes a PR bundle there. A miss wakes the native worker.
       - id: harness
         if: steps.native-key.outputs.harness != ''
-        uses: orimovo/scurry@v0.3.0-beta.8
+        uses: orimovo/scurry@latest
         with:
           role: preflight
           preflight: restore
@@ -84,7 +84,7 @@ jobs:
           retention-days: 1
       - id: native
         if: steps.native-key.outputs.key != ''
-        uses: orimovo/scurry@v0.3.0-beta.8
+        uses: orimovo/scurry@latest
         with:
           role: preflight
           preflight: restore

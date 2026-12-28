@@ -139,6 +139,9 @@ def form(*parts, mark="----WebKitFormBoundaryx7", end=b"--\r\n"):
 def post(address, target, body, kind="multipart/form-data; boundary=----WebKitFormBoundaryx7", headers=None, sends=None):
     """Sends all of the body, or its first bytes, and reads the reply."""
     lines = [f"POST {target} HTTP/1.1", "Host: localhost", f"Content-Length: {len(body)}"]
+    # Full uploads read through EOF. Leave deliberate partial requests alone.
+    if sends is None:
+        lines.append("Connection: close")
     lines += [f"Content-Type: {kind}"] if kind else []
     lines += [f"{k}: {v}" for k, v in (headers or {}).items()]
     with socket.create_connection(address, timeout=60) as stream:

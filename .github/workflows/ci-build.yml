@@ -1,4 +1,4 @@
-name: build checks
+name: Reusable - Library builds
 on:
   workflow_call:
     inputs:

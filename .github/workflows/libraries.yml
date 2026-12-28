@@ -174,7 +174,7 @@ jobs:
       - &native-reuse
         id: native
         if: steps.native-key.outputs.key != ''
-        uses: orimovo/scurry@v0.3.0-beta.8
+        uses: orimovo/scurry@latest
         with:
           role: preflight
           preflight: restore
@@ -293,7 +293,7 @@ jobs:
       - &reuse-host
         id: reuse
         if: steps.compiler-key.outputs.key != ''
-        uses: orimovo/scurry@v0.3.0-beta.8
+        uses: orimovo/scurry@latest
         with:
           role: preflight
           preflight: restore
@@ -376,7 +376,7 @@ jobs:
       - *native-key
       - id: harness
         if: steps.native-key.outputs.harness != ''
-        uses: orimovo/scurry@v0.3.0-beta.8
+        uses: orimovo/scurry@latest
         with:
           role: preflight
           preflight: restore
@@ -518,7 +518,7 @@ jobs:
       - *desktop-rust
       # app_files compares the installer rules with this compiler's source.
       - *desktop-source
-      - uses: orimovo/scurry/wait-artifacts@v0.3.0-beta.8
+      - uses: orimovo/scurry/wait-artifacts@latest
         with:
           timeout: 1200
           names: |
@@ -552,7 +552,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: orimovo/scurry/wait-artifacts@v0.3.0-beta.8
+      - uses: orimovo/scurry/wait-artifacts@latest
         with:
           timeout: 2400
           names: |
@@ -638,7 +638,7 @@ jobs:
       - *install-host
       - *host-cache
       - *package-build
-      - uses: orimovo/scurry@v0.2.0-beta.1
+      - uses: orimovo/scurry@latest
         with:
           role: producer
           group: mac-packages
@@ -660,7 +660,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - *package-source
-      - uses: orimovo/scurry@v0.2.0-beta.1
+      - uses: orimovo/scurry@latest
         with:
           role: verify
           group: mac-packages
@@ -684,7 +684,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: orimovo/scurry@beta
+      - uses: orimovo/scurry@latest
         with:
           role: producer
           group: services
@@ -724,7 +724,7 @@ jobs:
           ref: ${{ needs.discover.outputs.compiler }}
           path: toolchain
           persist-credentials: false
-      - uses: orimovo/scurry/wait-artifacts@v0.3.0-beta.8
+      - uses: orimovo/scurry/wait-artifacts@latest
         with:
           timeout: 1200
           names: |
@@ -794,7 +794,7 @@ jobs:
           --health-interval 2s --health-retries 60
     steps:
       - *service-source
-      - uses: orimovo/scurry/wait-artifacts@v0.3.0-beta.8
+      - uses: orimovo/scurry/wait-artifacts@latest
         with:
           timeout: 1200
           names: |
@@ -832,7 +832,7 @@ jobs:
         env:
           RUSTFLAGS: --cfg kscript_socket_test_clock
         run: cargo build --locked --features host,fast-build --bin kscript
-      - uses: orimovo/scurry/wait-artifacts@v0.3.0-beta.8
+      - uses: orimovo/scurry/wait-artifacts@latest
         with:
           timeout: 1200
           names: native-linux-x64
@@ -848,7 +848,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - *service-source
-      - uses: orimovo/scurry@beta
+      - uses: orimovo/scurry@latest
         with:
           role: verify
           group: services
@@ -920,7 +920,7 @@ jobs:
       - name: Record cost host receipt
         if: steps.cost-export.outcome == 'success' && steps.cost-export.outputs.artifact-id != ''
         run: echo "Stored ${{ steps.cost-key.outputs.name }} artifact ${{ steps.cost-export.outputs.artifact-id }}"
-      - uses: orimovo/scurry/wait-artifacts@v0.3.0-beta.8
+      - uses: orimovo/scurry/wait-artifacts@latest
         with:
           timeout: 1200
           names: |
@@ -1021,7 +1021,13 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$CHANNEL" == stable || "$CHANNEL" == prerelease ]]
-          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          if [[ "$head" != "$GITHUB_SHA" ]]; then
+            [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main && "$STABLE_EDITOR" != true ]] || exit 1
+            [[ "$head" =~ ^[0-9a-f]{40}$ && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+            base=$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...$head?per_page=1" --jq .merge_base_commit.sha)
+            test "$base" = "$GITHUB_SHA"
+          fi
           if [[ "$STABLE_EDITOR" == true ]]; then
             test "$CHANNEL" = stable
             test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = catalog/11.1
@@ -1050,7 +1056,7 @@ jobs:
           "$RUNNER_TEMP/signer" verify . "$CHANNEL" "catalog/$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" "$KSCRIPT_REGISTRY_PUBLIC_KEY" "$RUNNER_TEMP/registry-state"
           sha256sum kscript-registry-v1.json kscript-registry-v1.sig >> SHA256SUMS
       - id: release
-        name: Publish the tested catalogue for the current main commit
+        name: Publish the tested catalogue in main history order
         working-directory: catalog
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1068,10 +1074,39 @@ jobs:
             prerelease) flags=(--prerelease --latest=false) ;;
             *) echo "Missing or invalid release channel" >&2; exit 1 ;;
           esac
+          # Under the publication lock, compare published tags, including
+          # previews. A draft or an orphaned tag is not a published catalogue.
+          # shellcheck disable=SC2016 # Variables belong to GraphQL.
+          previous=$(gh api graphql --paginate -f owner="${GITHUB_REPOSITORY%/*}" -f name="${GITHUB_REPOSITORY#*/}" -f query='
+            query($owner: String!, $name: String!, $endCursor: String) {
+              repository(owner: $owner, name: $name) {
+                releases(first: 100, after: $endCursor) {
+                  nodes { tagName isDraft }
+                  pageInfo { hasNextPage endCursor }
+                }
+              }
+            }' | jq -ser '
+              [.[].data.repository.releases.nodes[] | select(.isDraft == false)
+                | .tagName | select(startswith("catalog/")) | ltrimstr("catalog/")
+                | if test("^[1-9][0-9]*[.][1-9][0-9]*$") then split(".") | map(tonumber)
+                  else error("Invalid catalogue version") end]
+              | max // error("Missing catalogue history") | join(".")')
+          if ! jq -en --arg old "$previous" --arg new "$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" '
+            def version: split(".") | map(tonumber);
+            ($new | version) > ($old | version)' >/dev/null; then
+            echo "Catalogue $previous already covers this run number."
+            exit 0
+          fi
+          prior=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/catalog/$previous" --jq 'select(.object.type == "commit") | .object.sha')
+          [[ "$prior" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          comparison=$(gh api "repos/$GITHUB_REPOSITORY/compare/$prior...$GITHUB_SHA?per_page=1" --jq .status)
+          [[ "$comparison" == ahead || "$comparison" == identical ]] || exit 1
           head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
           if [[ "$head" != "$GITHUB_SHA" ]]; then
-            echo "A newer main commit superseded this catalogue."
-            exit 0
+            [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main && "$STABLE_EDITOR" != true ]] || exit 1
+            [[ "$head" =~ ^[0-9a-f]{40}$ && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+            base=$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...$head?per_page=1" --jq .merge_base_commit.sha)
+            test "$base" = "$GITHUB_SHA"
           fi
           if [[ "$STABLE_EDITOR" == true ]]; then
             # Never replace a later stable catalogue with the maintenance base.

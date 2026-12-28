@@ -1530,7 +1530,7 @@ fn marked(item: Model, id: any, values: map): bool {
 fn narrows(node: map, flip: bool): bool {
     if node->has("has") { return true }
     if node->has("not") { return narrows(node["not"], not flip) }
-    if node->has("field") {
+    if node->has("field") or node->has("calc") {
         if node->has("other") { return true }
         let value: any = node.value->isHidden() ? node.value->reveal() : node.value
         if node.op in ["startsWith", "endsWith", "contains"] { return value != "" or flip }
@@ -1928,7 +1928,7 @@ export fn toSql(self: Model, limit: PageSize = 100): Query {
 
 fn masked(node: map): map {
     if node->has("other") { return node }
-    if node->has("field") {
+    if node->has("field") or node->has("calc") {
         let value: any = node.value
         if not value->isHidden() { return node }
         let open: any = value->reveal()
@@ -2199,8 +2199,103 @@ fn differs(item: Model, node: map): bool {
         let link: Link = node["has"]
         return (link.target.match ?? [])->count(fn(part) => differs(link.target, part)) > 0
     }
+    // What is worked out reads by the database's own functions.
+    if node->has("calc") { return true }
     if not node->has("field") { return inner(node)->count(fn(part) => differs(item, part)) > 0 }
     return node->get("fold", false) or node.op in ["lt", "le", "gt", "ge"] and textual(item, node.field)
+}
+
+// What ->trim() takes away: the characters that Unicode calls white space.
+fn spaces(): string => "\t\n\u{b}\u{c}\r \u{85}\u{a0}\u{1680}\u{2000}\u{2001}\u{2002}\u{2003}\u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}"
+
+// Refuses a tree that reads a column a condition may not work on.
+fn operand(item: Model, node: map, depth: int) {
+    if depth > 16 => throw ModelError "A condition can nest 8 levels"
+    if node->has("field") {
+        let name: string = node.field
+        if not item.fields->has(name) => throw ModelError "Not a stored field"
+        if name in (item.hidden ?? []) or name in (item.hashing ?? []) or isTarget(item, name) or item.fields[name] in [Field.json, Field.money] => throw ModelError "This field cannot be used in a condition that works it out"
+        return
+    }
+    if node->has("value") { return }
+    for word in ["lower", "trim"] { if node->has(word) { operand(item, node[word], depth + 1)
+            return } }
+    for word in ["else", "add", "sub", "mul"] {
+        if node->has(word) {
+            for part in node[word] { operand(item, part, depth + 1) }
+            return
+        }
+    }
+    throw ModelError "Invalid condition"
+}
+
+// The SQL of a worked out side. Each value is a bound parameter.
+fn expression(node: map, params: list, prefix: string, dialect: string): Clause {
+    if node->has("field") { return {text: prefix + quoted(node.field), params: params} }
+    if node->has("value") { return {text: "$" + (params.length + 1)->toString(), params: params->push(node.value)} }
+    if node->has("lower") {
+        let found = expression(node.lower, params, prefix, dialect)
+        // As ignoreCase does, on every database.
+        return {text: folded(found.text, true, dialect), params: found.params}
+    }
+    if node->has("trim") {
+        let found = expression(node.trim, params, prefix, dialect)
+        let slot = "$" + (found.params.length + 1)->toString()
+        if dialect == "mysql" {
+            return {text: "REGEXP_REPLACE(" + found.text + ", CONCAT('^[', " + slot + ", ']+|[', " + slot + ", ']+$'), '')", params: found.params->push(spaces())}
+        }
+        return {text: (dialect == "postgres" ? "btrim(" : "trim(") + found.text + ", " + slot + ")", params: found.params->push(spaces())}
+    }
+    let word = node->has("else") ? "else" : (node->has("add") ? "add" : (node->has("sub") ? "sub" : "mul"))
+    let parts: list = node[word]
+    let left = expression(parts[0], params, prefix, dialect)
+    let right = expression(parts[1], left.params, prefix, dialect)
+    if word == "else" { return {text: "COALESCE(" + left.text + ", " + right.text + ")", params: right.params} }
+    let signs = {add: " + ", sub: " - ", mul: " * "}
+    return {text: "(" + left.text + signs[word] + right.text + ")", params: right.params}
+}
+
+fn columnsRead(node: map): list<string> {
+    if node->has("field") { return [node.field] }
+    for word in ["lower", "trim"] { if node->has(word) { return columnsRead(node[word]) } }
+    for word in ["else", "add", "sub", "mul"] { if node->has(word) { return node[word]->map(fn(part) => columnsRead(part))->flatten() } }
+    return []
+}
+
+// A test of a worked out side. A side that is null passes no test, and so it
+// does pass its opposite, as a column does.
+fn worked(item: Model, node: map, flip: bool, params: list, prefix: string, dialect: string): Clause {
+    let given: any = node.value->isHidden() ? node.value->reveal() : node.value
+    let turned = (node.op == "ne") != flip
+    let op: string = node.op == "ne" ? "eq" : node.op
+    let side = expression(node.calc, params, prefix, dialect)
+    if given == null {
+        if op != "eq" => throw ModelError "Only == and != compare with null"
+        return {text: side.text + (turned ? " IS NOT NULL" : " IS NULL"), params: side.params}
+    }
+    var test = ""
+    var bound = side.params
+    if op == "in" {
+        let parts: list = given
+        // An empty list holds no value, so no row matches it.
+        if parts->isEmpty() { return {text: turned ? "1 = 1" : "1 = 0", params: params} }
+        var slots = []
+        for i in 0..parts.length { slots = slots->push("$" + (bound.length + i + 1)->toString()) }
+        test = side.text + " IN (" + slots->join(", ") + ")"
+        bound = [bound, parts]->flatten()
+    } else {
+        let slot = "$" + (bound.length + 1)->toString()
+        if op == "eq" { test = side.text + " = " + slot }
+        else if op in ["lt", "le", "gt", "ge"] {
+            let texts = columnsRead(node.calc)->count(fn(name) => textual(item, name)) > 0
+            test = ordered(side.text, op, slot, texts and dialect == "postgres")
+        }
+        else { test = searched(side.text, op, slot, given, node->get("fold", false), dialect) }
+        // searched() reads no value for an empty text.
+        if not (op in ["startsWith", "endsWith", "contains"] and given == "") { bound = bound->push(given) }
+    }
+    if not turned { return {text: test, params: bound} }
+    return {text: "NOT COALESCE(" + test + ", FALSE)", params: bound}
 }
 
 // A test of one field against another reads two stored columns. The compiler
@@ -2241,6 +2336,12 @@ fn sized(item: Model, node: map, depth: int): map {
         }
     }
     if node->has("other") { return paired(item, node) }
+    if node->has("calc") {
+        operand(item, node.calc, 1)
+        if not (node.op in ["eq", "ne", "lt", "le", "gt", "ge", "in", "startsWith", "endsWith", "contains"]) => throw ModelError "Invalid condition"
+        if node.op == "in" and node.value.length > 200 => throw ModelError "A list in a condition takes at most 200 values"
+        return node
+    }
     let name: string = node.field
     if not item.fields->has(name) => throw ModelError "Not a stored field"
     let value: any = node.value
@@ -2251,7 +2352,7 @@ fn sized(item: Model, node: map, depth: int): map {
 }
 
 fn leaves(node: map): int {
-    if node->has("field") { return 1 }
+    if node->has("field") or node->has("calc") { return 1 }
     if node->has("has") {
         let link: Link = node["has"]
         return 1 + (link.target.match ?? [])->map(leaves)->sum()
@@ -2361,6 +2462,7 @@ fn tested(item: Model, node: map, flip: bool, params: list, prefix: string, dial
     if node->has("not") { return tested(item, node["not"], not flip, params, prefix, dialect, depth: depth) }
     if node->has("other") { return between(item, node, flip, params, prefix, dialect) }
     if node->has("field") { return compared(item, node, flip, params, prefix, dialect) }
+    if node->has("calc") { return worked(item, node, flip, params, prefix, dialect) }
     var texts = []
     var bound = params
     for part in inner(node) {
@@ -2673,7 +2775,9 @@ fn unavailable(code: string): map {
         sql_no_column: "A column of the model is not in the database. Check that a migration made it",
         sql_syntax: "The database cannot read the statement",
         sql_bind: "The database cannot take one of these values. A text may not hold the character \\u0000",
-        denied: "This program may not use the database. Name the service with --service"
+        denied: "This program may not use the database. Name the service with --service",
+        settings_missing: "kscript-services has no settings file. Make kscript-services.json beside it, or run with --service local while you develop",
+        settings_open: "Others can open kscript-services.json. Close it to them, as with chmod 600"
     }
     return {type: "Unavailable", message: reasons->get(code, "The database did not answer"), code: code}
 }
