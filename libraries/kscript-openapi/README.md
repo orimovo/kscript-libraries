@@ -59,3 +59,5 @@ The [loopback client](../../tests/openapi-client.test.kscript) and [server](../.
 
 `openapi.page(routes.table(), "Shop")` is a page to read the same: `get("/_api") { return routes.html(openapi.page(routes.table(), "Shop")) }`. Guard it, or leave it out of a public site.
 
+⚠️ The document and the page list every route, also guarded ones with their types, unless a route has `->meta({hidden: true})`.
+
