@@ -298,7 +298,9 @@ def deploying(run, project):
             '    run(as: site, entry: "web.kscript", port: 8080)\n    '
             + "\n    ".join(line.replace("TO", to) for line in lines) + "\n}\n"))
         found = run(folder, "deploy", "--env", "staging", "--plan")
-        assert set(found) == {"deploying", "then"} and found["then"]["program"] == "kubectl", found
+        # A CLI that runs the programs shows them beside the plan. An older one shows the plan under `then`.
+        planned = found.get("then", found)
+        assert planned["program"] == "kubectl" and set(found) - {"then"} >= {"deploying"}, found
         assert found["deploying"] == ([["check", "live"]] if number == 0 else ["check live"]), found
 
 
