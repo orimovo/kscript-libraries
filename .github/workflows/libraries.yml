@@ -1040,7 +1040,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: orimovo/kscript-lang
-          ref: 6d1c57e72e2b60d453cc5f1605ede4d42b1ab1ee
+          ref: c20f07b592bba49a6181a5efad3744afe4c24030
           path: clock-host
           persist-credentials: false
       # Private test host only. Never cache or upload this binary.
