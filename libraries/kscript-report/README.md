@@ -78,7 +78,7 @@ for line in io.lines("app.log") {
 io.replaceText("sent.txt", "{seen}")
 ```
 
-Run it with `--edit` for the folder of both files, from a timer of the system or a [schedule](../kscript-schedule/README.md). A line it could not send is tried again next time, so one that can never be sent holds back all that follow: look at the `code`. Do not send the lines of a file to `log` in that same file, which goes round in circles. After you move the log file away, delete `sent.txt`. A line of a request has the route, the type of the failure and the place, and never the message of the error.
+Run it with `--read` and `--edit` for the folder of both files, from a timer of the system or a [schedule](../kscript-schedule/README.md). A line it could not send is tried again next time, so one that can never be sent holds back all that follow: look at the `code`. Do not send the lines of a file to `log` in that same file, which goes round in circles. After you move the log file away, delete `sent.txt`. A line of a request has the route, the type of the failure and the place, and never the message of the error.
 
 ## A file for each day
 
