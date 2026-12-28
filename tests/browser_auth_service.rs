@@ -223,3 +223,31 @@ fn failed_spooling_rolls_back_without_disclosing_account_or_code() {
     assert!(!dir.0.join(format!("ks-reset-{first}.json")).exists());
     assert!(dir.0.join(format!("ks-reset-{next}.json")).exists());
 }
+
+#[test]
+fn a_sign_in_without_a_lifetime_takes_the_settings() {
+    let dir = Private::new();
+    let settings = |text: &str| serde_json::from_str::<super::Sessions>(text).unwrap();
+    assert!(
+        dir.auth()
+            .with_sessions(Some(settings(r#"{"seconds":0}"#)))
+            .is_err()
+    );
+    assert!(
+        dir.auth()
+            .with_sessions(Some(settings(r#"{"seconds":600,"idleSeconds":900}"#)))
+            .is_err()
+    );
+    let mut auth = dir
+        .auth()
+        .with_sessions(Some(settings(r#"{"seconds":7200,"idleSeconds":900}"#)))
+        .unwrap();
+    auth.call(&args(&["auth.register", ADDRESS, PASSWORD]))
+        .unwrap();
+    for (life, seconds) in [(&["", ""][..], "7200"), (&["600", ""], "600")] {
+        let guest = auth.call(&args(&["auth.beginBrowser"])).unwrap();
+        let mut fields = args(&["auth.browserLogin", &guest[0], &guest[2], ADDRESS, PASSWORD]);
+        fields.extend(args(life));
+        assert_eq!(auth.call(&fields).unwrap()[1], seconds, "{life:?}");
+    }
+}
