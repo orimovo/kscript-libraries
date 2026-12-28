@@ -26,8 +26,8 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-2022]
-        # Keep a single local build for main, release and custom compilers.
-        worker: ${{ fromJSON(((github.event_name == 'push' && startsWith(github.ref, 'refs/heads/mergify/merge-queue/')) || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && inputs.compiler == '' && !inputs.stable_editor && inputs.release_sha == '')) && '[0,1,2,3]' || '[-1]') }}
+        # Keep release dispatches and custom compiler runs on a single worker.
+        worker: ${{ fromJSON(((github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/mergify/merge-queue/'))) || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && inputs.compiler == '' && !inputs.stable_editor && inputs.release_sha == '')) && '[0,1,2,3]' || '[-1]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -38,17 +38,11 @@ jobs:
       - uses: ./.github/actions/compiler-pin
         with:
           artifact-id: ${{ inputs.compiler_pin }}
-      - id: pin
+      - name: Verify and check out the discovered compiler
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B tools/compilers.py verify >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: orimovo/kscript-lang
-          ref: ${{ steps.pin.outputs.sha }}
-          path: toolchain
-          persist-credentials: false
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B tools/compilers.py checkout
       - name: Install the native Rust toolchain for the package host
         run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B tools/package_rust.py
       - id: compiler-key

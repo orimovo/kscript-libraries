@@ -98,7 +98,8 @@ class Workflow(unittest.TestCase):
     def test_matrix_calls_keep_inputs_permissions_and_independent_failures(self):
         full = workflow_jobs((ROOT / ".github/workflows/libraries.yml").read_text())
         self.assertEqual({k for k, v in full.items() if "\n    uses: ./.github/workflows/" in "\n" + v}, set(GROUPS))
-        sources = {"packages": "needs.discover.outputs.packages", "compiler_pin": "needs.discover.outputs.compiler_pin",
+        sources = {"host_sha": "needs.discover.outputs.compiler",
+                   "packages": "needs.discover.outputs.packages", "compiler_pin": "needs.discover.outputs.compiler_pin",
                    "compiler_version": "needs.discover.outputs.version", "compiler": "inputs.compiler || ''",
                    "stable_editor": "inputs.stable_editor || false", "release_sha": "inputs.release_sha || ''"}
         for name in GROUPS:
@@ -118,10 +119,15 @@ class Workflow(unittest.TestCase):
                     self.assertEqual(worker.count("inputs.compiler_pin"), 1)
                     fetch, rest = worker.split("artifact-id: ${{ inputs.compiler_pin }}")
                     self.assertIn("- uses: ./.github/actions/compiler-pin", fetch)
-                    verify, checkout = rest.split('tools/compilers.py verify >> "$GITHUB_OUTPUT"')
-                    self.assertIn("- id: pin", verify)
-                    self.assertNotIn("inputs.", verify)
-                    self.assertIn("ref: ${{ steps.pin.outputs.sha }}", checkout)
+                    verify, after = rest.split("tools/compilers.py checkout\n")
+                    self.assertIn("GH_TOKEN: ${{ github.token }}", verify)
+                    self.assertNotIn("inputs.", verify.replace("HOST_SHA: ${{ inputs.host_sha }}", ""))
+                    self.assertNotIn("actions/checkout@", after)
+                    self.assertNotIn("repository: orimovo/kscript-lang", worker)
+                    if "host_sha" in expected:
+                        self.assertIn("HOST_SHA: ${{ inputs.host_sha }}", verify)
+                        self.assertEqual(worker.count("inputs.host_sha"), 3)
+                        self.assertEqual(after.count("host-linux-x64-${{ inputs.host_sha }}"), 2)
                 self.assertNotRegex(worker, r"(?m)^    (if|needs):")
                 self.assertNotIn("secrets:", caller + child)
                 for forbidden in (": write", "continue-on-error", "!cancelled()", "CARRY_ON", "environment:"):
@@ -237,7 +243,7 @@ class Workflow(unittest.TestCase):
             self.assertIn(wanted, servers)
         shards = matrix("service-shards")
         self.assertIn("needs: discover", job("service-shards"))
-        for item in ("ref: ${{ steps.pin.outputs.sha }}", "name: native-linux-x64", "name: host-linux-x64-"):
+        for item in ("tools/compilers.py checkout", "name: native-linux-x64", "name: host-linux-x64-"):
             self.assertIn(item, shards)
         self.assertIn("name: native-linux-x64", job("service-relay"))
         self.assertIn("name: library-catalog", shards)
@@ -281,7 +287,7 @@ class Workflow(unittest.TestCase):
         names = re.findall(r"(?m)^ +name: (host-.+)$", workflow)
         self.assertEqual(names, ["host-linux-x64-${{ needs.discover.outputs.compiler }}"] * 2)
         for name in ("service-shards", "linux-packages"):
-            self.assertIn("name: host-linux-x64-${{ steps.pin.outputs.sha }}", matrix(name))
+            self.assertIn("name: host-linux-x64-${{ inputs.host_sha }}", matrix(name))
 
     def test_compiler_and_package_checks_cover_all_three_platforms(self):
         workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
@@ -294,7 +300,7 @@ class Workflow(unittest.TestCase):
         self.assertIn("os: [windows-2022]", job("libraries"))
         self.assertIn("*package-build", job("mac-package-host"))
         self.assertIn("repository: orimovo/kscript-lang", job("mac-package-host"))
-        self.assertIn("repository: orimovo/kscript-lang", job("mac-package-shards"))
+        self.assertIn("tools/compilers.py checkout", job("mac-package-shards"))
         self.assertIn("name: library-catalog", job("mac-package-shards"))
         self.assertIn("needs: discover", workflow_jobs(workflow)["mac-package-shards"])
         for name, role in (("mac-package-host", "producer"), ("mac-package-shards", "worker"),
@@ -318,6 +324,10 @@ class Workflow(unittest.TestCase):
         self.assertIn("RUNTIME: ${{ matrix.runtime }}", linux)
         windows = job("libraries")
         self.assertIn("'[0,1,2,3]' || '[-1]'", windows)
+        worker_matrix = next(line for line in windows.splitlines() if "worker: " in line)
+        self.assertIn("github.event_name == 'push' && (github.ref == 'refs/heads/main' ||", worker_matrix)
+        self.assertIn("github.ref != 'refs/heads/main' && inputs.compiler == ''", worker_matrix)
+        self.assertIn("!inputs.stable_editor && inputs.release_sha == ''", worker_matrix)
         self.assertIn("tools/kscript_tool.sh windows_packages verify", windows)
         self.assertIn("if: matrix.suite == 'packages'", linux)
         self.assertIn("if: matrix.suite == 'browsers'", linux)
@@ -705,7 +715,7 @@ class Released(unittest.TestCase):
             "service-shards": ("package: redis-server", [native, host, catalog]),
             "linux-packages": ("bash tools/browser_worker.sh prepare", [catalog, host]),
             "compiler-tests": ("shared-key: compiler-tests", [catalog]),
-            "mac-package-shards": ("ref: ${{ steps.pin.outputs.sha }}", [catalog]),
+            "mac-package-shards": ("tools/compilers.py checkout", [catalog]),
             "libraries": ("name: Build the host", [catalog]),
             "cost": ("Build kscript as it is released", [catalog]),
         }
@@ -713,7 +723,7 @@ class Released(unittest.TestCase):
             with self.subTest(job):
                 code = matrix(job) if job in GROUPS else self.jobs[job]
                 if job in GROUPS:
-                    transfers = [(n.replace(sha, "${{ steps.pin.outputs.sha }}"), p) for n, p in transfers]
+                    transfers = [(n.replace(sha, "${{ inputs.host_sha }}"), p) for n, p in transfers]
                 self.assertEqual(self.needs(job), {"discover"})
                 setup, waiting = code.split("uses: orimovo/scurry/wait-artifacts@", 1)
                 self.assertIn(prepare, setup)

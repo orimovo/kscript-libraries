@@ -1,10 +1,13 @@
 """The KScript that decides a release and the one that is only reported on. Offline: no GitHub."""
 import json
+import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -103,6 +106,78 @@ class Choice(unittest.TestCase):
         (folder / "extra").touch()
         with self.assertRaises(ValueError):
             compilers.read_pin(self.root)
+
+    def checkout(self, sha="1" * 40, host_sha=None):
+        folder = self.root / "compiler-pin"
+        folder.mkdir(exist_ok=True)
+        (folder / "compiler.sha").write_text(sha)
+        compilers.checkout(self.root, self.root, "refs/heads/main", "push", {}, self.ask, host_sha=host_sha)
+
+    def test_checkout_is_anonymous_shallow_and_detached_at_the_verified_commit(self):
+        sha = SHA["tags/v0.17.0"]
+        with patch.dict(os.environ, {"GH_TOKEN": "fixture", "GIT_CONFIG_COUNT": "1", "GIT_DIR": "elsewhere"}), \
+                patch("compilers.subprocess.check_output", side_effect=["", "", sha, "", sha]) as git:
+            self.checkout(host_sha=sha)
+        commands = []
+        for call in git.call_args_list:
+            command, = call.args
+            self.assertEqual(command[0], "git")
+            self.assertEqual(call.kwargs["cwd"], self.root / "toolchain")
+            self.assertEqual(call.kwargs["stdin"], subprocess.DEVNULL)
+            env = call.kwargs["env"]
+            self.assertFalse({"GH_TOKEN", "GIT_CONFIG_COUNT", "GIT_DIR"} & env.keys())
+            self.assertEqual(env["GIT_CONFIG_NOSYSTEM"], "1")
+            self.assertEqual(env["GIT_TERMINAL_PROMPT"], "0")
+            self.assertEqual(env["GIT_ALLOW_PROTOCOL"], "https")
+            self.assertIn(f"core.hooksPath={Path(env['HOME']) / 'no-hooks'}", command)
+            self.assertIn("credential.helper=", command)
+            self.assertIn("http.followRedirects=false", command)
+            args = command[1:]
+            while args[0] == "-c":
+                args = args[2:]
+            commands.append(args)
+        self.assertEqual(commands, [
+            ["init", "--quiet", "--template="],
+            ["fetch", "--quiet", "--depth=1", "--no-tags", "--no-recurse-submodules",
+             "https://github.com/orimovo/kscript-lang.git", sha],
+            ["rev-parse", "--verify", "FETCH_HEAD^{commit}"],
+            ["checkout", "--quiet", "--detach", "--no-recurse-submodules", sha, "--"],
+            ["rev-parse", "--verify", "HEAD"],
+        ])
+
+    def test_host_artifact_must_match_the_verified_revision_before_checkout(self):
+        for host in ("", "main", "2" * 40):
+            with self.subTest(host=host), patch("compilers.subprocess.check_output") as git:
+                with self.assertRaisesRegex(ValueError, "Host artifact"):
+                    self.checkout(host_sha=host)
+                git.assert_not_called()
+
+    def test_checkout_refuses_untrusted_commit_or_existing_target_before_git(self):
+        with patch("compilers.subprocess.check_output") as git:
+            with self.assertRaises(ValueError):
+                self.checkout("4" * 40)
+            target = self.root / "toolchain"
+            target.mkdir()
+            with self.assertRaises(FileExistsError):
+                self.checkout()
+            git.assert_not_called()
+
+    def test_checkout_refuses_dangling_toolchain_link(self):
+        (self.root / "toolchain").symlink_to(self.root / "absent", target_is_directory=True)
+        with patch("compilers.subprocess.check_output") as git, self.assertRaises(FileExistsError):
+            self.checkout()
+        git.assert_not_called()
+
+    def test_mismatched_fetch_stops_before_checkout(self):
+        with patch("compilers.subprocess.check_output", side_effect=["", "", "5" * 40]) as git:
+            with self.assertRaisesRegex(ValueError, "Fetched"):
+                self.checkout()
+        self.assertEqual(git.call_count, 3)
+
+    def test_mismatched_checkout_fails(self):
+        with patch("compilers.subprocess.check_output", side_effect=["", "", "1" * 40, "", "5" * 40]):
+            with self.assertRaisesRegex(ValueError, "Checked out"):
+                self.checkout()
 
     def test_push_ignores_override_fields_even_on_a_branch(self):
         for ref in ("refs/heads/main", "refs/heads/test"):

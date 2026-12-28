@@ -651,6 +651,7 @@ jobs:
     permissions: *test-host-permissions
     uses: ./.github/workflows/ci-linux-packages.yml
     with:
+      host_sha: ${{ needs.discover.outputs.compiler }}
       compiler_pin: ${{ needs.discover.outputs.compiler_pin }}
 
   # Enumerate from the existing service script while its binaries build.
@@ -749,6 +750,7 @@ jobs:
       contents: read
     uses: ./.github/workflows/ci-service-shards.yml
     with:
+      host_sha: ${{ needs.discover.outputs.compiler }}
       compiler_pin: ${{ needs.discover.outputs.compiler_pin }}
       compiler_version: ${{ needs.discover.outputs.version }}
       stable_editor: ${{ inputs.stable_editor || false }}

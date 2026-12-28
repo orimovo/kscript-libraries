@@ -1,4 +1,4 @@
-"""Choose the KScript that a run tests the libraries with. Reads only.
+"""Choose the KScript that a run tests the libraries with.
 
 `gate` decides: libraries.yml tags and publishes only what passes with it. It is
 the newest release of KScript. `other` is kscript-lang main, which
@@ -10,7 +10,8 @@ the libraries needs something that came after it, and the two change places. A
 newer release ends that by itself.
 
 Writes sha, version and ref as GitHub step outputs. `version` is always the
-release, which the catalogue is built for.
+release, which the catalogue is built for. In reusable jobs, `checkout` verifies
+the discovery artifact and checks out that exact revision without step outputs.
 """
 import argparse
 import json
@@ -18,6 +19,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import tempfile
 from urllib.parse import quote
 
 from compiler_range import parse, satisfies
@@ -135,16 +137,49 @@ def verify_pin(pin, ref, event, payload, root, ask=gh):
     raise ValueError("Discovered compiler does not match the trusted KScript gate")
 
 
+def checkout(root, temp, ref, event, payload, ask=gh, *, host_sha=None):
+    """Fetch only the verified public commit into a new, detached worktree."""
+    sha = verify_pin(read_pin(temp), ref, event, payload, root, ask)
+    if host_sha is not None and host_sha != sha:
+        raise ValueError("Host artifact does not match the verified compiler")
+    target = root / "toolchain"
+    target.mkdir()  # Refuse existing trees, including symlinks and dangling links.
+    with tempfile.TemporaryDirectory(dir=temp) as home:
+        # Never forward the API token, Git overrides, credential helpers or
+        # runner .netrc to the anonymous HTTPS fetch.
+        env = {k: os.environ[k] for k in ("PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP") if k in os.environ}
+        env.update(HOME=home, USERPROFILE=home, GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0",
+                   GIT_ALLOW_PROTOCOL="https", GIT_CONFIG_GLOBAL=str(Path(home) / "empty.gitconfig"))
+        options = ["-c", f"core.hooksPath={Path(home) / 'no-hooks'}", "-c", "credential.helper=",
+                   "-c", "http.followRedirects=false"]
+        if os.name == "nt":
+            options += ["-c", "http.sslBackend=schannel", "-c", "core.longpaths=true"]
+
+        def run(*args):
+            return subprocess.check_output(["git", *options, *args], cwd=target, env=env,
+                                           stdin=subprocess.DEVNULL, text=True).strip()
+
+        run("init", "--quiet", "--template=")
+        run("fetch", "--quiet", "--depth=1", "--no-tags", "--no-recurse-submodules",
+            "https://github.com/orimovo/kscript-lang.git", sha)
+        if run("rev-parse", "--verify", "FETCH_HEAD^{commit}") != sha:
+            raise ValueError("Fetched KScript revision differs from discovery")
+        run("checkout", "--quiet", "--detach", "--no-recurse-submodules", sha, "--")
+        if run("rev-parse", "--verify", "HEAD") != sha:
+            raise ValueError("Checked out KScript revision differs from discovery")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("side", choices=("gate", "other", "verify"))
+    parser.add_argument("side", choices=("gate", "other", "checkout"))
     parser.add_argument("--compiler", default="", help="A branch or commit of kscript-lang, in place of the chosen one")
     args = parser.parse_args()
-    if args.side == "verify":
+    if args.side == "checkout":
+        if args.compiler:
+            parser.error("checkout accepts only the discovery pin")
         event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
-        pin = read_pin(Path(os.environ["RUNNER_TEMP"]))
-        sha = verify_pin(pin, os.environ["GITHUB_REF"], os.environ["GITHUB_EVENT_NAME"], event, ROOT)
-        print(f"sha={sha}")
+        checkout(ROOT, Path(os.environ["RUNNER_TEMP"]), os.environ["GITHUB_REF"], os.environ["GITHUB_EVENT_NAME"],
+                 event, host_sha=os.environ.get("HOST_SHA"))
         raise SystemExit
     result = resolve(args.side, args.compiler, ROOT, git("tag", "--list").splitlines())
     print("\n".join(f"{name}={value}" for name, value in result.items()))

@@ -2,6 +2,9 @@ name: service-shards checks
 on:
   workflow_call:
     inputs:
+      host_sha:
+        required: true
+        type: string
       compiler_pin:
         required: true
         type: string
@@ -33,17 +36,12 @@ jobs:
       - uses: ./.github/actions/compiler-pin
         with:
           artifact-id: ${{ inputs.compiler_pin }}
-      - id: pin
+      - name: Verify and check out the discovered compiler
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B tools/compilers.py verify >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: orimovo/kscript-lang
-          ref: ${{ steps.pin.outputs.sha }}
-          path: toolchain
-          persist-credentials: false
+          HOST_SHA: ${{ inputs.host_sha }}
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B tools/compilers.py checkout
       - uses: ./.github/actions/apt
         with:
           package: redis-server
@@ -52,7 +50,7 @@ jobs:
           timeout: 1200
           names: |
             native-linux-x64
-            host-linux-x64-${{ steps.pin.outputs.sha }}
+            host-linux-x64-${{ inputs.host_sha }}
             library-catalog
           producers: |
             companion-linux-build
@@ -64,7 +62,7 @@ jobs:
           path: target/native
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: host-linux-x64-${{ steps.pin.outputs.sha }}
+          name: host-linux-x64-${{ inputs.host_sha }}
           path: toolchain/target/release
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
