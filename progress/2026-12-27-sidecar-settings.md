@@ -15,6 +15,10 @@
 
 `allowPlainHttp` in the application's `kscript.json` names buckets or exact origins that are asked over plain HTTP with neither rule. The host records it in the lock, passes it to the provider as `KSCRIPT_ALLOW_PLAIN_HTTP`, and warns for each entry. Both need a security review.
 
+## Release note
+
+`kscript/run` turns `privateNetwork` on for a Docker setup with Meilisearch or RustFS. That also allows Redis and PostgreSQL without TLS on private addresses of that network. Buckets on one origin share what `allowPlainHttp` gives.
+
 ## Not yet
 
 - `kscript-services` does not speak to MySQL or MariaDB.
