@@ -1,4 +1,4 @@
-name: Branch desktop checks
+name: Reusable - Branch desktop checks
 on:
   workflow_call:
     inputs:

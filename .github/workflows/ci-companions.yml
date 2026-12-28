@@ -1,4 +1,4 @@
-name: companions checks
+name: Reusable - Native companions
 on:
   workflow_call:
     inputs:

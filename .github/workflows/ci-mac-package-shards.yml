@@ -1,4 +1,4 @@
-name: mac-package-shards checks
+name: Reusable - macOS package shards
 on:
   workflow_call:
     inputs:
