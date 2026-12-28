@@ -249,6 +249,8 @@ fn serviceSteps(setup: Source, app: string, region: string, wait: WaitSeconds, s
         label(own)
         let host = own + ".internal"
         if (setup.images ?? {})->has(name) and not settings->contains(host) => throw Deployment "The application would not find {name}. Name {host} as its host with config(..)"
+        // Fly starts an image as the image's own user, so a user that was asked for would be lost.
+        if not (setup.images ?? {})->has(name) and spec->get("user") != null => throw Deployment "Fly cannot run {name} as another user than its image does. Leave out user:, or set it in the image"
         let image: string = spec->get("image") ?? ""
         checkImage(image)
         let chosen: map = sizes->get(name) ?? {}
