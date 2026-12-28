@@ -133,7 +133,7 @@ A platform that hands the address over in a variable, such as `REDIS_URL`, needs
 { "redis": { "variable": "REDIS_URL" }, "passVariables": ["REDIS_URL"] }
 ```
 
-`passVariables` lets the variable reach the service, and `variable` uses it in place of `url`. `ca` and `name` work beside it, and the address follows the same rules as a written one. A variable that is missing or empty stops the service from starting.
+`passVariables` lets the variable reach the service, and `variable` uses it in place of `url`. `ca` and `name` work beside it, and the address follows the same rules as a written one. A variable that is missing or empty stops the service from starting, and the program only says `KS_SERVICE`. Then check that the variable has a value in the shell or platform that starts `kscript` (a `.env` file does not count), that both settings name it, and that the service does not stand in a folder of a project. `kscript-services check`, run beside the settings with the variable set, says whether the server is reached.
 
 Needs `kscript-services` 0.1.0-rc.50 and a compiler that [passes variables](https://github.com/orimovo/kscript-lang/blob/main/docs/security.md#variables-that-a-provider-gets), which is newer than KScript 0.18.0. ⚠️ The compiler passes nothing when the service stands in a folder of a project.
 
