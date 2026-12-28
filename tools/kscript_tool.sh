@@ -30,7 +30,9 @@ trap 'rm -rf "$work"' EXIT
 if [[ ! -f "$archive" ]]; then
   curl --proto '=https' --proto-redir '=https' -sSfL --retry 3 -o "$work/download.zip" \
     "https://github.com/orimovo/kscript-lang/releases/download/$tag/kscript-$system-prod.zip"
-  cp "$work/download.zip" "$archive"
+  # Renamed into place, so another run never reads half a file.
+  cp "$work/download.zip" "$archive.$$"
+  mv -f "$archive.$$" "$archive"
 fi
 cp "$archive" "$work/kscript.zip"
 if [[ "$(digest "$work/kscript.zip")" != "$sum" ]]; then
