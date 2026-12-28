@@ -55,7 +55,7 @@ After a sign-in, go only to `resume(step.back)`: it gives the authorization requ
 
 Send the `token` and `userinfo` answers with `Cache-Control: no-store`.
 
-`signOut` asks on a `GET` and signs out only on the checked `POST` of its page. An application that wants the person back sends its `client_id` and a registered `post_logout_redirect_uri`, with `state` if it likes.
+`signOut` asks on a `GET` and signs out only on the checked `POST` of its page. An application that wants the person back sends its `client_id` and a registered `post_logout_redirect_uri`, with `state` if it likes. It has to send `client_id`: an `id_token_hint` is ignored, and many client libraries send only the hint.
 
 With a `page` in the answer, serve it as HTML. Otherwise send `setCookie` with `withSession` and redirect to `location`.
 
@@ -71,6 +71,7 @@ With a `page` in the answer, serve it as HTML. Otherwise send `setCookie` with `
 | Refresh token | With `offline_access`. New at each use; a second use of one ends the grant, also when an answer was lost, and the person signs in again. 30 days unused ends it |
 | Consent | Asked once for each application and new scope, kept a year at most. A `trusted` application is not asked |
 | End of a grant | Signing out of the session it came from, a password change, account deletion and disconnecting. A session that only runs out leaves it |
+| A new set of scopes | It replaces the consent before it, so tokens with a scope that is no longer in it end |
 | Claims | `sub` is the account subject, the same for every application. `email` only when verified, and nobody unverified is signed in anywhere |
 | `prompt=login`, `max_age` | A sign-in of the last 60 seconds counts as fresh, also for `max_age=0` or any `max_age` under 60. An application that needs more checks `auth_time` itself |
 | Wrong secrets | After 20 in a minute a wrong one is answered 429. The right one always works |
