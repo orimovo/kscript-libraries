@@ -108,30 +108,33 @@ fn a_store_that_cannot_be_opened_fails_also_without_a_frame() {
 
 #[test]
 fn without_settings_every_request_is_told_why() {
+    let folder =
+        std::env::temp_dir().join(format!("kscript-services-unready-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&folder);
+    fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("kscript-services.json");
     let (input, mut to_provider) = pipe().unwrap();
     let (mut from_provider, output) = pipe().unwrap();
-    let served = thread::spawn(move || refuse(input, output, "settings_missing"));
+    let path = file.clone();
+    let served = thread::spawn(move || refuse(input, output, &path));
     send(&mut to_provider, "features");
     assert_eq!(reply(&mut from_provider)[0], "");
     for operation in ["sql.query", "redis.ping", "done"] {
         send(&mut to_provider, operation);
         assert_eq!(reply(&mut from_provider), ["settings_missing"]);
     }
-    drop(to_provider);
-    assert_eq!(served.join().unwrap(), Ok(()));
-    let folder = std::env::temp_dir().join(format!("kscript-services-unready-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&folder);
-    fs::create_dir_all(&folder).unwrap();
-    let file = folder.join("kscript-services.json");
-    assert_eq!(unready(&file), Some("settings_missing"));
     fs::write(&file, "{}").unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
-        assert_eq!(unready(&file), Some("settings_open"));
+        send(&mut to_provider, "sql.query");
+        assert_eq!(reply(&mut from_provider), ["settings_open"]);
         fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
     }
-    assert_eq!(unready(&file), None);
+    // The mistake is gone: it ends, so that the host starts one that reads the file.
+    send(&mut to_provider, "sql.query");
+    assert_eq!(served.join().unwrap(), Ok(()));
+    assert_eq!(from_provider.read(&mut [0]).unwrap(), 0);
     fs::remove_dir_all(folder).unwrap();
 }

@@ -266,14 +266,16 @@ fn unready(path: &Path) -> Option<&'static str> {
     }
 }
 
-/// Nothing is read or opened. Every request is told `why`, and nothing else.
-fn refuse(
-    mut input: impl Read,
-    mut output: impl Write,
-    why: &'static str,
-) -> Result<(), &'static str> {
+/// Nothing is read or opened. Every request is told what is wrong with the
+/// settings, and nothing else. Once that is put right this ends without an
+/// answer, so the host starts a provider that reads them.
+fn refuse(mut input: impl Read, mut output: impl Write, path: &Path) -> Result<(), &'static str> {
     let mut intake = flight::Intake::saying(Vec::new());
     while let Some((fields, data)) = wire::read(&mut input)? {
+        // Looked at each time: the file may have been made or closed since.
+        let Some(why) = unready(path) else {
+            break;
+        };
         let reply = match intake.accept(fields, data) {
             flight::Job::Answer(reply) | flight::Job::Stop(reply) => reply,
             _ => Err(why),
@@ -853,8 +855,8 @@ fn run() -> Result<(), &'static str> {
     let path = std::env::current_exe()
         .map_err(|_| "configuration")?
         .with_file_name("kscript-services.json");
-    if !checks && let Some(why) = unready(&path) {
-        return refuse(io::stdin(), io::stdout().lock(), why);
+    if !checks && unready(&path).is_some() {
+        return refuse(io::stdin(), io::stdout().lock(), &path);
     }
     let mut settings = config(&path)?;
     let beside = |name| path.with_file_name(name).display().to_string();
