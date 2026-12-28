@@ -34,3 +34,11 @@ export fn isToday(date: calendar.Date, offsetMinutes: int = 0): bool => daysFrom
 /// In a test only: holds the clock at a time in Unix milliseconds until the case ends.
 /// null goes back to the real time. Outside `kscript test` this stops with KS_TEST_ONLY.
 export fn freeze(at: int?) { hostSetClock(at) }
+
+/// Waits. It needs no right, and the end of a request or of `--deadline` stops
+/// the wait.
+export fn sleep(time: duration) { hostSleep(time) }
+
+/// In a test only: moves the held clock on, as if the time had passed. A clock
+/// that was not held is held from now.
+export fn advance(by: duration) { hostSetClock(millis() + by.ms) }

@@ -51,3 +51,37 @@ export fn within(run: fn(), steps: int? = null, memory: int? = null) {
     hostTestRelease(held)
     if steps != null and used > steps => throw TestFailure(message: "Too many steps", expected: steps, actual: used)
 }
+
+/// Runs `with` in place of a function that your application declares, until the
+/// case ends. Both take the same number of parameters.
+export fn replace(target: function, with: function) { hostTestReplace(target, with) }
+
+/// The arguments of each call of a replaced function so far.
+export fn calls(target: function): list<any> => hostTestCalls(target)
+
+/// Listens on the `--listen` address of the run and gives it. Each connection
+/// gets the next of `replies`.
+export fn listen(replies: list<string> = []): string => hostTestListen(false, replies)
+
+/// A mail server on the `--listen` address of the run, for a client that uses
+/// no encryption. `heard` gives the messages.
+export fn mailServer(): string => hostTestListen(true, [])
+
+/// What the listener or the mail server of this case was sent.
+export fn heard(): list<string> => hostTestHeard()
+
+/// Starts `kscript serve FILE` on the `--listen` address of the run and gives
+/// the address. It ends with the case.
+export fn server(file: string): string => hostTestServer(file)
+
+/// What a build or a command did. `built` names the program that was built.
+export struct Done { code: int, output: string, errors: string, built: string }
+
+/// Builds a file of this project as `kscript build` does.
+export fn build(file: string): Done => hostTestBuild(file)
+
+/// Runs a program that `build` made, with the rights of the test run.
+export fn exec(built: string, input: string = "", args: list<string> = []): Done => hostTestExec(built, input, args)
+
+/// Runs a command of KScript, such as `check`. It takes no flag that gives a right.
+export fn cli(words: list<string>, input: string = "", folder: string? = null, env: map? = null): Done => hostTestCli(words, input, {folder: folder, env: env})
