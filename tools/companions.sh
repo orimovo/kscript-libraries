@@ -146,6 +146,12 @@ if [[ "$PLATFORM" == linux-x64 && ${NATIVE_MODE:-} != save ]]; then
   KSCRIPT_TEST_POSTGRES="postgresql://kscript:disposable@localhost:54329/jobs?sslmode=require" \
     KSCRIPT_TEST_POSTGRES_CA="$pg/ca.pem" \
     "${stores[@]}" jobs:: shared::
+  # The workflow runs a throwaway MariaDB beside the job. One test at a time,
+  # as they share its database.
+  if [[ -n "${KSCRIPT_TEST_MYSQL:-}" ]]; then
+    "${stores[@]}" --ignored --test-threads 1 storage::mysql:: | tee target/mysql-test.log
+    grep -F "test result: ok. 4 passed" target/mysql-test.log
+  fi
   # Ubuntu's own package. The tests start a server of their own beside it.
   command -v redis-server || { sudo apt-get update -q; sudo apt-get install -y --no-install-recommends redis-server; }
   redis=(python3 -B tests/redis_server.py)

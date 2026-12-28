@@ -211,6 +211,19 @@ jobs:
       NATIVE_ROLE: test
       PLATFORM: linux-x64
       RUSTUP_TOOLCHAIN: 1.91.1
+    # MySQL and MariaDB are one protocol. The database is thrown away.
+    services:
+      mariadb:
+        image: mariadb:11.8@sha256:2b25eed044d8a905fc485627cd479a424b44561ae5f5a39b63cc3e89edbb20d8
+        env:
+          MARIADB_RANDOM_ROOT_PASSWORD: "1"
+          MARIADB_DATABASE: app
+          MARIADB_USER: app
+          MARIADB_PASSWORD: disposable
+        ports: ["127.0.0.1:3306:3306"]
+        options: >-
+          --health-cmd "healthcheck.sh --connect --innodb_initialized"
+          --health-interval 2s --health-retries 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -233,6 +246,7 @@ jobs:
           package: redis-server
       - run: bash tools/companions.sh test
         env:
+          KSCRIPT_TEST_MYSQL: mysql://app:disposable@127.0.0.1:3306/app
           NATIVE_MODE: ${{ steps.native-install.outputs.mode }}
 
   companions:
