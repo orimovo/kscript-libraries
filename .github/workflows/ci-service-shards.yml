@@ -1,4 +1,4 @@
-name: service-shards checks
+name: Reusable - Service shards
 on:
   workflow_call:
     inputs:

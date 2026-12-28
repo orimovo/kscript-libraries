@@ -1,4 +1,4 @@
-name: linux-packages checks
+name: Reusable - Linux packages
 on:
   workflow_call:
     inputs:

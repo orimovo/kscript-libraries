@@ -1,4 +1,4 @@
-name: compiler-tests checks
+name: Reusable - Compiler tests
 on:
   workflow_call:
     inputs:
