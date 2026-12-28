@@ -15,8 +15,7 @@ pub(super) const STEPS: &[&str] = &["
         facts text COLLATE \"C\" NOT NULL DEFAULT '{}',
         created_at bigint,
         updated_at bigint,
-        verified_at bigint,
-        session_mark text COLLATE \"C\" NOT NULL DEFAULT ''
+        verified_at bigint
     );
     CREATE INDEX users_old_hash ON users (password_hash)
         WHERE substr(password_hash,1,31)<>'$argon2id$v=19$m=19456,t=2,p=1$' AND password_hash<>'!';
@@ -164,4 +163,7 @@ pub(super) const STEPS: &[&str] = &["
         digest text COLLATE \"C\" PRIMARY KEY,
         expires_at bigint NOT NULL
     );
-    CREATE INDEX oidc_token_expiry ON oidc_tokens (expires_at);"];
+    CREATE INDEX oidc_token_expiry ON oidc_tokens (expires_at);",
+    // Changed by what ends every session of an account. See `kept`.
+    "ALTER TABLE users ADD COLUMN session_mark text COLLATE \"C\" NOT NULL DEFAULT ''",
+];

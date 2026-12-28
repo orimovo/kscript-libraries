@@ -922,6 +922,27 @@ fn workers_that_start_at_once_share_one_store_and_leave_other_tables_alone() {
     );
 }
 
+#[test]
+fn a_server_store_of_an_earlier_version_gains_the_new_columns() {
+    if super::testing::server().is_none() {
+        return;
+    }
+    let temp = Temp::new();
+    let path = temp.path("identity.db");
+    let place = super::testing::place(&path);
+    let earlier = super::db::Server {
+        url: &place.url,
+        ca: None,
+        name: place.name.as_deref(),
+        private: false,
+        steps: &super::schema::STEPS[..1],
+    };
+    drop(super::db::Db::server(&earlier).unwrap());
+    let mut auth = Identity::open(&path, Default::default()).unwrap();
+    auth.call(&args(&["auth.register", EMAIL, PASSWORD])).unwrap();
+    auth.call(&args(&["auth.login", EMAIL, PASSWORD, "60"])).unwrap();
+}
+
 #[cfg(test)]
 #[path = "kept_sessions.rs"]
 mod kept_sessions;
