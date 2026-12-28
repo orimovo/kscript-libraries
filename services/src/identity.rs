@@ -1455,6 +1455,9 @@ impl Identity {
             return Err("credentials");
         }
         let next = hash_password(password)?;
+        // Hashing takes a while: a session that was signed out meanwhile is
+        // seen only by asking Redis again, before the lock.
+        self.fresh(Some(secret));
         let tx = self
             .db
             .write()

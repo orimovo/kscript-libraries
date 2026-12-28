@@ -151,6 +151,9 @@ impl Identity {
         if !is_token(browser) || &digest(browser) != session {
             return Ok(failed);
         }
+        // The provider took a while to answer: a sign-out meanwhile is seen
+        // only by asking Redis again, before the lock.
+        self.fresh(Some(browser));
         let issuer = oidc.issuer().to_owned();
         let done = self.told(Purpose::OutsideAdded, *user, |tx| {
             if accounts::signed_in(tx, browser)? != *user {

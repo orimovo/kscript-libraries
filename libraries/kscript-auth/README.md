@@ -595,6 +595,7 @@ Run it from a schedule or a job. Records of yours point at `Member`, and `auth.U
 | --- | --- |
 | A new account, another name, facts or address, confirmed, a passkey added, renamed or removed | The account comes again, at its latest change |
 | A password, a sign-in, a passkey that was used | Nothing |
+| A change of something that the key does not see | The account comes again too. An application that picked only `name` learns that something else changed, such as the address or the passkeys, but not what |
 | A deleted account | It is in `deleted`, which keeps every deletion with no end, so a copy that was away for long still learns of it |
 | You add a field to `accounts.fields` | Read again from 0 |
 | A backup of the store was put back | A position ahead of the store gives null. Read again from 0, also after a restore that you know of |

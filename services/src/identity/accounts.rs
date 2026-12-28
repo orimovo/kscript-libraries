@@ -637,6 +637,9 @@ impl Identity {
             }
             attempt = Some(counted);
         }
+        // A password takes a while to check. What follows takes the write
+        // lock, under which Redis is not asked again.
+        self.fresh(Some(secret));
         Ok(Confirmed {
             user,
             address,
