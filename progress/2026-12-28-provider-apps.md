@@ -8,3 +8,5 @@
 - Only addresses of the settings are called: HTTPS, public addresses, no redirect, no proxy, 1.5 s, 64 KiB.
 
 Check: `cargo test idp::` in services. Not checked: a call over real TLS to another host, so the redirect rule rests on the client setting; PostgreSQL; macOS and Windows.
+
+The library has `connectedApps`, `disconnectApp`, `askApp` and `sendNotice`. tests/oidc_provider.py covers listing and disconnecting over HTTP; `askApp` and `sendNotice` are only compiled there, since no HTTPS app runs in it.

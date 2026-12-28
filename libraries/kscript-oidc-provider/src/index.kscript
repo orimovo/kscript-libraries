@@ -197,3 +197,75 @@ export fn signOut(request: http.Request): SignOut {
     let page = "<!doctype html><meta charset=\"utf-8\"><title>Sign out</title><h1>Sign out?</h1><form method=\"post\" action=\"" + escaped(action) + "\"><input type=\"hidden\" name=\"csrf\" value=\"" + escaped(view.csrf) + "\"><button>Sign out</button></form>"
     return {status: http.ok, page: page, location: "", setCookie: view.setCookie}
 }
+
+/// An application that the signed-in person has let in. `since` is in seconds since
+/// 1970. A `trusted` one is let in again at its next sign-in, without asking: say so.
+export struct ConnectedApp { id: string, name: string, scopes: list<string>, since: int, trusted: bool }
+
+/// What became of one notice: `sent`, `failed` (it is tried again, later each
+/// time), `dropped`, or `none` when nothing was due.
+export struct Sent { outcome: string, application: string }
+
+/// The applications of the signed-in person, or null for a visitor.
+export fn connectedApps(request: http.Request): list<ConnectedApp>? {
+    let reply = service.call(["idp.apps", session(request)])
+    if not reply.ok and reply.code == "credentials" { return null }
+    if not reply.ok => throw OidcProvider "The sign-in provider could not answer"
+    var found: list<ConnectedApp> = []
+    var at = 0
+    while at + 4 < reply.values.length {
+        found->push({id: reply.values[at], name: reply.values[at + 1], scopes: reply.values[at + 2]->split(" "), since: reply.values[at + 3]->toInt(0), trusted: reply.values[at + 4] == "1"})
+        at += 5
+    }
+    return found
+}
+
+// The fields of a form that this site's own page posted, or null.
+fn posted(request: http.Request, origin: string): map? {
+    let headers = request.headers
+    let site: string = headers->get("sec-fetch-site", "")
+    let sent: string = headers->get("origin", "")
+    if request.method != "POST" or request.body.length > 4096 { return null }
+    if not origin->startsWith("https://") or not (sent === origin or (sent === "null" and site === "same-origin")) { return null }
+    if site != "" and site != "same-origin" { return null }
+    let form = query.decode(request.body, form: true)
+    if form.error != null { return null }
+    var fields: map = {}
+    for pair in form.pairs {
+        if fields->has(pair[0]) { return null }
+        fields[pair[0]] = pair[1]
+    }
+    return fields
+}
+
+/// Disconnects the application of a posted form with the fields `app` and `csrf`,
+/// the token of `kscript/auth`. Its consent, codes and tokens end. False when the
+/// form or the session is refused. An application the person never let in gives
+/// true as well, so nothing is learnt from it.
+export fn disconnectApp(request: http.Request, origin: string): bool {
+    let fields = posted(request, origin)
+    if fields == null { return false }
+    let app: string = fields->get("app", "")
+    let proof: string = fields->get("csrf", "")
+    return service.call(["idp.apps.disconnect", session(request), proof, app]).ok
+}
+
+/// The JSON that one application holds about the signed-in person, for the same
+/// form as `disconnectApp`: before they delete their account, say. `kind` is
+/// `data_export` or `subscriptions`. Null when it is refused or gave no answer.
+export fn askApp(request: http.Request, origin: string, kind: string): string? {
+    let fields = posted(request, origin)
+    if fields == null { return null }
+    let app: string = fields->get("app", "")
+    let proof: string = fields->get("csrf", "")
+    let reply = service.call(["idp.apps.ask", session(request), proof, app, kind])
+    return reply.ok ? reply.values[0] : null
+}
+
+/// Tells one application about one deleted account. Deleting an account only
+/// keeps the notice, so call this from a schedule until `outcome` is `none`.
+/// Never call it from a route that a visitor can reach.
+export fn sendNotice(): Sent {
+    let values = asked(["idp.apps.notify"])
+    return {outcome: values[0], application: values[1]}
+}

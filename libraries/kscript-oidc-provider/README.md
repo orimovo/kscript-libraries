@@ -61,6 +61,17 @@ With a `page` in the answer, serve it as HTML. Otherwise send `setCookie` with `
 
 `token` and `revoke` take no cookie and no CSRF token. `consentPage(step, csrf)` is a plain consent page; `csrf` is the token of `kscript/auth`. Serve pages with `routes.html`, which keeps other sites from framing them. After the consent or sign-out form, answer with `routes.html(provider.landing(location))` and status 200 rather than a redirect, which the page's `form-action` policy would stop. Keep the session cookie `Lax`, so that it comes with a person who follows a link from the application.
 
+## Connected applications
+
+| Function | What it does |
+| --- | --- |
+| `connectedApps(request)` | The applications of the signed-in person, or null for a visitor. Show names as text. A `trusted` one is let in again without asking |
+| `disconnectApp(request, origin)` | For a form with `app` and `csrf`. Ends its consent, codes and tokens |
+| `askApp(request, origin, kind)` | The JSON that one application holds: `data_export` or `subscriptions`, at its `exportUri` or `subscriptionsUri` |
+| `sendNotice()` | Sends one signed account-deleted notice to a `noticeUri`. Call it from a schedule until it gives `none` |
+
+Deleting an account only keeps the notices, so it never waits for an application. A notice is tried up to 12 times, later each time. Only the addresses of the settings are called: `https`, a public address, no redirect, 1.5 s and 64 KiB. So an application on this machine or a private network cannot be told.
+
 ## Rules
 
 | What | Rule |

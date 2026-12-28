@@ -57,7 +57,19 @@ fn logout(request: http.Request): web.Response {
     return done.setCookie == "" ? response : response->withSession(done.setCookie)
 }
 
+fn connected(request: http.Request): web.Response {
+    let apps = provider.connectedApps(request)
+    if apps == null { return routes.text("visitor") }
+    let names = (apps ?? [])->map(fn(app: provider.ConnectedApp) => "{app.id}|{app.name}|{app.trusted}")->join(" ")
+    return routes.text("apps [" + names + "] " + auth.browser(request).csrf)
+}
+fn disconnect(request: http.Request): web.Response {
+    return routes.text(provider.disconnectApp(request, "https://accounts.example.test") ? "done" : "refused")
+}
+
 routes {
+    get("/apps", connected)
+    post("/apps", disconnect)
     get("/oidc/logout", logout)
     post("/oidc/logout", logout)
     get("/.well-known/openid-configuration", discovery)
@@ -191,6 +203,20 @@ def exercise(cli, service, root):
         answer, cookies = request(client, "site.example.test", f"{back.path}?{back.query}", login)
         assert answer == "signedIn ada@example.test Ada", answer
         assert cookies["__Host-oidc-session"]
+        assert request(at, host, "/apps")[0] == "visitor"
+        listed, proof_ = request(at, host, "/apps", signed)[0].rsplit(" ", 1)
+        assert listed == "apps [site|The site|false]", listed
+        forged = request(at, host, "/apps", signed, {"app": "site", "csrf": "0" * 64}, **post)[0]
+        assert forged == "refused", forged
+        # An application the person never let in answers as one that they did.
+        assert request(at, host, "/apps", signed, {"app": "other", "csrf": proof_}, **post)[0] == "done"
+        assert request(at, host, "/apps", signed)[0].startswith(listed + " ")
+        assert request(at, host, "/apps", signed, {"app": "site", "csrf": proof_}, **post)[0] == "done"
+        assert request(at, host, "/apps", signed)[0].startswith("apps [] ")
+        # Consent is gone too: the next sign-in asks again.
+        fields = dict(re.findall(r'name="(request|csrf)" value="([^"]+)"', request(at, host, ask, signed)[0]))
+        assert fields, "consent is asked again"
+        request(at, host, "/oidc/authorize", signed, {**fields, "allow": "allow"}, **post)
         # A link only asks. The session stays until its form is posted with its token.
         leave = "/oidc/logout?" + urlencode({"client_id": "site", "post_logout_redirect_uri": SITE + "/",
                                              "state": "bye"})
