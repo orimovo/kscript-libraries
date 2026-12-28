@@ -373,6 +373,7 @@ A condition is made of these. The compiler refuses any other.
 | Compare | `==` `!=` `<` `<=` `>` `>=` `in` `not in` |
 | Text | `->startsWith(x)`, `->endsWith(x)`, `->contains(x)`, each with `ignoreCase` |
 | Join | `and`, `or`, `not`, brackets, or a second `->where(…)` |
+| Two fields | `.sold > .stock`, of the same kind. Not money, hidden, a list or a map. ⚠️ Needs a KScript release later than 0.18.0 |
 
 | Rule | |
 | --- | --- |
@@ -380,6 +381,7 @@ A condition is made of these. The compiler refuses any other.
 | Values never become SQL | Each one is a bound parameter. A field name comes from the model only |
 | Null | A row without a price matches `.price == null`, `.price != 5` and `not (.price > 9)`, and never `<` or `>` |
 | An empty list | `.id in []` matches nothing |
+| Two fields that are null | Are equal. A null has no order, so `.sold > .stock` leaves such a row out and `not (..)` takes it |
 | Nothing named | `where({})` and `findBy({})` throw. They never mean every row |
 | A column that no migration made | Throws on both databases |
 | `ignoreCase` | Folds the letters A to Z only |

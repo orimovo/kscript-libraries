@@ -48,6 +48,12 @@ pub(crate) fn authority(path: &str) -> Option<RootCertStore> {
     (!roots.is_empty()).then_some(roots)
 }
 
+/// The bytes of a file that `authority` accepts.
+pub(crate) fn pem(path: &str) -> Option<Vec<u8>> {
+    authority(path)?;
+    file(path, MAX_CA)
+}
+
 /// Checks the certificate and the name of the server, always.
 pub(crate) fn tls(roots: RootCertStore) -> Option<ClientConfig> {
     // Deprecated for lacking post-quantum key exchange. It is the provider the

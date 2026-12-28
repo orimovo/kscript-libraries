@@ -151,6 +151,12 @@ if [[ "$PLATFORM" == linux-x64 && ${NATIVE_MODE:-} != save ]]; then
   KSCRIPT_TEST_IDENTITY="postgresql://kscript:disposable@127.0.0.1:54329/identity" \
     "${stores[@]}" identity:: oidc:: | tee target/pg-identity-test.log
   grep -F "test result: ok." target/pg-identity-test.log
+  # The workflow runs a throwaway MariaDB beside the job. One test at a time,
+  # as they share its database.
+  if [[ -n "${KSCRIPT_TEST_MYSQL:-}" ]]; then
+    "${stores[@]}" --ignored --test-threads 1 storage::mysql:: | tee target/mysql-test.log
+    grep -F "test result: ok. 6 passed" target/mysql-test.log
+  fi
   # Ubuntu's own package. The tests start a server of their own beside it.
   command -v redis-server || { sudo apt-get update -q; sudo apt-get install -y --no-install-recommends redis-server; }
   redis=(python3 -B tests/redis_server.py)

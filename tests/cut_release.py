@@ -137,6 +137,11 @@ class Workflow(unittest.TestCase):
             return re.search(rf"(?ms)^  {name}:$(.*?)(?=^  [\w-]+:$|\Z)", source)[1]
         self.assertIn("bash tools/companions.sh build", job("companion-linux-build"))
         self.assertIn("bash tools/companions.sh test", job("companion-linux"))
+        # Without the server the MySQL tests are passed over without a word.
+        branch = (ROOT / ".github/workflows/branch.yml").read_text()
+        for workflow in (job("companion-linux"), branch):
+            self.assertIn("image: mariadb:11.8@sha256:", workflow)
+            self.assertIn("KSCRIPT_TEST_MYSQL: mysql://", workflow)
         for gate in ("tag", "ci-ok"):
             required = re.search(r"needs: \[(.*?)\]", job(gate))[1].split(", ")
             self.assertIn("companion-linux", required)

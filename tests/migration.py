@@ -2,7 +2,7 @@
 
 Checks kscript/migration plans against a real database. Set
 KSCRIPT_TEST_POSTGRES to a dedicated, disposable local PostgreSQL database for
-the same suite there. The tests apply and undo schema migrations.
+the same suite there, and KSCRIPT_TEST_MYSQL to an empty one of MySQL or MariaDB. The tests apply and undo schema migrations.
 """
 
 import argparse
@@ -33,6 +33,7 @@ def check(cli, provider, work):
     standalone = work / ("app.exe" if os.name == "nt" else "app")
     env = dict(os.environ, KSCRIPT_ENV="prod", KSCRIPT_HOME=str(work / "home"))
     postgres = env.pop("KSCRIPT_TEST_POSTGRES", None)
+    mysql = env.pop("KSCRIPT_TEST_MYSQL", None)
     grant = ["--service", service]
 
     def invoke(*args):
@@ -67,12 +68,17 @@ def check(cli, provider, work):
     databases = {"SQLite": str(work / "migration.db")}
     if postgres:
         databases["PostgreSQL"] = postgres
+    if mysql:
+        databases["MySQL"] = mysql
     for name, database in databases.items():
         config.write_text(json.dumps({"database": database}), encoding="utf-8")
         assert command("run", *grant)["output"] == "migration passed"
         native = invoke(standalone, *grant)
         assert native.returncode == 0 and native.stdout == "migration passed\n", native
         print(f"{name} migration passed on locked VM and standalone")
+    if mysql:
+        # The cases below were written for the other two.
+        config.write_text(json.dumps({"database": postgres or databases["SQLite"]}), encoding="utf-8")
 
     # Invalid migrations stop before any SQL reaches the service.
     imports = 'import "kscript/sql" as sql\nimport "kscript/migration" as migration\n'
@@ -81,7 +87,7 @@ def check(cli, provider, work):
         ('migration bad {\n    create("_kscript_migrations") {\n        id()\n    }\n}\necho bad.up', "KS_THROW"),
         ('migration bad {\n    drop("books")\n}\necho migration.plan([bad], "sqlite")', "KS_THROW"),
         ('migration bad {\n    create("books") {\n        string("t")->default({})\n    }\n}\necho bad.up', "KS_THROW"),
-        ('migration bad {\n    create("books") {\n        id()\n    }\n}\nlet name = "mysql"\necho migration.plan([bad], name)', "KS_REFINEMENT"),
+        ('migration bad {\n    create("books") {\n        id()\n    }\n}\nlet name = "oracle"\necho migration.plan([bad], name)', "KS_REFINEMENT"),
         ('migration bad {\n    create("books") {\n        unknownColumn("x")\n    }\n}', "KS_CALL"),
     ):
         entry.write_text(imports + case + "\n", encoding="utf-8")

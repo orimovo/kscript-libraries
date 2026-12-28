@@ -40,6 +40,23 @@ def understands(cli):
     return found
 
 
+PAIRS = """import "./library.kscript" as model
+model Book { id: int, pages: int }
+echo Book->where(.pages > .id).table
+"""
+
+
+def compares(cli):
+    """Whether a condition of this compiler may name two fields."""
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, source in (("library.kscript", LIBRARY), ("main.kscript", PAIRS)):
+            (Path(tmp) / name).write_text(source, encoding="utf-8")
+        found = subprocess.run([str(Path(cli).resolve()), "check", "main.kscript"], cwd=tmp, capture_output=True).returncode == 0
+    if not found:
+        print("Skipped: a condition on two fields needs the next KScript release")
+    return found
+
+
 CHECKS = """export interface Model { asked: bool }
 export interface FieldType { name: string, nullable: bool, refinement: string?, default: any, fits?: fn(any): bool }
 export fn block(name: string): Model => {asked: false}

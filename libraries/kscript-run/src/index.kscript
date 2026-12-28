@@ -213,23 +213,32 @@ fn resolved(self: Setup): Setup {
             services = services->set(name, provision(name, self.images[name], database))
         }
         let address = self.runtime == host ? "127.0.0.1" : name
+        // The shape of `kscript-services.json`. Beside the program a server has
+        // no TLS, and its address is not of this machine.
         if name in [mySql, mariaDb, postgres] {
             let password = passwordOf(name)
-            let db = {
-                driver: name == postgres ? "postgres" : "mysql", host: address,
-                port: name == postgres ? 5432 : 3306, database: database,
-                username: "app", password: {env: password}
+            let scheme = name == postgres ? "postgres" : "mysql"
+            let port = name == postgres ? 5432 : 3306
+            if self.runtime == host {
+                settings = settings->set("database", "{scheme}://app:PASSWORD@{address}:{port}/{database}")
+            } else {
+                settings = settings->merge({
+                    database: "{scheme}://app@{address}:{port}/{database}",
+                    databasePasswordFile: "/run/secrets/{password}", privateNetwork: true
+                })
             }
-            settings = settings->set("database", {connections: {main: db}})
             required = required->push(password)
         }
         if name in [redis, valkey] {
             let password = passwordOf(name)
-            let store = {host: address, port: 6379, password: {env: password}}
-            settings = settings->merge({
-                redis: {connections: {main: store}}, cache: {store: "redis"},
-                queue: {default: "redis"}, auth: {sessions: "redis"}
-            })
+            if self.runtime == host {
+                settings = settings->set("redis", "{name}://:PASSWORD@{address}:6379")
+            } else {
+                settings = settings->merge({
+                    redis: "{name}://{address}:6379",
+                    redisPasswordFile: "/run/secrets/{password}", privateNetwork: true
+                })
+            }
             required = required->push(password)
         }
         if name == mailpit {
@@ -240,16 +249,16 @@ fn resolved(self: Setup): Setup {
                 default: "mailpit", from: {email: "app@example.test"}, mailers: {mailpit: mailer}
             })
         }
+        // Beside the program a server is asked by name, which needs a private network.
+        if name in [meilisearch, rustFs] and self.runtime == docker { settings = settings->set("privateNetwork", true) }
         if name == meilisearch {
-            settings = settings->set("search", {
-                driver: "meilisearch", url: "http://{address}:7700", key: {env: "MEILI_MASTER_KEY"}
-            })
+            settings = settings->set("origins", ["http://{address}:7700"])
             required = required->push("MEILI_MASTER_KEY")
         }
         if name == rustFs {
-            settings = settings->set("storage", {s3: {
-                endpoint: "http://{address}:9000", region: "us-east-1", bucket: "uploads",
-                key: {env: "RUSTFS_ACCESS_KEY"}, secret: {env: "RUSTFS_SECRET_KEY"}
+            settings = settings->set("buckets", {files: {
+                origin: "http://{address}:9000", region: "us-east-1", bucket: "uploads",
+                keyId: "ACCESS_KEY_ID", secret: "SECRET_ACCESS_KEY"
             }})
             required = required->push("RUSTFS_ACCESS_KEY", "RUSTFS_SECRET_KEY")
         }
