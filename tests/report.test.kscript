@@ -1,5 +1,6 @@
 import "kscript/report" as report { watched }
 import "kscript/client" as client
+import "kscript/log" as log
 
 error Payment { code: string, card: hidden string }
 
@@ -110,4 +111,44 @@ fn testAWatchedFunctionSendsItsFailureAndStillFails() {
     let entry = sent[0].body->parseJson().entries[0]
     assert([entry.type, entry.code, entry.where, entry.message] == ["Payment", "declined", "save", ""])
     assert(not sent[0].body->contains("ann@"))
+}
+
+fn chosen(text: string): string {
+    var code = ""
+    try { let target = report.to(text) } catch report.ReportError as failure {
+        code = failure.code
+        assert(not failure.message->contains("SECRETKEY"))
+    }
+    return code
+}
+
+fn testOneSettingPicksTheTarget() {
+    for text in ["", "log", "mail", "https://k@sentry.test/1", "https://hooks.test/in?at=a@b"] { assert(chosen(text) == "") }
+    for text in ["email", "ftp://SECRETKEY@hooks.test", "hooks.test/in"] { assert(chosen(text) == "target") }
+    assert(chosen("https://SECRETKEY@sentry.test") == "dsn")
+    assert(report.to("https://k@sentry.test/1").sentry and not report.to("https://hooks.test/a@b").sentry)
+}
+
+fn testTheLogTakesEntries() {
+    let sent = report.to("log")->send(report.failure(failed(), where: "checkout", fields: {order: 7}))
+    assert(sent.ok and sent.sent == 1)
+    assert(report.to("")->start(report.entry("Stock is low", level: "warn")))
+    let lines = log.entries()
+    assert([lines[0].level, lines[0].message, lines[1].level, lines[1].message] == ["error", "No money", "warn", "Stock is low"])
+    assert(lines[0].fields == {where: "checkout", type: "Payment", code: "declined", fields: {order: 7}})
+    let unfit = report.to("log")->send(report.entry("x", fields: {file: "tea"->toBytes()}))
+    assert(not unfit.ok and unfit.code == "input" and log.entries().length == 2)
+}
+
+fn testALineOfTheLogBecomesAnEntry() {
+    let line = '{"time":"2026-12-24T09:12:03.120Z","level":"error","message":"request failed","logger":"http","method":"GET","status":500,"error":"KS_INDEX","route":"/books/:id"}'
+    let entry = report.fromLog(line)
+    assert(entry != null)
+    assert([entry.level, entry.message, entry.where, entry.type, entry->time()] == ["error", "request failed", "/books/:id", "KS_INDEX", "2026-12-24T09:12:03Z"])
+    assert(entry.fields == {logger: "http", method: "GET", status: 500, error: "KS_INDEX", route: "/books/:id"})
+    let low = '{"time":"2026-12-24T09:12:03.120Z","level":"warn","message":"slow"}'
+    assert(report.fromLog(low) == null and report.fromLog(low, least: "warn") != null)
+    for text in ["", "09:12:03Z ERROR not saved", '{"level":"error","mess', "[1]", '{"level":"loud","message":"x"}', '{"level":"error"}'] {
+        assert(report.fromLog(text, least: "debug") == null)
+    }
 }
