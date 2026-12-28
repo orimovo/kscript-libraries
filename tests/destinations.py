@@ -235,6 +235,11 @@ def built(env, run, project):
         assert repository + "@" + digest in ran and "${digest" not in ran, ran
         plan(f"{slug}-both", 'image: "' + repository + '@sha256:" + "b"->repeat(64), ' + build.format(repository=repository), error="KS_THROW")
         plan(f"{slug}-neither", "action: target.Action.deploy", error="KS_THROW", names="build:")
+        # A registry name that cannot work is refused by the plan, not by the run.
+        forwarded = {"fly": "FLY_API_TOKEN", "kubernetes": "KUBECONFIG"}[slug]
+        for number, login in enumerate((f'tokenVar: "{forwarded}"', 'tokenVar: "lower"', 'tokenVar: "GHCR_USER"')):
+            wrong = build.format(repository=repository).replace("images.Registry()", f"images.Registry({login})")
+            plan(f"{slug}-login-{number}", wrong, error="KS_THROW")
         plan(f"{slug}-back", 'action: "rollback", ' + build.format(repository=repository), error="KS_THROW", names="image:")
 
 
