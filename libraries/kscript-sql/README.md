@@ -173,6 +173,8 @@ fn move(from: int, to: int, amount: int): bool->atomic() {
 
 Everything the function reads and writes is one change, models included. It is saved when the function returns and undone when it throws, or when the program stops.
 
+⚠️ A read and then a write outside `->atomic()` are two changes. Another caller can write in between, and your write then overwrites theirs.
+
 | | |
 | --- | --- |
 | `atomic(limit: 5s)` | How long it may take, up to 30 seconds. Then it is undone and throws |
