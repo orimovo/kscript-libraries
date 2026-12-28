@@ -447,7 +447,7 @@ fn entry(answer: any): map {
 /// `test.replace(ai.answers, fn(asked: ai.Asked): any => "Tea")`. It returns what one place in the
 /// list of `fake` takes, or null to leave the question to that list. After a tool ran, it is asked
 /// again, with what the tools returned as the messages. `test.calls(ai.answers)` keeps what it was
-/// given. It answers for the program of the test only, and needs a KScript newer than 0.18.0.
+/// given. It answers for the program of the test only, and needs a KScript newer than 0.19.0.
 export fn answers(asked: Asked): any => null
 
 fn offered(asked: Asked) {
