@@ -130,6 +130,9 @@ class Workflow(unittest.TestCase):
             self.assertGreaterEqual(len(commands), 2, job)
             for command in commands:
                 command = command.replace("target/native/kscript-services-linux-x64", "target/native/release/kscript-services")
+                if command.startswith("bash tools/browser_worker.sh run "):
+                    # Branch tests exercise both runtimes in one process.
+                    command = command.removesuffix(' --runtime "$RUNTIME"')
                 self.assertTrue(command in " ".join(branch.split()), f"{command}: not in branch.yml")
         self.assertIn("bash tools/companions.sh", branch)
         # Without the server the typed models are not run on MariaDB, and
@@ -578,6 +581,25 @@ class Released(unittest.TestCase):
             self.assertIn(consumer, self.needs("services"))
         self.assertIn("companion-linux-build", self.needs("programs"))
 
+    def test_browser_workers_keep_the_same_three_engines_and_only_fallback_at_setup(self):
+        script = (ROOT / "tools/browser_worker.sh").read_text()
+        setup, run = script.split("  run)")
+        self.assertIn("install --with-deps chromium firefox webkit", setup)
+        self.assertIn("timeout 90 docker pull", setup)
+        self.assertIn("--network none --cap-drop ALL", setup)
+        self.assertIn("$PWD:/work:ro", setup)
+        self.assertNotIn("install", run)
+        self.assertNotIn("||", run)
+        version = re.search(r"playwright@([0-9.]+)", setup)[1]
+        self.assertRegex(setup, rf"playwright:v{re.escape(version)}-noble@sha256:[0-9a-f]{{64}}")
+        for workflow in ("libraries", "branch"):
+            code = (ROOT / f".github/workflows/{workflow}.yml").read_text()
+            self.assertIn("bash tools/browser_worker.sh prepare", code)
+            self.assertIn("bash tools/browser_worker.sh run tests/live.py", code)
+            if workflow == "branch":
+                self.assertIn("steps.browsers.outcome == 'success'", code)
+                self.assertRegex(code, r"tests/live.py toolchain/target/release/kscript --browser-only\n")
+
     def test_preemptive_workers_prepare_before_exact_artifact_handoff(self):
         sha = "${{ needs.discover.outputs.compiler }}"
         host = ("host-linux-x64-" + sha, "host")
@@ -588,7 +610,7 @@ class Released(unittest.TestCase):
                                                  ("native-desktop-macos-x64", "desktop-intel-window")]),
             "service-relay": ("&service-compiler", [native, host]),
             "service-shards": ("package: redis-server", [native, host, catalog]),
-            "linux-packages": ("install --with-deps chromium firefox webkit", [catalog, host]),
+            "linux-packages": ("bash tools/browser_worker.sh prepare", [catalog, host]),
             "compiler-tests": ("shared-key: compiler-tests", [catalog]),
         }
         for job, (prepare, transfers) in jobs.items():
