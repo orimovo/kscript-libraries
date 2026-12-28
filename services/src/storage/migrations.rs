@@ -161,7 +161,7 @@ fn schema(db: &mut impl Driver) -> Result<String> {
 
 fn record(db: &mut impl Driver, version: usize, checksum: &str) -> Result<()> {
     let hash = schema(db)?;
-    db.own(
+    db.execute(
         RECORD,
         &[
             Value::Int(version as i64),
@@ -175,7 +175,7 @@ fn record(db: &mut impl Driver, version: usize, checksum: &str) -> Result<()> {
 /// The tables as they are now are those of `version`.
 fn place(db: &mut impl Driver, version: usize) -> Result<()> {
     let hash = schema(db)?;
-    db.own(
+    db.execute(
         "UPDATE _kscript_migrations SET schema_hash = $1 WHERE version = $2",
         &[Value::Text(&hash), Value::Int(version as i64)],
     )?;
@@ -424,7 +424,7 @@ impl<'a> Plan<'a> {
                     if let Err(stopped) = run(db, &self.steps[version - 1].down) {
                         return change.stopped(version, stopped);
                     }
-                    db.own(
+                    db.execute(
                         "DELETE FROM _kscript_migrations WHERE version = $1",
                         &[Value::Int(version as i64)],
                     )?;
@@ -532,7 +532,7 @@ impl<'a> Plan<'a> {
                 if rows[(current - 1) * 3 + 2] != format!("t{}", schema(db)?) {
                     return Err(STALE);
                 }
-                db.own(
+                db.execute(
                     "DELETE FROM _kscript_migrations WHERE version = $1",
                     &[Value::Int(current as i64)],
                 )?;

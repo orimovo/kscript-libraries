@@ -53,9 +53,10 @@ From `kscript-services` 0.1.0-rc.44, `database` can be a `mysql://` or `mariadb:
 { "database": "mysql://app:PASSWORD@127.0.0.1:3306/shop" }
 ```
 
-`query`, `execute`, `executeReturning`, `transaction` and `atomic` work, and `migrate`, `rollback` and `verify` with statements you write. `kscript db`, `kscript/migration`, `kscript/orm`, `describe`, `dialect` and `databasePasswordFile` do not yet.
+`query`, `execute`, `executeReturning`, `transaction`, `atomic`, the migration functions, `dialect` (which answers `mysql` for both), `tables`, `columns`, `indexes` and `references` work, and so do [`kscript/migration`](../kscript-migration/README.md#mysql-and-mariadb) and `kscript db`. `kscript/orm`, `describe`, `kscript db adopt` and `databasePasswordFile` do not yet.
 
-- Bind with `?`, not `$1`.
+- Bind with `$1`, `$2` as on the others. `?` works too.
+- A backslash in quoted text is a backslash.
 - A session uses `ANSI` mode, so `"name"` quotes a name and `||` joins text. Values that do not fit are refused, and times are UTC.
 - `executeReturning` needs MariaDB. MySQL has no `RETURNING`.
 - A statement has 5 seconds. One that takes longer ends its session on the server.

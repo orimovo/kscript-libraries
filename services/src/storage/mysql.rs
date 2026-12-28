@@ -33,7 +33,7 @@ const GOODBYE: Duration = Duration::from_secs(2);
 const BINARY: u16 = 63;
 /// Standard quoting and joining, and no value is changed to make it fit.
 const SESSION: &[&str] = &[
-    "SET SESSION sql_mode = 'ANSI,STRICT_ALL_TABLES,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION'",
+    "SET SESSION sql_mode = 'ANSI,STRICT_ALL_TABLES,NO_BACKSLASH_ESCAPES,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION'",
     "SET SESSION time_zone = '+00:00'",
     "SET SESSION innodb_lock_wait_timeout = 3, lock_wait_timeout = 3",
 ];
@@ -438,13 +438,6 @@ impl Driver for Session<'_> {
         timed!(self, conn, execute(conn, text, args))
     }
 
-    fn own(&mut self, text: &str, args: &[Value<'_>]) -> Result<u64> {
-        let text = ["$1", "$2", "$3"]
-            .iter()
-            .fold(text.to_owned(), |text, mark| text.replace(mark, "?"));
-        self.execute(&text, args)
-    }
-
     fn undoable(&self) -> bool {
         false
     }
@@ -588,6 +581,60 @@ async fn answer(conn: &mut Conn, request: Request<'_>) -> Result<Vec<String>> {
     Ok(vec![affected.to_string()])
 }
 
+/// SQLite and PostgreSQL number their values, `$1`. MySQL takes `?` in the
+/// order of the text, so each number becomes one, with its value. Quoted text,
+/// names and comments stay as they are. A text without numbers keeps its `?`.
+fn marked<'a>(text: &str, args: &[Value<'a>]) -> Result<(String, Vec<Value<'a>>)> {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut ordered = Vec::new();
+    let mut used = vec![false; args.len()];
+    let (mut at, mut copied) = (0, 0);
+    // Where the part that starts at `from` ends, after its closing sign.
+    let after = |from: usize, end: &str| {
+        text[from..]
+            .find(end)
+            .map_or(text.len(), |found| from + found + end.len())
+    };
+    while at < bytes.len() {
+        let next = bytes.get(at + 1).copied();
+        match bytes[at] {
+            // A doubled quote closes one part and opens the next.
+            quote @ (b'\'' | b'"' | b'`') => {
+                at = after(at + 1, &char::from(quote).to_string());
+            }
+            b'#' => at = after(at, "\n"),
+            b'-' if next == Some(b'-') && bytes.get(at + 2).is_none_or(u8::is_ascii_whitespace) => {
+                at = after(at, "\n");
+            }
+            b'/' if next == Some(b'*') => at = after(at + 2, "*/"),
+            b'$' if next.is_some_and(|b| b.is_ascii_digit()) => {
+                let digits = bytes[at + 1..]
+                    .iter()
+                    .take_while(|b| b.is_ascii_digit())
+                    .count();
+                let end = at + 1 + digits;
+                let number: usize = text[at + 1..end].parse().map_err(|_| BIND)?;
+                let index = number.checked_sub(1).ok_or(BIND)?;
+                ordered.push(*args.get(index).ok_or(BIND)?);
+                used[index] = true;
+                out.push_str(&text[copied..at]);
+                out.push('?');
+                (at, copied) = (end, end);
+            }
+            _ => at += 1,
+        }
+    }
+    if ordered.is_empty() {
+        return Ok((text.to_owned(), args.to_vec()));
+    }
+    if used.contains(&false) || ordered.len() > usize::from(u16::MAX) {
+        return Err(BIND);
+    }
+    out.push_str(&text[copied..]);
+    Ok((out, ordered))
+}
+
 fn bind(wanted: u16, args: &[Value<'_>]) -> Result<Vec<Cell>> {
     if usize::from(wanted) != args.len() {
         return Err(BIND);
@@ -609,22 +656,24 @@ async fn execute(conn: &mut Conn, text: &str, args: &[Value<'_>]) -> Result<u64>
     if text.contains(';') {
         return Err(INVALID);
     }
-    let statement = conn.prep(text).await.map_err(error)?;
+    let (text, args) = marked(text, args)?;
+    let statement = conn.prep(text.as_str()).await.map_err(error)?;
     if !statement.columns().is_empty() {
         return Err(INVALID);
     }
-    let params = bind(statement.num_params(), args)?;
+    let params = bind(statement.num_params(), &args)?;
     conn.exec_drop(&statement, params).await.map_err(error)?;
     Ok(conn.affected_rows())
 }
 
 async fn query(conn: &mut Conn, text: &str, args: &[Value<'_>]) -> Result<Rows> {
-    let statement = conn.prep(text).await.map_err(error)?;
+    let (text, args) = marked(text, args)?;
+    let statement = conn.prep(text.as_str()).await.map_err(error)?;
     let columns: Vec<Column> = statement.columns().to_vec();
     let names: Vec<String> = columns.iter().map(|c| c.name_str().into_owned()).collect();
     // A statement without columns is refused before it runs.
     let mut out = Rows::new(names.iter().map(String::as_str))?;
-    let params = bind(statement.num_params(), args)?;
+    let params = bind(statement.num_params(), &args)?;
     let mut rows = conn.exec_iter(&statement, params).await.map_err(error)?;
     let mut failed = None;
     while let Some(row) = rows.next().await.map_err(error)? {
