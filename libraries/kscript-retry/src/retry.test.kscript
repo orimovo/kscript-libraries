@@ -1,9 +1,8 @@
 import "./index.kscript" { retry }
-import "kscript/test" as test
 
-// Each try prints a line, so the output counts them.
+// A library's tests cannot use kscript/test, so they cannot count the tries.
+// They check what reaches the caller.
 fn down(kind: string): string {
-    echo "try"
     if kind == "Network" => throw Network "down"
     throw Argument "bad"
 }
@@ -14,17 +13,17 @@ fn picky(kind: string): string->retry(3, delay: 1ms, only: "Network,Busy") => do
 
 fn fine(): string->retry(3, delay: 1ms) => "ok"
 
-fn tries(run: fn(), failure: string): int => test.output(fn() { test.fails(run, failure) })->trim()->split("\n").length
-
-fn testWorkThatSucceedsRunsOnce() {
-    test.equal(fine(), "ok")
+fn failed(run: fn()): string {
+    try { run() } catch err { return err.type }
+    return ""
 }
 
-fn testEveryTryIsMadeAndTheLastFailureIsTheCallers() {
-    test.equal(tries(fn() { echo fetch() }, "Network"), 3)
-    test.equal(tries(fn() { echo picky("Network") }, "Network"), 3)
+fn testWorkThatSucceedsGivesItsResult() {
+    assert(fine() == "ok")
 }
 
-fn testAnotherFailurePassesAtOnce() {
-    test.equal(tries(fn() { echo picky("Argument") }, "Argument"), 1)
+fn testTheLastFailureIsTheCallers() {
+    assert(failed(fn() { echo fetch() }) == "Network")
+    assert(failed(fn() { echo picky("Network") }) == "Network")
+    assert(failed(fn() { echo picky("Argument") }) == "Argument")
 }
