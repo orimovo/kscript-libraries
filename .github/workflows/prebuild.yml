@@ -117,7 +117,7 @@ jobs:
           - { os: macos-15, platform: macos-arm64, role: window }
           - { os: windows-2022, platform: windows-x64, role: window }
           - { os: windows-11-arm, platform: windows-arm64, role: window }
-    runs-on: ${{ matrix.platform == 'macos-x64' && (matrix.role == 'build' || matrix.role == 'window') && 'macos-15' || matrix.os }}
+    runs-on: ${{ matrix.platform == 'macos-x64' && 'macos-15' || matrix.os }}
     timeout-minutes: 35
     env:
       PLATFORM: ${{ matrix.platform }}
@@ -141,16 +141,16 @@ jobs:
         with:
           shared-key: intel-window-tests
           workspaces: desktop
-          save-if: false
+          save-if: true
       - if: "!startsWith(matrix.role, 'window') && (matrix.platform != 'linux-x64' || matrix.role == 'test')"
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
-          shared-key: companions
+          shared-key: ${{ matrix.platform == 'macos-x64' && matrix.role == 'test' && 'intel-companion-tests' || 'companions' }}
           key: ${{ matrix.platform }}
           workspaces: |
             services -> ../target/services
             registry -> ../target/registry
-          save-if: false
+          save-if: ${{ matrix.platform == 'macos-x64' && matrix.role == 'test' }}
       - shell: bash
         run: |
           if [[ "$NATIVE_ROLE" == window ]]; then

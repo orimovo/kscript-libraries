@@ -177,6 +177,7 @@ class Workflow(unittest.TestCase):
         self.assertNotIn("KSCRIPT_CATALOG", relay)
         self.assertEqual(workflow.count("python3 -B examples/relay/check.py"), 2)
         clock = workflow.split("\n  relay-clock:\n")[1].split("\n  services:\n")[0]
+        self.assertIn("ref: ${{ needs.discover.outputs.compiler }}", clock)
         self.assertIn("--cfg kscript_socket_test_clock", clock)
         self.assertIn("--virtual-time", clock)
         self.assertNotIn("upload-artifact", clock)

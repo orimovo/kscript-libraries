@@ -171,7 +171,7 @@ jobs:
            github.ref != 'refs/heads/main' && inputs.compiler == '' && !inputs.stable_editor && inputs.release_sha == '')
         shell: bash
         run: |
-          if ! ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B tools/pr_native.py key >> "$GITHUB_OUTPUT"; then
+          if ! ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B tools/pr_native.py ci-key >> "$GITHUB_OUTPUT"; then
             echo "No native fingerprint. Building locally."
           fi
       - &native-reuse
@@ -186,10 +186,12 @@ jobs:
           preflight-key: ${{ steps.native-key.outputs.key }}
       - &native-install
         id: native-install
-        if: steps.native.outputs.preflight-hit == 'true'
+        if: steps.native.outputs.preflight-hit == 'true' || steps.native-key.outputs.receive == 'true'
         shell: bash
+        env:
+          GH_TOKEN: ${{ steps.native-key.outputs.receive == 'true' && github.token || '' }}
         run: |
-          if ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B tools/pr_native.py install; then
+          if ${{ runner.os == 'Windows' && 'python' || 'python3' }} -I tools/pr_native.py ${{ steps.native-key.outputs.receive == 'true' && 'receive' || 'install' }}; then
             echo "mode=restored" >> "$GITHUB_OUTPUT"
           else
             echo "Invalid native bundle. Building locally."
@@ -282,6 +284,29 @@ jobs:
         if: env.PLATFORM == 'macos-x64' && runner.arch == 'ARM64'
         run: bash tools/intel_target.sh
       - *native-key
+      # Relay the test-only bundle before compiling or restoring the shipped
+      # programs. On a miss wake the native worker to build its own tests.
+      - &harness-restore
+        id: harness
+        if: steps.native-key.outputs.harness != ''
+        uses: orimovo/scurry@v0.3.0-beta.6
+        with:
+          role: preflight
+          preflight: restore
+          preflight-early: true
+          preflight-path: intel-harness.tar
+          preflight-key: ${{ steps.native-key.outputs.harness }}
+      - &harness-miss
+        if: steps.native-key.outputs.harness != '' && steps.harness.outputs.preflight-hit != 'true'
+        run: echo miss > intel-harness.miss
+      - &harness-send
+        if: steps.native-key.outputs.harness != ''
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: intel-${{ steps.native-key.outputs.test-role }}-${{ github.run_attempt }}
+          path: ${{ steps.harness.outputs.preflight-hit == 'true' && 'intel-harness.tar' || 'intel-harness.miss' }}
+          if-no-files-found: error
+          retention-days: 1
       - *native-reuse
       - *native-install
       - &intel-key
@@ -518,6 +543,9 @@ jobs:
       - *desktop-rust
       - *cross-intel
       - *native-key
+      - *harness-restore
+      - *harness-miss
+      - *harness-send
       - *native-reuse
       - *native-install
       - *window-cache
@@ -541,9 +569,6 @@ jobs:
     steps:
       - *desktop-checkout
       - *desktop-rust
-      - *native-key
-      - *native-reuse
-      - *native-install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           # Reuse the populated main-branch cache for Clippy and doctests.
@@ -551,6 +576,9 @@ jobs:
           shared-key: macos-x64-window-desktop
           workspaces: "desktop\ndesktop -> ../target/window"
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - *native-key
+      - *native-reuse
+      - *native-install
       - name: Lint and run desktop unit, integration and documentation tests
         env:
           NATIVE_MODE: ${{ steps.native-install.outputs.mode }}
@@ -1080,7 +1108,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: orimovo/kscript-lang
-          ref: 6d1c57e72e2b60d453cc5f1605ede4d42b1ab1ee
+          # The service and the clock host must agree on reviewed library sources.
+          ref: ${{ needs.discover.outputs.compiler }}
           path: clock-host
           persist-credentials: false
       # Private test host only. Never cache or upload this binary.
