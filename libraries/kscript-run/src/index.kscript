@@ -29,7 +29,9 @@ export interface Setup {
     settings: map, before: list, after: list, health: map, services: map, images: map, database: string,
     destination: map, overrides: map, requirements: list,
     // Whether `restart:` was written, or is the default of the kind.
-    restartSaid?: bool
+    restartSaid?: bool,
+    // The programs that run before a deployment.
+    deploying?: list
 }
 
 /// Deployment command produced by a provider: program, arguments, standard input and required variable names. Validated before use; only the host grants execution. A provider that builds or uploads first gives `{steps: [...]}` instead.
@@ -537,8 +539,13 @@ fn appendSteps(previous: list, extra: list): list {
 }
 
 /// Returns a Setup with lifecycle commands appended to run before and after the process. Each step is a command string or argument list; at most 64 in total.
-export fn steps(self: Setup, before: list? = null, after: list? = null): Setup {
-    return self->merge({before: appendSteps(self.before, before ?? []), after: appendSteps(self.after, after ?? [])})
+/// `deploy` names programs that `kscript deploy` runs before anything is deployed, at most 16, each granted with `--step-exec`.
+export fn steps(self: Setup, before: list? = null, after: list? = null, deploy: list? = null): Setup {
+    let next = self->merge({before: appendSteps(self.before, before ?? []), after: appendSteps(self.after, after ?? [])})
+    if deploy == null { return next }
+    let deploying = appendSteps(self->get("deploying") ?? [], deploy ?? [])
+    if deploying.length > 16 => throw Validation "At most 16 programs run before a deployment"
+    return next->set("deploying", deploying)
 }
 
 // A template that asks for names and prints nothing: `{{if .data.NAME}}{{end}}`, once for each.
@@ -704,5 +711,9 @@ export fn deploy(self: Setup, to: map): Setup {
 export fn plan(name: string, target: Setup): map {
     label(name)
     if not (name === target.name and target.destination.length > 0) => throw Validation "Missing deployment or mismatched target name"
-    return checked(name, target.destination)
+    let destination = checked(name, target.destination)
+    // Around the plan, in a shape that a CLI which does not know it cannot execute:
+    // no check is ever left out without a word.
+    let deploying: list = target->get("deploying") ?? []
+    return deploying.length == 0 ? destination : {deploying: deploying, then: destination}
 }

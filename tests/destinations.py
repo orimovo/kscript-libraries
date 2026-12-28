@@ -240,6 +240,20 @@ def beside(run, project):
         deployed(f"server-wrong-{number}", "provide(postgres)", services, more, error="KS_THROW")
 
 
+def deploying(run, project):
+    """`steps(deploy:)` stands around the plan, wherever it is written in the block."""
+    to = 'context: "test-cluster", namespace: "shop", image: "ghcr.io/acme/shop@sha256:" + "a"->repeat(64), health: "/up"'
+    for number, lines in enumerate((('steps(deploy: [["check", "live"]])', "deploy(to: target(TO))"),
+                                    ("deploy(to: target(TO))", 'steps(deploy: ["check live"])'))):
+        folder = project(f"deploying-{number}", ["kscript/run", "kscript/kubernetes"], (
+            'import "kscript/run" as environment\nimport "kscript/kubernetes" as target\nenvironment staging {\n'
+            '    run(as: site, entry: "web.kscript", port: 8080)\n    '
+            + "\n    ".join(line.replace("TO", to) for line in lines) + "\n}\n"))
+        found = run(folder, "deploy", "--env", "staging", "--plan")
+        assert set(found) == {"deploying", "then"} and found["then"]["program"] == "kubectl", found
+        assert found["deploying"] == ([["check", "live"]] if number == 0 else ["check live"]), found
+
+
 def beside_kubernetes(root, env, run, project):
     """What `provide(..)` starts runs in the cluster too, closed to everything but the application."""
     pin = '"ghcr.io/acme/shop@sha256:" + "b"->repeat(64)'
@@ -474,6 +488,7 @@ def check(cli, root):
     beside(run, project)
     systemd_beside(run, project)
     fly_beside(run, project)
+    deploying(run, project)
     beside_kubernetes(root, env, run, project)
     print(f"{len(SETTINGS)} destinations matched their registrations and dispatched to mocks.")
 
