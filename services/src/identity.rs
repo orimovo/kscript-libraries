@@ -337,7 +337,11 @@ pub(super) fn token() -> Result<String, &'static str> {
 }
 
 pub(super) fn digest(value: &str) -> String {
-    format!("{:x}", Sha256::digest(value.as_bytes()))
+    digest_bytes(value.as_bytes())
+}
+
+pub(super) fn digest_bytes(value: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(value))
 }
 
 fn hash_password(password: &str) -> Result<String, &'static str> {
