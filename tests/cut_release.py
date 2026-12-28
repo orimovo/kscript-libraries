@@ -90,7 +90,7 @@ class Workflow(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
         self.assertIn('"$RELEASE_SHA" != "$GITHUB_SHA"', workflow)
         tag = workflow.split("\n  tag:\n")[1].split("\n  publish:\n")[0]
-        self.assertIn("needs: [libraries, mac-packages, compiler-tests, linux-packages, services, cost, host, desktop, desktop-intel-window, desktop-intel-host, desktop-intel-tests, desktop-intel, programs, versions, companion-linux, typed-servers]", tag)
+        self.assertIn("needs: [libraries, mac-packages, compiler-tests, linux-packages, services, cost, host, desktop, desktop-intel-window, desktop-intel-host, desktop-intel-tests, desktop-intel, programs, versions, companion-linux, typed-servers, relay-real-time]", tag)
         self.assertIn("inputs.release_sha == github.sha", tag)
         self.assertIn("github.ref == 'refs/heads/main'", tag)
 
@@ -104,7 +104,7 @@ class Workflow(unittest.TestCase):
         self.assertEqual(jobs["required"] - jobs["branch"], {
             "discover", "build", "catalog", "programs", "versions", "companions", "cost",
             "mac-package-host", "mac-package-shards", "mac-packages",
-            "service-plan", "service-shards", "service-relay", "relay-clock",
+            "relay-real-time", "service-shards", "service-relay", "relay-clock",
             # branch.yml runs these in the first part of its services job.
             "typed-servers",
             "desktop-intel", "desktop-intel-window", "desktop-intel-host", "desktop-intel-tests",
@@ -164,7 +164,7 @@ class Workflow(unittest.TestCase):
         self.assertIn("name: native-linux-x64", job("service-relay"))
         self.assertIn("name: library-catalog", shards)
         self.assertIn("fail-fast: false", shards)
-        for name, role in (("service-plan", "producer"), ("service-shards", "worker"), ("services", "verify")):
+        for name, role in (("versions", "producer"), ("service-shards", "worker"), ("services", "verify")):
             self.assertIn("uses: orimovo/scurry@beta", job(name))
             self.assertIn(f"role: {role}", job(name))
             self.assertIn("config-file: .scurry/services.yml", job(name))
@@ -172,7 +172,7 @@ class Workflow(unittest.TestCase):
 
     def test_released_and_virtual_relay_are_required(self):
         workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
-        relay = workflow.split("\n  service-relay:\n")[1].split("\n  service-shards:\n")[0]
+        relay = workflow.split("\n  service-relay:\n")[1].split("\n  relay-real-time:\n")[0]
         self.assertNotIn("matrix:", relay)
         self.assertNotIn("KSCRIPT_CATALOG", relay)
         self.assertEqual(workflow.count("python3 -B examples/relay/check.py"), 2)
@@ -181,17 +181,19 @@ class Workflow(unittest.TestCase):
         self.assertIn("--virtual-time", clock)
         self.assertNotIn("upload-artifact", clock)
         self.assertIn("--real-time", relay)
-        self.assertIn("needs: [service-plan, service-shards, service-relay, relay-clock]", workflow)
+        self.assertIn("needs: [versions, service-shards, service-relay, relay-clock]", workflow)
         script = textwrap.dedent(relay.split("      - run: |\n")[1])
-        for code in (0, 5):
-            with self.subTest(code=code), tempfile.TemporaryDirectory() as folder:
+        for code, live in ((0, "false"), (5, "false"), (0, "true"), (5, "true")):
+            with self.subTest(code=code, live=live), tempfile.TemporaryDirectory() as folder:
                 root = Path(folder)
                 for name in ("target/native", "toolchain/target/release", "examples/relay"):
                     (root / name).mkdir(parents=True)
                 (root / "target/native/kscript-services-linux-x64").touch()
                 (root / "toolchain/target/release/kscript").touch()
-                (root / "examples/relay/check.py").write_text(f"raise SystemExit({code})")
-                result = subprocess.run(["bash", "-e", "-c", script], cwd=root, timeout=5)
+                (root / "examples/relay/check.py").write_text(
+                    f"import sys\nassert ('--real-time' in sys.argv) == {live == 'true'}\nraise SystemExit({code})")
+                result = subprocess.run(["bash", "-e", "-c", script], cwd=root, timeout=5,
+                                        env=dict(os.environ, RELAY_REAL_TIME=live))
                 self.assertEqual(result.returncode, code)
 
     def test_a_host_handed_on_is_of_the_compiler_under_test(self):
@@ -542,7 +544,7 @@ class Released(unittest.TestCase):
             setup, consume = self.jobs[job].split("*wait-catalog")
             self.assertIn(prepare, setup)
             self.assertIn("package-catalog", consume)
-        self.assertFalse(self.needs("service-plan"))
+        self.assertFalse(self.needs("versions"))
         self.assertIn("tools/compilers.py gate", self.jobs["discover"])
         for script in ("tests/api_check", "tools/api_check", "tests/builds", "tests/catalog",
                        "tests/programs", "tests/compiler_range", "tests/orm_sql", "tests/compilers"):
@@ -572,9 +574,15 @@ class Released(unittest.TestCase):
         self.assertFalse(self.needs("desktop-intel-window"))
         self.assertEqual(self.needs("desktop-intel-host"), {"discover"})
         self.assertLessEqual({"desktop-intel-window", "desktop-intel-host"}, self.needs("programs"))
-        for name in ("desktop-intel", "desktop-intel-window", "desktop-intel-host"):
+        for name in ("desktop-intel", "desktop-intel-tests"):
             self.assertIn("runs-on: macos-15-intel", self.jobs[name])
-        self.assertIn("PLATFORM: macos-x64", self.jobs["desktop-intel-window"])
+        self.assertIn("runs-on: macos-15\n", self.jobs["desktop-intel-host"])
+        for name in ("desktop-intel-window", "desktop-intel-host"):
+            self.assertIn("*cross-intel", self.jobs[name])
+            self.assertIn("PLATFORM: macos-x64", self.jobs[name])
+        for name in ("desktop-intel-window", "companions"):
+            self.assertIn("github.ref != 'refs/heads/main' && !inputs.stable_editor && !inputs.release_sha && 'macos-15'", self.jobs[name])
+        self.assertIn("matrix.task == 'build' && github.ref", self.jobs["companions"])
         self.assertIn("shared-key: ${{ env.WINDOW_CACHE }}", self.jobs["desktop"])
         self.assertIn("WINDOW_CACHE: macos-x64-window-desktop", self.jobs["desktop-intel-window"])
         self.assertIn("*window-build", self.jobs["desktop-intel-window"])
@@ -586,7 +594,14 @@ class Released(unittest.TestCase):
         self.assertIn("bash tools/test_windows.sh macos-x64 --prebuilt", self.jobs["desktop-intel"])
 
     def test_the_required_check_waits_for_the_same_tests(self):
-        self.assertEqual(self.needs("ci-ok"), self.tests)
+        self.assertEqual(self.needs("ci-ok"), self.tests - {"relay-real-time"})
+        live = self.jobs["relay-real-time"]
+        self.assertIn("if: github.ref == 'refs/heads/main'", live)
+        self.assertIn("steps: *relay-steps", live)
+        self.assertIn("RELAY_REAL_TIME: 'true'", live)
+        self.assertIn("RELAY_REAL_TIME: 'false'", self.jobs["service-relay"])
+        self.assertIn("relay-real-time", self.needs("tag"))
+        self.assertIn("relay-real-time", self.before("publish"))
 
     def test_a_failed_test_cannot_be_passed_over(self):
         self.assertNotIn("continue-on-error", self.workflow)

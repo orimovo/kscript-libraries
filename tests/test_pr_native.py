@@ -26,6 +26,38 @@ class Native(unittest.TestCase):
             read.side_effect = lambda *args: "other SDK" if args[0] == "xcrun" else "version"
             self.assertNotEqual(key, pr_native.key("test", "macos-x64"))
 
+    @unittest.skipIf(sys.platform == "win32", "Apple Silicon stand-in")
+    def test_cross_producers_stage_only_x64_outputs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            env = dict(os.environ, PLATFORM="macos-x64", RUNNER_ARCH="ARM64", RUNNER_OS="macOS",
+                       GITHUB_ENV=str(root / "env"), PATH=f"{root}:/usr/bin:/bin")
+            rustup = root / "rustup"
+            rustup.write_text('#!/bin/sh\n[ "$*" = "target add x86_64-apple-darwin" ]\n')
+            rustup.chmod(0o755)
+            def run(tool, *args):
+                subprocess.run(["bash", ROOT / "tools" / tool, *args], env=env, cwd=root, check=True, timeout=10)
+            run("intel_target.sh")
+            self.assertEqual((root / "env").read_text(), "CARGO_BUILD_TARGET=x86_64-apple-darwin\n")
+            env["CARGO_BUILD_TARGET"] = "x86_64-apple-darwin"
+            cargo = root / "cargo"
+            cargo.write_text('#!/bin/sh\n[ "$1" = build ] && [ "$CARGO_BUILD_TARGET" = x86_64-apple-darwin ]\n')
+            cargo.chmod(0o755)
+            for tool in ("services", "registry", "window", "toolchain"):
+                base = root / ("toolchain/target" if tool == "toolchain" else f"target/{tool}")
+                profile = "debug" if tool == "toolchain" else "release"
+                name = {"window": "kscript-desktop", "toolchain": "kscript"}.get(tool, "kscript-" + tool)
+                for target, content in [("", "arm"), ("x86_64-apple-darwin", "intel")]:
+                    path = base / target / profile / name
+                    path.parent.mkdir(parents=True)
+                    path.write_text(content)
+            run("companions.sh", "build")
+            run("window_program.sh", "macos-x64", "--build-only")
+            run("test_windows.sh", "macos-x64", "--build-only")
+            for tool in ("services", "registry", "desktop"):
+                self.assertEqual((root / f"target-artifacts/kscript-{tool}-macos-x64").read_text(), "intel")
+            self.assertEqual((root / "toolchain/target/debug/kscript").read_text(), "intel")
+
     def test_new_targets_cannot_be_silently_omitted(self):
         target = dict(name="kscript-services", kind=["bin"])
         package = dict(id="services", targets=[target])

@@ -23,7 +23,7 @@ def identity(role):
               read("rustc", "-vV"), read("cargo", "-V"), read("xcodebuild", "-version"),
               read("xcrun", "--show-sdk-version"), read("sw_vers", "-buildVersion"),
               os.environ["RUNNER_ARCH"], os.environ.get("ImageVersion"),
-              {k: v for k, v in os.environ.items() if k.startswith(("CARGO_PROFILE_", "RUSTFLAGS", "MACOSX_DEPLOYMENT_TARGET"))}]
+              {k: v for k, v in os.environ.items() if k.startswith(("CARGO_PROFILE_", "CARGO_BUILD_", "RUSTFLAGS", "MACOSX_DEPLOYMENT_TARGET"))}]
     return "intel-v1-" + role + "-" + hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
 
 

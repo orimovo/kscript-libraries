@@ -9,9 +9,10 @@ jobs:
     permissions:
       actions: write
       pull-requests: read
-    uses: orimovo/scurry/.github/workflows/cleanup.yml@v0.3.0-beta.3
+    uses: orimovo/scurry/.github/workflows/cleanup.yml@v0.3.0-beta.6
     with:
       dry-run: false
+      merged-workflow: libraries.yml
       preflight-workflow: prebuild.yml
       closed-workflow: cancel-closed.yml
       groups: 'libraries.yml: mac-packages services'

@@ -256,14 +256,13 @@ jobs:
       matrix:
         include:
           - { os: ubuntu-24.04-arm, platform: linux-arm64 }
-          # Keep the release-profile tests and the distributable binaries on
-          # independent Intel runners. Both must pass before programs runs.
+          # Run tests on Intel. Cross-compile only on non-publishing branches.
           - { os: macos-15-intel, platform: macos-x64, task: build }
           - { os: macos-15-intel, platform: macos-x64, task: test }
           - { os: macos-15, platform: macos-arm64 }
           - { os: windows-2022, platform: windows-x64 }
           - { os: windows-11-arm, platform: windows-arm64 }
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.platform == 'macos-x64' && matrix.task == 'build' && github.ref != 'refs/heads/main' && !inputs.stable_editor && !inputs.release_sha && 'macos-15' || matrix.os }}
     timeout-minutes: 25
     env:
       RUSTUP_TOOLCHAIN: 1.91.1
@@ -279,6 +278,9 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
       - run: rustup toolchain install 1.91.1 --profile minimal
+      - &cross-intel
+        if: env.PLATFORM == 'macos-x64' && runner.arch == 'ARM64'
+        run: bash tools/intel_target.sh
       - *native-key
       - *native-reuse
       - *native-install
@@ -336,6 +338,7 @@ jobs:
     permissions: &test-host-permissions
       contents: read
       actions: read
+      pull-requests: read
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -352,7 +355,7 @@ jobs:
       - &compiler-key
         id: compiler-key
         if: >-
-          (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/mergify/merge-queue/')) ||
+          (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/mergify/merge-queue/'))) ||
           (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/') &&
            github.ref != 'refs/heads/main' && inputs.compiler == '' && !inputs.stable_editor && inputs.release_sha == '')
         shell: bash
@@ -363,11 +366,12 @@ jobs:
       - &reuse-host
         id: reuse
         if: steps.compiler-key.outputs.key != ''
-        uses: orimovo/scurry@v0.3.0-beta.5
+        uses: orimovo/scurry@v0.3.0-beta.6
         with:
           role: preflight
           preflight: restore
           preflight-early: true
+          preflight-merged: true
           preflight-key: ${{ steps.compiler-key.outputs.key }}
           preflight-path: test-host.tar
       - &install-host
@@ -442,7 +446,7 @@ jobs:
           key: ${{ env.PLATFORM }}
           shared-key: ${{ env.WINDOW_CACHE }}
           workspaces: ${{ env.WINDOW_WORKSPACES || 'desktop' }}
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          save-if: false  # This job also runs a restored compiler.
       - &window-build
         name: Test and build the window program
         shell: bash
@@ -493,18 +497,18 @@ jobs:
           if [[ -n "${checks:-}" ]]; then wait "$checks" || status=$?; fi
           exit "$status"
 
-  # Intel macOS builds the two inputs independently. The exact release
-  # window binary tested below is also the one collected by programs.
+  # Keep publishable binaries native. The Intel GUI runner always receives
+  # the same window executable as programs, including on a cross-build.
   desktop-intel-window:
     permissions: *native-permissions
-    runs-on: macos-15-intel
+    runs-on: ${{ github.ref != 'refs/heads/main' && !inputs.stable_editor && !inputs.release_sha && 'macos-15' || 'macos-15-intel' }}
     timeout-minutes: 40
     env:
       RUSTUP_TOOLCHAIN: 1.95.0
       NATIVE_ROLE: window
       PLATFORM: macos-x64
       INTEL_ROLE: window
-      INTEL_TARGETS: target/window/release
+      INTEL_TARGETS: ${{ github.ref != 'refs/heads/main' && !inputs.stable_editor && !inputs.release_sha && 'target/window/x86_64-apple-darwin/release' || 'target/window/release' }}
       # Retain the Intel release dependencies as well as the test build.
       # Include the old desktop job ID to reuse its main-branch cache.
       WINDOW_CACHE: macos-x64-window-desktop
@@ -512,6 +516,7 @@ jobs:
     steps:
       - *desktop-checkout
       - *desktop-rust
+      - *cross-intel
       - *native-key
       - *native-reuse
       - *native-install
@@ -554,14 +559,16 @@ jobs:
   desktop-intel-host:
     permissions: *test-host-permissions
     needs: discover
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 40
     env:
+      PLATFORM: macos-x64
       SCURRY_HOST_PROFILE: desktop
       RUSTUP_TOOLCHAIN: 1.95.0
     steps:
       - *desktop-checkout
       - *desktop-rust
+      - *cross-intel
       - *desktop-source
       - *compiler-key
       - *reuse-host
@@ -875,13 +882,14 @@ jobs:
           NODE_PATH="$RUNNER_TEMP/browser/node_modules" python3 -B tests/live.py toolchain/target/release/kscript --browser-only --runtime "$RUNTIME"
 
   # Enumerate from the existing service script while its binaries build.
-  service-plan:
+  # Publish the plan before checking versions so workers can start immediately.
+  versions:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 13
     steps:
-      - &service-source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: orimovo/scurry@beta
         with:
@@ -889,15 +897,36 @@ jobs:
           group: services
           config-file: .scurry/services.yml
 
-  # Run the real pairing and five-minute idle assertions as soon as both
-  # binaries exist. They neither use the catalogue nor share a test store.
+      - run: test -z "$(git ls-files '*.vsix')"
+      - run: python3 -B tests/api_check.py
+      # An old call must not build and do something else. On main too: a tag
+      # waits for this run's tests, not for those of a pull request.
+      - run: python3 -B tools/api_check.py
+      - run: python3 -B tests/builds.py
+      - run: python3 -B tests/catalog.py
+      - run: python3 -B tests/programs.py
+      - run: python3 -B tests/compiler_range.py
+      - run: python3 -B tests/orm_sql.py
+      - run: python3 -B tests/compilers.py
+      - run: python3 -B tests/releases.py
+      - run: python3 -B tests/cut_release.py
+      - run: python3 -B tests/images.py
+      - run: python3 -B tools/images.py --check
+      - run: python3 -B tools/releases.py
+
+  # The released compiler runs scaled deadlines alongside the virtual boundary checks.
   service-relay:
     needs: discover
     permissions: *test-host-permissions
     runs-on: ubuntu-24.04
     timeout-minutes: 35
-    steps:
-      - *service-source
+    env:
+      RELAY_REAL_TIME: 'false'
+    steps: &relay-steps
+      - &service-source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
       - &service-compiler
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -928,8 +957,19 @@ jobs:
           chmod +x toolchain/target/release/kscript*
           chmod 700 target/native/kscript-services-linux-x64
           args=()
-          if [[ "$GITHUB_REF" == refs/heads/main ]]; then args+=(--real-time); fi
+          if [[ "$RELAY_REAL_TIME" == true ]]; then args+=(--real-time); fi
           python3 -B examples/relay/check.py toolchain/target/release/kscript target/native/kscript-services-linux-x64 "${args[@]}"
+
+  # Publication still requires five real minutes of inactivity on this commit.
+  relay-real-time:
+    if: github.ref == 'refs/heads/main'
+    needs: discover
+    permissions: *test-host-permissions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      RELAY_REAL_TIME: 'true'
+    steps: *relay-steps
 
   service-shards:
     needs: discover
@@ -1059,7 +1099,7 @@ jobs:
           python3 -B examples/relay/check.py clock-host/target/debug/kscript target/native/kscript-services-linux-x64 --virtual-time
 
   services:
-    needs: [service-plan, service-shards, service-relay, relay-clock]
+    needs: [versions, service-shards, service-relay, relay-clock]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -1111,35 +1151,10 @@ jobs:
         working-directory: toolchain
         run: python3 -B tools/deployed.py --kscript target/release/kscript --backends fast
 
-  versions:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 8
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - run: test -z "$(git ls-files '*.vsix')"
-      - run: python3 -B tests/api_check.py
-      # An old call must not build and do something else. On main too: a tag
-      # waits for this run's tests, not for those of a pull request.
-      - run: python3 -B tools/api_check.py
-      - run: python3 -B tests/builds.py
-      - run: python3 -B tests/catalog.py
-      - run: python3 -B tests/programs.py
-      - run: python3 -B tests/compiler_range.py
-      - run: python3 -B tests/orm_sql.py
-      - run: python3 -B tests/compilers.py
-      - run: python3 -B tests/releases.py
-      - run: python3 -B tests/cut_release.py
-      - run: python3 -B tests/images.py
-      - run: python3 -B tools/images.py --check
-      - run: python3 -B tools/releases.py
-
   # The one check the shared Mergify queue requires (orimovo/mergify-config).
   ci-ok:
     if: always()
-    needs: [discover, build, catalog, companion-linux-build, companion-linux, companions, host, desktop, desktop-intel-window, desktop-intel-host, desktop-intel-tests, desktop-intel, programs, mac-package-host, mac-package-shards, mac-packages, libraries, compiler-tests, linux-packages, service-plan, service-shards, service-relay, relay-clock, services, typed-servers, cost, versions]
+    needs: [discover, build, catalog, companion-linux-build, companion-linux, companions, host, desktop, desktop-intel-window, desktop-intel-host, desktop-intel-tests, desktop-intel, programs, mac-package-host, mac-package-shards, mac-packages, libraries, compiler-tests, linux-packages, service-shards, service-relay, relay-clock, services, typed-servers, cost, versions]
     permissions:
       actions: read
     runs-on: ubuntu-24.04
@@ -1160,7 +1175,7 @@ jobs:
 
   tag:
     # A version tag is never moved, so it waits for every test.
-    needs: [libraries, mac-packages, compiler-tests, linux-packages, services, cost, host, desktop, desktop-intel-window, desktop-intel-host, desktop-intel-tests, desktop-intel, programs, versions, companion-linux, typed-servers]
+    needs: [libraries, mac-packages, compiler-tests, linux-packages, services, cost, host, desktop, desktop-intel-window, desktop-intel-host, desktop-intel-tests, desktop-intel, programs, versions, companion-linux, typed-servers, relay-real-time]
     if: (github.event_name == 'push' || inputs.stable_editor || inputs.release_sha == github.sha) && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 5

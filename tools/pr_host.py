@@ -32,7 +32,10 @@ def compiler_key(profile="packages"):
         env.setdefault("CARGO_PROFILE_RELEASE_LTO", "off")
         env.setdefault("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "16")
     key = hashlib.sha256(json.dumps(env, sort_keys=True).encode())
-    for command in (["git", "rev-parse", "HEAD"], ["rustc", "-vV"], ["cargo", "-Vv"]):
+    commands = [["git", "rev-parse", "HEAD"], ["rustc", "-vV"], ["cargo", "-Vv"]]
+    if env.get("CARGO_BUILD_TARGET") == "x86_64-apple-darwin":
+        commands.extend([["xcodebuild", "-version"], ["xcrun", "--show-sdk-version"]])
+    for command in commands:
         key.update(subprocess.check_output(command, cwd="toolchain"))
     return f"libraries-host-{profile}-" + key.hexdigest()
 

@@ -7,7 +7,7 @@ ext=""
 if [[ "$RUNNER_OS" == Windows ]]; then ext=.exe; fi
 # Linux x64 can ship the Debian binaries to the service tests while
 # Ubuntu runs its own release-profile tests in a separate job. Intel macOS
-# also splits these builds, both on the same native platform.
+# runs its tests natively and can cross-build the tools on Apple Silicon.
 case ${1:-all} in
   all) ;;
   build|test) [[ "$PLATFORM" == linux-x64 || "$PLATFORM" == macos-x64 ]] || exit 2 ;;
@@ -34,6 +34,7 @@ if [[ ${1:-all} != test ]]; then
       RUSTUP_TOOLCHAIN='' bash tools/debian12.sh cargo "$toolchain" "${build[@]:1}" --target-dir "$built"
     else
       "${build[@]}" --target-dir "$native"
+      if [[ -n ${CARGO_BUILD_TARGET:-} ]]; then built="$native/$CARGO_BUILD_TARGET"; fi
     fi
     cp "$built/release/kscript-$tool$ext" "target-artifacts/kscript-$tool-$PLATFORM$ext"
   done
