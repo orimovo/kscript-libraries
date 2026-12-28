@@ -120,6 +120,8 @@ class Workflow(unittest.TestCase):
                                       "steps.native-install.outputs.mode == 'restored')) && '--build-only' || '' }}", "")
             section = section.replace('bash tools/window_program.sh "$PLATFORM" --check-only) &', '')
             commands = set(re.findall(r"(?:cargo (?:test|build|clippy)|bash tools/\w+\.sh) .*?(?= - | \(| \w+: | \|\| |$)", section))
+            # The Windows shards run on no other system.
+            commands = {c for c in commands if not c.startswith("bash tools/kscript_tool.sh windows_packages ")}
             if job == "services":
                 from scurry_services import COMMAND
                 commands.add(" ".join(COMMAND))
@@ -215,7 +217,7 @@ class Workflow(unittest.TestCase):
         self.assertIn("RUNTIME: ${{ matrix.runtime }}", linux)
         windows = job("libraries")
         self.assertIn("'[0,1,2,3]' || '[-1]'", windows)
-        self.assertIn("tools/windows_packages.py verify", windows)
+        self.assertIn("tools/kscript_tool.sh windows_packages verify", windows)
         self.assertIn("if: matrix.suite == 'packages'", linux)
         self.assertIn("if: matrix.suite == 'browsers'", linux)
         branch = (ROOT / ".github/workflows/branch.yml").read_text().split("\n  libraries:\n")[1].split("\n  service-build:\n")[0]
@@ -396,8 +398,9 @@ python3() {
         self.assertIn("name: service-tests-${{ needs.service-build.outputs.attempt }}", services)
 
     def test_each_part_of_the_service_tests_has_a_job(self):
-        from service_parts import WORKERS
-        parts = [str(i) for i in range(1, WORKERS + 1)]
+        planner = (ROOT / "tools/service_parts.kscript").read_text()
+        workers = int(re.search(r"let workers = (\d+)", planner)[1])
+        parts = [str(i) for i in range(1, workers + 1)]
         branch = (ROOT / ".github/workflows/branch.yml").read_text()
         matrix = re.search(r"(?m)^        part: \[(.*)\]$", branch)[1]
         self.assertCountEqual(matrix.split(", "), parts)

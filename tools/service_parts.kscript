@@ -1,0 +1,36 @@
+// Place the slowest service checks first on the lightest of six Linux runners.
+//   bash tools/kscript_tool.sh service_parts "$(cat tools/service_times.txt)"
+// The word is the recorded seconds, `SECONDS NAME` a line. Only test_services.sh
+// selects the checks to run. Prints `WORKER NAME` for each.
+
+fn main(times: string) {
+    let workers = 6
+    var costs: map = {}
+    var groups: map = {}
+    for line in times->lines() {
+        let parts = line->split(" ")
+        if parts.length < 2 => throw "Bad service timing: {line}"
+        let seconds = parts[0]->toInt()
+        let name = parts->slice(1)->join(" ")
+        if name in groups => throw "Duplicate service timing for {name}"
+        // Keep both checks on the runner that downloads Meilisearch.
+        let images = parts[1] in ["tests/real_images.py", "tests/search_server.py"]
+        let group = images ? "images" : name
+        costs[group] = (group in costs ? costs[group] : 0) + (seconds > 1 ? seconds : 1)
+        groups[name] = group
+    }
+    var loads: list<int> = []
+    for worker in 0..workers { loads->push(0) }
+    var assigned: map = {}
+    // The sort is stable: equal costs stay in the order of their names.
+    let ordered = costs->keys()->sortBy(fn(key) => key)->sortBy(fn(key) => 0 - costs[key])
+    for group in ordered {
+        var lightest = 0
+        for worker in 1..workers {
+            if loads[worker] < loads[lightest] { lightest = worker }
+        }
+        assigned[group] = lightest + 1
+        loads[lightest] = loads[lightest] + costs[group]
+    }
+    for name, group in groups { echo "{assigned[group]} {name}" }
+}
