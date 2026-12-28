@@ -76,6 +76,7 @@
 2 tests/storage.py --entry storage-everyday.test.kscript
 2 tests/storage.py --entry storage-fake.test.kscript
 2 tests/storage.py --entry storage-fields.test.kscript
+1 tests/storage.py --entry storage-hashed.test.kscript
 1 tests/storage.py --entry storage-hooks.test.kscript
 2 tests/storage.py --entry storage-many.test.kscript
 0 tests/storage.py --entry storage-model.test.kscript

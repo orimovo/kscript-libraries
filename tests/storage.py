@@ -29,6 +29,30 @@ def written(source):
     return source
 
 
+UNHASHED = """import "kscript/sql" as sql
+import "kscript/orm" as orm
+import "kscript/migration" as migration
+import "kscript/database" as database
+
+orm User { id: orm.Id, password: hidden string(hashed) }
+assert(database.migrate([database.tables([User])]) == 1)
+fn made(): string {
+    let row = User->create(password: "correct horse battery") catch Unavailable => return "password refused"
+    return "password written"
+}
+echo "{made()} {User->count()}"
+"""
+
+
+MISTYPED = """import "kscript/sql" as sql
+import "kscript/orm" as orm
+
+type Password with [string] RULES
+orm User { id: orm.Id, password: hidden Password(hashed) }
+echo User.table
+"""
+
+
 def check(cli, provider, work, name="storage.test.kscript", nested=False):
     deps = {}
     for slug in ("service", "sql", "orm", "migration", "database"):
@@ -45,6 +69,12 @@ def check(cli, provider, work, name="storage.test.kscript", nested=False):
             shutil.copytree(ROOT / "libraries" / f"kscript-{slug}", work / f"kscript-{slug}")
             newer.loosen(work / f"kscript-{slug}")
             deps[f"kscript/{slug}"] = {"path": f"kscript-{slug}"}
+    # A hashed field is made by the provider, which has a grant of its own for it.
+    hashes = 'import "kscript/crypto"' in source
+    if hashes:
+        shutil.copytree(ROOT / "libraries" / "kscript-crypto", work / "kscript-crypto")
+        newer.loosen(work / "kscript-crypto")
+        deps["kscript/crypto"] = {"path": "kscript-crypto", "service": True}
     service = Path(shutil.copy2(provider, work))
     config = work / "kscript-services.json"
     config.touch(mode=0o600)
@@ -80,7 +110,10 @@ def check(cli, provider, work, name="storage.test.kscript", nested=False):
     command("lock")
     command("check")
     chain = command("tree", "--why", "kscript/service")
-    assert [step["package"] for step in chain["chain"]][-2:] == ["kscript/sql", "kscript/service"], chain
+    # The shortest chain to the service: kscript/orm asks it for the hash of a
+    # hashed field, and a program without the ORM reaches it through kscript/sql.
+    near = "kscript/crypto" if hashes else "kscript/orm" if 'import "kscript/orm"' in source else "kscript/sql"
+    assert [step["package"] for step in chain["chain"]][-2:] == [near, "kscript/service"], chain
     command("run", error="KS_GRANT")
     command("build", "--out", standalone)
     denied = invoke(standalone)
@@ -100,11 +133,24 @@ def check(cli, provider, work, name="storage.test.kscript", nested=False):
             assert "Sort" in plan and "JIT:" not in plan, plan
         databases["PostgreSQL"] = postgres
     for name, database in databases.items():
-        config.write_text(json.dumps({"database": database}), encoding="utf-8")
+        config.write_text(json.dumps({"database": database, "crypto": hashes}), encoding="utf-8")
         assert command("run", *grant)["output"] == "storage passed"
         native = invoke(standalone, *grant)
         assert native.returncode == 0 and native.stdout == "storage passed\n", native
         print(f"{name} storage passed on locked VM and standalone")
+
+    if hashes:
+        # Without the grant nothing is written, neither as text nor as anything else.
+        config.write_text(json.dumps({"database": str(work / "plain.db")}), encoding="utf-8")
+        entry.write_text(UNHASHED, encoding="utf-8")
+        command("lock")
+        assert command("run", *grant)["output"] == "password refused 0"
+        print("A hashed field without the crypto grant wrote nothing")
+        # A type that would refuse the hash is refused before there is a row.
+        for rules in ("{ max: 64 }", "{ lower }", "{ pattern: \"[a-z0-9 ]+\" }", "{ min: 120 }"):
+            entry.write_text(MISTYPED.replace("RULES", rules), encoding="utf-8")
+            command("lock")
+            command("run", error="KS_THROW")
 
     config.write_text("{}", encoding="utf-8")
     imports = 'import "kscript/sql" as sql\nimport "kscript/orm" as orm\n'

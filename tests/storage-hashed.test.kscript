@@ -1,0 +1,109 @@
+import "kscript/sql" as sql
+import "kscript/orm" as orm
+import "kscript/migration" as migration
+import "kscript/database" as database
+import "kscript/crypto" as crypto
+
+// A hashed field holds a hash of what was written, never the text.
+type Password with [string] { trim, min: 12, max: 200 }
+orm User { id: orm.Id, name: string, password: hidden Password(hashed), code: hidden string?(hashed) = null }
+orm Seen { id: orm.Id, line: string }
+orm Login(saving: watched) { id: orm.Id, password: hidden string(hashed) }
+
+fn text(value: any): string => value->isHidden() ? value->reveal() : value
+
+// A hook sees what the caller gave, before it is hashed.
+fn watched(values: map) {
+    if values->get("password", null) != null { Seen->create(line: text(values["password"])) }
+}
+
+let plan = [database.tables([User, Seen, Login])]
+assert(database.migrate(plan) == 1)
+
+fn kept(id: int): string {
+    let rows = sql.query("SELECT password AS p FROM users WHERE id = $1", params: [id])
+    return rows.rows[0].p
+}
+fn matches(id: int, password: string): bool => crypto.verifyPassword(password, kept(id))
+
+let first = "correct horse battery"
+let second = "staple battery horse"
+let ann = User->create(name: "ann", password: first)
+assert(kept(ann.id)->startsWith("$argon2id$") and not kept(ann.id)->contains(first))
+assert(ann.password->isHidden() and ann.password->reveal() == kept(ann.id))
+assert(matches(ann.id, first) and not matches(ann.id, second))
+assert((User->find(ann.id) ?? throw ModelError "gone").password->reveal() == kept(ann.id))
+
+let login = Login->create(password: first)
+assert(Seen->pluck(.line) == [first] and crypto.verifyPassword(first, text(login.password)))
+let renewed = Login->update(login.id, password: second)
+assert(Seen->orderBy(.id)->pluck(.line) == [first, second] and crypto.verifyPassword(second, text(renewed.password)))
+
+// A null stays null, and a second field is hashed by itself.
+assert(ann.code == null)
+let coded = User->update(ann.id, code: "1234")
+assert(coded.code != null and crypto.verifyPassword("1234", text(coded.code)))
+
+// Saving a record that was read keeps the hash, however old the record is.
+let before = kept(ann.id)
+assert(User->save(ann->set("name", "anne")).name == "anne" and kept(ann.id) == before)
+assert(User->update(ann.id, password: second).name == "anne" and matches(ann.id, second))
+let changed = kept(ann.id)
+assert(User->save(ann->set("name", "ann")).name == "ann" and kept(ann.id) == changed)
+assert(User->dirty(User->find(ann.id) ?? throw ModelError "gone") == [])
+
+// Saving never takes a new one, so it is not lost without a word.
+fn saved(id: int, password: string): string {
+    let found = User->find(id) ?? throw ModelError "gone"
+    let row = User->save(found->set("password", password)) catch ModelError => return "{err.path} {err.code}"
+    return "written"
+}
+assert(saved(ann.id, first) == "password hashed_field" and kept(ann.id) == changed)
+
+// A hash is never taken as given.
+fn given(what: string, id: int, hash: string): string {
+    if what == "create" { let row = User->create(name: "eve", password: hash->slice(0, 60)) catch Validation => return "{err.errors[0].path} {err.errors[0].code}" }
+    if what == "update" { let row = User->update(id, code: hash) catch Validation => return "{err.errors[0].path} {err.errors[0].code}" }
+    if what == "all" { let n = User->where(id: id)->updateAll(code: hash) catch Validation => return "{err.errors[0].path} {err.errors[0].code}" }
+    return "written"
+}
+assert(given("create", ann.id, changed) == "password hashed")
+assert(given("update", ann.id, changed) == "code hashed" and given("all", ann.id, changed) == "code hashed")
+assert(User->count() == 1 and kept(ann.id) == changed)
+
+// The writes of many rows hash too.
+assert(User->where(id: ann.id)->updateAll(password: first) == 1 and matches(ann.id, first))
+let claimed = User->where(name: "ann")->claim(1, name: "taken", password: second)
+assert(claimed.length == 1 and matches(ann.id, second))
+let made = User->fake(2)
+for user in made => assert(kept(user.id)->startsWith("$argon2id$"))
+
+// No condition reads a hash, so a password cannot be looked up by it.
+fn asked(what: string, password: string): string {
+    if what == "where" { let n = User->where(password: password)->count() catch ModelError => return "refused" }
+    if what == "findBy" { let row = User->findBy(name: "ann", password: password) catch ModelError => return "refused" }
+    if what == "test" { let n = User->where(.code == "1234")->count() catch ModelError => return "refused" }
+    if what == "order" { let n = User->orderBy(.password)->count() catch ModelError => return "refused" }
+    return "answered"
+}
+for what in ["where", "findBy", "test", "order"] => assert(asked(what, first) == "refused")
+assert(User->where(.code != null)->count() == 3 and User->where(.code == null)->count() == 0)
+
+// The table has no CHECK from the rules of the password: a hash is longer.
+assert(not User->schema(sql.dialect())->contains("<= 200"))
+
+// What a model cannot say about a hashed field.
+fn built(item: orm.Model): string => item->schema("sqlite")
+fn ruledBy(item: orm.Model): string => built(item->rules([".p", ".q", "=="]))
+fn declared(what: string): string {
+    if what == "plain" { let m = built(orm.model("a", {id: orm.Field.integer, p: orm.Field.text})->set("hashing", ["p"])) catch ModelError => return "refused" }
+    if what == "number" { let m = built(orm.model("a", {id: orm.Field.integer, p: orm.Field.integer})->set("hidden", ["p"])->set("hashing", ["p"])) catch ModelError => return "refused" }
+    if what == "unique" { let m = built(orm.model("a", {id: orm.Field.integer, p: orm.Field.text})->set("hidden", ["p"])->set("hashing", ["p"])->set("unique", ["p"])) catch ModelError => return "refused" }
+    if what == "index" { let m = built(orm.model("a", {id: orm.Field.integer, p: orm.Field.text})->set("hidden", ["p"])->set("hashing", ["p"])->set("indexes", [["p"]])) catch ModelError => return "refused" }
+    if what == "rule" { let m = ruledBy(orm.model("a", {id: orm.Field.integer, p: orm.Field.text, q: orm.Field.text})->set("hidden", ["p"])->set("hashing", ["p"])) catch ModelError => return "refused" }
+    return "declared"
+}
+for what in ["plain", "number", "unique", "index", "rule"] => assert(declared(what) == "refused")
+
+assert(sql.rollback(migration.plan(plan, sql.dialect())).ok)
+echo "storage passed"
