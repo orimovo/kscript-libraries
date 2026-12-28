@@ -59,6 +59,7 @@ fn checkService(name: string, spec: map, secrets: list<string>) {
     if not (ids.length == 2 and ids->count(fn(id) => id.length > 0 and id.length <= 6 and id->containsOnly("0123456789") and id != "0") == 2) => throw Deployment "Run {name} as a user and group by number, not as root"
     let data: string = spec->get("data") ?? ""
     if data != "" { path(data) }
+    if data == "/run" or (data + "/")->startsWith("/run/secrets/") => throw Deployment "{name} keeps its data elsewhere than where its passwords are"
     for folder in spec->get("temp") ?? [] { path(folder) }
     for pair in spec->get("ports") ?? [] {
         let ends: list<string> = pair->split(":")
@@ -72,7 +73,10 @@ fn checkService(name: string, spec: map, secrets: list<string>) {
         for end in ["_PASSWORD", "_SECRET", "_TOKEN", "_KEY"] {
             if key->endsWith(end) => throw Deployment "{key} would show its value in the process list. Name it in secretFiles:"
         }
-        if value->type() != "string" or value.length > 1000 or value->contains("\n") => throw Deployment "Expected one line of text for {key}"
+        if value->type() != "string" or value.length > 1000 or value->contains("\n") or value->contains("\r") => throw Deployment "Expected one line of text for {key}"
+        let authority = value->after("://")->before("/")->before("?")->before("#")
+        let user = authority->split("@")
+        if (user.length > 1 and authority->before("@")->contains(":")) or value->lower()->contains("password=") => throw Deployment "{key} would show a password in the process list. Name it in secretFiles:"
     }
     for key, value in spec->get("secretFiles") ?? {} {
         if not (key.length > 0 and key.length <= 128 and key->containsOnly("ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789")) => throw Deployment "Invalid variable name for {name}"
@@ -80,7 +84,7 @@ fn checkService(name: string, spec: map, secrets: list<string>) {
     }
     for words in [spec->get("command") ?? [], spec->get("ready") ?? []] {
         if words.length > 32 => throw Deployment "A command of {name} has at most 32 words"
-        for word in words { if word->type() != "string" or word.length > 2000 => throw Deployment "Expected text in a command of {name}" }
+        for word in words { if word->type() != "string" or word.length > 2000 or word->contains("\r") => throw Deployment "Expected text in a command of {name}" }
     }
 }
 

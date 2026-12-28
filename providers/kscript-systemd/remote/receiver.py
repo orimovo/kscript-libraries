@@ -106,8 +106,14 @@ def validate(policy):
 
 def words(value):
     require(isinstance(value, list) and len(value) <= 32)
-    require(all(isinstance(word, str) and len(word) <= 2000 and "\0" not in word for word in value))
+    require(all(isinstance(word, str) and len(word) <= 2000 and not set("\0\r") & set(word) for word in value))
     return value
+
+
+def holds_password(text):
+    """An address with a password in it, which the process list would show."""
+    authority = re.split("[/?#]", text.partition("://")[2], maxsplit=1)[0]
+    return ":" in authority.rpartition("@")[0] or "password=" in text.lower()
 
 
 def validate_services(policy):
@@ -123,6 +129,7 @@ def validate_services(policy):
         require(re.fullmatch("([1-9][0-9]{0,5}[MGmg])?", spec.get("memory", "")))
         data = spec.get("data", "")
         require(data == "" or re.fullmatch(FOLDERS, data))
+        require(data != "/run" and not (data + "/").startswith("/run/secrets/"))
         require(all(re.fullmatch(FOLDERS, folder) for folder in words(spec.get("temp", []))))
         for pair in words(spec.get("ports", [])):
             require(re.fullmatch("[1-9][0-9]{0,4}:[1-9][0-9]{0,4}", pair))
@@ -134,7 +141,7 @@ def validate_services(policy):
             for variable, value in spec.get(key, {}).items():
                 require(re.fullmatch("[A-Z_][A-Z_0-9]{0,127}", variable) and isinstance(value, str))
         for variable, value in spec.get("variables", {}).items():
-            require(len(value) <= 1000 and "\n" not in value and "\0" not in value)
+            require(len(value) <= 1000 and not set("\0\r\n") & set(value) and not holds_password(value))
             require(not variable.endswith(("_PASSWORD", "_SECRET", "_TOKEN", "_KEY")))
         # Only what the receiver makes itself goes to a service.
         require(set(spec.get("secretFiles", {}).values()) <= set(policy["secrets"]))
@@ -144,6 +151,20 @@ def validate_services(policy):
 
 def container(policy, name):
     return f"{policy['unit']}-{name}"
+
+
+def network(policy):
+    """One network for each application, so no other container is beside its services."""
+    return f"{policy['unit']}-private"
+
+
+def ensure_network(policy):
+    def docker(*args):
+        return subprocess.run([DOCKER, "network", *args, network(policy)], env=ENV, timeout=60, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+
+    # Two services start at once, so one that another just made is no failure.
+    require(docker("inspect") or docker("create", "--driver", "bridge") or docker("inspect"))
 
 
 def secret_values(policy, wanted):
@@ -169,7 +190,8 @@ def run_arguments(policy, name):
     this = container(policy, name)
     private = RUNTIME / this
     command = [DOCKER, "run", "--rm", "--name", this, "--pull", "never", "--user", spec["user"],
-               "--cap-drop", "ALL", "--security-opt", "no-new-privileges"]
+               "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--network", network(policy),
+               "--pids-limit", "1024", "--log-driver", "local", "--log-opt", "max-size=10m", "--log-opt", "max-file=3"]
     if spec.get("readOnly", True):
         command.append("--read-only")
     for folder in spec.get("temp", []):
@@ -210,6 +232,7 @@ def run_service(policy, name):
     validate(policy)
     prepare(policy, name)
     command = run_arguments(policy, name)
+    ensure_network(policy)
     # One that a crash left behind has the name.
     subprocess.run([DOCKER, "rm", "--force", container(policy, name)], env=ENV, timeout=60, stdin=subprocess.DEVNULL,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

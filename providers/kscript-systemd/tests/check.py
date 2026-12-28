@@ -9,7 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 PACKAGE = Path(__file__).resolve().parents[1]
@@ -111,7 +111,9 @@ echo environment.deploy("staging", target->set("services", beside)).input
     broken = [
         {"image": "store:latest"}, {"user": "0:0"}, {"user": "root"}, {"ports": ["0.0.0.0:1:1"]}, {"data": "data"},
         {"variables": {"STORE_PASSWORD": "open"}}, {"secretFiles": {"STORE_PASSWORD_FILE": "OTHER"}},
-        {"privileged": True}, {"volumes": ["/:/host"]},
+        {"privileged": True}, {"volumes": ["/:/host"]}, {"data": "/run/secrets"},
+        {"variables": {"STORE_URL": "postgres://app:open@db/shop"}}, {"variables": {"STORE_URL": "db?password=open"}},
+        {"variables": {"STORE_USER": "app\r"}},
     ]
     for change in broken:
         entry.write_text(source + f"""
@@ -159,9 +161,20 @@ def beside(receiver, folder, policy):
     named = dict(policy, services={"store": store})
     receiver.validate(named)
     for change in [{"image": "store:latest"}, {"user": "0:0"}, {"ports": ["8080:1"]}, {"data": "/a/../b"},
-                   {"variables": {"STORE_TOKEN": "x"}}, {"secretFiles": {"F": "OTHER"}}, {"privileged": True}]:
+                   {"variables": {"STORE_TOKEN": "x"}}, {"secretFiles": {"F": "OTHER"}}, {"privileged": True},
+                   {"data": "/run/secrets"}, {"data": "/run"}, {"variables": {"STORE_URL": "postgres://app:open@db/shop"}},
+                   {"variables": {"STORE_URL": "db?Password=open"}}, {"variables": {"A": "x\r"}}, {"command": ["a\r"]}]:
         refused(receiver.validate, dict(policy, services={"store": dict(store, **change)}))
     refused(receiver.validate, dict(policy, services={"--privileged": store}))
+    receiver.validate(dict(policy, services={"store": dict(store, variables={"STORE_URL": "http://app@db:80/a?b=c"})}))
+    # The application's own network is made when it is missing, and kept when it is there.
+    for answers, made in (([1, 0], ["inspect", "create"]), ([0], ["inspect"]), ([1, 1, 0], ["inspect", "create", "inspect"])):
+        with patch.object(receiver.subprocess, "run", side_effect=[Mock(returncode=code) for code in answers]) as run:
+            receiver.ensure_network(named)
+        assert [call.args[0][2] for call in run.call_args_list] == made
+        assert all(call.args[0][-1] == "shop-private" for call in run.call_args_list)
+    with patch.object(receiver.subprocess, "run", return_value=Mock(returncode=1)):
+        refused(receiver.ensure_network, named)
     text = receiver.units(named)
     assert "# shop-store.service" in text and "Requires=shop-store.service" in text
     assert "ExecStart=/usr/local/libexec/kscript-systemd --run store" in text.splitlines()
@@ -177,6 +190,9 @@ def beside(receiver, folder, policy):
         command = receiver.run_arguments(here, "store")
         assert not any(value in word for word in command)
         assert command[command.index("--publish") + 1] == "127.0.0.1:5432:5432"
+        # Only this application's network, never the one every other container is on.
+        assert command.count("--network") == 1 and command[command.index("--network") + 1] == "shop-private"
+        assert command[command.index("--pids-limit") + 1] == "1024" and "max-size=10m" in command
         for word in ["--read-only", "--cap-drop", "no-new-privileges", "shop-store-data:/var/lib/store"]:
             assert word in command
         assert command[-3:] == [store["image"], "serve", "$HOME;id"] and "--privileged" not in command
