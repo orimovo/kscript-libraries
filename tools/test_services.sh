@@ -7,6 +7,11 @@ set -euo pipefail
 source tools/test_list.sh
 cli=$1
 service=$2
+# A MariaDB and a MySQL that one part has beside it. Only the runs at the end
+# use them, so that no other test shares their databases.
+mysql=${KSCRIPT_TEST_MYSQL:-}
+mysql84=${KSCRIPT_TEST_MYSQL84:-}
+unset KSCRIPT_TEST_MYSQL KSCRIPT_TEST_MYSQL84
 if [[ -z "${KSCRIPT_SERVICE_LIST:-}" ]]; then
   chmod 700 "$service"
 fi
@@ -75,7 +80,7 @@ python3 -B tests/service_reads.py "$cli" "$service"
 # With a Redis server of its own beside the file and PostgreSQL.
 redis=(python3 -B tests/redis_server.py python3 -B)
 python3 -B tests/redis.py "$cli" "$service"
-for entry in relations many where targets everyday model tables plans atomic changes stamps queries fields checked search fake dates email hooks native; do
+for entry in relations many where targets everyday model tables plans atomic changes stamps queries fields checked search fake dates email hooks native compared hashed; do
   python3 -B tests/storage.py "$cli" "$service" --entry "storage-$entry.test.kscript"
 done
 python3 -B tests/storage.py "$cli" "$service" --entry storage-claim.test.kscript --nested-loops
@@ -186,4 +191,7 @@ python3 -B tests/board.py "$cli" "$service"
 if ! parallel_part queues; then readme_examples; fi
 python3 -B tests/delivery.py "$cli" "$service"
 python3 -B tests/window.py "$cli" "$service"
+if [[ -n "${mysql:-}${mysql84:-}" ]]; then
+  KSCRIPT_TEST_MYSQL="${mysql:-}" KSCRIPT_TEST_MYSQL84="${mysql84:-}" command bash tools/test_servers.sh "$cli" "$service"
+fi
 exit "$images"

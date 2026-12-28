@@ -198,7 +198,7 @@ ui.window("Player", state, view, width: 400, height: 90,
 | `frame` | Value |
 | --- | --- |
 | `titlebar` | `system`, `border` for the edge without a title bar, or `none`. Without a title bar the empty parts of the window move it |
-| `taskbar` | `false` leaves it out of the taskbar on Windows. macOS and Linux ignore it |
+| `taskbar` | `false` leaves it out of the taskbar on Windows. On macOS, on the first window of a program, it leaves the program out of the Dock and the task switcher. Linux ignores it |
 | `icon` | A PNG for the window. macOS shows it in the dock |
 | `scheme`, `system` | `light` or `dark`, and the look of another system |
 | `minWidth`, `minHeight`, `maxWidth`, `maxHeight`, `resizable`, `minimizable`, `maximizable` | What the person can change |

@@ -90,7 +90,7 @@ class Workflow(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
         self.assertIn('"$RELEASE_SHA" != "$GITHUB_SHA"', workflow)
         tag = workflow.split("\n  tag:\n")[1].split("\n  publish:\n")[0]
-        self.assertIn("needs: [libraries, mac-packages, compiler-tests, linux-packages, services, cost, host, desktop, desktop-intel-window, desktop-intel-host, desktop-intel-tests, desktop-intel, programs, versions, companion-linux]", tag)
+        self.assertIn("needs: [libraries, mac-packages, compiler-tests, linux-packages, services, cost, host, desktop, desktop-intel-window, desktop-intel-host, desktop-intel-tests, desktop-intel, programs, versions, companion-linux, typed-servers]", tag)
         self.assertIn("inputs.release_sha == github.sha", tag)
         self.assertIn("github.ref == 'refs/heads/main'", tag)
 
@@ -105,6 +105,8 @@ class Workflow(unittest.TestCase):
             "discover", "build", "catalog", "programs", "versions", "companions", "cost",
             "mac-package-host", "mac-package-shards", "mac-packages",
             "service-plan", "service-shards", "service-relay", "relay-clock",
+            # branch.yml runs these in the first part of its services job.
+            "typed-servers",
             "desktop-intel", "desktop-intel-window", "desktop-intel-host", "desktop-intel-tests",
             "host", "ci-ok", "tag", "publish", "companion-linux-build", "compiler-tests", "linux-packages"})
         for job in ("libraries", "services", "desktop"):
@@ -120,6 +122,8 @@ class Workflow(unittest.TestCase):
                                       "steps.native-install.outputs.mode == 'restored')) && '--build-only' || '' }}", "")
             section = section.replace('bash tools/window_program.sh "$PLATFORM" --check-only) &', '')
             commands = set(re.findall(r"(?:cargo (?:test|build|clippy)|bash tools/\w+\.sh) .*?(?= - | \(| \w+: | \|\| |$)", section))
+            # The Windows shards run on no other system.
+            commands = {c for c in commands if not c.startswith("bash tools/kscript_tool.sh windows_packages ")}
             if job == "services":
                 from scurry_services import COMMAND
                 commands.add(" ".join(COMMAND))
@@ -128,6 +132,9 @@ class Workflow(unittest.TestCase):
                 command = command.replace("target/native/kscript-services-linux-x64", "target/native/release/kscript-services")
                 self.assertTrue(command in " ".join(branch.split()), f"{command}: not in branch.yml")
         self.assertIn("bash tools/companions.sh", branch)
+        # Without the server the typed models are not run on MariaDB, and
+        # nothing says so.
+        self.assertIn("KSCRIPT_TEST_MYSQL: ${{ matrix.part == 1 && 'mysql://", branch)
 
     def test_linux_companion_tests_gate_merge_and_release(self):
         source = (ROOT / ".github/workflows/libraries.yml").read_text()
@@ -135,10 +142,21 @@ class Workflow(unittest.TestCase):
             return re.search(rf"(?ms)^  {name}:$(.*?)(?=^  [\w-]+:$|\Z)", source)[1]
         self.assertIn("bash tools/companions.sh build", job("companion-linux-build"))
         self.assertIn("bash tools/companions.sh test", job("companion-linux"))
+        # Without the server the MySQL tests are passed over without a word.
+        branch = (ROOT / ".github/workflows/branch.yml").read_text()
+        for workflow in (job("companion-linux"), branch):
+            self.assertIn("image: mariadb:11.8@sha256:", workflow)
+            self.assertIn("KSCRIPT_TEST_MYSQL: mysql://", workflow)
         for gate in ("tag", "ci-ok"):
             required = re.search(r"needs: \[(.*?)\]", job(gate))[1].split(", ")
             self.assertIn("companion-linux", required)
             self.assertIn("services", required)
+            self.assertIn("typed-servers", required)
+        servers = job("typed-servers")
+        self.assertIn("bash tools/test_servers.sh", servers)
+        for wanted in ("image: mariadb:11.8@sha256:", "image: mysql:8.4@sha256:",
+                       "KSCRIPT_TEST_MYSQL: mysql://", "KSCRIPT_TEST_MYSQL84: mysql://"):
+            self.assertIn(wanted, servers)
         shards = job("service-shards")
         self.assertIn("needs: discover", shards)
         for anchor in ("service-compiler", "service-native", "service-host"):
@@ -215,7 +233,7 @@ class Workflow(unittest.TestCase):
         self.assertIn("RUNTIME: ${{ matrix.runtime }}", linux)
         windows = job("libraries")
         self.assertIn("'[0,1,2,3]' || '[-1]'", windows)
-        self.assertIn("tools/windows_packages.py verify", windows)
+        self.assertIn("tools/kscript_tool.sh windows_packages verify", windows)
         self.assertIn("if: matrix.suite == 'packages'", linux)
         self.assertIn("if: matrix.suite == 'browsers'", linux)
         branch = (ROOT / ".github/workflows/branch.yml").read_text().split("\n  libraries:\n")[1].split("\n  service-build:\n")[0]
@@ -368,8 +386,10 @@ python3() {
             for flags in ("", "--tls "):
                 prefix = f"-B tests/redis_server.py {flags}{command} "
                 expected.extend([prefix + "--exact " + lock, prefix + "redis:: jobs:: shared:: --skip " + lock])
+            # The identity tests again, with their sessions in Redis.
+            expected.append(f"-B tests/redis_server.py {command} identity::")
             self.assertEqual(run(mode), (0, expected))
-            for fail in range(1, 5):
+            for fail in range(1, 6):
                 self.assertEqual(run(mode, fail), (7, expected[:fail]))
             for count in (0, 2):
                 self.assertNotEqual(run(mode, count=count)[0], 0)
@@ -396,8 +416,9 @@ python3() {
         self.assertIn("name: service-tests-${{ needs.service-build.outputs.attempt }}", services)
 
     def test_each_part_of_the_service_tests_has_a_job(self):
-        from service_parts import WORKERS
-        parts = [str(i) for i in range(1, WORKERS + 1)]
+        planner = (ROOT / "tools/service_parts.kscript").read_text()
+        workers = int(re.search(r"let workers = (\d+)", planner)[1])
+        parts = [str(i) for i in range(1, workers + 1)]
         branch = (ROOT / ".github/workflows/branch.yml").read_text()
         matrix = re.search(r"(?m)^        part: \[(.*)\]$", branch)[1]
         self.assertCountEqual(matrix.split(", "), parts)

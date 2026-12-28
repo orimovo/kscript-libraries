@@ -67,6 +67,31 @@ environment shop {
 
 Set `DEPLOY_ROOT` to the full path of the project and give `--pass-env DEPLOY_ROOT`. Compose builds from that folder, so list `**/.env*` in `.dockerignore`. The first run makes the volumes, and `docker compose down` keeps them. `kscript make docker` writes such a file for a project. The first build can take longer than the 300 seconds of one deployment. Run it again then: Docker keeps the finished steps.
 
+### Develop in a container
+
+`develop: true` runs the project in Docker as it is on your machine. Nothing is compiled: the image holds the compiler, and the project is mounted read-only. The services of `provide(..)` run beside it.
+
+```kscript
+import "kscript/run" as environment
+import "kscript/docker" as docker
+import "kscript/server" as server
+
+environment dev {
+    run(as: site, entry: "main.kscript", port: 8000)
+    deploy(to: docker(develop: true, build: server.recipe(server.Build(
+        repository: "docker.io/local/dev", entry: "main.kscript",
+        base: "docker.io/library/debian@sha256:" + "a"->repeat(64),
+        compiler: {version: "0.18.0", sha256: "c"->repeat(64)}
+    ), port: 8000, develop: true)))
+}
+```
+
+Run `kscript deploy dev --exec "$(realpath "$(command -v docker)")" --pass-env DEPLOY_ROOT`, and run it again after you save: ⚠️ nothing reloads in a container, so each run starts the application again. The program runs with `--locked`, and with `--env none` unless the build names an `environment`.
+
+The project needs a `.secrets` folder, which may be empty. Without one, Docker does not start the container.
+
+⚠️ The container reads the whole project folder, `.env` files and `.git` too. Only the `.secrets` folder at its top is covered, not one in a subfolder. Use it on your own machine, not on a server.
+
 ### Deploy from a run environment
 
 With a compiler that lowers deployment destinations ([F13](https://github.com/orimovo/kscript-lang/blob/main/docs/elegant-blocks.md#f13--deploy-inside-the-environment-block)), declare the target inside a [`kscript/run`](../../libraries/kscript-run/README.md) environment: `environment staging { run(as: site, entry: "web.kscript", port: 8080) deploy(to: docker(image: pin)) }`. `docker(...)` lowers to `docker.destination(setup: ..., image: ...)`, which renders the setup built so far. The plan matches a registration with the same settings. A child environment must repeat `deploy`.

@@ -1,7 +1,7 @@
 //! The outbox and the thread that sends from it. The link, the sender and the
 //! text come from the operator's configuration, never from a call: an imported
 //! package must not be able to mail a code that leads to a server of its own.
-use super::{Purpose, address, digest, is_token, private_directory};
+use super::{Place, Purpose, address, db::Db, digest, is_token, private_directory};
 use crate::{
     client,
     mail::{Mailer, Note, Outcome, Person},
@@ -89,6 +89,7 @@ struct Texts {
     passkey_added: Option<Text>,
     passkey_removed: Option<Text>,
     passkey_recovered: Option<Text>,
+    outside_added: Option<Text>,
 }
 
 impl Settings {
@@ -148,6 +149,7 @@ impl Settings {
                 &texts.passkey_added,
                 &texts.passkey_removed,
                 &texts.passkey_recovered,
+                &texts.outside_added,
             ]
             .into_iter()
             .all(|t| text(t, false));
@@ -186,14 +188,14 @@ impl Mail {
         settings: Settings,
         mailer: Option<Arc<Mailer>>,
         dir: &Path,
-        database: &Path,
+        store: &Place,
     ) -> Result<Self, &'static str> {
         settings.check()?;
         let sender = mailer
             .map(|mailer| {
                 let sender = Sender {
                     dir: dir.to_owned(),
-                    database: database.to_owned(),
+                    store: store.clone(),
                     mailer,
                 };
                 let (wake, woken) = mpsc::channel();
@@ -272,6 +274,11 @@ impl Mail {
                 "Your account at {site} has a new passkey",
                 "The link for a lost passkey was used, and your account at {site} has a new one. Everybody who was signed in is signed out. If this was not you, someone reads your mail: tell the people who run {site}.",
             ),
+            Purpose::OutsideAdded => (
+                &texts.outside_added,
+                "A new way to sign in to {site}",
+                "An account of another service was connected to your account at {site}, and can now sign in to it. If this was not you, sign in, disconnect it on your account page and sign out everywhere.",
+            ),
         };
         own.as_ref()
             .map_or((subject, text), |own| (&own.subject, &own.text))
@@ -321,6 +328,7 @@ fn composed(
         Purpose::PasskeyAdded => "passkey-added-v1",
         Purpose::PasskeyRemoved => "passkey-removed-v1",
         Purpose::PasskeyRecovered => "passkey-recovered-v1",
+        Purpose::OutsideAdded => "outside-added-v1",
     };
     let mut message = json!({
         "kind": kind, "address": to, "expiresAt": (now + seconds) * 1000
@@ -502,14 +510,16 @@ fn read(path: &Path) -> Option<Value> {
 /// sends a message.
 struct Sender {
     dir: PathBuf,
-    database: PathBuf,
+    store: Place,
     mailer: Arc<Mailer>,
 }
 
 impl Sender {
     fn run(&self, woken: &mpsc::Receiver<()>) {
+        // A server keeps one connection. A file is opened for each pass.
+        let mut open = None;
         loop {
-            self.pass();
+            self.pass(&mut open);
             match woken.recv_timeout(POLL) {
                 Err(mpsc::RecvTimeoutError::Disconnected) => return,
                 _ => while woken.try_recv().is_ok() {},
@@ -517,8 +527,20 @@ impl Sender {
         }
     }
 
-    fn pass(&self) {
-        let mut open = None;
+    fn open(&self) -> Option<Db> {
+        if self.store.on_server() {
+            return Db::server(&self.store.server()).ok();
+        }
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+        Connection::open_with_flags(&self.store.url, flags)
+            .ok()
+            .map(Db::from)
+    }
+
+    fn pass(&self, open: &mut Option<Db>) {
+        if !self.store.on_server() {
+            *open = None;
+        }
         for (path, purpose, key, claimed) in files(&self.dir) {
             // Read again for each message: sending the one before took time.
             let now = seconds();
@@ -531,8 +553,7 @@ impl Sender {
                 continue;
             }
             if open.is_none() {
-                let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW;
-                open = Connection::open_with_flags(&self.database, flags).ok();
+                *open = self.open();
             }
             let Some(live) = open
                 .as_ref()
@@ -587,7 +608,7 @@ impl Sender {
     }
 }
 
-fn live(db: &Connection, purpose: Purpose, key: &str, message: &Value) -> Option<bool> {
+fn live(db: &Db, purpose: Purpose, key: &str, message: &Value) -> Option<bool> {
     let (sql, value) = match purpose {
         Purpose::Reset => (
             "SELECT EXISTS(SELECT 1 FROM password_resets WHERE digest=?1 AND expires_at>unixepoch())",

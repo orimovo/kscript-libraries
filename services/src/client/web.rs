@@ -3,6 +3,8 @@
 //! so a name cannot answer one way to the check and another to the request.
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use std::{
+    sync::Arc,
+    collections::BTreeSet,
     error::Error,
     fmt,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs, UdpSocket},
@@ -112,9 +114,36 @@ impl Resolve for Public {
     }
 }
 
+/// The resolver of listed origins where some are asked over plain HTTP. Such a
+/// name must lead to private addresses only. Other names are not judged here.
+pub(super) struct Beside(pub(super) Arc<BTreeSet<String>>);
+
+impl Resolve for Beside {
+    fn resolve(&self, name: Name) -> Resolving {
+        if self.0.contains(&name.as_str().to_ascii_lowercase()) {
+            return Public(|ip| crate::redis::near(ip, true)).resolve(name);
+        }
+        Public(|_| true).resolve(name)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_beside_the_program_has_to_lead_to_private_addresses() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let beside = Beside(Arc::new(BTreeSet::from(["localhost".to_owned()])));
+        let ask = |name: &str| runtime.block_on(beside.resolve(name.parse().unwrap()));
+        assert!(ask("localhost").is_ok_and(|found| found.into_iter().all(|a| a.ip().is_loopback())));
+        // A public address for such a name refuses it, whatever it was before.
+        let refused = Beside(Arc::new(BTreeSet::from(["93.184.216.34".to_owned()])));
+        assert!(runtime.block_on(refused.resolve("93.184.216.34".parse().unwrap())).is_err());
+    }
 
     #[test]
     fn the_addresses_of_this_machine_are_its_own() {

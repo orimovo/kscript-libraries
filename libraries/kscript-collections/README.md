@@ -27,6 +27,7 @@ echo squares->take(3)                                 // [0, 4, 16]
 | list | `combinations(size)`, `permutations()`, `percentile(percent)` |
 | map | `deepMerge(more)` |
 | string | `padStart(width, fill)`, `padEnd(width, fill)`, `stripPrefix(text)`, `stripSuffix(text)`, `urlEncode()` |
+| string | `graphemes()`: the characters as a reader sees them |
 | string | `snakeCase()`, `kebabCase()`, `camelCase()`, `pascalCase()` |
 | int | `fromCodePoint()`, `bitAnd(other)`, `bitOr(other)` |
 

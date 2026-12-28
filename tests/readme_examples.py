@@ -55,7 +55,7 @@ INVENTORY = {
     "desktop": 3,
     "desktop-app": 0,
     "dev": 0,
-    "docker": 3,
+    "docker": 4,
     "docs": 0,
     "docs-site": 1,
     "document": 9,
@@ -64,7 +64,7 @@ INVENTORY = {
     "graph": 6,
     "html": 2,
     "http": 4,
-    "i18n": 4,
+    "i18n": 5,
     "ide": 0,
     "invoice": 2,
     "io": 8,
@@ -91,7 +91,7 @@ INVENTORY = {
     "nginx": 1,
     "oidc": 0,
     "openapi": 2,
-    "orm": 12,
+    "orm": 13,
     "pdf": 4,
     "policy": 1,
     "postgres": 1,
@@ -355,6 +355,9 @@ def exercise(cli, version, ahead, service, root, case, code, first):
             config = {}
         if case.startswith("crypto:"):
             config = {"crypto": True}
+        # A hashed field is made by the provider.
+        if case.startswith("orm:") and "(hashed)" in code:
+            config["crypto"] = True
         if case.startswith(("event:", "queue:", "job:", "mail:", "schedule:")):
             config = {"jobs": str(db)}
         if case.startswith("mail:"):
@@ -391,6 +394,11 @@ def exercise(cli, version, ahead, service, root, case, code, first):
         for name in ("git", "sort"):
             grants += ["--exec", f"{name}={Path(shutil.which(name)).resolve()}"]
         grants += ["--read", app]
+    if case == "i18n:5":
+        folder = app / "translations"
+        folder.mkdir()
+        (folder / "messages.json").write_text('{"en": {"hi": "Hello"}}', encoding="utf-8")
+        grants = ["--read", app]
     if case == "report:2":
         (app / "logs").mkdir()
         grants = ["--edit", app / "logs"]

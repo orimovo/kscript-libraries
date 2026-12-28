@@ -79,10 +79,16 @@ fn a_store_that_cannot_write_tells_nobody_who_has_an_account() {
     let mut auth = store.all();
     register(&mut auth, JO);
     // What a full disk does: reading works, and a new row does not.
-    store.sql(
-        "CREATE TRIGGER full_codes BEFORE INSERT ON codes BEGIN SELECT RAISE(FAIL,'full'); END;
-         CREATE TRIGGER full_resets BEFORE INSERT ON password_resets BEGIN SELECT RAISE(FAIL,'full'); END;",
-    );
+    store.sql(match crate::identity::testing::server() {
+        None => {
+            "CREATE TRIGGER full_codes BEFORE INSERT ON codes BEGIN SELECT RAISE(FAIL,'full'); END;
+             CREATE TRIGGER full_resets BEFORE INSERT ON password_resets BEGIN SELECT RAISE(FAIL,'full'); END;"
+        }
+        Some(_) => {
+            "ALTER TABLE codes ADD CHECK (false) NOT VALID;
+             ALTER TABLE password_resets ADD CHECK (false) NOT VALID;"
+        }
+    });
     let visitor = guest(&mut auth);
     for email in [JO, "nobody@example.test"] {
         assert_eq!(
@@ -115,9 +121,8 @@ fn a_deleted_account_is_gone_from_the_file_too() {
         let session = sign_in(&mut auth, &email, phrase(), "");
         let draft = format!("draft of {id}");
         call(&mut auth, &["auth.values.put", &session.0, "draft", &draft]).unwrap();
-        let hash: String = Connection::open(store.file())
-            .unwrap()
-            .query_row("SELECT password_hash FROM users WHERE id=?1", [id], |r| {
+        let hash: String = crate::identity::testing::raw(store.file())
+            .query_row("SELECT password_hash FROM users WHERE id=?1", [id.parse::<i64>().unwrap()], |r| {
                 r.get(0)
             })
             .unwrap();
@@ -127,6 +132,10 @@ fn a_deleted_account_is_gone_from_the_file_too() {
             app(&store, &mut auth, "delete", &[id]).unwrap();
         }
         gone.extend([email, name, fact, draft, hash]);
+    }
+    // A server keeps its own journal, which only its operator clears.
+    if crate::identity::testing::server().is_some() {
+        return;
     }
     // The provider still runs, so this also looks at its journal.
     for entry in fs::read_dir(&store.root).unwrap() {
@@ -190,6 +199,10 @@ fn a_crash_leaves_no_message_behind() {
 
 #[test]
 fn a_clock_that_jumps_back_locks_nobody_out_and_keeps_nothing_alive() {
+    // Changes session rows. `kept_sessions` covers the same in Redis.
+    if crate::identity::testing::sessions() {
+        return;
+    }
     let store = Store::new();
     let mut auth = store.all();
     register(&mut auth, JO);

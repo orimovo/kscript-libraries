@@ -65,6 +65,22 @@ struct Config {
     #[serde(skip)]
     database_log: String,
     identity: Option<String>,
+    /// For an `identity` on a PostgreSQL server: the file with the password
+    /// that its address leaves out, the authority of its certificate, and a
+    /// name that keeps the stores of several sites apart.
+    #[serde(rename = "identityPasswordFile")]
+    identity_password_file: Option<String>,
+    #[serde(rename = "identityCa")]
+    identity_ca: Option<String>,
+    #[serde(rename = "identityName")]
+    identity_name: Option<String>,
+    /// A Redis or Valkey server for the sessions of `identity`.
+    #[serde(rename = "identitySessions")]
+    identity_sessions: Option<String>,
+    #[serde(rename = "identitySessionsCa")]
+    identity_sessions_ca: Option<String>,
+    #[serde(rename = "identitySessionsPasswordFile")]
+    identity_sessions_password_file: Option<String>,
     /// The shortest new password, 8 to 15. Only this file sets it.
     #[serde(rename = "passwordMinimum")]
     password_minimum: Option<usize>,
@@ -89,6 +105,9 @@ struct Config {
     visits: Option<String>,
     #[serde(deserialize_with = "object")]
     codes: Option<identity::Lifetimes>,
+    /// How long a sign-in lasts when the program does not say.
+    #[serde(deserialize_with = "object")]
+    sessions: Option<identity::Sessions>,
     #[serde(deserialize_with = "object")]
     tokens: Option<identity::TokenLimits>,
     #[serde(deserialize_with = "object")]
@@ -216,6 +235,9 @@ fn config(path: &Path) -> Result<Config, &'static str> {
     {
         return Err("configuration");
     }
+    if settings.sessions.is_some() && settings.identity.is_none() {
+        return Err("configuration");
+    }
     Ok(settings)
 }
 
@@ -232,6 +254,16 @@ impl Services {
                 "jobsPasswordFile",
                 c.jobs.as_mut(),
                 c.jobs_password_file.take(),
+            ),
+            (
+                "identityPasswordFile",
+                c.identity.as_mut(),
+                c.identity_password_file.take(),
+            ),
+            (
+                "identitySessionsPasswordFile",
+                c.identity_sessions.as_mut(),
+                c.identity_sessions_password_file.take(),
             ),
             (
                 "redisPasswordFile",
@@ -255,6 +287,23 @@ impl Services {
         if accounts && c.identity.is_none() {
             return Err("configuration");
         }
+        if (c.identity_ca.is_some()
+            || c.identity_name.is_some()
+            || c.identity_sessions.is_some())
+            && c.identity.is_none()
+        {
+            return Err("configuration");
+        }
+        if c.identity_sessions_ca.is_some() && c.identity_sessions.is_none() {
+            return Err("configuration");
+        }
+        // Scripts of the application reach every key of their user.
+        if let (Some(redis), Some(sessions)) = (&c.redis, &c.identity_sessions)
+            && redis.scripts()
+            && redis::same(&redis.url, sessions)
+        {
+            return Err("configuration");
+        }
         if c.database_ca.is_some() && c.database.is_none() {
             return Err("configuration");
         }
@@ -271,7 +320,11 @@ impl Services {
         // provider keeps for itself.
         let shared = c.shared.as_ref();
         for database in c.database.iter().chain(databases.values()) {
-            if [c.jobs.as_ref(), shared.and_then(|s| s.url.as_ref())]
+            if [
+                c.identity.as_ref(),
+                c.jobs.as_ref(),
+                shared.and_then(|s| s.url.as_ref()),
+            ]
                 .into_iter()
                 .flatten()
                 .chain(jobs_named.values())
@@ -327,10 +380,14 @@ impl Services {
             true if c.database.is_none() => return Err("configuration"),
             true => Some(storage::Log::open(c.database_log.into())?),
         };
+        // `allowPlainHttp` of the application. The host alone sets this name.
+        let plain: Vec<String> = std::env::var("KSCRIPT_ALLOW_PLAIN_HTTP")
+            .map(|listed| listed.lines().map(str::to_owned).collect())
+            .unwrap_or_default();
         let client = if c.origins.is_empty() && !c.any_public_origin && c.proxy.is_none() {
             None
         } else {
-            let mut client = client::Client::open(&c.origins)?;
+            let mut client = client::Client::open_in(&c.origins, c.private_network, &plain)?;
             if let Some(address) = &c.proxy {
                 client = client.through(address, sign_in)?;
             }
@@ -374,12 +431,20 @@ impl Services {
         };
         let identity = c
             .identity
-            .as_deref()
-            .map(|path| {
-                identity::Identity::open(path, c.auth_throttle.unwrap_or_default())?
+            .map(|url| {
+                let place = identity::Place {
+                    url,
+                    ca: c.identity_ca,
+                    name: c.identity_name,
+                    private: c.private_network,
+                    sessions: c.identity_sessions,
+                    sessions_ca: c.identity_sessions_ca,
+                };
+                identity::Identity::open_at(place, c.auth_throttle.unwrap_or_default())?
                     .with_recovery_outbox(c.recovery_outbox.as_deref())?
                     .with_accounts(c.accounts, account_mail, c.codes)?
                     .with_passkeys(c.passkeys)?
+                    .with_sessions(c.sessions)?
                     .with_tokens(c.tokens)?
                     .with_password_minimum(c.password_minimum)
             })
@@ -396,7 +461,10 @@ impl Services {
             databases,
             redis_named,
             jobs_named,
-            buckets: c.buckets.map(bucket::Buckets::open).transpose()?,
+            buckets: c
+                .buckets
+                .map(|buckets| bucket::Buckets::open(buckets, c.private_network, &plain))
+                .transpose()?,
             identity,
             oidc,
             mail,
@@ -540,9 +608,17 @@ impl Services {
         match domain {
             "desktop" => self.desktop.as_ref().ok_or("denied")?.call(args),
             "auth" => self.identity.as_mut().ok_or("denied")?.call(args),
+            // These end in the sessions of the identity store.
+            "oidc"
+                if ["oidc.signIn", "oidc.connect", "oidc.links", "oidc.disconnect"]
+                    .contains(&args[0].as_str()) =>
+            {
+                let oidc = self.oidc.as_mut().ok_or("denied")?;
+                self.identity.as_mut().ok_or("denied")?.outside(oidc, args)
+            }
             "oidc" => self.oidc.as_mut().ok_or("denied")?.call(
                 args,
-                self.identity.as_mut().ok_or("denied")?.connection_mut(),
+                self.identity.as_ref().ok_or("denied")?.connection(),
             ),
             "crypto" if self.crypto => identity::crypto(args),
             "queue" if matches!(args, [op] if op == "queue.held" || op == "queue.holding") => {
@@ -640,6 +716,7 @@ fn serve(
         };
         wire::write(&mut output, job?.run(services))?;
         if services.database.as_ref().is_some_and(|db| db.lost())
+            || services.identity.as_ref().is_some_and(|store| store.lost())
             || services.jobs.as_ref().is_some_and(|jobs| jobs.lost())
             || services.shared.as_ref().is_some_and(|state| state.lost())
             || services.databases.values().any(|db| db.lost())

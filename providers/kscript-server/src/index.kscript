@@ -583,7 +583,7 @@ export fn policy(target: Environment): string {
 }
 
 // The release whose `remote/receiver.py` belongs to this planner.
-fn release(): string => "server/v0.6.2"
+fn release(): string => "server/v0.6.4"
 
 /// The shell lines that install the receiver on a server, with the policy of the target. Read them,
 /// then run them there. Nothing is run here.
@@ -676,9 +676,12 @@ fn provider(build: Build, services: Services, user: string): list<string> {
 }
 
 /// The Dockerfile of a build, for `docker(build:)` of kscript/docker. The application listens on `port`, each of
-/// `folders` is a volume of its own, and `reads` has the names that it finds in its environment.
-export fn recipe(build: Build, port: SitePort = 0, folders: list<string>? = null, reads: list<string>? = null): string {
+/// `folders` is a volume of its own, and `reads` has the names that it finds in its environment. With `develop`
+/// nothing is compiled: the image holds the compiler and runs `entry` from the project, which `docker(develop: true)`
+/// of kscript/docker puts in `projectFolder`.
+export fn recipe(build: Build, port: SitePort = 0, folders: list<string>? = null, reads: list<string>? = null, develop: bool = false): string {
     checkBuild(build)
+    if develop and (build.entry == "" or build.compiler == null or texts(build.command).length > 0) => throw Deployment "develop runs an entry with a compiler, and no command of your own"
     for key in texts(reads) { variable(key) }
     var volumes = {}
     for folder in texts(folders) {
@@ -688,11 +691,14 @@ export fn recipe(build: Build, port: SitePort = 0, folders: list<string>? = null
     let services = build.services
     if services != null and texts(services.stores).length > 0 { kept(services, texts(folders)) }
     // No command line names the platform here, and the programs in it fit one CPU.
-    return dockerfile(build, Container(build: build, port: port, volumes: volumes), texts(reads))->replace("FROM " + build.base, "FROM --platform=" + build.platform + " " + build.base)
+    return dockerfile(build, Container(build: build, port: port, volumes: volumes), texts(reads), develop)->replace("FROM " + build.base, "FROM --platform=" + build.platform + " " + build.base)
 }
 
+/// Where an image of `develop` finds the project.
+export const projectFolder: string = "/app/source"
+
 // `reads` has the names that the application finds in its environment.
-fn dockerfile(build: Build, spec: Container, reads: list<string>): string {
+fn dockerfile(build: Build, spec: Container, reads: list<string>, develop: bool = false): string {
     let compiler = build.compiler
     let compiled = build.entry != "" or pairs(build.programs).length > 0
     let install = "RUN apt-get update && apt-get install -y --no-install-recommends "
@@ -709,6 +715,8 @@ fn dockerfile(build: Build, spec: Container, reads: list<string>): string {
         lines = joined(lines, ["FROM " + build.base + " AS build", "USER 0:0", install + "ca-certificates unzip" + clean])
         lines = lines->push("ADD --checksum=sha256:" + compiler.sha256 + " " + archive + " /tmp/kscript.zip")
         lines = lines->push('RUN ["unzip", "-q", "/tmp/kscript.zip", "kscript", "-d", "/opt/kscript"]', "WORKDIR /src")
+    }
+    if compiled and compiler != null and not develop {
         lines = lines->push("COPY " + [build.project, "."]->toJson(), 'RUN ["mkdir", "-p", "/app/bin"]')
         lines = lines->push('RUN ["find", ".", "(", "-name", ".env*", "-o", "-name", ".secrets", ")", "-prune", "-exec", "rm", "-rf", "{}", "+"]')
         let names = knowsEnvironments(compiler)
@@ -726,20 +734,30 @@ fn dockerfile(build: Build, spec: Container, reads: list<string>): string {
         lines = lines->push(install + joined(["ca-certificates", "curl"], texts(build.packages))->unique()->join(" ") + clean)
     }
     lines = lines->push("COPY --from=files /stage/ /")
-    if compiled { lines = lines->push("COPY --from=build /app/ /app/") }
+    if compiled and not develop { lines = lines->push("COPY --from=build /app/ /app/") }
+    // The compiler keeps what it writes for itself under HOME, and the image is read-only.
+    if develop { lines = joined(lines, ["COPY --from=build /opt/kscript/kscript /usr/local/bin/kscript", "ENV HOME=/tmp", "WORKDIR " + projectFolder]) }
     if services != null { lines = lines->push("COPY --from=services --chown=" + spec.user + " /app/service/ /app/service/") }
     for folder in folders { lines = lines->push("RUN " + ["chown", spec.user, folder]->toJson()) }
     lines = lines->push("USER " + spec.user)
     var command = texts(build.command)
+    // A compiled program, or with `develop` the compiler and the file that it runs.
+    let started = fn(verb: string, program: string, entry: string): list<string> {
+        if not develop { return [program] }
+        return ["/usr/local/bin/kscript", verb, entry, "--locked", "--env", build.environment == "" ? "none" : build.environment]
+    }
     if command.length == 0 and build.entry != "" {
-        command = ["/app/worker"]
-        if spec.port > 0 { command = joined(command, ["--serve", "--listen-public", "0.0.0.0:" + spec.port->toString()]) }
+        command = started(spec.port > 0 ? "serve" : "run", "/app/worker", build.entry)
+        if spec.port > 0 { command = joined(command, joined(develop ? [] : ["--serve"], ["--listen-public", "0.0.0.0:" + spec.port->toString()])) }
         if reads.length > 16 => throw Deployment "A program reads at most 16 variables. Give build.command for more"
         for key in reads { command = command->push("--read-env", key) }
         let service = services == null ? [] : ["--service", "/app/service/kscript-services"]
         command = joined(command, service)
         // The application takes the place of the shell, so it gets the signal to stop.
-        if build.migrate != "" { command = ["/bin/sh", "-c", joined(["/app/bin/" + build.migrate], service)->join(" ") + " && exec " + command->join(" ")] }
+        if build.migrate != "" {
+            let first = started("run", "/app/bin/" + build.migrate, pairs(build.programs)[build.migrate] ?? "")
+            command = ["/bin/sh", "-c", joined(first, service)->join(" ") + " && exec " + command->join(" ")]
+        }
     }
     if command.length > 0 { lines = lines->push("CMD " + command->toJson()) }
     return lines->join("\n") + "\n"

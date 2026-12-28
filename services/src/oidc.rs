@@ -9,7 +9,8 @@ use base64::{
 };
 use reqwest::Url;
 use ring::signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey};
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use crate::identity::db::{Db, OptionalExtension, params};
+use rusqlite::{Connection, Transaction, TransactionBehavior};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -17,7 +18,7 @@ use tokio::runtime::{Builder, Runtime};
 
 type Reply = Result<Vec<String>, &'static str>;
 // Subject, name, email and when the person last authenticated.
-type Identified = (String, String, String, Option<i64>, String);
+type Identified = (String, String, String, Option<i64>, String, bool);
 /// The most bytes of the claims that a session keeps.
 const MAX_CLAIMS: usize = 4096;
 /// Lists and objects inside one another in a claim. `parseJson` stops at 48.
@@ -70,6 +71,9 @@ pub struct Settings {
     /// Further claims of the ID token that the application may read.
     #[serde(default)]
     claims: Vec<String>,
+    /// A sign-in can end in the session of an account of the identity store.
+    #[serde(default)]
+    accounts: bool,
 }
 
 fn default_scopes() -> Vec<String> {
@@ -365,8 +369,98 @@ fn key(value: &Value) -> Option<Key> {
     })
 }
 
+/// The tables of a file, and what one of an earlier version lacks.
+fn upgrade(db: &Connection) -> Result<(), &'static str> {
+    db.execute_batch(
+        "
+        CREATE TABLE IF NOT EXISTS oidc_logins (
+            digest TEXT PRIMARY KEY, state TEXT NOT NULL, nonce TEXT NOT NULL,
+            verifier TEXT NOT NULL, return_to TEXT NOT NULL, expires_at INTEGER NOT NULL
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS oidc_login_expiry ON oidc_logins(expires_at);
+        CREATE TABLE IF NOT EXISTS oidc_sessions (
+            digest TEXT PRIMARY KEY, client TEXT NOT NULL, issuer TEXT NOT NULL,
+            subject TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL,
+            expires_at INTEGER NOT NULL
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS oidc_purged (
+            client TEXT NOT NULL, issuer TEXT NOT NULL, subject TEXT NOT NULL,
+            expires_at INTEGER NOT NULL, PRIMARY KEY (client, issuer, subject)
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS oidc_session_subject ON oidc_sessions(issuer, subject);
+        CREATE INDEX IF NOT EXISTS oidc_session_expiry ON oidc_sessions(expires_at);
+        CREATE TABLE IF NOT EXISTS oidc_tokens (
+            digest TEXT PRIMARY KEY, expires_at INTEGER NOT NULL
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS oidc_token_expiry ON oidc_tokens(expires_at);
+    ",
+    )
+    .map_err(|_| "storage")?;
+    // Another worker may be opening the same file, so the columns are read
+    // and added in one transaction that writes.
+    let upgrade = Transaction::new_unchecked(db, TransactionBehavior::Immediate)
+        .map_err(|_| "storage")?;
+    // Sign-ins pending from an earlier version gain the defaults: no step-up.
+    // Each column is checked on its own, so a store that stopped between the
+    // two additions is repaired too.
+    let columns: Vec<String> = upgrade
+        .prepare("SELECT name FROM pragma_table_info('oidc_logins')")
+        .and_then(|mut q| q.query_map([], |r| r.get(0))?.collect())
+        .map_err(|_| "storage")?;
+    for (name, definition) in [
+        ("prompt", "TEXT NOT NULL DEFAULT ''"),
+        ("max_age", "INTEGER"),
+        // Null for a sign-in that an earlier version began.
+        ("started", "INTEGER"),
+        // Set for a sign-in that connects the provider to an account.
+        ("connect_user", "INTEGER"),
+        ("connect_session", "TEXT"),
+    ] {
+        if !columns.iter().any(|c| c == name) {
+            upgrade.execute_batch(&format!(
+                "ALTER TABLE oidc_logins ADD COLUMN {name} {definition}"
+            ))
+            .map_err(|_| "storage")?;
+        }
+    }
+    let kept: bool = upgrade
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('oidc_sessions') WHERE name='claims')",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|_| "storage")?;
+    if !kept {
+        upgrade.execute_batch("ALTER TABLE oidc_sessions ADD COLUMN claims TEXT NOT NULL DEFAULT '{}'")
+            .map_err(|_| "storage")?;
+    }
+    upgrade.commit().map_err(|_| "storage")?;
+    Ok(())
+}
+
+/// Who the provider says has signed in, with a token that checked out.
+pub(crate) struct Person {
+    pub return_to: String,
+    /// The account and the session that asked to connect the provider.
+    pub connect: Option<(i64, String)>,
+    pub subject: String,
+    pub name: String,
+    pub email: String,
+    /// The provider says so itself. Silence is not yes.
+    pub verified: bool,
+    auth_time: Option<i64>,
+    claims: String,
+}
+
+/// What a callback came to.
+pub(crate) enum Callback {
+    /// Nobody is signed in by it.
+    Done(Vec<String>),
+    Person(Person),
+}
+
 impl Oidc {
-    pub fn open(settings: Settings, db: &Connection) -> Result<Self, &'static str> {
+    pub fn open(settings: Settings, db: &Db) -> Result<Self, &'static str> {
         let bad = |_| "configuration";
         let issuer = address(&settings.issuer).map_err(bad)?;
         address(&settings.redirect_uri).map_err(bad)?;
@@ -379,67 +473,10 @@ impl Oidc {
         if settings.issuer.ends_with('/') || issuer.query().is_some() || !settings.bounded() {
             return Err("configuration");
         }
-        db.execute_batch(
-            "
-            CREATE TABLE IF NOT EXISTS oidc_logins (
-                digest TEXT PRIMARY KEY, state TEXT NOT NULL, nonce TEXT NOT NULL,
-                verifier TEXT NOT NULL, return_to TEXT NOT NULL, expires_at INTEGER NOT NULL
-            ) STRICT;
-            CREATE INDEX IF NOT EXISTS oidc_login_expiry ON oidc_logins(expires_at);
-            CREATE TABLE IF NOT EXISTS oidc_sessions (
-                digest TEXT PRIMARY KEY, client TEXT NOT NULL, issuer TEXT NOT NULL,
-                subject TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL,
-                expires_at INTEGER NOT NULL
-            ) STRICT;
-            CREATE TABLE IF NOT EXISTS oidc_purged (
-                client TEXT NOT NULL, issuer TEXT NOT NULL, subject TEXT NOT NULL,
-                expires_at INTEGER NOT NULL, PRIMARY KEY (client, issuer, subject)
-            ) STRICT;
-            CREATE INDEX IF NOT EXISTS oidc_session_subject ON oidc_sessions(issuer, subject);
-            CREATE INDEX IF NOT EXISTS oidc_session_expiry ON oidc_sessions(expires_at);
-            CREATE TABLE IF NOT EXISTS oidc_tokens (
-                digest TEXT PRIMARY KEY, expires_at INTEGER NOT NULL
-            ) STRICT;
-            CREATE INDEX IF NOT EXISTS oidc_token_expiry ON oidc_tokens(expires_at);
-        ",
-        )
-        .map_err(|_| "storage")?;
-        // Another worker may be opening the same file, so the columns are read
-        // and added in one transaction that writes.
-        let upgrade = Transaction::new_unchecked(db, TransactionBehavior::Immediate)
-            .map_err(|_| "storage")?;
-        // Sign-ins pending from an earlier version gain the defaults: no step-up.
-        // Each column is checked on its own, so a store that stopped between the
-        // two additions is repaired too.
-        let columns: Vec<String> = upgrade
-            .prepare("SELECT name FROM pragma_table_info('oidc_logins')")
-            .and_then(|mut q| q.query_map([], |r| r.get(0))?.collect())
-            .map_err(|_| "storage")?;
-        for (name, definition) in [
-            ("prompt", "TEXT NOT NULL DEFAULT ''"),
-            ("max_age", "INTEGER"),
-            // Null for a sign-in that an earlier version began.
-            ("started", "INTEGER"),
-        ] {
-            if !columns.iter().any(|c| c == name) {
-                upgrade.execute_batch(&format!(
-                    "ALTER TABLE oidc_logins ADD COLUMN {name} {definition}"
-                ))
-                .map_err(|_| "storage")?;
-            }
+        // A store on a server has these tables from the start.
+        if let Some(file) = db.file() {
+            upgrade(file)?;
         }
-        let kept: bool = upgrade
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('oidc_sessions') WHERE name='claims')",
-                [],
-                |r| r.get(0),
-            )
-            .map_err(|_| "storage")?;
-        if !kept {
-            upgrade.execute_batch("ALTER TABLE oidc_sessions ADD COLUMN claims TEXT NOT NULL DEFAULT '{}'")
-                .map_err(|_| "storage")?;
-        }
-        upgrade.commit().map_err(|_| "storage")?;
         Ok(Self {
             issuer_origin: issuer.origin().ascii_serialization(),
             settings,
@@ -451,14 +488,16 @@ impl Oidc {
         })
     }
 
-    pub fn call(&mut self, fields: &[String], db: &mut Connection) -> Reply {
+    pub fn call(&mut self, fields: &[String], db: &Db) -> Reply {
         match fields {
-            [op, return_to] if op == "oidc.begin" => self.begin(db, return_to, "", "", ["", ""]),
+            [op, return_to] if op == "oidc.begin" => {
+                self.begin(db, return_to, "", "", ["", ""], None)
+            }
             [op, return_to, prompt, max_age] if op == "oidc.begin" => {
-                self.begin(db, return_to, prompt, max_age, ["", ""])
+                self.begin(db, return_to, prompt, max_age, ["", ""], None)
             }
             [op, return_to, prompt, max_age, hint, locales] if op == "oidc.begin" => {
-                self.begin(db, return_to, prompt, max_age, [hint, locales])
+                self.begin(db, return_to, prompt, max_age, [hint, locales], None)
             }
             [op, secret] if op == "oidc.claims" => self.claims(db, secret),
             [op, secret, state, code, error] if op == "oidc.finish" => {
@@ -485,6 +524,11 @@ impl Oidc {
                         params![self.settings.client_id, self.settings.issuer, subject],
                     )
                     .map_err(|_| "storage")?;
+                if self.settings.accounts {
+                    let tx = db.write().map_err(|_| "storage")?;
+                    crate::identity::outside_ended(&tx, &self.settings.issuer, subject, false)?;
+                    tx.commit().map_err(|_| "storage")?;
+                }
                 Ok(vec![count.to_string()])
             }
             _ => Err("operation"),
@@ -667,11 +711,12 @@ impl Oidc {
 
     fn begin(
         &mut self,
-        db: &mut Connection,
+        db: &Db,
         return_to: &str,
         prompt: &str,
         max_age: &str,
         [hint, locales]: [&str; 2],
+        connect: Option<(i64, &str)>,
     ) -> Reply {
         // Who is likely to sign in, and the languages for the provider's pages.
         // Only these two can be added: no other parameter is the caller's.
@@ -706,7 +751,7 @@ impl Oidc {
         let _ = self.load_keys(None);
         let (secret, state, nonce, verifier) = (token()?, token()?, token()?, token()?);
         let tx = db
-            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .write()
             .map_err(|_| "storage")?;
         let now = now()?;
         tx.execute(
@@ -720,14 +765,15 @@ impl Oidc {
         tx.execute(
             "DELETE FROM oidc_logins WHERE digest IN
              (SELECT digest FROM oidc_logins ORDER BY expires_at, rowid
-              LIMIT max(0, (SELECT count(*) FROM oidc_logins) - ?1 + 1))",
+              LIMIT greatest(0, (SELECT count(*) FROM oidc_logins) - ?1 + 1))",
             params![MAX_LOGINS],
         )
         .map_err(|_| "storage")?;
         tx.execute(
             "INSERT INTO oidc_logins
-             (digest, state, nonce, verifier, return_to, expires_at, prompt, max_age, started)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+             (digest, state, nonce, verifier, return_to, expires_at, prompt, max_age, started,
+              connect_user, connect_session)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
             params![
                 digest(&secret),
                 digest(&state),
@@ -737,7 +783,9 @@ impl Oidc {
                 now + self.settings.sign_in_seconds,
                 prompt,
                 max_age,
-                now
+                now,
+                connect.map(|(user, _)| user),
+                connect.map(|(_, session)| session)
             ],
         )
         .map_err(|_| "storage")?;
@@ -779,26 +827,43 @@ impl Oidc {
         Ok(vec![secret, self.settings.sign_in_seconds.to_string(), url.into()])
     }
 
-    fn finish(
+    /// Spends the pending sign-in that a callback names and checks what the
+    /// provider says about who signed in.
+    pub(crate) fn callback(
         &mut self,
-        db: &mut Connection,
+        db: &Db,
         secret: &str,
         state: &str,
         code: &str,
         error: &str,
-    ) -> Reply {
-        let expired = || Ok(vec!["expired".to_owned()]);
+    ) -> Result<Callback, &'static str> {
+        let done = |words: &[&str]| {
+            let words = words.iter().map(|word| (*word).to_owned()).collect();
+            Ok(Callback::Done(words))
+        };
+        let expired = || done(&["expired"]);
         if !is_token(secret) {
             return expired();
         }
         // Only a callback carrying the right state spends the sign-in, so
         // another site cannot cancel it. The first such callback spends it,
         // whatever happens next.
-        type Pending = (String, String, String, i64, String, Option<i64>, Option<i64>);
+        type Pending = (
+            String,
+            String,
+            String,
+            i64,
+            String,
+            Option<i64>,
+            Option<i64>,
+            Option<i64>,
+            Option<String>,
+        );
         let pending: Option<Pending> = db
             .query_row(
                 "DELETE FROM oidc_logins WHERE digest=?1 AND state=?2
-                 RETURNING nonce, verifier, return_to, expires_at, prompt, max_age, started",
+                 RETURNING nonce, verifier, return_to, expires_at, prompt, max_age, started,
+                    connect_user, connect_session",
                 params![digest(secret), digest(state)],
                 |r| {
                     Ok((
@@ -809,12 +874,16 @@ impl Oidc {
                         r.get(4)?,
                         r.get(5)?,
                         r.get(6)?,
+                        r.get(7)?,
+                        r.get(8)?,
                     ))
                 },
             )
             .optional()
             .map_err(|_| "storage")?;
-        let Some((nonce, verifier, return_to, expires, prompt, max_age, started)) = pending else {
+        let Some((nonce, verifier, return_to, expires, prompt, max_age, started, user, session)) =
+            pending
+        else {
             let waiting: bool = db
                 .query_row(
                     "SELECT EXISTS(SELECT 1 FROM oidc_logins WHERE digest=?1 AND expires_at>?2)",
@@ -823,7 +892,7 @@ impl Oidc {
                 )
                 .map_err(|_| "storage")?;
             return if waiting {
-                Ok(vec!["mismatch".to_owned()])
+                done(&["mismatch"])
             } else {
                 expired()
             };
@@ -833,11 +902,9 @@ impl Oidc {
         }
         // Why it failed is one of these fixed words, never text of the provider
         // or of the address.
-        let failed = |why: &str| {
-            Ok(vec!["failed".to_owned(), return_to.clone(), why.to_owned()])
-        };
+        let failed = |why: &str| done(&["failed", &return_to, why]);
         if error == "access_denied" {
-            return Ok(vec!["declined".to_owned(), return_to.clone()]);
+            return done(&["declined", &return_to]);
         }
         if !error.is_empty() {
             return failed("provider");
@@ -851,17 +918,78 @@ impl Oidc {
             // Kept with the sign-in: the setting may have changed since.
             started: started.unwrap_or(expires - LOGIN_SECONDS),
         };
-        let (subject, name, email, auth_time, claims) =
+        let (subject, name, email, auth_time, claims, verified) =
             match self.exchange(code, &verifier, &nonce, &step) {
                 Ok(Some(identified)) => identified,
                 Ok(None) => return failed("token"),
                 Err(_) => return failed("exchange"),
             };
+        Ok(Callback::Person(Person {
+            return_to,
+            connect: user.zip(session),
+            subject,
+            name,
+            email,
+            verified,
+            auth_time,
+            claims,
+        }))
+    }
+
+    /// Whether the provider has said that this account is deleted.
+    pub(crate) fn purged(&self, db: &Db, subject: &str) -> Result<bool, &'static str> {
+        db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM oidc_purged
+             WHERE client=?1 AND rtrim(issuer,'/')=?2 AND subject=?3 AND expires_at>?4)",
+            params![self.settings.client_id, self.settings.issuer, subject, now()?],
+            |r| r.get(0),
+        )
+        .map_err(|_| "storage")
+    }
+
+    pub(crate) fn accounts(&self) -> bool {
+        self.settings.accounts
+    }
+
+    pub(crate) fn issuer(&self) -> &str {
+        &self.settings.issuer
+    }
+
+    /// A sign-in that connects the provider to an account, for the session
+    /// that asked for it.
+    pub(crate) fn begin_connect(
+        &mut self,
+        db: &Db,
+        return_to: &str,
+        connect: (i64, &str),
+    ) -> Reply {
+        self.begin(db, return_to, "", "", ["", ""], Some(connect))
+    }
+
+    fn finish(
+        &mut self,
+        db: &Db,
+        secret: &str,
+        state: &str,
+        code: &str,
+        error: &str,
+    ) -> Reply {
+        let person = match self.callback(db, secret, state, code, error)? {
+            Callback::Done(reply) => return Ok(reply),
+            Callback::Person(person) => person,
+        };
+        let failed = |why: &str| {
+            Ok(vec!["failed".to_owned(), person.return_to.clone(), why.to_owned()])
+        };
+        // One that was begun to connect an account signs nobody in here.
+        if person.connect.is_some() {
+            return failed("callback");
+        }
         let issuer = self.discover()?.issuer.clone();
         let session = token()?;
         let now = now()?;
         let tx = db
-            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .write()
             .map_err(|_| "storage")?;
         tx.execute(
             "DELETE FROM oidc_sessions WHERE digest IN
@@ -874,7 +1002,7 @@ impl Oidc {
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM oidc_purged
                  WHERE client=?1 AND issuer=?2 AND subject=?3 AND expires_at>?4)",
-                params![self.settings.client_id, issuer, subject, now],
+                params![self.settings.client_id, issuer, person.subject, now],
                 |r| r.get(0),
             )
             .map_err(|_| "storage")?;
@@ -889,15 +1017,24 @@ impl Oidc {
                 digest(&session),
                 self.settings.client_id,
                 issuer,
-                subject,
-                name,
-                email,
+                person.subject,
+                person.name,
+                person.email,
                 now + self.settings.session_seconds,
-                claims
+                person.claims
             ],
         )
         .map_err(|_| "storage")?;
         tx.commit().map_err(|_| "storage")?;
+        let Person {
+            return_to,
+            subject,
+            name,
+            email,
+            auth_time,
+            claims,
+            ..
+        } = person;
         let mut reply = vec![
             "signed_in".to_owned(),
             session,
@@ -965,6 +1102,7 @@ impl Oidc {
             },
             auth_time,
             named,
+            claims.get("email_verified") == Some(&Value::Bool(true)),
         )))
     }
 
@@ -988,7 +1126,7 @@ impl Oidc {
         Value::Object(kept).to_string()
     }
 
-    fn claims(&self, db: &Connection, secret: &str) -> Reply {
+    fn claims(&self, db: &Db, secret: &str) -> Reply {
         if !is_token(secret) {
             return Err("credentials");
         }
@@ -1010,7 +1148,7 @@ impl Oidc {
         Ok(vec![claims])
     }
 
-    fn session(&self, db: &Connection, secret: &str) -> Reply {
+    fn session(&self, db: &Db, secret: &str) -> Reply {
         if !is_token(secret) {
             return Err("credentials");
         }
@@ -1032,7 +1170,7 @@ impl Oidc {
         Ok(vec![csrf(secret), subject, name, email])
     }
 
-    fn logout(&mut self, db: &mut Connection, secret: &str, proof: &str) -> Reply {
+    fn logout(&mut self, db: &Db, secret: &str, proof: &str) -> Reply {
         if !is_token(secret) || !is_token(proof) || !same(&csrf(secret), proof) {
             return Err("credentials");
         }
@@ -1085,7 +1223,7 @@ impl Oidc {
         Ok((jws, kind, issuer))
     }
 
-    fn notice(&mut self, db: &mut Connection, raw: &str) -> Reply {
+    fn notice(&mut self, db: &Db, raw: &str) -> Reply {
         let (jws, _, issuer) = self.message(raw.trim(), &["secevent+jwt"])?;
         let claims = &jws.claims;
         let now = now()?;
@@ -1107,7 +1245,7 @@ impl Oidc {
             _ => return Err("invalid_request"),
         };
         let tx = db
-            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .write()
             .map_err(|_| "storage")?;
         // Remember the ID for as long as the message would still be accepted.
         use_once(&tx, claims, &issuer, iat + NOTICE_AGE + SKEW, now)?;
@@ -1118,11 +1256,15 @@ impl Oidc {
                 params![client, issuer, subject],
             )
             .map_err(|_| "storage")?;
+            if self.settings.accounts {
+                crate::identity::outside_ended(&tx, &self.settings.issuer, subject, true)?;
+            }
             // Outlives any sign-in that had already started.
             tx.execute("DELETE FROM oidc_purged WHERE expires_at<=?1", params![now])
                 .map_err(|_| "storage")?;
             tx.execute(
-                "INSERT OR REPLACE INTO oidc_purged VALUES (?1,?2,?3,?4)",
+                "INSERT INTO oidc_purged VALUES (?1,?2,?3,?4)
+                 ON CONFLICT(client,issuer,subject) DO UPDATE SET expires_at=excluded.expires_at",
                 params![client, issuer, subject, now + MAX_LOGIN_SECONDS + SKEW],
             )
             .map_err(|_| "storage")?;
@@ -1134,7 +1276,7 @@ impl Oidc {
         })
     }
 
-    fn question(&mut self, db: &mut Connection, raw: &str) -> Reply {
+    fn question(&mut self, db: &Db, raw: &str) -> Reply {
         let (jws, kind, issuer) = self.message(
             raw.trim(),
             &["data-export-query+jwt", "subscriptions-query+jwt"],
@@ -1152,7 +1294,7 @@ impl Oidc {
         }
         let subject = named_subject(claims, &issuer)?;
         let tx = db
-            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .write()
             .map_err(|_| "storage")?;
         let until = (exp + SKEW).min(iat + QUESTION_AGE) + 1;
         use_once(&tx, claims, &issuer, until, now)?;
@@ -1181,7 +1323,7 @@ fn named_subject<'a>(
 
 // A `jti` is required and accepted once.
 fn use_once(
-    db: &Connection,
+    db: &Db,
     claims: &Map<String, Value>,
     issuer: &str,
     until: i64,
@@ -1198,7 +1340,7 @@ fn use_once(
     .map_err(|_| "storage")?;
     let added = db
         .execute(
-            "INSERT OR IGNORE INTO oidc_tokens VALUES (?1,?2)",
+            "INSERT INTO oidc_tokens VALUES (?1,?2) ON CONFLICT(digest) DO NOTHING",
             params![digest(&format!("{issuer}\0{id}")), until],
         )
         .map_err(|_| "storage")?;

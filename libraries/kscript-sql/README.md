@@ -45,6 +45,36 @@ kscript build main.kscript --out app --locked
 
 Review all code granted service access. This is a trusted SQL interface with the authority of the configured database role. Never forward an HTTP field as SQL, an identifier or a migration.
 
+## MySQL and MariaDB
+
+From `kscript-services` 0.1.0-rc.46, `database` can be a `mysql://` or `mariadb://` address with a user and a database name:
+
+```json
+{ "database": "mysql://app:PASSWORD@127.0.0.1:3306/shop" }
+```
+
+`query`, `execute`, `executeReturning`, `transaction`, `atomic`, the migration functions, `dialect` (which answers `mysql` for both), `tables`, `columns`, `indexes` and `references` work, and so do [`kscript/migration`](../kscript-migration/README.md#mysql-and-mariadb), `kscript db` and [`kscript/orm`](../kscript-orm/README.md#mysql-and-mariadb). `describe`, `kscript db adopt` and `databasePasswordFile` do not yet.
+
+- Bind with `$1`, `$2` as on the others. `?` works too.
+- ⚠️ A backslash in quoted SQL text starts an escape, as MySQL has it. SQL that you build by doubling quotes, which was enough before `kscript-services` 0.1.0-rc.49, is no longer safe here. Bind the value.
+- A session uses `ANSI` mode, so `"name"` quotes a name and `||` joins text. Values that do not fit are refused, and times are UTC.
+- `executeReturning` needs MariaDB, for `INSERT` and `DELETE`. MariaDB has no `UPDATE ... RETURNING`, and MySQL has no `RETURNING` at all.
+- A statement has 5 seconds. One that takes longer ends its session on the server.
+- `CAST(x AS BIGINT)`, `AS DOUBLE PRECISION)` and `AS TEXT)`, `length()` in characters, `IS NOT DISTINCT FROM`, `NULLS LAST` and `DEFAULT VALUES` work as on the others.
+- `BOOLEAN` columns read as booleans. Cast `DECIMAL`, dates and `JSON` to text or a number. The sum of whole numbers is a `DECIMAL`, so cast it too.
+- Without TLS a password reaches this machine only, or with `privateNetwork` a name or address of a private network. `databaseCa` means TLS that trusts that authority and no other, and checks the host name. The address takes no settings after `?`.
+- ⚠️ With `privateNetwork` and no TLS, somebody on that network can take the password itself, not only read what is sent.
+- ⚠️ Compare text with text. MySQL compares a text column with a number or `false` as numbers, so `name = 0` matches most rows. Check the type of a value before you bind it.
+- ⚠️ A column compares as its collation says, which by default ignores letter case, accents and spaces at the end. A session here, and the tables of `kscript/migration` and `kscript/orm`, compare byte for byte: `utf8mb4_bin` in your own SQL means the collation of the server that keeps a space at the end (`utf8mb4_nopad_bin` or `utf8mb4_0900_bin`). A table from elsewhere keeps its own. MariaDB needs 10.10 or later.
+
+MySQL and MariaDB save each statement that changes tables at once, so a migration is not one change there:
+
+- Each version is recorded when all its statements have run. A later one that fails leaves the earlier ones in place.
+- When a statement fails, those before it in the same version stay. `verify` and `migrate` then answer `stale_schema`. Undo them by hand and run it again.
+- A dry run of `change` runs no statement of a migration. It only looks for the data that would be lost.
+
+Use a user with rights to this database only. Such a user cannot read or write files of the server.
+
 ## Writes that return rows
 
 `executeReturning` accepts one INSERT, UPDATE or DELETE with RETURNING, or a statement starting with WITH, and returns rows like `query`. It needs `kscript-services` 0.1.0-rc.8 or later. The statement runs in its own transaction, so a reported constraint, size limit or column type error rolls the write back. A timeout or lost connection can leave the outcome unknown, so use a unique operation identifier before retrying. A statement that returns no columns is rejected before it runs. SQLite rejects recursive WITH.
@@ -142,6 +172,8 @@ fn move(from: int, to: int, amount: int): bool->atomic() {
 ```
 
 Everything the function reads and writes is one change, models included. It is saved when the function returns and undone when it throws, or when the program stops.
+
+⚠️ A read and then a write outside `->atomic()` are two changes. Another caller can write in between, and your write then overwrites theirs.
 
 | | |
 | --- | --- |

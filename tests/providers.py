@@ -42,7 +42,9 @@ def check(kscript, root):
         child_env = dict(env, KSCRIPT_ENV=ambient) if ambient else env
         proc = subprocess.run([kscript, *args], capture_output=True, cwd=cwd,
                               env=child_env, timeout=120)
-        assert proc.returncode == (3 if error else 0), (args, proc)
+        # A newer `check` ends with 1 for mistakes, where it ended with 3.
+        refused = (1, 3) if args[0] == "check" else (3,)
+        assert proc.returncode in (refused if error else (0,)), (args, proc)
         doc = json.loads(proc.stdout)
         if error:
             assert doc["diagnostics"][0]["code"] == error, (args, doc)

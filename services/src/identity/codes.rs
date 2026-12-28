@@ -4,7 +4,7 @@ use super::{
     Identity, Life, NO_PASSWORD, QUEUED, RECOVERY_COOLDOWN, Reply, accounts, address, digest,
     is_token, mailer, pad, passkeys, private_directory, revoke, token,
 };
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use super::db::{self, Db, OptionalExtension, params};
 use serde::Deserialize;
 use std::{
     path::Path,
@@ -35,10 +35,12 @@ pub(super) enum Purpose {
     PasskeyAdded,
     PasskeyRemoved,
     PasskeyRecovered,
+    /// An outside sign-in was connected to the account.
+    OutsideAdded,
 }
 
 impl Purpose {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::Reset,
         Self::SignIn,
         Self::Verify,
@@ -49,13 +51,15 @@ impl Purpose {
         Self::PasskeyAdded,
         Self::PasskeyRemoved,
         Self::PasskeyRecovered,
+        Self::OutsideAdded,
     ];
     /// Messages about an account that carry no link.
-    pub const NOTICES: [Self; 4] = [
+    pub const NOTICES: [Self; 5] = [
         Self::Notice,
         Self::PasskeyAdded,
         Self::PasskeyRemoved,
         Self::PasskeyRecovered,
+        Self::OutsideAdded,
     ];
 
     pub fn name(self) -> &'static str {
@@ -70,6 +74,7 @@ impl Purpose {
             Self::PasskeyAdded => "passkey-added",
             Self::PasskeyRemoved => "passkey-removed",
             Self::PasskeyRecovered => "passkey-recovered",
+            Self::OutsideAdded => "outside-added",
         }
     }
 
@@ -124,7 +129,7 @@ impl Lifetimes {
 }
 
 /// Removes the unused codes of an account. Gives their messages.
-pub(super) fn drop_all(db: &Connection, user: i64) -> Result<Vec<(Purpose, String)>, &'static str> {
+pub(super) fn drop_all(db: &Db, user: i64) -> Result<Vec<(Purpose, String)>, &'static str> {
     removed(
         db,
         &[
@@ -138,16 +143,14 @@ pub(super) fn drop_all(db: &Connection, user: i64) -> Result<Vec<(Purpose, Strin
 
 /// Runs each deletion with one value. Gives the messages of the codes that went.
 pub(super) fn removed(
-    db: &Connection,
+    db: &Db,
     deletions: &[&str],
     value: i64,
 ) -> Result<Vec<(Purpose, String)>, &'static str> {
-    let run = || -> rusqlite::Result<Vec<(Purpose, String)>> {
+    let run = || -> db::Result<Vec<(Purpose, String)>> {
         let mut messages = vec![];
         for sql in deletions {
-            let mut statement = db.prepare(sql)?;
-            let mut rows = statement.query([value])?;
-            while let Some(row) = rows.next()? {
+            for row in db.query(sql, [value])? {
                 let key: String = row.get(1)?;
                 let purpose = Purpose::parse(&row.get::<_, String>(0)?);
                 messages.extend(purpose.map(|purpose| (purpose, key)));
@@ -177,7 +180,7 @@ struct Issue<'a> {
 
 /// Every reason not to send anything ends in the same empty answer.
 fn issue(
-    tx: Transaction<'_>,
+    tx: db::Tx<'_>,
     dir: &Path,
     mail: Option<&mailer::Mail>,
     lifetimes: &Lifetimes,
@@ -279,7 +282,7 @@ fn issue(
 /// Spends a code. Gives its account and the address it was mailed to. The
 /// caller's transaction keeps the code when a later check fails.
 fn take(
-    db: &Connection,
+    db: &Db,
     purpose: Purpose,
     code: &str,
     bound: &str,
@@ -305,7 +308,7 @@ pub(super) fn unseen(reply: Reply) -> Reply {
 }
 
 /// The code proves an address only while the account still has it.
-fn unchanged(db: &Connection, user: i64, address: &str) -> Result<(), &'static str> {
+fn unchanged(db: &Db, user: i64, address: &str) -> Result<(), &'static str> {
     let same: bool = db
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM users WHERE id=?1 AND address=?2)",
@@ -322,7 +325,7 @@ impl Identity {
         private_directory(dir)?;
         let tx = self
             .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .write()
             .map_err(|_| "storage")?;
         let expired = removed(
             &tx,
@@ -404,7 +407,7 @@ impl Identity {
         let dir = self.outbox.as_deref().ok_or("denied")?;
         let tx = self
             .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .write()
             .map_err(|_| "storage")?;
         self.guests.require(&tx, secret)?;
         if self.mail.is_none() || self.passkeys.is_none() {
@@ -429,7 +432,7 @@ impl Identity {
         let dir = self.outbox.as_deref().ok_or("denied")?;
         let tx = self
             .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .write()
             .map_err(|_| "storage")?;
         self.guests.require(&tx, secret)?;
         let account: Option<(i64, String, String)> = tx
@@ -459,7 +462,7 @@ impl Identity {
         let dir = self.outbox.as_deref().ok_or("denied")?;
         let tx = self
             .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .write()
             .map_err(|_| "storage")?;
         let user = accounts::signed_in(&tx, secret)?;
         let (subject, stored, done): (String, String, bool) = tx
@@ -488,7 +491,7 @@ impl Identity {
         let dir = self.outbox.as_deref().ok_or("denied")?;
         let tx = self
             .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .write()
             .map_err(|_| "storage")?;
         who.check(&tx, secret)?;
         let (subject, taken): (String, bool) = tx
@@ -523,11 +526,11 @@ impl Identity {
         }
         let tx = self
             .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .write()
             .map_err(|_| "storage")?;
         let (values, messages) = match (purpose, args) {
             ("signIn", life) => {
-                let life = Life::read(life)?;
+                let life = Life::read(life, self.sessions)?;
                 self.guests.spend(&tx, secret)?;
                 let (user, address) = take(&tx, Purpose::SignIn, code, &digest(secret))?;
                 unchanged(&tx, user, &address)?;
@@ -573,7 +576,7 @@ impl Identity {
 /// owner to sign in by mail. So the first mailed code of an address that was
 /// never confirmed ends every other way in: sessions, tokens, codes, passkeys
 /// and the password.
-fn first_proof(db: &Connection, user: i64) -> Result<Vec<(Purpose, String)>, &'static str> {
+fn first_proof(db: &Db, user: i64) -> Result<Vec<(Purpose, String)>, &'static str> {
     passkeys::drop_unproven(db, user)?;
     let changed = db
         .execute(

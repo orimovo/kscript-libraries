@@ -227,3 +227,11 @@ fn testLongFragment() {
     assert(tooLong(fn() => link->with(fragment: "%"->repeat(8192))))
     assert(link->with(fragment: "%"->repeat(2700)).href.length == 8115)
 }
+
+fn testNfc() {
+    assert("e\u{301}"->nfc() == "\u{e9}")
+    assert("\u{e9}"->nfc() == "\u{e9}")
+    assert("A\u{30a} and a\u{323}\u{302}"->nfc() == "\u{c5} and \u{1ead}")
+    assert("\u{1100}\u{1161}"->nfc() == "\u{ac00}")
+    assert(""->nfc() == "")
+}

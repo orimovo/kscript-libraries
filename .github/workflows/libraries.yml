@@ -211,6 +211,19 @@ jobs:
       NATIVE_ROLE: test
       PLATFORM: linux-x64
       RUSTUP_TOOLCHAIN: 1.91.1
+    # MySQL and MariaDB are one protocol. The database is thrown away.
+    services:
+      mariadb:
+        image: mariadb:11.8@sha256:2b25eed044d8a905fc485627cd479a424b44561ae5f5a39b63cc3e89edbb20d8
+        env:
+          MARIADB_RANDOM_ROOT_PASSWORD: "1"
+          MARIADB_DATABASE: app
+          MARIADB_USER: app
+          MARIADB_PASSWORD: disposable
+        ports: ["127.0.0.1:3306:3306"]
+        options: >-
+          --health-cmd "healthcheck.sh --connect --innodb_initialized"
+          --health-interval 2s --health-retries 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -233,6 +246,7 @@ jobs:
           package: redis-server
       - run: bash tools/companions.sh test
         env:
+          KSCRIPT_TEST_MYSQL: mysql://app:disposable@127.0.0.1:3306/app
           NATIVE_MODE: ${{ steps.native-install.outputs.mode }}
 
   companions:
@@ -728,9 +742,10 @@ jobs:
           else
             mkdir .windows-packages
             KSCRIPT_SERVICE_LIST=.windows-packages/inventory.txt packages
-            python -B tools/windows_packages.py plan "$WORKER"
+            words=("$WORKER" "$(cat .windows-packages/inventory.txt)" "$(cat .scurry/windows.json)")
+            bash tools/kscript_tool.sh windows_packages plan "${words[@]}" > .windows-packages/selected.txt
             KSCRIPT_SERVICE_SELECTION=.windows-packages/selected.txt KSCRIPT_SERVICE_TIMINGS=.windows-packages/timings.txt packages
-            python -B tools/windows_packages.py verify "$WORKER"
+            bash tools/kscript_tool.sh windows_packages verify "${words[@]}" --receipts "$(cat .windows-packages/timings.txt)"
           fi
 
   # Compile once while the catalogue and native workers start independently.
@@ -962,6 +977,59 @@ jobs:
           config-file: .scurry/services.yml
           index: ${{ matrix.index }}
 
+  # Typed models and migrations on real MariaDB and MySQL servers. The service
+  # shards have none, and pass these over.
+  typed-servers:
+    needs: discover
+    permissions:
+      actions: read
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    services:
+      mariadb:
+        image: mariadb:11.8@sha256:2b25eed044d8a905fc485627cd479a424b44561ae5f5a39b63cc3e89edbb20d8
+        env:
+          MARIADB_ROOT_PASSWORD: disposable
+          MARIADB_DATABASE: app
+          MARIADB_USER: app
+          MARIADB_PASSWORD: disposable
+        ports: ["127.0.0.1:3306:3306"]
+        options: >-
+          --health-cmd "healthcheck.sh --connect --innodb_initialized"
+          --health-interval 2s --health-retries 60
+      mysql:
+        image: mysql:8.4@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea
+        env:
+          MYSQL_ROOT_PASSWORD: disposable
+          MYSQL_DATABASE: app
+          MYSQL_USER: app
+          MYSQL_PASSWORD: disposable
+        ports: ["127.0.0.1:3307:3306"]
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -u root -pdisposable"
+          --health-interval 2s --health-retries 60
+    steps:
+      - *service-source
+      - uses: orimovo/scurry/wait-artifacts@v0.3.0-beta.5
+        with:
+          timeout: 1200
+          names: |
+            native-linux-x64
+            host-linux-x64-${{ needs.discover.outputs.compiler }}
+          producers: |
+            companion-linux-build
+            host
+      - *service-native
+      - *service-host
+      - run: |
+          chmod +x toolchain/target/release/kscript*
+          chmod 700 target/native/kscript-services-linux-x64
+          bash tools/test_servers.sh toolchain/target/release/kscript target/native/kscript-services-linux-x64
+        env:
+          KSCRIPT_TEST_MYSQL: mysql://app:disposable@127.0.0.1:3306/app
+          KSCRIPT_TEST_MYSQL84: mysql://app:disposable@127.0.0.1:3307/app
+
   relay-clock:
     needs: discover
     permissions: *test-host-permissions
@@ -1071,7 +1139,7 @@ jobs:
   # The one check the shared Mergify queue requires (orimovo/mergify-config).
   ci-ok:
     if: always()
-    needs: [discover, build, catalog, companion-linux-build, companion-linux, companions, host, desktop, desktop-intel-window, desktop-intel-host, desktop-intel-tests, desktop-intel, programs, mac-package-host, mac-package-shards, mac-packages, libraries, compiler-tests, linux-packages, service-plan, service-shards, service-relay, relay-clock, services, cost, versions]
+    needs: [discover, build, catalog, companion-linux-build, companion-linux, companions, host, desktop, desktop-intel-window, desktop-intel-host, desktop-intel-tests, desktop-intel, programs, mac-package-host, mac-package-shards, mac-packages, libraries, compiler-tests, linux-packages, service-plan, service-shards, service-relay, relay-clock, services, typed-servers, cost, versions]
     permissions:
       actions: read
     runs-on: ubuntu-24.04
@@ -1092,7 +1160,7 @@ jobs:
 
   tag:
     # A version tag is never moved, so it waits for every test.
-    needs: [libraries, mac-packages, compiler-tests, linux-packages, services, cost, host, desktop, desktop-intel-window, desktop-intel-host, desktop-intel-tests, desktop-intel, programs, versions, companion-linux]
+    needs: [libraries, mac-packages, compiler-tests, linux-packages, services, cost, host, desktop, desktop-intel-window, desktop-intel-host, desktop-intel-tests, desktop-intel, programs, versions, companion-linux, typed-servers]
     if: (github.event_name == 'push' || inputs.stable_editor || inputs.release_sha == github.sha) && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 5

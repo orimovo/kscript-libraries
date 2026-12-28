@@ -45,14 +45,14 @@ def test(cli, root):
 
     good = example(PACKAGE) + '''
 assert(staging->missing([]) == ["DATABASE_PASSWORD"])
-assert(local.settings.database.connections.main.host == "127.0.0.1")
-assert(staging.settings.database.connections.main.host == "mysql")
+assert(local.settings.database == "mysql://app:PASSWORD@127.0.0.1:3306/local" and not local.settings->has("privateNetwork"))
+assert(staging.settings.database == "mysql://app@mysql:3306/staging" and staging.settings.privateNetwork)
 assert(launch.services.postgres.variables.POSTGRES_DB == "shop" and launch.services.postgres.image == environment.postgresImage)
 assert(site->provide(environment.mailpit).services.mailpit.ports == ["1025:1025", "8025:8025"])
 assert(environment.plan("staging", ready).required == ["DEPLOY_ROOT"])
 assert(base.entry == "" and base.kind == "script" and base.port == 0 and base.runtime == "host")
 assert(local.port == 8080 and local.settings.mail.mailers.mailpit.port == 1025 and staging.health.path == "/up")
-assert(staging.settings.database.connections.main.database == "staging")
+assert(staging.settings.databasePasswordFile == "/run/secrets/DATABASE_PASSWORD")
 assert(staging.providers == ["mysql"] and not staging.settings->has("mail"))
 assert(staging->without([environment.mySql]).required == [])
 let explicit = local->env(set: {MODE: "debug"}, require: ["MODE", "TOKEN", "TOKEN"], file: ".env.local")
@@ -88,7 +88,7 @@ assert(inherited->without([environment.mySql]).services == custom.services)
 assert(inherited->provide([environment.mySql], external: true).services == custom.services)
 let own = site->provide([environment.postgres, environment.redis], images: {postgres: image}, database: "shop")
 assert(own.services.postgres.image == image and own.services.redis.image == environment.redisImage)
-assert(own.services.postgres.variables.POSTGRES_DB == "shop" and own.settings.database.connections.main.database == "shop")
+assert(own.services.postgres.variables.POSTGRES_DB == "shop" and own.settings.database == "postgres://app:PASSWORD@127.0.0.1:5432/shop")
 assert(environment.block("other", own).services.postgres.variables.POSTGRES_DB == "shop")
 let mixed = first->steps(before: [["tool", "two words"], "last"], after: [["stop"]])
 assert(mixed.before == ["first", ["tool", "two words"], "last"] and mixed.after == [["stop"]])
@@ -113,16 +113,16 @@ echo "checked"
     for slug in [*DATA, *OTHERS]:
         source = 'import "kscript/run" as setup\n'
         if slug in DATA:
-            # The providers name a password after the database, and an environment names it once.
-            same = f'assert(defaults.settings == environment.settings(target))\nassert(defaults->run(in: setup.docker).settings == environment.settings(target, local: false))\n'
-            SAME = "" if slug in ("mysql", "mariadb", "postgres") else same
+            # The provider and kscript/run give the same lines of kscript-services.json. Each names its
+            # own database and password variable.
+            SAME = ""
             if slug in ("redis-provider", "valkey"):
-                # The provider gives the lines of kscript-services.json and kscript/run gives settings of the
-                # application. Both have to reach the same server with the same password variable.
-                SAME = '''assert("{environment.settings(target).redis}"->contains("@{defaults.settings.redis.connections.main.host}:{defaults.settings.redis.connections.main.port}"))
-assert("{environment.settings(target, local: false).redis}"->contains("@{defaults->run(in: setup.docker).settings.redis.connections.main.host}:6379"))
-assert(environment.deploy("staging", target).required == [defaults.settings.redis.connections.main.password.env])
+                SAME = '''assert("{environment.settings(target).redis}"->contains(defaults.settings.redis->after("://")))
+assert("{environment.settings(target, local: false).redis}"->contains(defaults->run(in: setup.docker).settings.redis->after("://")))
+assert(defaults->run(in: setup.docker).settings.redisPasswordFile == "/run/secrets/{environment.deploy("staging", target).required[0]}")
 '''
+            if slug in ("meilisearch", "rustfs"):
+                SAME = 'assert(defaults->run(in: setup.docker).settings == environment.settings(target, local: false))\n'
             source += f'''import "kscript/{slug}" as environment
 let image = "registry.example.org/team/db@sha256:" + "a"->repeat(64)
 let target = environment.block("staging", image)

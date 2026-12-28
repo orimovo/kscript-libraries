@@ -1,7 +1,7 @@
 //! Named tokens for programs. A person makes them, sees when each was used
 //! last, and takes one back without touching the others.
 use super::{Identity, Reply, accounts, bound, digest, is_token, token};
-use rusqlite::{Connection, OptionalExtension, params};
+use super::db::{self, Db, OptionalExtension, params};
 use serde::Deserialize;
 
 const MAX_LIVE: i64 = 50;
@@ -41,7 +41,7 @@ struct Wanted {
     seconds: Option<i64>,
 }
 
-fn insert(db: &Connection, user: i64, wanted: &Wanted) -> Reply {
+fn insert(db: &Db, user: i64, wanted: &Wanted) -> Reply {
     // Only a few that ended stay, however many somebody makes and lets end.
     db.execute(
         concat!(
@@ -83,18 +83,20 @@ fn text(value: Option<i64>) -> String {
 }
 
 /// Six fields for each token. Never the token or its digest.
-pub(super) fn list(db: &Connection, user: i64) -> Reply {
-    let run = || -> rusqlite::Result<Vec<String>> {
-        let mut statement = db.prepare(concat!(
-            "SELECT id,name,created_at,last_used_at,expires_at,NOT ",
-            unended!(),
-            " FROM tokens WHERE user_id=?1 AND (expires_at IS NULL OR expires_at>",
-            accounts::now!(),
-            "-?2) ORDER BY id"
-        ))?;
-        let mut rows = statement.query([user, SHOWN_MS])?;
+pub(super) fn list(db: &Db, user: i64) -> Reply {
+    let run = || -> db::Result<Vec<String>> {
+        let rows = db.query(
+            concat!(
+                "SELECT id,name,created_at,last_used_at,expires_at,NOT ",
+                unended!(),
+                " FROM tokens WHERE user_id=?1 AND (expires_at IS NULL OR expires_at>",
+                accounts::now!(),
+                "-?2) ORDER BY id"
+            ),
+            [user, SHOWN_MS],
+        )?;
         let mut values = vec![];
-        while let Some(row) = rows.next()? {
+        for row in &rows {
             values.extend([
                 row.get::<_, i64>(0)?.to_string(),
                 row.get(1)?,
@@ -110,7 +112,7 @@ pub(super) fn list(db: &Connection, user: i64) -> Reply {
 }
 
 /// A token of someone else gives the same answer as one that never was.
-pub(super) fn revoke(db: &Connection, user: i64, id: &str) -> Result<(), &'static str> {
+pub(super) fn revoke(db: &Db, user: i64, id: &str) -> Result<(), &'static str> {
     let changed = db
         .execute(
             "DELETE FROM tokens WHERE id=?1 AND user_id=?2",
@@ -177,24 +179,27 @@ impl Identity {
         if !is_token(token) {
             return Err("missing");
         }
-        let mut statement = self
-            .db
-            .prepare_cached(concat!(
+        if let Some(kept) = self.db.kept()
+            && let Some((user, _, _)) = kept.bearer(&self.db, token)?
+        {
+            return accounts::find(&self.db, user);
+        }
+        const OF_TOKEN: &str = concat!(
                 "SELECT ",
                 accounts::columns!(),
                 ",s.token,s.stale FROM (
-                    SELECT user_id,NULL AS token,0 AS stale FROM sessions
+                    SELECT user_id,NULL AS token,FALSE AS stale FROM sessions
                     WHERE digest=?1 AND expires_at>unixepoch('subsec')
                     UNION ALL
                     SELECT user_id,id,coalesce(last_used_at<=",
                 accounts::now!(),
-                "-?2,1) FROM tokens WHERE digest=?1 AND ",
+                "-?2,TRUE) FROM tokens WHERE digest=?1 AND ",
                 unended!(),
                 ") s JOIN users u ON u.id=s.user_id"
-            ))
-            .map_err(|_| "storage")?;
-        let (values, used): (Vec<String>, Option<i64>) = statement
-            .query_row(params![digest(token), USED_MS], |row| {
+        );
+        let (values, used): (Vec<String>, Option<i64>) = self
+            .db
+            .query_row(OF_TOKEN, params![digest(token), USED_MS], |row| {
                 let stale: bool = row.get(9)?;
                 Ok((
                     accounts::record(row, 0)?,
@@ -221,6 +226,9 @@ impl Identity {
     /// Ends the credential that is presented, whichever kind it is.
     pub(super) fn logout(&self, token: &str) -> Reply {
         let mut changed = 0;
+        if let Some(kept) = self.db.kept() {
+            changed += usize::from(kept.drop_bearer(token)?);
+        }
         for sql in [
             "DELETE FROM sessions WHERE digest=?1 AND expires_at>unixepoch('subsec')",
             concat!("DELETE FROM tokens WHERE digest=?1 AND ", unended!()),
@@ -239,12 +247,17 @@ impl Identity {
         if !is_token(token) {
             return Err("missing");
         }
+        if let Some(kept) = self.db.kept()
+            && let Some((_, ends, now)) = kept.bearer(&self.db, token)?
+        {
+            return Ok(vec![ends.to_string(), ((ends - now) / 1000).max(1).to_string()]);
+        }
         self.db
             .query_row(
                 concat!(
-                    "SELECT ends,max(1,(ends-",
+                    "SELECT ends,CASE WHEN ends IS NOT NULL THEN greatest(1,(ends-",
                     accounts::now!(),
-                    ")/1000) FROM (
+                    ")/1000) END FROM (
                         SELECT CAST(round(expires_at*1000) AS INTEGER) AS ends FROM sessions
                         WHERE digest=?1 AND expires_at>unixepoch('subsec')
                         UNION ALL

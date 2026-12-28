@@ -432,7 +432,11 @@ def questions(cli, provider, work):
                     break
                 seen += part
                 # Each question ends with a colon and a space.
-                if seen.endswith(b": ") and sent < len(lines):
+                # A newer compiler also asks for flags after the name. None is chosen.
+                if seen.endswith(b"Flags (Enter for none): "):
+                    os.write(ours, b"\n")
+                    seen = b""
+                elif seen.endswith(b": ") and sent < len(lines):
                     os.write(ours, lines[sent].encode() + b"\n")
                     sent += 1
                     seen = b""

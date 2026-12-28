@@ -3,6 +3,7 @@
 import json
 import sys
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import tempfile
@@ -10,7 +11,6 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
-import windows_packages
 
 STARTS = ["tests/failure_log.py", "tests/web.py", "tests/reload.py", "tests/io_files.py"]
 STUB = """#!/bin/sh
@@ -31,6 +31,20 @@ if [ -n "$MEET" ]; then
 fi
 case " $FAIL " in *" $2 "*) exit 7 ;; esac
 """
+
+
+def windows_packages(*words):
+    """What tools/windows_packages.kscript prints."""
+    done = subprocess.run([shutil.which("bash"), "tools/kscript_tool.sh", "windows_packages", *map(str, words)],
+                          cwd=ROOT, capture_output=True, text=True)
+    if done.returncode:
+        raise ValueError(done.stdout + done.stderr)
+    return done.stdout
+
+
+def plan(names, times):
+    words = "\n".join(names), json.dumps(times)
+    return [windows_packages("plan", worker, *words).splitlines() for worker in range(4)]
 
 
 class Schedule(unittest.TestCase):
@@ -80,9 +94,9 @@ class Schedule(unittest.TestCase):
             subprocess.run(["bash", "tools/test_packages.sh", "host"], cwd=ROOT, env=env, check=True)
             names = listing.read_text().splitlines()
             times = json.loads((ROOT / ".scurry/windows.json").read_text())
-            groups = windows_packages.plan(names, times)
+            groups = plan(names, times)
             self.assertEqual(len(groups), 4)
-            self.assertEqual(groups, windows_packages.plan(names[::-1], times))
+            self.assertEqual(groups, plan(names[::-1], times))
             expected = self.schedule(ECOSYSTEM_OUTPUT="record")[1]
             commands = []
             for index, group in enumerate(groups):
@@ -93,12 +107,13 @@ class Schedule(unittest.TestCase):
                 self.assertEqual(code, 0, log)
                 commands.extend(ran)
                 rows = receipts.read_text().splitlines()
-                windows_packages.verify(group, rows)
+                words = "verify", index, "\n".join(names), json.dumps(times)
+                windows_packages(*words, "--receipts", "\n".join(rows))
                 for invalid in (rows[1:], rows + rows[:1]):
                     with self.assertRaises(ValueError):
-                        windows_packages.verify(group, invalid)
+                        windows_packages(*words, "--receipts", "\n".join(invalid))
             self.assertCountEqual(commands, expected)
-            self.assertCountEqual(sum(windows_packages.plan(names + ["new"], times), []), names + ["new"])
+            self.assertCountEqual(sum(plan(names + ["new"], times), []), names + ["new"])
 
     def test_any_group_can_fail_and_carry_on_still_reports_all(self):
         for script in STARTS:

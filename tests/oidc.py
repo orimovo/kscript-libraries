@@ -375,8 +375,110 @@ routes {
     data["http"] = {"sessionSameSite": ["Strict"]}
     manifest.write_text(json.dumps(data), encoding="utf-8")
     strict("code-manifest")
+    one_session(cli, provider, root, idp)
     idp.shutdown()
     idp.server_close()
+
+
+# One kind of session: a sign-in at the provider ends as `auth.browser` knows it.
+ACCOUNTS = """import "kscript/auth" as auth
+import "kscript/http" as http
+import "kscript/oidc" as oidc
+import "kscript/routes" as routes
+import "kscript/web" as web
+
+fn login(request: http.Request): web.Response {
+    let signin = oidc.begin(request)
+    if signin == null { return routes.text("", http.serviceUnavailable) }
+    var reply = routes.text(signin?.location ?? "")
+    for cookie in signin?.cookies ?? [] { reply = reply->addCookie(cookie) }
+    return reply
+}
+
+fn callback(request: http.Request): web.Response {
+    let back = oidc.signIn(request)
+    var reply = routes.text("{back.outcome}")
+    for cookie in back.cookies { reply = reply->addCookie(cookie) }
+    return back.setCookie == "" ? reply : reply->withSession(back.setCookie)
+}
+
+fn home(request: http.Request): web.Response {
+    let view = auth.browser(request)
+    let providers = oidc.connections(request)->map(fn(each) => each.issuer)->join(" ")
+    let reply = routes.text("{view.csrf}|{view.identity.user?.address ?? ""}|{providers}")
+    return view.setCookie == "" ? reply : reply->withSession(view.setCookie)
+}
+
+fn join(request: http.Request): web.Response {
+    let input = web.read(request)
+    let csrf: string = input.values->get("csrf", "")
+    let started = oidc.connect(request, csrf, input.values->get("password", ""), "/")
+    if started == null { return routes.text("", http.forbidden) }
+    var reply = routes.text(started?.location ?? "")
+    for cookie in started?.cookies ?? [] { reply = reply->addCookie(cookie) }
+    return reply
+}
+
+fn leave(request: http.Request): web.Response {
+    let input = web.read(request)
+    return routes.text("{oidc.disconnect(request, input.values->get("csrf", ""))}")
+}
+
+routes {
+    get("/", home)
+    get("/auth/login", login)
+    get("/auth/callback", callback)
+    post("/auth/connect", join)
+    post("/auth/disconnect", leave)
+}
+"""
+
+
+def one_session(cli, provider, root, idp):
+    commands = programs(cli, root / "accounts", "accounts", ACCOUNTS,
+                        "oidc auth service web query router http html middleware policy json routes shared component view",
+                        "auth oidc", listening="routes", http={"origin": ORIGIN})
+    settings = {"identity": str(root / "one.sqlite"), "oidc": {
+        "issuer": idp.issuer, "clientId": CLIENT, "clientSecret": SECRET,
+        "redirectUri": ORIGIN + "/auth/callback", "accounts": True}}
+    service = configure(provider, root / "one-provider", settings)
+    subprocess.run([service], input=b"", check=True, capture_output=True, timeout=60)
+    post = {"Origin": ORIGIN, "Sec-Fetch-Site": "same-origin"}
+    with listening([*commands[1], "--service", service, "--listen", "127.0.0.1:0", "--serve"], root / "accounts") as (_, address):
+        def request(path, cookie="", body=None, expected=200):
+            sent = {"Host": HOST, **({"Cookie": cookie} if cookie else {})}
+            if body is not None:
+                sent |= post | {"Content-Type": "application/x-www-form-urlencoded"}
+            client = http.client.HTTPConnection(*address, timeout=18)
+            client.request("GET" if body is None else "POST", path, body and urlencode(body), sent)
+            reply = client.getresponse()
+            text = reply.read().decode()
+            client.close()
+            assert reply.status == expected, (path, expected, reply.status, text)
+            return text, dict(c.split(";")[0].split("=", 1) for c in reply.headers.get_all("Set-Cookie", []))
+
+        def come_back(target, cookie, code, **claims):
+            query = {k: v[0] for k, v in parse_qs(urlsplit(target).query).items()}
+            idp.codes[code] = {"challenge": query["code_challenge"], "nonce": query["nonce"], "claims": claims}
+            return request("/auth/callback?" + urlencode({"code": code, "state": query["state"]}), cookie)
+
+        def sign_in(code, **claims):
+            target, cookies = request("/auth/login")
+            return come_back(target, "__Host-oidc-login=" + cookies["__Host-oidc-login"], code, **claims)
+
+        assert sign_in("a")[0] == "refused"
+        outcome, cookies = sign_in("b", email_verified=True)
+        assert outcome == "signedIn"
+        session = "__Host-kscript=" + cookies["__Host-kscript"]
+        csrf, email, providers = request("/", session)[0].split("|")
+        assert (email, providers) == ("ada@example.test", idp.issuer)
+        # No password and no passkey: the connection is the last way in.
+        assert request("/auth/disconnect", session, {"csrf": csrf})[0] == "false"
+        # A signed-in person connects, here the same person of the provider again.
+        target, cookies = request("/auth/connect", session, {"csrf": csrf, "password": ""})
+        both = session + "; __Host-oidc-login=" + cookies["__Host-oidc-login"]
+        assert come_back(target, both, "c")[0] == "connected"
+        request("/auth/connect", session, {"csrf": "0" * 64, "password": ""}, expected=403)
 
 
 def main():

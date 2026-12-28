@@ -48,6 +48,26 @@ The block name is free. Columns are `id`, `string(name, length: 255)`, `text`, `
 
 Without `down()`, the plan reverses `create`, `table` additions, and renames in the opposite order. A migration that drops data must say how to go back. Dropped data cannot be restored.
 
+## MySQL and MariaDB
+
+`plan(list, "mysql")` renders for both, and `kscript db` uses it for a `mysql://` or `mariadb://` database. Needs `kscript-services` 0.1.0-rc.46. What differs:
+
+- `text` is `MEDIUMTEXT`. While a key, an index, a unique rule, a default or a reference reads the column, it is `VARCHAR(255)`, and a step that shortens it fails when a row is longer.
+- Text is compared byte for byte, as elsewhere, spaces at the end too. `ignoreCase()` works: see [what it takes as equal](#what-ignorecase-takes-as-equal). A column in the `lower:` of an index ignores letter case in every comparison, as MySQL has no index over `lower()`.
+- A rule of `restrict` is looked at row by row, so a row that points to itself cannot be deleted in one statement.
+- `numberKey` leaves the key a `BIGINT`, also after it is undone.
+- Each statement is saved at once: see [what a failed migration leaves](../kscript-sql/README.md#mysql-and-mariadb).
+- A step on the index or reference of a table that only a `statement()` made is refused. Write it with `statement()`.
+
+### What ignoreCase() takes as equal
+
+| Server | Equal | Kept apart |
+| --- | --- | --- |
+| SQLite | The letters A to Z in either case | Every other difference, so `Å` and `å` |
+| MySQL, MariaDB | Letter case by Unicode rules (`Å`, `å`). A full-width letter and the plain one, `ﬁ` and `fi`. A text with and without an invisible character such as a zero-width space | Accents (`e`, `é`). `ß` and `ss` |
+
+A unique column counts two equal texts as one value.
+
 ## Change a column that is there
 
 ```kscript
@@ -78,7 +98,7 @@ export migration tighter {
 | `->fill(0)` | The value for rows that have none, in a new column or a changed one. It is no default |
 | `->check("pages >= 0")` | A rule in SQL. ⚠️ Never build it from data |
 | `->references("authors", key: "id", onDelete: "cascade")` | A reference from a column of any type. `reference(…)` is the short way for a numbered key |
-| `->ignoreCase()` | SQLite only: `A@x.test` equals `a@x.test`. PostgreSQL throws |
+| `->ignoreCase()` | `A@x.test` equals `a@x.test`. SQLite, MySQL and MariaDB: [what else is equal](#what-ignorecase-takes-as-equal). PostgreSQL throws |
 | `primary(["book", "tag"])` | A key of several columns, in `create` only |
 | `index(["a", "b"])`, `unique(["a", "b"])` | One index of several columns. `name:` gives it another name |
 | `unique(["address"], lower: ["address"])` | The named columns count in lower case, so `A@x.test` and `a@x.test` are one value. Both databases |

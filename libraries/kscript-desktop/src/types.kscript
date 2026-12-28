@@ -95,7 +95,7 @@ export struct Frame {
     minimizable?: bool
     maximizable?: bool
     titlebar?: Titlebar
-    /// false leaves the window out of the taskbar of Windows and Linux.
+    /// false leaves the window out of the taskbar of Windows, and on macOS the program out of the Dock.
     taskbar?: bool
     scheme?: Scheme
     system?: System
