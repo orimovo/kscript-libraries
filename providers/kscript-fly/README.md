@@ -59,7 +59,7 @@ config({database: "postgres://app@acme-shop-stage-postgres.internal:5432/shop"})
 
 The plan stops until each service of `provide` is named this way. `redis` and `valkey` take `redis`, MailPit takes `mail.mailers.mailpit.host`, and Meilisearch takes `origins`.
 
-Give `FLY_API_TOKEN` a token of the organisation that holds these apps, made with `fly tokens create org`, and not your personal token, which may do everything that you may. A deploy token covers one app, so it does not do for services. An organisation that holds this application alone keeps the token narrow.
+Give `FLY_API_TOKEN` a token of the organisation that holds these apps, made with `fly tokens create org`, and not your personal token, which may do everything that you may. One deploy token, made with `fly tokens create deploy`, covers one app only, so one does not do for services. An organisation that holds this application alone keeps its token narrow. `flyctl` splits `FLY_API_TOKEN` at commas, so a deploy token of each app, joined with commas, may keep the rights narrower still. Fly's documentation does not say that this works, and it was not tried.
 
 Set passwords as Fly secrets on each app that reads them, the service's and yours, before you deploy. A secret that reaches a file holds base64: `printf 'DATABASE_PASSWORD=%s\n' "$(printf %s "$value" | base64 -w0)" | fly secrets import --app acme-shop-stage-postgres`. The files are `DATABASE_PASSWORD`, `DATABASE_ROOT_PASSWORD`, `REDIS_PASSWORD`, `VALKEY_PASSWORD` and `MEILI_MASTER_KEY` on a service, and the database and Redis passwords on your application. `printf` is built into the shell, so the value is in no process list.
 
