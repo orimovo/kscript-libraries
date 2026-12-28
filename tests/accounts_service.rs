@@ -2173,8 +2173,13 @@ fn the_second_of_two_first_sign_ins_at_once_asks_again() {
             while store.count("auth_attempts WHERE digest='turn'") == 0 && !first.is_finished() {
                 std::thread::sleep(Duration::from_millis(1));
             }
-            let answer = sign(&mut second, &email);
-            (first.join().unwrap(), answer)
+            let asking = scope.spawn(|| sign(&mut second, &email));
+            // A limit that holds only sometimes would let both be checked here.
+            while !asking.is_finished() {
+                assert!(store.count("auth_attempts WHERE digest='turn'") <= 1);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            (first.join().unwrap(), asking.join().unwrap())
         });
         assert_eq!(first, Ok(()));
         // Let in only where the first had given its turn back.
