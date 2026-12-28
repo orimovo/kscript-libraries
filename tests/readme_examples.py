@@ -103,7 +103,7 @@ INVENTORY = {
     "redis": 2,
     "redis-provider": 1,
     "release": 2,
-    "report": 2,
+    "report": 4,
     "router": 1,
     "rooms": 1,
     "routes": 12,
@@ -163,6 +163,7 @@ NEEDS_HOST = {
     "client:7": "external HTTPS origin",
     "client:8": "external HTTPS origin",
     "report:1": "external HTTPS origin",
+    "report:2": "mail service",
     "bucket:1": "S3 server",
     "bucket:2": "S3 server",
     "bucket:3": "S3 server",
@@ -399,9 +400,13 @@ def exercise(cli, version, ahead, service, root, case, code, first):
         folder.mkdir()
         (folder / "messages.json").write_text('{"en": {"hi": "Hello"}}', encoding="utf-8")
         grants = ["--read", app]
-    if case == "report:2":
+    if case in ("report:3", "report:4"):
         (app / "logs").mkdir()
-        grants = ["--edit", app / "logs"]
+        if case == "report:3":
+            (app / "logs/app.log").write_text('{"level":"info","message":"ready"}\n', encoding="utf-8")
+            grants = ["--read", app / "logs", "--edit", app / "logs"]
+        else:
+            grants = ["--edit", app / "logs"]
     if case in SAVES:
         data = app / "data"
         data.mkdir()
@@ -640,6 +645,8 @@ def exercise(cli, version, ahead, service, root, case, code, first):
             assert [path.read_bytes()[:5] for path in data.glob("*.pdf")] == [b"%PDF-"]
         if case in SAVES:
             assert {path.name: path.read_bytes()[:2] for path in data.iterdir()} == SAVES[case]
+        if case == "report:3":
+            assert (app / "logs/sent.txt").read_text(encoding="utf-8") == "1"
         if case == "io:2":
             assert (data / "count.txt").read_text(encoding="utf-8") == "1"
         if case == "io:4":
