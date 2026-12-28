@@ -16,6 +16,7 @@ hmac = "0.13"
 hmac-sha2 = { package = "sha2", version = "0.11" }
 # Old systems only. postgres has it already.
 md-5 = "0.11"
+mysql_async = { version = "0.37.1", default-features = false, features = ["minimal-rust", "rustls-tls", "tls12", "ring"] }
 postgres = "0.19"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 ring = "0.17"
@@ -24,7 +25,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
-tokio = { version = "1", features = ["rt", "sync", "time"] }
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 tokio-postgres-rustls = { version = "0.14", features = ["ring"] }
 # The public roots that reqwest uses too.
 webpki-roots = "=1.0.12"

@@ -129,7 +129,8 @@ fn rebuilt(text: &str) -> Option<&str> {
         return Some(rest);
     }
     let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | ',');
-    rest.strip_prefix(' ').filter(|names| names.chars().all(plain))
+    rest.strip_prefix(' ')
+        .filter(|names| names.chars().all(plain))
 }
 
 fn digest<'a>(values: impl Iterator<Item = &'a str>) -> String {
@@ -167,6 +168,16 @@ fn record(db: &mut impl Driver, version: usize, checksum: &str) -> Result<()> {
             Value::Text(checksum),
             Value::Text(&hash),
         ],
+    )?;
+    Ok(())
+}
+
+/// The tables as they are now are those of `version`.
+fn place(db: &mut impl Driver, version: usize) -> Result<()> {
+    let hash = schema(db)?;
+    db.execute(
+        "UPDATE _kscript_migrations SET schema_hash = $1 WHERE version = $2",
+        &[Value::Text(&hash), Value::Int(version as i64)],
     )?;
     Ok(())
 }
@@ -300,45 +311,69 @@ impl<'a> Plan<'a> {
     /// After `refused` come the losses nobody agreed to, by their number, or
     /// the names of the tables. The caller undoes all but `done`.
     fn change(&self, db: &mut impl Driver, change: &Change<'_>) -> Result<Vec<String>> {
-        db.execute(
-            "CREATE TABLE IF NOT EXISTS _kscript_migrations (
+        let atomic = db.undoable();
+        // A dry run that nothing could undo runs no statement of a migration.
+        let look = change.dry && !atomic;
+        if !look {
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS _kscript_migrations (
                 version INTEGER PRIMARY KEY, checksum TEXT NOT NULL, schema_hash TEXT NOT NULL)",
-            &[],
-        )?;
+                &[],
+            )?;
+        }
         let mut refused = vec![];
         if change.action == Action::Fresh {
             let names = tables(db)?;
             // All are asked first: a search table may read the rows of another.
             for name in &names {
-                let text = format!("SELECT 1 AS row FROM {} LIMIT 1", quoted(name));
+                let text = format!("SELECT 1 AS found FROM {} LIMIT 1", quoted(name));
                 if change.take == 0 && !db.query(&text, &[])?.cells().is_empty() {
                     refused.push(name.clone());
                 }
             }
-            let up: Vec<_> = self.steps.iter().flat_map(|step| &step.up).copied().collect();
-            db.drop_views(&up)?;
-            for name in &names {
-                db.drop_table(&quoted(name))?;
+            if atomic || (refused.is_empty() && !look) {
+                let up: Vec<_> = self
+                    .steps
+                    .iter()
+                    .flat_map(|step| &step.up)
+                    .copied()
+                    .collect();
+                db.drop_views(&up)?;
+                for name in &names {
+                    db.drop_table(&quoted(name))?;
+                }
+                db.execute("DELETE FROM _kscript_migrations", &[])?;
+            } else if !refused.is_empty() {
+                let mut reply = vec!["refused".to_owned(), "0".into()];
+                reply.append(&mut refused);
+                return Ok(reply);
             }
-            db.execute("DELETE FROM _kscript_migrations", &[])?;
         }
-        let mut current = self.current(db)?;
-        let mut lose = |db: &mut _, version: usize| -> Result<()> {
+        // A fresh start that only looks begins at nothing.
+        let empty = look && (change.action == Action::Fresh || !db.recorded()?);
+        let mut current = if empty { None } else { self.current(db)? };
+        // Whether this version has to be left out, and with it what follows.
+        let mut lose = |db: &mut _, version: usize| -> Result<bool> {
             for (at, (_, text)) in change
                 .losses
                 .iter()
                 .enumerate()
                 .filter(|(_, (of, _))| *of == version)
             {
-                if !Driver::query(db, text, &[])?.cells().is_empty() {
-                    refused.push((at + 1).to_string());
+                match Driver::query(db, text, &[]) {
+                    Ok(found) if found.cells().is_empty() => (),
+                    Ok(_) => refused.push((at + 1).to_string()),
+                    // What an earlier version makes is not there yet, so it
+                    // holds nothing to lose.
+                    Err("sql_no_table" | "sql_no_column") if look => (),
+                    Err(code) => return Err(code),
                 }
             }
-            Ok(())
+            Ok(!atomic && !refused.is_empty())
         };
         match change.action {
             Action::Up | Action::Fresh => {
-                if current.is_none() {
+                if current.is_none() && !look {
                     // Store a baseline so the first rollback must restore the schema too.
                     record(db, 0, "")?;
                 }
@@ -355,14 +390,21 @@ impl<'a> Plan<'a> {
                     // Somebody undid one that this person thinks is there.
                     return Err(STALE);
                 }
+                let mut reached = upto;
                 for (index, step) in self.steps.iter().enumerate().take(upto).skip(from) {
-                    lose(db, index + 1)?;
+                    if lose(db, index + 1)? && !look {
+                        reached = index;
+                        break;
+                    }
+                    if look {
+                        continue;
+                    }
                     if let Err(stopped) = run(db, &step.up) {
                         return change.stopped(index + 1, stopped);
                     }
                     record(db, index + 1, &step.checksum())?;
                 }
-                current = Some(upto);
+                current = Some(reached);
             }
             Action::Down => {
                 let from = current.unwrap_or(0);
@@ -370,8 +412,15 @@ impl<'a> Plan<'a> {
                 if to == from || from != change.from {
                     return Err(STALE);
                 }
+                let mut reached = to;
                 for version in (to + 1..=from).rev() {
-                    lose(db, version)?;
+                    if lose(db, version)? && !look {
+                        reached = version;
+                        break;
+                    }
+                    if look {
+                        continue;
+                    }
                     if let Err(stopped) = run(db, &self.steps[version - 1].down) {
                         return change.stopped(version, stopped);
                     }
@@ -379,15 +428,18 @@ impl<'a> Plan<'a> {
                         "DELETE FROM _kscript_migrations WHERE version = $1",
                         &[Value::Int(version as i64)],
                     )?;
+                    // Each version is saved by itself, so the next request
+                    // has to find the tables as this one left them.
+                    if !atomic {
+                        place(db, version - 1)?;
+                    }
                 }
                 // A copy of a table, or a column that is back, is at another
                 // place in the schema than before.
-                let hash = schema(db)?;
-                db.execute(
-                    "UPDATE _kscript_migrations SET schema_hash = $1 WHERE version = $2",
-                    &[Value::Text(&hash), Value::Int(to as i64)],
-                )?;
-                current = Some(to);
+                if atomic {
+                    place(db, to)?;
+                }
+                current = Some(reached);
             }
             Action::Baseline => {
                 if current.is_some() {
