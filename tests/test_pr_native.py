@@ -41,7 +41,8 @@ class Native(unittest.TestCase):
         self.assertIn("format('{0}-companions', inputs.platform)", prebuild)
         self.assertIn("'linux-x64-companion-linux'", prebuild)
         self.assertIn("if: matrix.task != 'test'\n        uses: actions/upload-artifact@", full)
-        self.assertIn("companions", workflow.split("\n  programs:\n")[1].splitlines()[0])
+        self.assertIn("companions", workflow.split("\n  tag:\n")[1].split("needs:")[1].splitlines()[0])
+        self.assertIn("companions (macos-15-intel, macos-x64, build)", workflow.split("\n  programs:\n")[1])
 
     def test_role_platform_flags_and_sdk_bound(self):
         with patch.object(pr_native, "read", return_value="version") as read:

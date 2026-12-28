@@ -798,7 +798,7 @@ class Released(unittest.TestCase):
         self.assertNotIn("--real-time", self.workflow)
         nightly = (ROOT / ".github/workflows/relay-nightly.yml").read_text()
         for expected in ("schedule:", "cron:", "workflow_dispatch:", "contents: read",
-                         "tools/compilers.py gate", "tools/companions.sh build",
+                         "tools/compilers.py gate", "tools/compilers.py checkout", "tools/companions.sh build",
                          "examples/relay/check.py", "kscript-services-linux-x64 --real-time"):
             self.assertIn(expected, nightly)
         self.assertNotIn(": write", nightly)
