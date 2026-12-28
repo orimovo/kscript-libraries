@@ -322,9 +322,9 @@ mod tests {
     /// the thread of `watch` cannot take it in between.
     #[test]
     fn the_one_who_records_a_failure_takes_its_letter() {
-        let folder = std::env::temp_dir().join(format!("ks-claim-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&folder);
-        std::fs::create_dir(&folder).unwrap();
+        // A path through no link: the store takes no other, and macOS has one
+        // on the way to its temporary folder.
+        let folder = crate::lab::folder("claim");
         let mut db = State::new(folder.join("state.sqlite")).open().unwrap();
         let report = Report::new("Payment", "declined", "checkout", "No money").unwrap();
         let taken = add_and_claim(&mut db, &report, 300).unwrap();
@@ -338,6 +338,8 @@ mod tests {
         release(&mut db).unwrap();
         let again = add_and_claim(&mut db, &report, 300).unwrap();
         assert_eq!(again.iter().map(|group| group.count).sum::<i64>(), 3);
+        // Windows removes no file that is open.
+        drop(db);
         std::fs::remove_dir_all(&folder).unwrap();
     }
 }
