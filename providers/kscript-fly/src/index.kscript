@@ -1,4 +1,6 @@
 // Single-command deployments for existing apps. Only validated data enters fly.toml.
+import "kscript/server" as server
+
 export enum Strategy { rolling, immediate, bluegreen, canary }
 export enum Action { deploy, rollback }
 export type WaitSeconds with [int] { min: 1, max: 300 }
@@ -273,14 +275,20 @@ fn serviceSteps(setup: Source, app: string, region: string, wait: WaitSeconds, s
 export interface Source { name: string, kind: string, port: int, required?: list, variables?: map, services?: map, images?: map, runtime?: string, settings?: map }
 
 export fn destination(
-    setup: Source, app: string, image: string, region: string = "",
+    setup: Source, app: string, image: string = "", region: string = "",
     strategy: Strategy = Strategy.rolling, wait: WaitSeconds = 120,
     memory: string = "512mb", cpus: CpuCount = 1, machines: MachineCount = 1,
     port: port? = null, https: bool = true, stopWhenIdle: bool = false,
     health: string = "", every: IntervalSeconds = 30, timeout: int = 5,
     volume: string = "", volumeSize: VolumeGiB = 1, action: Action = Action.deploy,
-    secrets: list<string>? = null, command: list<string>? = null, services: map? = null
+    secrets: list<string>? = null, command: list<string>? = null, services: map? = null,
+    build: server.Build? = null, registry: server.Registry? = null
 ): map {
+    if (image == "") == (build == null) => throw Deployment "Name an image:, or what to build:"
+    if build != null and action != Action.deploy => throw Deployment "A rollback starts an image that was pushed before. Name it in image:"
+    if registry != null and build == null => throw Deployment "registry: is for what build: pushes"
+    // Stands where the digest goes, which only the push tells.
+    let pinned = build == null ? image : build.repository + "@sha256:" + "0"->repeat(64)
     // A rollback concerns the application alone.
     let before = action == Action.deploy ? serviceSteps(setup, app, region, wait, services ?? {}) : []
     let variables = setup.variables ?? {}
@@ -291,13 +299,20 @@ export fn destination(
     }
     let listen: port? = port ?? (setup.kind == "site" ? setup.port : null)
     var plan = deploy(setup.name, block(
-        name: setup.name, app: app, image: image, region: region, strategy: strategy,
+        name: setup.name, app: app, image: pinned, region: region, strategy: strategy,
         wait: wait, memory: memory, cpus: cpus, machines: machines, port: listen,
         https: https, stopWhenIdle: stopWhenIdle, health: health, every: every,
         timeout: timeout, volume: volume, volumeSize: volumeSize, action: action,
         variables: variables, secrets: secrets, command: command
     ))
-    if (setup.services ?? {}).length == 0 { return plan }
+    var pushed: list<map> = []
+    if build != null {
+        let built = server.builtImage(build)
+        plan = plan->set("args", plan.args->map(fn(arg) => arg == pinned ? built : arg))
+        let reads = [variables->keys(), secrets ?? []]->flatten()->unique()
+        pushed = server.publishing(build, registry: registry, port: listen ?? 0, reads: reads)
+    }
+    if (setup.services ?? {}).length == 0 { return build == null ? plan : {steps: pushed->push(plan)} }
     // The application reads the same passwords, from files too.
     var names: list<string> = []
     for key in ["databasePasswordFile", "redisPasswordFile"] {
@@ -305,5 +320,6 @@ export fn destination(
         if path != "" { names = names->push(secretFile(path)) }
     }
     if names.length > 0 { plan = plan->set("input", plan.input + files(names->unique())->join("\n") + "\n") }
-    return before.length == 0 ? plan : {steps: before->push(plan)}
+    let steps = [before, pushed]->flatten()
+    return steps.length == 0 ? plan : {steps: steps->push(plan)}
 }
