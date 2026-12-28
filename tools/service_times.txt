@@ -88,7 +88,10 @@
 1 tests/storage.py --entry storage-stamps.test.kscript
 2 tests/storage.py --entry storage-tables.test.kscript
 1 tests/storage.py --entry storage-targets.test.kscript
+1 tests/storage.py --entry storage-steps.test.kscript
+1 tests/storage.py --entry storage-uuid.test.kscript
 1 tests/storage.py --entry storage-where.test.kscript
+1 tests/storage.py --entry storage-worked.test.kscript
 1 tests/test_app.py
 0 tests/view_page.py
 0 tests/view_render.py

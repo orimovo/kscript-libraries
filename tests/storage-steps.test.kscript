@@ -1,0 +1,26 @@
+import "kscript/sql" as sql
+import "kscript/orm" as orm
+import "kscript/migration" as migration
+import "kscript/database" as database
+
+// Steps of the application on the rows of one model, followed by the ORM's verbs.
+orm Book { id: orm.Id, title: string, genre: string, pages: int }
+
+fn novels(self: Book.Query): Book.Query => self->where(.genre == "novel")
+fn longerThan(self: Book.Query, pages: int): Book.Query => self->where(.pages > pages)
+
+let plan = [database.tables([Book])]
+assert(database.migrate(plan) == 1)
+Book->create(title: "a", genre: "novel", pages: 100)
+Book->create(title: "b", genre: "novel", pages: 500)
+Book->create(title: "c", genre: "poem", pages: 500)
+
+assert(Book->novels()->count() == 2)
+assert(Book->novels()->longerThan(200)->rows(10)->map(fn(book) => book.title) == ["b"])
+assert(Book->longerThan(200)->novels()->orderBy(.title)->rows(10).length == 1)
+assert(Book->where(.title != "a")->novels()->count() == 1)
+assert(longerThan(Book->novels(), 50)->where(.title == "a")->count() == 1)
+assert(Book->novels()->updateAll(genre: "story") == 2)
+assert(Book->novels()->count() == 0)
+assert(sql.rollback(migration.plan(plan, sql.dialect())).ok)
+echo "storage passed"

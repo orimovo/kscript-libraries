@@ -59,6 +59,16 @@ echo User.table
 """
 
 
+UNSET = """import "kscript/orm" as orm
+
+orm Note { id: orm.Id, text: string }
+
+var said = ""
+try { echo Note->count() } catch Unavailable as problem { said = problem.message }
+echo said
+"""
+
+
 def check(cli, provider, work, name="storage.test.kscript", nested=False):
     deps = {}
     for slug in ("service", "sql", "orm", "migration", "database"):
@@ -148,6 +158,17 @@ def check(cli, provider, work, name="storage.test.kscript", nested=False):
         assert native.returncode == 0 and native.stdout == "storage passed\n", native
         print(f"{name} storage passed on locked VM and standalone")
 
+    if entry.name == "storage.test.kscript":
+        # A provider with no settings file is named, with what to do about it.
+        config.unlink()
+        entry.write_text(UNSET, encoding="utf-8")
+        command("lock")
+        assert "no settings file" in command("run", *grant)["output"]
+        config.touch(mode=0o600)
+        entry.write_text(source, encoding="utf-8")
+        command("lock")
+        print("A missing settings file was named")
+
     if hashes:
         # Without the grant nothing is written, neither as text nor as anything else.
         config.write_text(json.dumps({"database": str(work / "plain.db")}), encoding="utf-8")
@@ -209,6 +230,12 @@ if __name__ == "__main__":
     if not newer.understands(args.kscript.resolve(strict=True)):
         raise SystemExit
     if args.entry == "storage-compared.test.kscript" and not newer.compares(args.kscript.resolve(strict=True)):
+        raise SystemExit
+    if args.entry == "storage-worked.test.kscript" and not newer.works(args.kscript.resolve(strict=True)):
+        raise SystemExit
+    if args.entry == "storage-uuid.test.kscript" and not newer.keys(args.kscript.resolve(strict=True)):
+        raise SystemExit
+    if args.entry == "storage-steps.test.kscript" and not newer.steps(args.kscript.resolve(strict=True)):
         raise SystemExit
     if args.entry == "storage-checked.test.kscript" and not newer.checks(args.kscript.resolve(strict=True)):
         raise SystemExit
