@@ -71,7 +71,14 @@ io.appendRotating("app.log", line + "\n", maxBytes: 10000000, daily: true, keep:
 | `daily` | When the file last changed on an earlier day, in UTC |
 | `keep` | Not a reason: how many old files stay, 7 when left out |
 
-The old file is named `app.log.rotated-20261224T090312121Z`, after its last change. Only names of exactly that shape, after the name of your file, are deleted. The run needs `--read DIR` as well as `--edit DIR`, to see the size and the old files. When two workers rotate at the same moment no line is lost, but a file can be started twice.
+The old file is named `app.log.rotated-20261224T090312121Z`, after its last change. Only names of exactly that shape, after the name of your file, are deleted. The run needs `--read DIR` as well as `--edit DIR`, to see the size and the old files. `--read` and `--edit` must give the same folder, and the log is best in a folder of its own.
+
+| `RotationRefused` with `code` | Why. Nothing is written or renamed |
+| --- | --- |
+| `folders` | `--read` and `--edit` give different folders |
+| `listing` | The file is due, and the folder holds more than one listing can, so old files could not be found and deleted |
+
+When two workers rotate at the same moment no line is lost, but a file can be started twice. With a low `keep` that can delete an old file sooner than you expect.
 
 Send the lines of [`kscript/log`](../kscript-log/README.md) or of [`kscript/report`](../kscript-report/README.md) to such a file with your own call:
 

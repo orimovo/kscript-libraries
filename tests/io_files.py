@@ -227,6 +227,39 @@ def rotation(kscript, app):
         assert all((data / name).read_text(encoding="utf-8") == name for name in NAMES), source
 
 
+def apart(kscript, app):
+    """Different folders for `--read` and `--edit`, or one too full to list, change nothing."""
+    def run(source):
+        (app / "main.kscript").write_text(IMPORT + source + "\n", encoding="utf-8")
+        subprocess.run([kscript, "lock", "main.kscript"], cwd=app, check=True, capture_output=True, timeout=30)
+        return subprocess.run([kscript, "main.kscript", *flags], cwd=app, capture_output=True, text=True, timeout=60)
+
+    flags = ["--read", "seen", "--edit", "data"]
+    for seen, changed in [(["app.log"], ["app.log"]), ([], []), ([], ["app.log"]), (["app.log"], [])]:
+        for folder, names in [("seen", seen), ("data", changed)]:
+            shutil.rmtree(app / folder, ignore_errors=True)
+            (app / folder).mkdir()
+            for name in names:
+                (app / folder / name).write_text("old log\n", encoding="utf-8")
+        done = run("io.appendRotating('app.log', 'x', maxBytes: 1)")
+        assert done.returncode == 3 and "must give the same folder" in done.stdout + done.stderr, (seen, changed, done)
+        for folder, names in [("seen", seen), ("data", changed)]:
+            assert files(app / folder) == names, (folder, files(app / folder))
+            assert all((app / folder / name).read_text(encoding="utf-8") == "old log\n" for name in names)
+
+    flags = EDIT
+    data = app / "data"
+    shutil.rmtree(data, ignore_errors=True)
+    data.mkdir()
+    for number in range(12000):
+        (data / f"0{number:05}").touch()
+    (data / "app.log").write_text("old log\n", encoding="utf-8")
+    done = run("io.appendRotating('app.log', 'x', maxBytes: 1)")
+    assert done.returncode == 3 and "too many files" in done.stdout + done.stderr, done
+    assert (data / "app.log").read_text(encoding="utf-8") == "old log\n"
+    assert len(files(data)) == 12001
+
+
 def main():
     kscript = str(Path(sys.argv[1]).resolve())
     listed = "\n".join(
@@ -267,6 +300,7 @@ def main():
                     assert all((data / name).read_text(encoding="utf-8") == name for name in NAMES), source
         together(kscript, app)
         rotation(kscript, app)
+        apart(kscript, app)
     print("io ok")
 
 

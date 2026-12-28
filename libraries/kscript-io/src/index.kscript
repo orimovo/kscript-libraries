@@ -102,6 +102,11 @@ export fn appendText(name: string, text: string) { hostAppend(name, text) }
 /// `keep` or `maxBytes` of `appendRotating` is below 1.
 export error RotationLimit { value: int }
 
+/// `appendRotating` cannot rotate safely. `code` is `folders` when `--read` and
+/// `--edit` do not give the same folder, or `listing` when the folder holds more
+/// than one listing can, so old files cannot be found.
+export error RotationRefused { code: string }
+
 /// As `appendText`, and first starts a new file when you say so: when `text`
 /// would take it past `maxBytes`, or with `daily` when its last change was on an
 /// earlier day in UTC. The old file is named `name.rotated-20261224T090312121Z`
@@ -112,11 +117,13 @@ export fn appendRotating(name: string, text: string, maxBytes?: int, daily: bool
     let most = maxBytes ?? 9000000000000000
     if most < 1 => throw RotationLimit "maxBytes is at least 1" {value: most}
     let file: Info? = hostStat(name)
+    if file == null { sameFolder(name) }
     if file != null and not file.folder and file.size > 0 {
         let full = file.size + text->toBytes().length > most
         let written = file.changed->divFloor(86400000)
         let older = daily and (hostClock()->divFloor(86400000)) > written
         if full or older {
+            sameFolder(name)
             // Another worker can have moved it first. The text is added all the same.
             try {
                 rotate(name, file.changed, keep)
@@ -127,6 +134,19 @@ export fn appendRotating(name: string, text: string, maxBytes?: int, daily: bool
         }
     }
     hostAppend(name, text)
+}
+
+// The size is read under `--read` and the files are changed under `--edit`. A
+// file of its own, made under the one and looked for under the other, shows that
+// both are one folder. Nothing else is made or changed when they are not.
+fn sameFolder(name: string) {
+    let probe = "{name}.probe-{"0x" + hostRandom(8)}"
+    hostAppend(probe, "")
+    let seen = hostStat(probe) != null
+    hostDelete(probe, false)
+    if not seen {
+        throw RotationRefused "--read and --edit must give the same folder" {code: "folders"}
+    }
 }
 
 // The name that a file gets when it is rotated, from the time of its last change.
@@ -159,8 +179,6 @@ fn rotate(name: string, changed: int, keep: int) {
         at += 1
         next = rotatedName(name, at)
     }
-    hostMove(name, next)
-
     // `audit:app.log` is in a further folder, `logs/app.log` in a folder below.
     let colon = name->split(":")
     let root = colon.length > 1 ? "{colon[0]}:" : ""
@@ -168,7 +186,12 @@ fn rotate(name: string, changed: int, keep: int) {
     let base = parts[parts.length - 1]
     let below = name->slice(root.length, name.length - base.length - (parts.length > 1 ? 1 : 0))
     let folder: Listing = hostList(root + below, false)
-    var old: list<string> = []
+    // Old files that are not listed would stay for ever.
+    if folder.more {
+        throw RotationRefused "This folder holds too many files to find the old ones. Give the log a folder of its own" {code: "listing"}
+    }
+    hostMove(name, next)
+    var old: list<string> = [next->split("/")->last()->split(":")->last()]
     for item in folder.items {
         let found = item.name->split("/")->last()->split(":")->last()
         if not item.folder and rotatedFrom(found, base) { old->push(found) }
