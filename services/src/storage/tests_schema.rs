@@ -412,7 +412,7 @@ fn only_a_function_that_is_replaced_and_a_trigger_have_bodies() {
 
 #[test]
 #[ignore = "requires KSCRIPT_TEST_POSTGRES pointing at a disposable empty PostgreSQL database"]
-fn postgres_takes_a_function_body_from_the_operator_only() {
+fn postgres_takes_a_function_from_the_operator_only() {
     let url = std::env::var("KSCRIPT_TEST_POSTGRES").unwrap();
     let up = [
         "CREATE TABLE step_books (id int PRIMARY KEY, title text NOT NULL, seen int NOT NULL DEFAULT 0)",
@@ -426,6 +426,27 @@ fn postgres_takes_a_function_body_from_the_operator_only() {
         "DROP FUNCTION step_seen()",
         "DROP TABLE step_books",
     ];
+    // Without the mark no function or procedure is made, whatever its body
+    // holds and however the words are written.
+    let mut unmarked = Storage::open(&url).unwrap();
+    for text in [
+        "CREATE FUNCTION step_plain() RETURNS int LANGUAGE sql AS 'SELECT 1'",
+        "CREATE FUNCTION step_dollar() RETURNS int LANGUAGE sql AS $$ SELECT 1 $$",
+        "CREATE OR REPLACE FUNCTION step_again() RETURNS int LANGUAGE sql AS 'SELECT 1'",
+        "create /* a /* b */ c */ Function step_comment() RETURNS int LANGUAGE sql AS 'SELECT 1'",
+        "CREATE -- one\n OR\t/**/REPLACE\x0c\n-- two\r FUNCTION step_spaced() RETURNS int LANGUAGE sql AS 'SELECT 1'",
+        "CREATE PROCEDURE step_proc() LANGUAGE sql AS 'SELECT 1'",
+    ] {
+        assert!(super::super::creates_routine(text), "{text}");
+        assert!(
+            unmarked
+                .call(&plan("sql.migrate", &[text], &["DROP TABLE none"]))
+                .is_err(),
+            "{text}"
+        );
+    }
+    let left = "SELECT count(*) AS n FROM pg_proc WHERE proname LIKE 'step\\_%'";
+    assert_eq!(rows(&mut unmarked, left), ["1", "n", "i0"]);
     // A second statement after the body is refused by the server.
     let two = ["CREATE OR REPLACE FUNCTION step_one() RETURNS int LANGUAGE sql AS \
         $$ SELECT 1; $$; CREATE TABLE step_more (a int)"];
@@ -442,4 +463,18 @@ fn postgres_takes_a_function_body_from_the_operator_only() {
         ["1", "seen", "i1"]
     );
     assert_eq!(db.call(&plan("sql.rollback", &up, &down)).unwrap(), ["0"]);
+}
+
+#[test]
+fn a_routine_is_known_by_its_kind() {
+    for text in [
+        "CREATE TABLE function (a int)",
+        "CREATE VIEW v AS SELECT 'CREATE FUNCTION'",
+        "CREATE TRIGGER t BEFORE INSERT ON a FOR EACH ROW EXECUTE FUNCTION f()",
+        "CREATE INDEX function ON a (b)",
+        "DROP FUNCTION f()",
+        "CREATE /* never closed FUNCTION f()",
+    ] {
+        assert!(!super::super::creates_routine(text), "{text}");
+    }
 }

@@ -135,7 +135,7 @@ if [[ "$PLATFORM" == linux-x64 && ${NATIVE_MODE:-} != save ]]; then
     atomic::postgres_one_transaction_over_many_requests atomic::postgres_two_that_decide_on_the_same_row \
     change::a_person_changes_the_tables_on_postgres \
     schema_objects::fresh_on_postgres_drops_the_views_that_a_migration_makes \
-    schema_objects::postgres_takes_a_function_body_from_the_operator_only; do
+    schema_objects::postgres_takes_a_function_from_the_operator_only; do
     number=$((number + 1))
     "$pgbin/createdb" -h "$pg" -p 54329 -U kscript "storage$number"
     KSCRIPT_TEST_POSTGRES="postgresql://kscript:disposable@127.0.0.1:54329/storage$number" \
