@@ -52,12 +52,14 @@ export fn entry(message: string, level: Level = "error", where: string = "", fie
 }
 
 /// A caught error to send: its type, code and message, and nothing else of it.
+/// With `message: false` the text of the error is left out.
 /// ⚠️ A message that your code put a revealed secret into goes out as it is.
-export fn failure(err: any, where: string = "", fields: map = {}): Entry {
+export fn failure(err: any, where: string = "", fields: map = {}, message: bool = true): Entry {
     // Only a text or a number: a map or a list could hold anything.
     var code = ""
     if err->has("code") and err.code->type() in ["string", "int", "float"] { code = "{err.code}" }
-    return made("error", "{err.message}", where, "{err.type}", code, fields)
+    let text = message ? "{err.message}" : ""
+    return made("error", text, where, "{err.type}", code, fields)
 }
 
 /// What became of a report. A delivery that fails is an answer and no error, so
@@ -146,6 +148,30 @@ fn sendAll(target: Target, entries: list<Entry>, timeout: duration): Delivery {
         sent += group.length
     }
     return {ok: true, code: "", status: status, sent: sent}
+}
+
+fn reported(to: Target, err: any, where: string, message: bool) {
+    // What goes wrong here must not take the place of the failure.
+    try { let sent = to->send(failure(err, where: where, message: message), timeout: 2s) } catch other {}
+}
+
+/// `fn checkout(id: int): Order->watched("https://…", "checkout") { … }` sends every failure of
+/// the function that can be caught to a web address, and passes it on. With `message: false` the
+/// error's text is left out. Do not put it on a route that anyone can call: each failure is a
+/// request of its own, and the caller waits for it.
+export modifier watched<T>(url: string, where: string = "", message: bool = true) on fn(..): T {
+    try { return next() } catch err {
+        reported(webhook(url), err, where, message)
+        throw
+    }
+}
+
+/// As `watched`, to Sentry by the DSN of the project.
+export modifier watchedBySentry<T>(dsn: string, where: string = "", message: bool = true) on fn(..): T {
+    try { return next() } catch err {
+        try { reported(sentry(dsn), err, where, message) } catch other {}
+        throw
+    }
 }
 
 // The text of a DSN stays out of the error: an old one holds a secret.
