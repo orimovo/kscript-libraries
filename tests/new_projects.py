@@ -730,7 +730,7 @@ def postgres(install, given):
     values.chmod(0o600)
     with database(given, password) as url:
         if url is None:
-            print("PostgreSQL: skipped, there is no initdb and no URL was given")
+            print("::warning title=Skipped test::PostgreSQL: skipped, there is no initdb and no URL was given")
             return
         values.write_text(f"DATABASE_URL={url}?sslmode=disable\nDATABASE_PASSWORD={password}\n")
         with serving(line, project.root, install.env) as (address, said):

@@ -56,7 +56,7 @@ def active(text):
 def cli_pages(kscript, root, env):
     proc, doc = run([kscript, "context", "--json"], env=env)
     if "docs" not in doc["result"]["commands"]:
-        print("skipped: this CLI has no docs command")
+        print("::warning title=Skipped test::skipped: this CLI has no docs command")
         return
     output = root / "catalogue"
     catalog = ROOT / "tools/catalog.py"
@@ -99,7 +99,7 @@ def cli_pages(kscript, root, env):
         blocks = [b for page in site.rglob("*.html") for b in re.findall(pattern, page.read_text(encoding="utf-8"), re.S)]
         assert all("hl-" in b for b in blocks), "kscript blocks must be coloured"
     else:
-        print("skipped colour check: this CLI predates the tokenizer")
+        print("::warning title=Skipped test::skipped colour check: this CLI predates the tokenizer")
     proc = subprocess.run([kscript, "docs", "--quickstart", "--env", "dev"], env=env, capture_output=True, timeout=120)
     assert proc.returncode == 0 and b"```kscript" in proc.stdout, proc
 

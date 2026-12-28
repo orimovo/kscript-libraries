@@ -36,7 +36,7 @@ def understands(cli):
             (Path(tmp) / name).write_text(source, encoding="utf-8")
         found = subprocess.run([str(Path(cli).resolve()), "check", "main.kscript"], cwd=tmp, capture_output=True).returncode == 0
     if not found:
-        print("Skipped: the models of this tree need the next KScript release")
+        print("::warning title=Skipped test::Skipped: the models of this tree need the next KScript release")
     return found
 
 
@@ -53,7 +53,7 @@ def compares(cli):
             (Path(tmp) / name).write_text(source, encoding="utf-8")
         found = subprocess.run([str(Path(cli).resolve()), "check", "main.kscript"], cwd=tmp, capture_output=True).returncode == 0
     if not found:
-        print("Skipped: a condition on two fields needs the next KScript release")
+        print("::warning title=Skipped test::Skipped: a condition on two fields needs the next KScript release")
     return found
 
 
@@ -70,7 +70,7 @@ def works(cli):
             (Path(tmp) / name).write_text(source, encoding="utf-8")
         found = subprocess.run([str(Path(cli).resolve()), "check", "main.kscript"], cwd=tmp, capture_output=True).returncode == 0
     if not found:
-        print("Skipped: a worked out side of a condition needs the next KScript release")
+        print("::warning title=Skipped test::Skipped: a worked out side of a condition needs the next KScript release")
     return found
 
 
@@ -89,7 +89,7 @@ def keys(cli):
             (Path(tmp) / name).write_text(source, encoding="utf-8")
         found = subprocess.run([str(Path(cli).resolve()), "check", "main.kscript"], cwd=tmp, capture_output=True).returncode == 0
     if not found:
-        print("Skipped: a uuid key needs the next KScript release")
+        print("::warning title=Skipped test::Skipped: a uuid key needs the next KScript release")
     return found
 
 
@@ -107,7 +107,7 @@ def steps(cli):
             (Path(tmp) / name).write_text(source, encoding="utf-8")
         found = subprocess.run([str(Path(cli).resolve()), "check", "main.kscript"], cwd=tmp, capture_output=True).returncode == 0
     if not found:
-        print("Skipped: steps of your own on a model need the next KScript release")
+        print("::warning title=Skipped test::Skipped: steps of your own on a model need the next KScript release")
     return found
 
 
@@ -128,7 +128,7 @@ def checks(cli):
         found = subprocess.run([str(Path(cli).resolve()), "run", "main.kscript"], cwd=tmp, capture_output=True, text=True).stdout
     given = '"output":"true' in found
     if not given:
-        print("Skipped: the check of a stored value needs the next KScript release")
+        print("::warning title=Skipped test::Skipped: the check of a stored value needs the next KScript release")
     return given
 
 
@@ -145,7 +145,7 @@ def lists(cli):
         (Path(tmp) / "main.kscript").write_text('import "kscript/sql" as sql\necho sql.one()\n', encoding="utf-8")
         found = subprocess.run([str(Path(cli).resolve()), "lock", "main.kscript"], cwd=tmp, capture_output=True).returncode == 0
     if not found:
-        print("Skipped: the list of further databases needs the next KScript release")
+        print("::warning title=Skipped test::Skipped: the list of further databases needs the next KScript release")
     return found
 
 
