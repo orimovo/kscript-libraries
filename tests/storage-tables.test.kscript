@@ -93,8 +93,8 @@ fn planned(dialect: string, step: migration.Migration): bool {
     let steps = migration.plan([step], dialect) catch MigrationError => return false
     return true
 }
-assert(planned("postgres", addKey) and not planned("sqlite", addKey))
-let all = dialect == "postgres" ? [more[0], more[1], createOld, addKey] : [more[0], more[1], createOld]
+assert(planned("postgres", addKey) and planned("mysql", addKey) and not planned("sqlite", addKey))
+let all = dialect == "sqlite" ? [more[0], more[1], createOld] : [more[0], more[1], createOld, addKey]
 assert(database.migrate(all) == all.length)
 let lost = sql.execute("INSERT INTO olds (shelf_id) VALUES (99)")
 assert(lost.ok == (dialect == "sqlite"))

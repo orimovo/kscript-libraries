@@ -241,6 +241,19 @@ jobs:
     env:
       KSCRIPT_CATALOG: ${{ github.workspace }}/target/catalog/kscript-libraries-v1.json
       KSCRIPT_TEST_CARRY_ON: ${{ inputs.carry_on && '1' || '' }}
+    # MariaDB for the first part only: without an image no server starts.
+    services:
+      mariadb:
+        image: ${{ matrix.part == 1 && 'mariadb:11.8@sha256:2b25eed044d8a905fc485627cd479a424b44561ae5f5a39b63cc3e89edbb20d8' || '' }}
+        env:
+          MARIADB_ROOT_PASSWORD: disposable
+          MARIADB_DATABASE: app
+          MARIADB_USER: app
+          MARIADB_PASSWORD: disposable
+        ports: ["127.0.0.1:3306:3306"]
+        options: >-
+          --health-cmd "healthcheck.sh --connect --innodb_initialized"
+          --health-interval 2s --health-retries 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -259,6 +272,7 @@ jobs:
       - name: Test the packaged service and an application with a private PostgreSQL socket
         env:
           KSCRIPT_TEST_PART: ${{ matrix.part }}
+          KSCRIPT_TEST_MYSQL: ${{ matrix.part == 1 && 'mysql://app:disposable@127.0.0.1:3306/app' || '' }}
         run: bash tools/test_services.sh toolchain/target/release/kscript target/native/release/kscript-services
 
   # The native tools' own tests. This job and `desktop` have the names of the

@@ -670,6 +670,17 @@ MySQL and MariaDB are not supported: `kscript-services` has no driver for them.
 
 Tested on SQLite and PostgreSQL 17 with `python3 -B tests/storage.py KSCRIPT SERVICES --entry storage-NAME.test.kscript` for `everyday`, `where`, `relations`, `many`, `targets`, `tables`, `model`, `plans`, `queries`, `fields`, `search` and `fake`. `python3 -B tests/orm_queries.py KSCRIPT SERVICES` counts the queries.
 
+## MySQL and MariaDB
+
+The same models work on a `mysql://` or `mariadb://` [database](../kscript-sql/README.md#mysql-and-mariadb). Needs `kscript-services` 0.1.0-rc.48. What differs:
+
+- `create`, `update` and `claim` write and then read the row back as one `atomic` change, as neither server returns every row it writes.
+- A unique email field ignores letter case by the way its column compares, so every comparison of it does.
+- `ignoreCase` in a condition folds A to Z, as elsewhere.
+- An owner of `ownedBy` is compared byte for byte, whatever the collation of the table.
+- A sum too large for an `int` throws `Unavailable`, as elsewhere. A `rule` of a field that a deleted row changes or removes is checked by the model and not by the table.
+- A statement that changes tables is saved at once: see [what a failed migration leaves](../kscript-sql/README.md#mysql-and-mariadb).
+
 ## Made-up records
 
 `Book->fake(20)` saves 20 rows whose values follow the rules of the fields, and gives them back.

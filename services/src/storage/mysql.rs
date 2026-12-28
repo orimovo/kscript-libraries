@@ -2,6 +2,9 @@
 //! connection on a runtime of its own and nothing happens between requests. A
 //! statement that takes too long, or whose reader is gone, ends with its
 //! session: the server rolls back what that session had not saved.
+#[path = "mysql_words.rs"]
+mod words;
+
 use super::open::{Levels, UNKNOWN};
 use super::{
     BIND, CACHE_SIZE, Driver, ERROR, INVALID, LIMIT, LONG, Request, Result, Rows, UNAVAILABLE,
@@ -34,9 +37,11 @@ const GOODBYE: Duration = Duration::from_secs(2);
 const BINARY: u16 = 63;
 /// Standard quoting and joining, and no value is changed to make it fit.
 const SESSION: &[&str] = &[
-    "SET SESSION sql_mode = 'ANSI,STRICT_ALL_TABLES,NO_BACKSLASH_ESCAPES,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION'",
+    "SET SESSION sql_mode = 'ANSI,STRICT_ALL_TABLES,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION'",
     "SET SESSION time_zone = '+00:00'",
     "SET SESSION innodb_lock_wait_timeout = 3, lock_wait_timeout = 3",
+    // So a write may read its own table through a query in `FROM`.
+    "SET SESSION optimizer_switch = 'derived_merge=off'",
 ];
 
 pub(super) struct Mysql {
@@ -132,6 +137,23 @@ fn nearest(addresses: &[IpAddr]) -> Result<Vec<IpAddr>> {
 
 /// Also gives the address that answered, when the server has a name.
 async fn connect(opts: Opts, near: Option<(String, u16)>) -> Result<(Conn, Option<IpAddr>)> {
+    let (mut conn, address) = reach(opts, near).await?;
+    // Text that the session brings compares as the tables do: see `words`.
+    let version: Option<String> = conn.query_first("SELECT VERSION()").await.map_err(error)?;
+    let collation = words::meet(&version.ok_or(UNAVAILABLE)?);
+    let names = format!("SET NAMES utf8mb4 COLLATE {collation}");
+    conn.query_drop(names).await.map_err(error)?;
+    // MariaDB 11.6 and later refuse to change a row that another one changed
+    // while the statement waited, where MySQL and PostgreSQL wait and go on.
+    // Reads in a transaction lock their rows, so nothing is lost without it.
+    // An older server does not know the setting and works this way already.
+    let _ = conn
+        .query_drop("SET SESSION innodb_snapshot_isolation = OFF")
+        .await;
+    Ok((conn, address))
+}
+
+async fn reach(opts: Opts, near: Option<(String, u16)>) -> Result<(Conn, Option<IpAddr>)> {
     let name = opts.ip_or_hostname().trim_matches(['[', ']']).to_owned();
     let said = |e: Error| {
         super::said::keep(&e.to_string());
@@ -180,7 +202,8 @@ fn error(e: Error) -> &'static str {
     match e {
         Error::Server(e) => match e.code {
             1048 | 1062 | 1364 | 1451 | 1452 | 3819 | 4025 => "sql_constraint",
-            1205 | 1213 => "sql_busy",
+            // MariaDB says 1020 where a row changed since the transaction looked.
+            1020 | 1205 | 1213 => "sql_busy",
             1146 => "sql_no_table",
             1054 => "sql_no_column",
             1064 => "sql_syntax",
@@ -632,60 +655,6 @@ async fn answer(conn: &mut Conn, request: Request<'_>) -> Result<Vec<String>> {
     Ok(vec![affected.to_string()])
 }
 
-/// SQLite and PostgreSQL number their values, `$1`. MySQL takes `?` in the
-/// order of the text, so each number becomes one, with its value. Quoted text,
-/// names and comments stay as they are. A text without numbers keeps its `?`.
-fn marked<'a>(text: &str, args: &[Value<'a>]) -> Result<(String, Vec<Value<'a>>)> {
-    let bytes = text.as_bytes();
-    let mut out = String::with_capacity(text.len());
-    let mut ordered = Vec::new();
-    let mut used = vec![false; args.len()];
-    let (mut at, mut copied) = (0, 0);
-    // Where the part that starts at `from` ends, after its closing sign.
-    let after = |from: usize, end: &str| {
-        text[from..]
-            .find(end)
-            .map_or(text.len(), |found| from + found + end.len())
-    };
-    while at < bytes.len() {
-        let next = bytes.get(at + 1).copied();
-        match bytes[at] {
-            // A doubled quote closes one part and opens the next.
-            quote @ (b'\'' | b'"' | b'`') => {
-                at = after(at + 1, &char::from(quote).to_string());
-            }
-            b'#' => at = after(at, "\n"),
-            b'-' if next == Some(b'-') && bytes.get(at + 2).is_none_or(u8::is_ascii_whitespace) => {
-                at = after(at, "\n");
-            }
-            b'/' if next == Some(b'*') => at = after(at + 2, "*/"),
-            b'$' if next.is_some_and(|b| b.is_ascii_digit()) => {
-                let digits = bytes[at + 1..]
-                    .iter()
-                    .take_while(|b| b.is_ascii_digit())
-                    .count();
-                let end = at + 1 + digits;
-                let number: usize = text[at + 1..end].parse().map_err(|_| BIND)?;
-                let index = number.checked_sub(1).ok_or(BIND)?;
-                ordered.push(*args.get(index).ok_or(BIND)?);
-                used[index] = true;
-                out.push_str(&text[copied..at]);
-                out.push('?');
-                (at, copied) = (end, end);
-            }
-            _ => at += 1,
-        }
-    }
-    if ordered.is_empty() {
-        return Ok((text.to_owned(), args.to_vec()));
-    }
-    if used.contains(&false) || ordered.len() > usize::from(u16::MAX) {
-        return Err(BIND);
-    }
-    out.push_str(&text[copied..]);
-    Ok((out, ordered))
-}
-
 fn bind(wanted: u16, args: &[Value<'_>]) -> Result<Vec<Cell>> {
     if usize::from(wanted) != args.len() {
         return Err(BIND);
@@ -707,7 +676,7 @@ async fn execute(conn: &mut Conn, text: &str, args: &[Value<'_>]) -> Result<u64>
     if text.contains(';') {
         return Err(INVALID);
     }
-    let (text, args) = marked(text, args)?;
+    let (text, args) = words::said(text, args)?;
     let statement = conn.prep(text.as_str()).await.map_err(error)?;
     if !statement.columns().is_empty() {
         return Err(INVALID);
@@ -734,10 +703,13 @@ async fn fetch(conn: &mut Conn, text: &str, args: &[Value<'_>], read: bool) -> R
         let names: Vec<String> = columns.iter().map(|c| c.name_str().into_owned()).collect();
         Rows::new(names.iter().map(String::as_str))
     }
-    let (text, args) = marked(text, args)?;
+    let (text, args) = words::said(text, args)?;
     let statement = conn.prep(text.as_str()).await.map_err(error)?;
+    // A write that says nothing about rows is refused before it runs.
     if read {
         named(&statement.columns())?;
+    } else if !words::gives_back(&text) {
+        return Err(INVALID);
     }
     let params = bind(statement.num_params(), &args)?;
     let mut rows = conn.exec_iter(&statement, params).await.map_err(error)?;
@@ -752,6 +724,11 @@ async fn fetch(conn: &mut Conn, text: &str, args: &[Value<'_>], read: bool) -> R
         }
     }
     drop(rows);
+    // A number too large for a whole number is cut to the largest one, with a
+    // warning only, where the other databases refuse the statement.
+    if conn.get_warnings() > 0 && text.contains("AS SIGNED)") {
+        return Err(ERROR);
+    }
     out
 }
 
@@ -814,7 +791,10 @@ impl Levels for Mysql {
         let seconds = limit.as_secs() + 2;
         self.control(&format!("SET SESSION wait_timeout = {seconds}"))?;
         self.control("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")?;
-        self.control("START TRANSACTION")
+        // The tables' engine has to be in the transaction before a savepoint
+        // is made. Undoing one that is older undoes the whole transaction in
+        // the engine, with the locks of the reads before it.
+        self.control("START TRANSACTION WITH CONSISTENT SNAPSHOT")
     }
 
     fn commit(&mut self) -> Result<()> {

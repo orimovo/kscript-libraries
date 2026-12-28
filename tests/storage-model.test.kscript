@@ -32,8 +32,10 @@ model BlogPost { id: int, title: string }
 model HTTPLog { id: int }
 model Oauth2Token { id: int }
 model Category { id: int }
-let create = "CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT UNIQUE NOT NULL, price DOUBLE PRECISION, published BOOLEAN NOT NULL, owner TEXT NOT NULL, ref TEXT NOT NULL, label TEXT NOT NULL)"
-let keyed = ["CREATE TABLE tags (label TEXT PRIMARY KEY, name TEXT NOT NULL)", "CREATE TABLE tickets (ref TEXT PRIMARY KEY, name TEXT NOT NULL)"]
+// MySQL keys and indexes no long text.
+let mysql = sql.dialect() == "mysql"
+let create = mysql ? "CREATE TABLE books (id BIGINT AUTO_INCREMENT PRIMARY KEY, title VARCHAR(255) UNIQUE NOT NULL, price DOUBLE PRECISION, published BOOLEAN NOT NULL, owner TEXT NOT NULL, ref TEXT NOT NULL, label TEXT NOT NULL)" : "CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT UNIQUE NOT NULL, price DOUBLE PRECISION, published BOOLEAN NOT NULL, owner TEXT NOT NULL, ref TEXT NOT NULL, label TEXT NOT NULL)"
+let keyed = mysql ? ["CREATE TABLE tags (label VARCHAR(255) PRIMARY KEY, name TEXT NOT NULL)", "CREATE TABLE tickets (ref VARCHAR(255) PRIMARY KEY, name TEXT NOT NULL)"] : ["CREATE TABLE tags (label TEXT PRIMARY KEY, name TEXT NOT NULL)", "CREATE TABLE tickets (ref TEXT PRIMARY KEY, name TEXT NOT NULL)"]
 let dialect = sql.dialect()
 let rules = [Item->schema(dialect)]
 // SQL that a model built goes in a migration value made by hand: sql.migration()
