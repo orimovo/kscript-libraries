@@ -160,6 +160,7 @@ import "kscript/ai" as ai
 import "kscript/test" as test
 
 fn testEveryQuestion() {
+    ai.fake([])
     test.replace(ai.answers, fn(asked: ai.Asked): any => "About {asked.messages->last()?.content}")
     assert(ai.ask("tea").text == "About tea")
     assert(test.calls(ai.answers).length == 1)
