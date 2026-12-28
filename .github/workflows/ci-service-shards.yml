@@ -2,7 +2,7 @@ name: service-shards checks
 on:
   workflow_call:
     inputs:
-      compiler_sha:
+      compiler_pin:
         required: true
         type: string
       compiler_version:
@@ -30,11 +30,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/compiler-pin
+        with:
+          artifact-id: ${{ inputs.compiler_pin }}
       - id: pin
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          COMPILER_PIN: ${{ inputs.compiler_sha }}
         run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B tools/compilers.py verify >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:

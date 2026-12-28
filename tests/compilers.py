@@ -88,6 +88,27 @@ class Choice(unittest.TestCase):
         return compilers.verify_pin(pin, ref, "push" if inputs is None else "workflow_dispatch",
                                     payload, self.root, ask)
 
+    def test_discovery_artifact_must_contain_one_exact_pin(self):
+        folder = self.root / "compiler-pin"
+        folder.mkdir()
+        pin = folder / "compiler.sha"
+        with self.assertRaises(ValueError):
+            compilers.read_pin(self.root)
+        for data in (b"x" * 39, b"1" * 40 + b"\n", b"\xff" * 40):
+            pin.write_bytes(data)
+            with self.assertRaises(ValueError):
+                compilers.read_pin(self.root)
+        pin.write_bytes(b"1" * 40)
+        self.assertEqual(self.verify(compilers.read_pin(self.root)), "1" * 40)
+        (folder / "extra").touch()
+        with self.assertRaises(ValueError):
+            compilers.read_pin(self.root)
+
+    def test_push_ignores_override_fields_even_on_a_branch(self):
+        for ref in ("refs/heads/main", "refs/heads/test"):
+            with self.assertRaises(ValueError):
+                compilers.verify_pin("6" * 40, ref, "push", {"inputs": {"compiler": "test"}}, self.root, self.ask)
+
     def test_worker_requires_the_exact_latest_release_when_not_waiting(self):
         self.assertEqual(self.verify("1" * 40), "1" * 40)
         for pin in ("main", "a" * 39, "b" * 40 + "\n", "A" * 40, SHA["heads/main"], SHA["tags/v0.18.0"]):

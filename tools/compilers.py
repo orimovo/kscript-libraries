@@ -92,6 +92,16 @@ def resolve(side, asked, root, tags, ask=gh):
     return dict(sha=commit(ref, ask), version=release, ref=ref)
 
 
+def read_pin(temp):
+    """Only accept the single, fixed-size file written by discovery."""
+    folder = temp / "compiler-pin"
+    pin = folder / "compiler.sha"
+    if (folder.is_symlink() or list(folder.iterdir()) != [pin] or pin.is_symlink()
+            or not pin.is_file() or pin.stat().st_size != 40):
+        raise ValueError("Invalid compiler discovery artifact")
+    return pin.read_bytes().decode("ascii")
+
+
 def verify_pin(pin, ref, event, payload, root, ask=gh):
     """Bind reusable workers to the gate. Never silently advance discovery's pin."""
     if not re.fullmatch(r"[0-9a-f]{40}", pin):
@@ -132,8 +142,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.side == "verify":
         event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
-        sha = verify_pin(os.environ["COMPILER_PIN"], os.environ["GITHUB_REF"], os.environ["GITHUB_EVENT_NAME"],
-                         event, ROOT)
+        pin = read_pin(Path(os.environ["RUNNER_TEMP"]))
+        sha = verify_pin(pin, os.environ["GITHUB_REF"], os.environ["GITHUB_EVENT_NAME"], event, ROOT)
         print(f"sha={sha}")
         raise SystemExit
     result = resolve(args.side, args.compiler, ROOT, git("tag", "--list").splitlines())

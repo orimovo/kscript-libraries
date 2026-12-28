@@ -98,7 +98,7 @@ class Workflow(unittest.TestCase):
     def test_matrix_calls_keep_inputs_permissions_and_independent_failures(self):
         full = workflow_jobs((ROOT / ".github/workflows/libraries.yml").read_text())
         self.assertEqual({k for k, v in full.items() if "\n    uses: ./.github/workflows/" in "\n" + v}, set(GROUPS))
-        sources = {"packages": "needs.discover.outputs.packages", "compiler_sha": "needs.discover.outputs.compiler",
+        sources = {"packages": "needs.discover.outputs.packages", "compiler_pin": "needs.discover.outputs.compiler_pin",
                    "compiler_version": "needs.discover.outputs.version", "compiler": "inputs.compiler || ''",
                    "stable_editor": "inputs.stable_editor || false", "release_sha": "inputs.release_sha || ''"}
         for name in GROUPS:
@@ -113,11 +113,14 @@ class Workflow(unittest.TestCase):
                 self.assertEqual(definitions.count("required: true"), len(expected))
                 self.assertNotIn("persist-credentials: true", worker)
                 self.assertEqual(worker.count("actions/checkout@"), worker.count("persist-credentials: false"))
-                if "compiler_sha" in expected:
-                    self.assertEqual(worker.count("inputs.compiler_sha"), 1)
-                    self.assertIn("COMPILER_PIN: ${{ inputs.compiler_sha }}", worker)
-                    verify, checkout = worker.split('tools/compilers.py verify >> "$GITHUB_OUTPUT"')
+                self.assertNotIn("compiler_sha", caller + child)
+                if name not in ("build", "companions"):
+                    self.assertEqual(worker.count("inputs.compiler_pin"), 1)
+                    fetch, rest = worker.split("artifact-id: ${{ inputs.compiler_pin }}")
+                    self.assertIn("- uses: ./.github/actions/compiler-pin", fetch)
+                    verify, checkout = rest.split('tools/compilers.py verify >> "$GITHUB_OUTPUT"')
                     self.assertIn("- id: pin", verify)
+                    self.assertNotIn("inputs.", verify)
                     self.assertIn("ref: ${{ steps.pin.outputs.sha }}", checkout)
                 self.assertNotRegex(worker, r"(?m)^    (if|needs):")
                 self.assertNotIn("secrets:", caller + child)
@@ -132,6 +135,30 @@ class Workflow(unittest.TestCase):
         self.assertCountEqual(re.findall(r"os: ([^,]+), platform: ([^ ]+) }", matrix("desktop")), [
             ("ubuntu-24.04", "linux-x64"), ("ubuntu-24.04-arm", "linux-arm64"),
             ("macos-15", "macos-arm64"), ("windows-2022", "windows-x64"), ("windows-11-arm", "windows-arm64")])
+
+    def test_compiler_pin_is_only_fetched_by_one_immutable_id_in_this_run(self):
+        discover = workflow_jobs((ROOT / ".github/workflows/libraries.yml").read_text())["discover"]
+        self.assertIn("compiler_pin: ${{ steps.pin.outputs.artifact-id }}", discover)
+        self.assertIn("PIN: ${{ steps.compiler.outputs.sha }}", discover)
+        self.assertIn('printf \'%s\' "$PIN" > "$RUNNER_TEMP/compiler.sha"', discover)
+        self.assertIn("- id: pin\n        uses: actions/upload-artifact@", discover)
+        self.assertIn("path: ${{ runner.temp }}/compiler.sha", discover)
+        self.assertIn("retention-days: 1", discover)
+        self.assertNotIn("overwrite:", discover)
+        action = (ROOT / ".github/actions/compiler-pin/action.yml").read_text()
+        guard, download = action.split("    - uses: actions/download-artifact@")
+        self.assertIn("PIN_ID: ${{ inputs.artifact-id }}", guard)
+        script = textwrap.dedent(guard.split("      run: |\n")[1])
+        with tempfile.TemporaryDirectory() as folder:
+            for candidate in ("", "0", "-1", "123,456", "1\n2", "01", "9" * 16, "12345678900"):
+                result = subprocess.run(["bash", "-e", "-c", script],
+                                        env=dict(os.environ, PIN_ID=candidate, RUNNER_TEMP=folder))
+                self.assertEqual(result.returncode == 0, candidate == "12345678900")
+            self.assertTrue((Path(folder) / "compiler-pin").is_dir())
+        self.assertIn("artifact-ids: ${{ inputs.artifact-id }}", download)
+        self.assertIn("digest-mismatch: error", download)
+        self.assertIn("path: ${{ runner.temp }}/compiler-pin", download)
+        self.assertNotRegex(download, r"(?m)^ +(?:name|pattern|github-token|repository|run-id|if|continue-on-error):")
 
     def test_branch_calls_keep_the_compiler_and_failure_policy(self):
         branch = workflow_jobs((ROOT / ".github/workflows/branch.yml").read_text())
@@ -302,7 +329,7 @@ class Workflow(unittest.TestCase):
         self.assertIn("linux-packages", job("ci-ok").split("needs:")[1].splitlines()[0])
         for name in ("compiler-tests", "libraries", "linux-packages"):
             self.assertIn("name: library-catalog", job(name))
-            self.assertIn("inputs.compiler_sha", job(name))
+            self.assertIn("inputs.compiler_pin", job(name))
         for name in ("libraries", "linux-packages"):
             self.assertIn("bash tools/test_packages.sh", job(name))
 

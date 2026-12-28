@@ -38,6 +38,7 @@ jobs:
     outputs:
       packages: ${{ steps.list.outputs.packages }}
       compiler: ${{ steps.compiler.outputs.sha }}
+      compiler_pin: ${{ steps.pin.outputs.artifact-id }}
       version: ${{ steps.compiler.outputs.version }}
     steps:
       - name: Refuse a release request for any other commit
@@ -76,6 +77,19 @@ jobs:
           set -euo pipefail
           python3 -B tools/compilers.py gate --compiler "$ASKED" | tee -a "$GITHUB_OUTPUT" > "$RUNNER_TEMP/compiler"
           echo "Tested with kscript-lang $(tr '\n' ' ' < "$RUNNER_TEMP/compiler")" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Record the compiler for reusable workers
+        env:
+          PIN: ${{ steps.compiler.outputs.sha }}
+        run: |
+          [[ "$PIN" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          printf '%s' "$PIN" > "$RUNNER_TEMP/compiler.sha"
+      - id: pin
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: compiler-pin-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/compiler.sha
+          if-no-files-found: error
+          retention-days: 1
       - id: list
         run: |
           packages=$(python3 -B tools/builds.py --list)
@@ -336,7 +350,7 @@ jobs:
     needs: discover
     uses: ./.github/workflows/ci-desktop.yml
     with:
-      compiler_sha: ${{ needs.discover.outputs.compiler }}
+      compiler_pin: ${{ needs.discover.outputs.compiler_pin }}
       compiler: ${{ inputs.compiler || '' }}
       stable_editor: ${{ inputs.stable_editor || false }}
       release_sha: ${{ inputs.release_sha || '' }}
@@ -568,14 +582,14 @@ jobs:
     permissions: *test-host-permissions
     uses: ./.github/workflows/ci-compiler-tests.yml
     with:
-      compiler_sha: ${{ needs.discover.outputs.compiler }}
+      compiler_pin: ${{ needs.discover.outputs.compiler_pin }}
 
   libraries:
     permissions: *test-host-permissions
     needs: discover
     uses: ./.github/workflows/ci-windows-packages.yml
     with:
-      compiler_sha: ${{ needs.discover.outputs.compiler }}
+      compiler_pin: ${{ needs.discover.outputs.compiler_pin }}
       compiler: ${{ inputs.compiler || '' }}
       stable_editor: ${{ inputs.stable_editor || false }}
       release_sha: ${{ inputs.release_sha || '' }}
@@ -617,7 +631,7 @@ jobs:
       actions: read
     uses: ./.github/workflows/ci-mac-package-shards.yml
     with:
-      compiler_sha: ${{ needs.discover.outputs.compiler }}
+      compiler_pin: ${{ needs.discover.outputs.compiler_pin }}
 
   mac-packages:
     needs: [mac-package-host, mac-package-shards]
@@ -637,7 +651,7 @@ jobs:
     permissions: *test-host-permissions
     uses: ./.github/workflows/ci-linux-packages.yml
     with:
-      compiler_sha: ${{ needs.discover.outputs.compiler }}
+      compiler_pin: ${{ needs.discover.outputs.compiler_pin }}
 
   # Enumerate from the existing service script while its binaries build.
   # Publish the plan before checking versions so workers can start immediately.
@@ -735,7 +749,7 @@ jobs:
       contents: read
     uses: ./.github/workflows/ci-service-shards.yml
     with:
-      compiler_sha: ${{ needs.discover.outputs.compiler }}
+      compiler_pin: ${{ needs.discover.outputs.compiler_pin }}
       compiler_version: ${{ needs.discover.outputs.version }}
       stable_editor: ${{ inputs.stable_editor || false }}
 
