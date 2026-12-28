@@ -498,9 +498,15 @@ pub fn show(serial: u64, desk: &Desk, program: &Arc<Program>) -> eframe::Result 
     }
     #[cfg(target_os = "macos")]
     {
-        use winit::platform::macos::EventLoopBuilderExtMacOS;
-        options.event_loop_builder = Some(Box::new(|builder| {
+        use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
+        // macOS has no taskbar entry for one window: without one, the program
+        // stays out of the Dock and the task switcher.
+        let listed = first.window.taskbar;
+        options.event_loop_builder = Some(Box::new(move |builder| {
             builder.with_default_menu(false);
+            if !listed {
+                builder.with_activation_policy(ActivationPolicy::Accessory);
+            }
         }));
     }
     let title = first.title.clone();
