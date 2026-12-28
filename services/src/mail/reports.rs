@@ -48,6 +48,10 @@ pub(super) struct Group {
 }
 
 impl Settings {
+    pub(super) fn every_seconds(&self) -> i64 {
+        self.every_seconds
+    }
+
     pub(super) fn check(&self, signed: bool) -> Result<()> {
         let known = |email: &String| crate::identity::address(email).is_ok();
         let sound = signed
@@ -129,8 +133,7 @@ impl Report {
     }
 }
 
-pub(super) fn add(db: &mut Connection, report: &Report) -> Result<()> {
-    let tx = write(db)?;
+fn add(tx: &Connection, report: &Report) -> Result<()> {
     let now = now_ms();
     let more = |report: [&str; 3]| {
         tx.execute(
@@ -163,16 +166,15 @@ pub(super) fn add(db: &mut Connection, report: &Report) -> Result<()> {
             .map_err(storage)?;
         }
     }
-    tx.commit().map_err(storage)
+    Ok(())
 }
 
 /// Whoever moves the time of the next letter sends this one. The failures are
 /// removed only after it was sent, so a worker that stops in between leaves
 /// them for the next period.
-fn claim(db: &mut Connection, every: i64) -> Result<Vec<Group>> {
-    let tx = write(db)?;
+fn claim(tx: &Connection, every: i64) -> Result<Vec<Group>> {
     let now = now_ms();
-    let next = mark(&tx, "mail.reports.next")?;
+    let next = mark(tx, "mail.reports.next")?;
     if next > now && next <= now + every * 1000 {
         return Ok(vec![]);
     }
@@ -206,9 +208,32 @@ fn claim(db: &mut Connection, every: i64) -> Result<Vec<Group>> {
     }
     tx.execute("UPDATE reports SET taken=count", [])
         .map_err(storage)?;
-    set_mark(&tx, "mail.reports.next", now + every * 1000)?;
+    set_mark(tx, "mail.reports.next", now + every * 1000)?;
+    Ok(groups)
+}
+
+/// Records a failure and, where a letter is due, takes it for the caller. Both
+/// at once: between them the thread of `watch` could take it, and the caller
+/// would hear that it was mailed while it is still on its way.
+pub(super) fn add_and_claim(
+    db: &mut Connection,
+    report: &Report,
+    every: i64,
+) -> Result<Vec<Group>> {
+    let tx = write(db)?;
+    add(&tx, report)?;
+    let groups = claim(&tx, every)?;
     tx.commit().map_err(storage)?;
     Ok(groups)
+}
+
+/// Gives back a letter that nobody can send now, so that it is due again.
+pub(super) fn release(db: &mut Connection) -> Result<()> {
+    let tx = write(db)?;
+    tx.execute("UPDATE reports SET taken=0", [])
+        .map_err(storage)?;
+    set_mark(&tx, "mail.reports.next", 0)?;
+    tx.commit().map_err(storage)
 }
 
 fn told(db: &mut Connection) -> Result<()> {
@@ -222,25 +247,39 @@ fn told(db: &mut Connection) -> Result<()> {
 }
 
 /// Sends what is due, if anything is.
-pub(super) fn pass(office: &Office, stop: &Stop) -> Result<()> {
+fn pass(office: &Office, stop: &Stop) -> Result<()> {
     let Some(errors) = &office.errors else {
         return Ok(());
     };
     let mut db = office.state.open()?;
-    let groups = claim(&mut db, errors.every_seconds)?;
+    let tx = write(&mut db)?;
+    let groups = claim(&tx, errors.every_seconds)?;
+    tx.commit().map_err(storage)?;
     if groups.is_empty() {
         return Ok(());
     }
-    let note = errors.letter(&office.senders, &groups)?;
+    send(office, &mut db, &groups, stop)
+}
+
+/// Sends the letter that the caller took.
+pub(super) fn deliver(office: &Office, groups: &[Group], stop: &Stop) -> Result<()> {
+    send(office, &mut office.state.open()?, groups, stop)
+}
+
+fn send(office: &Office, db: &mut Connection, groups: &[Group], stop: &Stop) -> Result<()> {
+    let Some(errors) = &office.errors else {
+        return Ok(());
+    };
+    let note = errors.letter(&office.senders, groups)?;
     match office.route("")? {
         Some((_, mailer)) => {
             if mailer.send(&note, Instant::now() + SEND, stop)? != Outcome::Accepted {
                 return Err("refused");
             }
         }
-        None => store::caught(&mut db, "", &note)?,
+        None => store::caught(db, "", &note)?,
     }
-    told(&mut db)
+    told(db)
 }
 
 /// Every worker looks now and then, so that the last failures of a busy minute
@@ -272,4 +311,33 @@ fn pending(office: &Office) -> Result<bool> {
         .query_row("SELECT 1 FROM reports LIMIT 1", [], |_| Ok(()))
         .optional();
     found.map(|found| found.is_some()).map_err(storage)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::State;
+
+    /// The request that records a failure takes the letter with it, so that
+    /// the thread of `watch` cannot take it in between.
+    #[test]
+    fn the_one_who_records_a_failure_takes_its_letter() {
+        let folder = std::env::temp_dir().join(format!("ks-claim-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir(&folder).unwrap();
+        let mut db = State::new(folder.join("state.sqlite")).open().unwrap();
+        let report = Report::new("Payment", "declined", "checkout", "No money").unwrap();
+        let taken = add_and_claim(&mut db, &report, 300).unwrap();
+        assert_eq!(taken.len(), 1);
+        // Nobody else finds it due, and the next one is only counted.
+        let tx = write(&mut db).unwrap();
+        assert!(claim(&tx, 300).unwrap().is_empty());
+        drop(tx);
+        assert!(add_and_claim(&mut db, &report, 300).unwrap().is_empty());
+        // Given back, it is due with both.
+        release(&mut db).unwrap();
+        let again = add_and_claim(&mut db, &report, 300).unwrap();
+        assert_eq!(again.iter().map(|group| group.count).sum::<i64>(), 3);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
 }
