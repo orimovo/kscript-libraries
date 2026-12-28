@@ -1,4 +1,5 @@
-import "kscript/report" as report
+import "kscript/report" as report { watched }
+import "kscript/client" as client
 
 error Payment { code: string, card: hidden string }
 
@@ -91,4 +92,22 @@ fn testFieldsThatJsonCannotHoldAreAnAnswer() {
         assert(not sent.ok and sent.code == "input" and sent.sent == 0)
         assert(not target->start(entry))
     }
+}
+
+fn save(n: int): int->watched("https://hooks.example.com/errors", "save", message: false) {
+    if n == 0 { throw Payment "ann@example.com has no money" { code: "declined", card: "4111-1111" } }
+    return n
+}
+
+fn testAWatchedFunctionSendsItsFailureAndStillFails() {
+    client.fake([client.reply("https://hooks.example.com/errors")])
+    assert(save(2) == 2)
+    var seen = ""
+    try { let n = save(0) } catch Payment as err { seen = err.code }
+    assert(seen == "declined")
+    let sent = client.sent()
+    assert(sent.length == 1)
+    let entry = sent[0].body->parseJson().entries[0]
+    assert([entry.type, entry.code, entry.where, entry.message] == ["Payment", "declined", "save", ""])
+    assert(not sent[0].body->contains("ann@"))
 }
