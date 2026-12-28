@@ -31,7 +31,7 @@ from compiler_range import satisfies
 PACKAGES = {p.name: p for tree in ("libraries", "providers") for p in (ROOT / tree).glob("kscript-*")}
 # Make a disappeared fence or a new example that needs a fixture visible in CI.
 INVENTORY = {
-    "ai": 5,
+    "ai": 6,
     "api-app": 0,
     "auth": 11,
     "backups": 1,
@@ -340,7 +340,7 @@ def exercise(cli, version, ahead, service, root, case, code, first):
     entry = "main.kscript"
     if case in {"test:1", "chrome:1"}:
         entry = "math.test.kscript" if case == "test:1" else "chrome.test.kscript"
-    elif case in ("ai:5", "mail:5", "sql:4", "log:2", "random:2"):
+    elif case in ("ai:5", "ai:6", "mail:5", "sql:4", "log:2", "random:2"):
         entry = "asserts.test.kscript"
     elif case in {"auth:1", "html:1", "release:1", "web:2"}:
         # Compile the original excerpt as application code first. Only the
@@ -456,8 +456,9 @@ def exercise(cli, version, ahead, service, root, case, code, first):
         # The catalogue under test names no window program, and nobody gave one.
         run("run", entry, "--locked", denied=("KS_WINDOW" if case.startswith("desktop:") else "KS_GRANT",))
         print(f"Checked {case} and verified grant denial ({NEEDS_HOST[case]})")
-    elif case in {"test:1", "chrome:1", "log:2", "random:2"}:
-        run("test", entry)
+    elif case in {"ai:6", "test:1", "chrome:1", "log:2", "random:2"}:
+        # ai:6 puts a function in place of the answers, so it needs the service.
+        run("test", entry, *(grants if case == "ai:6" else []))
     elif case == "web:2":
         run("test", entry)
     elif case.startswith(("http:", "web:", "website:", "routes:", "session:")) or case in ("auth:3", "auth:4", "component:1", "component:2", "component:3", "component:4", "component:5", "component:6", "component:7", "component:9", "pdf:2", "word:2", "style:2"):
