@@ -255,7 +255,7 @@ class Workflow(unittest.TestCase):
         self.assertIn("fail-fast: false", shards)
         for name, role in (("versions", "producer"), ("service-shards", "worker"), ("services", "verify")):
             body = shards if name == "service-shards" else job(name)
-            self.assertIn("uses: orimovo/scurry@beta", body)
+            self.assertIn("uses: orimovo/scurry@latest", body)
             self.assertIn(f"role: {role}", body)
             self.assertIn("config-file: .scurry/services.yml", body)
             self.assertNotIn("continue-on-error", body)
