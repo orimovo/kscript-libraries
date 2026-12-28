@@ -163,7 +163,6 @@ NEEDS_HOST = {
     "client:7": "external HTTPS origin",
     "client:8": "external HTTPS origin",
     "report:1": "external HTTPS origin",
-    "report:2": "mail service",
     "bucket:1": "S3 server",
     "bucket:2": "S3 server",
     "bucket:3": "S3 server",
@@ -400,13 +399,19 @@ def exercise(cli, version, ahead, service, root, case, code, first):
         folder.mkdir()
         (folder / "messages.json").write_text('{"en": {"hi": "Hello"}}', encoding="utf-8")
         grants = ["--read", app]
-    if case in ("report:3", "report:4"):
+    # The mail target, with a provider that only logs mail.
+    if case in ("report:2", "report:3"):
+        mail = {"from": {"email": "shop@shop.test"}, "errors": {"to": ["ops@shop.test"]}}
+        (root / "kscript-services.json").write_text(json.dumps({"mail": mail}), encoding="utf-8")
+        grants = ["--service", service]
+    if case == "report:3":
         (app / "logs").mkdir()
-        if case == "report:3":
-            (app / "logs/app.log").write_text('{"level":"info","message":"ready"}\n', encoding="utf-8")
-            grants = ["--read", app / "logs", "--edit", app / "logs"]
-        else:
-            grants = ["--edit", app / "logs"]
+        (app / "logs/app.log").write_text(
+            '{"time":"2026-05-01T09:12:03.000Z","level":"error","message":"not saved"}\n', encoding="utf-8")
+        grants += ["--read", app / "logs", "--edit", app / "logs"]
+    if case == "report:4":
+        (app / "logs").mkdir()
+        grants = ["--edit", app / "logs"]
     if case in SAVES:
         data = app / "data"
         data.mkdir()
@@ -643,10 +648,10 @@ def exercise(cli, version, ahead, service, root, case, code, first):
             assert (folder / name).read_text(encoding="utf-8") == expected
         if case in ("pdf:1", "pdf:4"):
             assert [path.read_bytes()[:5] for path in data.glob("*.pdf")] == [b"%PDF-"]
-        if case in SAVES:
-            assert {path.name: path.read_bytes()[:2] for path in data.iterdir()} == SAVES[case]
         if case == "report:3":
             assert (app / "logs/sent.txt").read_text(encoding="utf-8") == "1"
+        if case in SAVES:
+            assert {path.name: path.read_bytes()[:2] for path in data.iterdir()} == SAVES[case]
         if case == "io:2":
             assert (data / "count.txt").read_text(encoding="utf-8") == "1"
         if case == "io:4":
