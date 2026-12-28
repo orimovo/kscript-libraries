@@ -89,6 +89,7 @@ struct Texts {
     passkey_added: Option<Text>,
     passkey_removed: Option<Text>,
     passkey_recovered: Option<Text>,
+    outside_added: Option<Text>,
 }
 
 impl Settings {
@@ -148,6 +149,7 @@ impl Settings {
                 &texts.passkey_added,
                 &texts.passkey_removed,
                 &texts.passkey_recovered,
+                &texts.outside_added,
             ]
             .into_iter()
             .all(|t| text(t, false));
@@ -272,6 +274,11 @@ impl Mail {
                 "Your account at {site} has a new passkey",
                 "The link for a lost passkey was used, and your account at {site} has a new one. Everybody who was signed in is signed out. If this was not you, someone reads your mail: tell the people who run {site}.",
             ),
+            Purpose::OutsideAdded => (
+                &texts.outside_added,
+                "A new way to sign in to {site}",
+                "An account of another service was connected to your account at {site}, and can now sign in to it. If this was not you, sign in, disconnect it on your account page and sign out everywhere.",
+            ),
         };
         own.as_ref()
             .map_or((subject, text), |own| (&own.subject, &own.text))
@@ -321,6 +328,7 @@ fn composed(
         Purpose::PasskeyAdded => "passkey-added-v1",
         Purpose::PasskeyRemoved => "passkey-removed-v1",
         Purpose::PasskeyRecovered => "passkey-recovered-v1",
+        Purpose::OutsideAdded => "outside-added-v1",
     };
     let mut message = json!({
         "kind": kind, "address": to, "expiresAt": (now + seconds) * 1000

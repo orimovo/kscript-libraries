@@ -1000,6 +1000,11 @@ fn the_first_mailed_sign_in_ends_what_a_stranger_prepared() {
     )
     .unwrap();
     let prepared = store.code("change-address-v1");
+    // And connects an account of another service that they hold.
+    store.sql(
+        "INSERT INTO outside_links(user_id,issuer,subject,created_at)
+         SELECT id,'https://elsewhere.example','stranger',0 FROM users",
+    );
     let owner = guest(&mut auth);
     post(&mut auth, "auth.requestCode", &owner, &["signIn", JO]).unwrap();
     let code = store.code("sign-in-v1");
@@ -1013,6 +1018,7 @@ fn the_first_mailed_sign_in_ends_what_a_stranger_prepared() {
     let view = call(&mut auth, &["auth.browser", &opened[0], "v2"]).unwrap();
     assert_eq!(view[1..4], made[..3]);
     assert_ne!(view[8], "");
+    assert_eq!(store.count("outside_links"), 0);
     assert_eq!(
         call(&mut auth, &["auth.browser", &stranger.0]),
         Err("credentials")

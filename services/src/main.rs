@@ -601,6 +601,14 @@ impl Services {
         match domain {
             "desktop" => self.desktop.as_ref().ok_or("denied")?.call(args),
             "auth" => self.identity.as_mut().ok_or("denied")?.call(args),
+            // These end in the sessions of the identity store.
+            "oidc"
+                if ["oidc.signIn", "oidc.connect", "oidc.links", "oidc.disconnect"]
+                    .contains(&args[0].as_str()) =>
+            {
+                let oidc = self.oidc.as_mut().ok_or("denied")?;
+                self.identity.as_mut().ok_or("denied")?.outside(oidc, args)
+            }
             "oidc" => self.oidc.as_mut().ok_or("denied")?.call(
                 args,
                 self.identity.as_ref().ok_or("denied")?.connection(),

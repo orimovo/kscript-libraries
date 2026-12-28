@@ -195,6 +195,12 @@ pub(super) fn closed(db: &Db, user: i64) -> Result<bool, &'static str> {
 /// have set up under it.
 pub(super) fn drop_unproven(db: &Db, user: i64) -> Result<(), &'static str> {
     db.execute(
+        "DELETE FROM outside_links WHERE user_id=
+         (SELECT id FROM users WHERE id=?1 AND verified_at IS NULL)",
+        [user],
+    )
+    .map_err(|_| "storage")?;
+    db.execute(
         "DELETE FROM passkeys WHERE user_id=
          (SELECT id FROM users WHERE id=?1 AND verified_at IS NULL)",
         [user],
@@ -752,7 +758,7 @@ impl Identity {
 
     /// One change of the passkeys of an account, with a message to its owner.
     /// Only to a confirmed address: anybody can sign up with one of a stranger.
-    fn told(
+    pub(super) fn told(
         &mut self,
         purpose: Purpose,
         user: i64,

@@ -1181,3 +1181,6 @@ fn the_kept_claims_stay_within_the_documented_bytes_as_they_are_written() {
     let kept: Value = serde_json::from_str(&reply[8]).unwrap();
     assert!(!kept.as_object().unwrap().is_empty());
 }
+
+#[path = "outside_service.rs"]
+mod outside;

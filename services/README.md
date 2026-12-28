@@ -150,6 +150,7 @@ Starting with `kscript-services` 0.1.0-rc.11, the provider can act as a relying 
 | `signInSeconds` | How long a person has to finish a sign-in at the provider, 60 to 3600, default 600. From 0.1.0-rc.41. Update all workers together before raising it, so that no account deletion is missed |
 | `browserOrigins` | Extra origins allowed for the authorization and logout pages. Token and key requests never leave the issuer's origin |
 | `claims` | Up to 16 further claims of the ID token that the application may read, such as `["picture", "groups"]`. Not `email`. From 0.1.0-rc.37 |
+| `accounts` | `true` lets a sign-in end in [the session of an account](../libraries/kscript-oidc/README.md#one-sign-in-with-kscriptauth): it can then make accounts, for verified addresses. Off by default. From 0.1.0-rc.46. Update all workers first |
 
 - Starting with `kscript-services` 0.1.0-rc.13, `oidc.begin` takes `prompt` (`login` or empty) and `maxAge` (0 to 2592000 or empty). They are stored with the pending sign-in, sent as `prompt` and `max_age`, and make the callback require a sound `auth_time`. `finish` returns it as an eighth value, empty when absent. Pending sign-ins from an older store gain the two columns on open. See the [step-up rules](../libraries/kscript-oidc/README.md#step-up-sign-in). Tests: `cargo test --locked --manifest-path services/Cargo.toml oidc` and `python3 -B tests/oidc.py KSCRIPT SERVICE`.
 - Sessions live in the identity database. Only digests of session and login secrets are stored.
@@ -521,7 +522,7 @@ Tests: `KSCRIPT_TEST_IDENTITY=postgresql://… cargo test --locked --manifest-pa
 
 ## Keep sessions in Redis
 
-From 0.1.0-rc.45 browser sessions, the values kept in them and the sessions of `auth.login` can live in Redis or Valkey, while accounts stay in `identity`, a file or PostgreSQL. Named tokens, codes, passkeys and OpenID Connect sessions stay in `identity`.
+From 0.1.0-rc.46 browser sessions, the values kept in them and the sessions of `auth.login` can live in Redis or Valkey, while accounts stay in `identity`, a file or PostgreSQL. Named tokens, codes, passkeys and OpenID Connect sessions stay in `identity`.
 
 ```json
 {

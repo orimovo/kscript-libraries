@@ -136,6 +136,17 @@ pub(super) fn migrate(db: &mut Connection) -> Result<(), &'static str> {
             ) STRICT;
         ",
         )?;
+        // Which person of a provider is which account. See `outside`.
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS outside_links (
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                issuer TEXT NOT NULL,
+                subject TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                PRIMARY KEY (issuer, subject),
+                UNIQUE (user_id, issuer)
+            ) STRICT;",
+        )?;
         guests::migrate(&tx, &guest_key)?;
         passkeys::migrate(&tx, &passkey_key)?;
         let version: i32 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
@@ -159,6 +170,16 @@ impl Default for Profile {
         Self {
             name: String::new(),
             facts: "{}".into(),
+        }
+    }
+}
+
+impl Profile {
+    /// A name from elsewhere, such as a provider's claim, if it is one.
+    pub(super) fn named(name: &str) -> Self {
+        Self {
+            name: checked_name(name).unwrap_or_default(),
+            ..Self::default()
         }
     }
 }

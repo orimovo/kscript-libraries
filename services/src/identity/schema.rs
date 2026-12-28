@@ -166,4 +166,14 @@ pub(super) const STEPS: &[&str] = &["
     CREATE INDEX oidc_token_expiry ON oidc_tokens (expires_at);",
     // Changed by what ends every session of an account. See `kept`.
     "ALTER TABLE users ADD COLUMN session_mark text COLLATE \"C\" NOT NULL DEFAULT ''",
+    "CREATE TABLE outside_links (
+        user_id bigint NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+        issuer text COLLATE \"C\" NOT NULL,
+        subject text COLLATE \"C\" NOT NULL,
+        created_at bigint NOT NULL,
+        PRIMARY KEY (issuer, subject),
+        UNIQUE (user_id, issuer)
+    );
+    ALTER TABLE oidc_logins ADD COLUMN connect_user bigint;
+    ALTER TABLE oidc_logins ADD COLUMN connect_session text COLLATE \"C\";",
 ];

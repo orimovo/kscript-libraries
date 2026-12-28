@@ -35,10 +35,12 @@ pub(super) enum Purpose {
     PasskeyAdded,
     PasskeyRemoved,
     PasskeyRecovered,
+    /// An outside sign-in was connected to the account.
+    OutsideAdded,
 }
 
 impl Purpose {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::Reset,
         Self::SignIn,
         Self::Verify,
@@ -49,13 +51,15 @@ impl Purpose {
         Self::PasskeyAdded,
         Self::PasskeyRemoved,
         Self::PasskeyRecovered,
+        Self::OutsideAdded,
     ];
     /// Messages about an account that carry no link.
-    pub const NOTICES: [Self; 4] = [
+    pub const NOTICES: [Self; 5] = [
         Self::Notice,
         Self::PasskeyAdded,
         Self::PasskeyRemoved,
         Self::PasskeyRecovered,
+        Self::OutsideAdded,
     ];
 
     pub fn name(self) -> &'static str {
@@ -70,6 +74,7 @@ impl Purpose {
             Self::PasskeyAdded => "passkey-added",
             Self::PasskeyRemoved => "passkey-removed",
             Self::PasskeyRecovered => "passkey-recovered",
+            Self::OutsideAdded => "outside-added",
         }
     }
 
