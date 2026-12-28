@@ -3,7 +3,7 @@ use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf};
 
 fn ask(fields: &[&str]) -> Vec<String> {
     let fields: Vec<String> = fields.iter().map(ToString::to_string).collect();
-    identity::key_operation(&fields).unwrap()
+    identity::crypto(&fields).unwrap()
 }
 
 /// A new private key in a file of its own, as `crypto.keyPair()` prints it.
@@ -101,4 +101,21 @@ fn a_file_that_others_read_and_other_text_are_refused() {
     let keys = Keys::open(good.path(), None).unwrap();
     assert_eq!(keys.sign("", &json!({})), Err("input"));
     assert_eq!(keys.sign("JWT", &json!("text")), Err("input"));
+}
+
+#[test]
+fn a_new_key_file_opens_and_nothing_is_overwritten() {
+    let path = std::env::temp_dir().join(format!("kscript-idp-{}-new", std::process::id()));
+    let path = path.to_str().unwrap();
+    let _ = fs::remove_file(path);
+    let kid = create(path).unwrap();
+    let file = Held(PathBuf::from(path));
+    assert_eq!(fs::metadata(path).unwrap().permissions().mode() & 0o077, 0);
+    let keys = Keys::open(file.path(), None).unwrap();
+    assert_eq!(keys.jwks()["keys"][0]["kid"], kid.as_str());
+
+    let before = fs::read(path).unwrap();
+    assert_eq!(create(path), Err("file"));
+    assert_eq!(fs::read(path).unwrap(), before);
+    assert_eq!(create("relative.pem"), Err("arguments"));
 }

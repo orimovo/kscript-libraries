@@ -148,11 +148,6 @@ pub(crate) fn from_base64url(text: &str) -> Option<Vec<u8>> {
     URL_SAFE_NO_PAD.decode(text).ok()
 }
 
-#[cfg(all(test, unix))]
-pub(crate) fn key_operation(fields: &[String]) -> Reply {
-    crypto(fields)
-}
-
 // DER, as far as keys and certificate requests need it.
 
 struct Der<'a>(&'a [u8]);

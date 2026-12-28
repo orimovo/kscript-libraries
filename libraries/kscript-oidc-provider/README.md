@@ -36,13 +36,7 @@ In the private settings file of the service. Everything is off without `oidcProv
 
 ## A new key
 
-Save this as `new-key.kscript`, and run it as `umask 077; kscript run new-key.kscript > /srv/site/keys/provider.pem`. Keys are PKCS8 `PRIVATE KEY` PEM.
-
-```kscript
-import "kscript/crypto" as crypto
-
-echo crypto.keyPair().privateKey->reveal()
-```
+`kscript-services new-key /srv/site/keys/provider.pem` writes a P-256 key that only you can read, and prints its `kid`. It does not print the key.
 
 ## Routes
 

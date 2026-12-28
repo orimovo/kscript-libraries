@@ -1,8 +1,12 @@
-//! The signing keys of the sign-in provider: the current one, and the one before
-//! it while tokens that it signed still live. Both are P-256 private keys as PEM
-//! in files that only the operator can read. No error holds any of a file.
+//! The signing keys of the sign-in provider: the one that signs, and a second one
+//! that is only published. The second is the key before this one while its tokens
+//! still live, or the next one: with several servers, publish a new key on all of
+//! them before any signs with it. Both are P-256 private keys as PEM in files
+//! that only the operator can read, not links. Windows does not check those
+//! rights. No error holds any of a file.
 use crate::{identity, private};
 use serde_json::{Value, json};
+use std::io::Write;
 
 const MAX_FILE: u64 = 16 * 1024;
 const MAX_CLAIMS: usize = 64 * 1024;
@@ -69,6 +73,31 @@ impl Keys {
         }
         json!({ "keys": keys })
     }
+}
+
+/// `kscript-services new-key FILE`: writes a new private key to a new file that
+/// only its owner can read, and returns its `kid`. The key itself is not shown.
+pub(crate) fn create(path: &str) -> Result<String, &'static str> {
+    if !std::path::Path::new(path).is_absolute() {
+        return Err("arguments");
+    }
+    let mut pair = identity::crypto(&["crypto.es256KeyPair".to_owned()])?;
+    let mut private = pair.pop().ok_or("crypto")?.into_bytes();
+    let kid = std::str::from_utf8(&private)
+        .map_err(|_| "crypto")
+        .and_then(identity::es256)
+        .map(|key| key.id());
+    let mut open = std::fs::OpenOptions::new();
+    // Never over a file that is there: tokens may still be signed with it.
+    open.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
+    let written = open
+        .open(path)
+        .and_then(|mut file| file.write_all(&private).and_then(|()| file.sync_all()));
+    private.fill(0);
+    written.map_err(|_| "file")?;
+    kid
 }
 
 #[cfg(all(test, unix))]
