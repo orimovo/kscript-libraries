@@ -1,7 +1,8 @@
 """Run with the host-enabled kscript and kscript-services binaries.
 
 Set KSCRIPT_TEST_POSTGRES to a dedicated, disposable local PostgreSQL database
-for the same suite there. The tests apply and undo schema migrations.
+for the same suite there, and KSCRIPT_TEST_MYSQL to an empty one of MySQL or
+MariaDB. The tests apply and undo schema migrations.
 """
 
 import argparse
@@ -17,6 +18,11 @@ import newer
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+# A change that stops midway, and the statements of plans that SQLite and
+# PostgreSQL ran before. MySQL and MariaDB have neither.
+NOT_MYSQL = ("storage-changes.test.kscript", "storage-plans.test.kscript")
 
 
 def written(source):
@@ -51,6 +57,7 @@ def check(cli, provider, work, name="storage.test.kscript", nested=False):
     standalone = work / ("app.exe" if os.name == "nt" else "app")
     env = dict(os.environ, KSCRIPT_ENV="prod", KSCRIPT_HOME=str(work / "home"))
     postgres = env.pop("KSCRIPT_TEST_POSTGRES", None)
+    mysql = env.pop("KSCRIPT_TEST_MYSQL", None)
     grant = ["--service", service]
 
     def invoke(*args):
@@ -99,6 +106,8 @@ def check(cli, provider, work, name="storage.test.kscript", nested=False):
             plan = subprocess.run(["psql", postgres, "-XAtc", sort], capture_output=True, text=True, check=True).stdout
             assert "Sort" in plan and "JIT:" not in plan, plan
         databases["PostgreSQL"] = postgres
+    if mysql and entry.name not in NOT_MYSQL:
+        databases["MySQL"] = mysql
     for name, database in databases.items():
         config.write_text(json.dumps({"database": database}), encoding="utf-8")
         assert command("run", *grant)["output"] == "storage passed"

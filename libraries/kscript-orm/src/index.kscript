@@ -1,4 +1,4 @@
-import "kscript/sql" as sql
+import "kscript/sql" as sql { atomic }
 
 // SQL identifiers are drawn from the declared model. Validate even a model
 // supplied as a structural record instead of through the factory.
@@ -687,7 +687,7 @@ fn sqlText(value: any): string {
 // regular expression dialects differ, so it stays a check on the value.
 fn condition(column: string, kind: Field, rule: list, dialect: string): string {
     var parts = []
-    let measured = kind == Field.integer ? column : (dialect == "postgres" ? "char_length(" + column + ")" : "length(" + column + ")")
+    let measured = kind == Field.integer ? column : (dialect == "sqlite" ? "length(" + column + ")" : "char_length(" + column + ")")
     let low: int? = rule[0]
     let high: int? = rule[1]
     if low != null { parts = parts->push(measured + " >= " + low->toString()) }
@@ -710,8 +710,8 @@ fn condition(column: string, kind: Field, rule: list, dialect: string): string {
 }
 
 fn columnType(kind: Field, dialect: string): string {
-    if kind in [Field.integer, Field.port, Field.duration, Field.money] { return dialect == "postgres" ? "BIGINT" : "INTEGER" }
-    if kind == Field.real { return "DOUBLE PRECISION" }
+    if kind in [Field.integer, Field.port, Field.duration, Field.money] { return dialect == "sqlite" ? "INTEGER" : "BIGINT" }
+    if kind == Field.real { return dialect == "mysql" ? "DOUBLE" : "DOUBLE PRECISION" }
     if kind == Field.boolean { return "BOOLEAN" }
     return "TEXT"
 }
@@ -721,7 +721,7 @@ fn columnType(kind: Field, dialect: string): string {
 /// express. A `NULL` passes every `CHECK`, so nullable fields stay nullable.
 export fn schema(self: Model, dialect: string): string {
     let item = declared(unfiltered(self))
-    if dialect != "sqlite" and dialect != "postgres" => throw ModelError "Unknown dialect"
+    if not (dialect in ["sqlite", "postgres", "mysql"]) => throw ModelError "Unknown dialect"
     let rules = item.rules ?? {}
     var parts = []
     // A constraint of the table stands after every column.
@@ -740,26 +740,41 @@ export fn schema(self: Model, dialect: string): string {
             parts = parts->push(column + " " + columnType(kind, dialect) + need, quoted(currencyOf(name)) + " TEXT" + need)
             continue
         }
-        var text = column + " " + columnType(kind, dialect)
-        if name == item.key { text = text + " PRIMARY KEY" + (kind == Field.integer ? "" : " NOT NULL") }
+        var text = column + " " + (dialect == "mysql" ? mysqlType(item, name) : columnType(kind, dialect))
+        // As SQLite does by itself for such a key.
+        if name == item.key { text = text + (dialect == "mysql" and kind == Field.integer ? " AUTO_INCREMENT" : "") + " PRIMARY KEY" + (kind == Field.integer ? "" : " NOT NULL") }
         if not (name in item.nullable) and name != item.key { text = text + " NOT NULL" }
         if name in (item.unique ?? []) {
             if folds(item, name) { lasting = lasting->push(lowerUnique(item, [name], dialect)) } else { text = text + " UNIQUE" }
         }
-        if rules->has(name) {
+        // MySQL takes no rule on a column that it numbers.
+        if rules->has(name) and not (dialect == "mysql" and name == item.key and kind == Field.integer) {
             let clause = condition(column, kind, ruled(rules[name]), dialect)
             if clause != "" { text = text + " CHECK (" + clause + ")" }
         }
         parts = parts->push(text)
     }
     for entry in item.sets ?? [] { lasting = lasting->push(lowerUnique(item, setColumns(item, entry), dialect)) }
-    return "CREATE TABLE " + quoted(item.table) + " (" + [parts, lasting]->flatten()->join(", ") + ")"
+    // Text is compared letter by letter, as SQLite and PostgreSQL do.
+    let ending = dialect == "mysql" ? " DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin" : ""
+    return "CREATE TABLE " + quoted(item.table) + " (" + [parts, lasting]->flatten()->join(", ") + ")" + ending
+}
+
+// MySQL indexes no long text, and an email that is unique ignores letter case
+// by the way its column compares.
+fn mysqlType(item: Model, name: string): string {
+    let kind: Field = item.fields[name]
+    let plain = columnType(kind, "mysql")
+    if plain != "TEXT" { return plain }
+    let together = (item.sets ?? [])->map(fn(entry) => setColumns(item, entry))->flatten()
+    if not (name == item.key or name in (item.unique ?? []) or name in together) { return "MEDIUMTEXT" }
+    return "VARCHAR(255)" + (folds(item, name) ? " COLLATE utf8mb4_general_ci" : "")
 }
 
 // A unique constraint of a table, over the lower case of an email column as
 // the index of `layout` is.
 fn lowerUnique(item: Model, columns: list<string>, dialect: string): string {
-    if columns->filter(fn(name) => folds(item, name))->isEmpty() { return "UNIQUE (" + columns->map(quoted)->join(", ") + ")" }
+    if dialect == "mysql" or columns->filter(fn(name) => folds(item, name))->isEmpty() { return "UNIQUE (" + columns->map(quoted)->join(", ") + ")" }
     if dialect == "sqlite" { return "UNIQUE (" + columns->map(fn(name) => folds(item, name) ? quoted(name) + " COLLATE NOCASE" : quoted(name))->join(", ") + ")" }
     // PostgreSQL takes no expression in UNIQUE.
     return "EXCLUDE (" + columns->map(fn(name) => (folds(item, name) ? "(lower(" + quoted(name) + "))" : quoted(name)) + " WITH =")->join(", ") + ")"
@@ -915,7 +930,13 @@ fn live(item: Model, name: string, slot: string): string {
     }
     if column == "" { return "" }
     let mark = quoted(column)
-    return "(SELECT COUNT(*) FROM (SELECT NULL AS " + mark + ") AS fallback WHERE (SELECT CASE WHEN " + mark + " IS NULL THEN 0 ELSE 1 END FROM " + quoted(to["table"]) + " WHERE " + quoted(to["key"]) + " = " + slot + " LIMIT 1) = 1) = 0"
+    return "(SELECT COUNT(*) FROM (SELECT NULL AS " + mark + ") AS fallback WHERE (SELECT CASE WHEN " + mark + " IS NULL THEN 0 ELSE 1 END FROM " + source(item, to["table"]) + " WHERE " + quoted(to["key"]) + " = " + slot + " LIMIT 1) = 1) = 0"
+}
+
+// A table as a test reads it while it is written. MySQL refuses a write that
+// reads its own table by name, and not through a query of its own.
+fn source(item: Model, table: string): string {
+    return table == item.table ? "(SELECT * FROM " + quoted(table) + ") AS same_table" : quoted(table)
 }
 
 // A row of an owner names only rows of that owner, and rows that have none.
@@ -937,7 +958,7 @@ fn same_owner(item: Model, name: string, slot: string, params: list): Clause {
     let bound = params->push(item.acting)
     let who = "CAST($" + bound.length->toString() + " AS TEXT)"
     let mark = quoted(column)
-    let test = "(SELECT COUNT(*) FROM (SELECT " + who + " AS " + mark + ") AS fallback WHERE (SELECT CASE WHEN CAST(" + mark + " AS TEXT) = " + who + " THEN 1 ELSE 0 END FROM " + quoted(to["table"]) + " WHERE " + quoted(to["key"]) + " = " + slot + " LIMIT 1) = 1) = 1"
+    let test = "(SELECT COUNT(*) FROM (SELECT " + who + " AS " + mark + ") AS fallback WHERE (SELECT CASE WHEN CAST(" + mark + " AS TEXT) = " + who + " THEN 1 ELSE 0 END FROM " + source(item, to["table"]) + " WHERE " + quoted(to["key"]) + " = " + slot + " LIMIT 1) = 1) = 1"
     return {text: test, params: bound}
 }
 
@@ -986,7 +1007,7 @@ export fn create(self: Model, values: Self.New): Self {
     // A row that names others is written only when it may name each of them.
     let chosen = tests->isEmpty() ? " VALUES (" + slots->join(", ") + ")" : " SELECT " + slots->join(", ") + " WHERE " + tests->join(" AND ")
     let tail = names == "" ? " DEFAULT VALUES" : " (" + names + ")" + chosen
-    let saved = written(item, "INSERT INTO " + quoted(item.table) + tail, bound)
+    let saved = written(item, "INSERT INTO " + quoted(item.table) + tail, bound, row->get(item.key, null))
     if saved == null => throw refused(item, given, null)
     if saved.rows.length == 0 => throw refusal(lost(item, given) ?? item.key, "reference")
     run_hook(item, "created", saved.rows[0])
@@ -996,12 +1017,54 @@ export fn create(self: Model, values: Self.New): Self {
 
 interface Written { rows: list }
 
-// One write that gives its rows back. Null means that a rule of the table
-// refused it.
-fn written(item: Model, text: string, params: list): Written? {
+// One write of one row that gives it back. Null means that a rule of the
+// table refused it. `key` finds the row again, or null for the number that the
+// database just gave.
+fn written(item: Model, text: string, params: list, key: any): Written? {
     let result = sql.executeReturning(text + " RETURNING " + columns(item)->map(quoted)->join(", "), params: params)
     if not result.ok and result.code == "sql_constraint" { return null }
+    // MySQL returns no rows of a write, and MariaDB none of an update.
+    if not result.ok and result.code == "sql_syntax" { return writtenThenRead(item, text, params, key) }
     return {rows: taken(item, answered(result))}
+}
+
+// The write and the read of its row as one change, so nobody comes between.
+fn writtenThenRead(item: Model, text: string, params: list, key: any): Written?->atomic() {
+    let done = sql.execute(text, params: params)
+    if not done.ok {
+        if done.code == "sql_constraint" { return null }
+        throw unavailable(done.code)
+    }
+    if done.affected == 0 { return {rows: []} }
+    let which = key == null ? "LAST_INSERT_ID()" : "$1"
+    let found = sql.query(projection(item) + " WHERE " + quoted(item.key) + " = " + which, params: key == null ? [] : [key])
+    return {rows: taken(item, answered(found))}
+}
+
+// `claim` where an update cannot take its rows from a query over its own
+// table. The rows are locked first, and those of another claim passed over.
+fn claimedByKeys(item: Model, limit: int, change: map): Written?->atomic() {
+    let clause: Clause = change.clause
+    let picked = matching(item, "", [])
+    let key = quoted(item.key)
+    let found = answered(sql.query("SELECT " + key + " AS n FROM " + quoted(item.table) + picked.text + ranked(item, picked.rank ?? "") + " LIMIT " + limit->toString() + " FOR UPDATE SKIP LOCKED", params: picked.params))
+    if found->isEmpty() { return {rows: []} }
+    let keys = found->map(fn(row) => row.n)
+    var slots = []
+    var all: list = clause.params
+    for one in keys {
+        all = all->push(one)
+        slots = slots->push("$" + all.length->toString())
+    }
+    let done = sql.execute("UPDATE " + quoted(item.table) + " SET " + change.updates + clause.text + " AND " + key + " IN (" + slots->join(", ") + ")", params: all)
+    if not done.ok {
+        if done.code == "sql_constraint" { return null }
+        throw unavailable(done.code)
+    }
+    if done.affected == 0 { return {rows: []} }
+    var places = []
+    for i in 0..keys.length { places = places->push("$" + (i + 1)->toString()) }
+    return {rows: taken(item, answered(sql.query(projection(item) + " WHERE " + key + " IN (" + places->join(", ") + ")", params: keys)))}
 }
 
 fn exists(table: string, column: string, value: any, key: string = "", except: any = null, fold: bool = false): bool {
@@ -1060,9 +1123,13 @@ fn taken_together(item: Model, names: list, values: map, id: any): bool {
 }
 
 // Whether the database fills in the key. SQLite always does for an integer
-// key. PostgreSQL only when the table was made so.
+// key. PostgreSQL, MySQL and MariaDB only when the table was made so.
 fn numbers(item: Model): bool {
-    if sql.dialect() == "sqlite" { return true }
+    let dialect = sql.dialect()
+    if dialect == "sqlite" { return true }
+    if dialect == "mysql" {
+        return not answered(sql.query("SELECT 1 AS n FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = $1 AND column_name = $2 AND extra LIKE '%auto_increment%'", params: [item.table, item.key]))->isEmpty()
+    }
     let found = answered(sql.query("SELECT 1 AS n FROM information_schema.columns WHERE table_schema = 'public' AND table_name::text = $1 AND column_name::text = $2 AND (is_identity::text = 'YES' OR column_default IS NOT NULL)", params: [item.table, item.key]))
     return found.length > 0
 }
@@ -1114,7 +1181,7 @@ fn changed(item: Model, key: any, given: map): map {
         // A row that already names a row stays as it is.
         if test.text != "" { bound = {text: bound.text + " AND (" + quoted(name) + " = " + slot + " OR " + test.text + ")", params: test.params} }
     }
-    let saved = written(item, "UPDATE " + quoted(item.table) + " SET " + updates->join(", ") + bound.text, bound.params)
+    let saved = written(item, "UPDATE " + quoted(item.table) + " SET " + updates->join(", ") + bound.text, bound.params, key)
     if saved == null => throw refused(item, values, key)
     if saved.rows.length > 0 { return saved.rows[0] }
     // The row is there, so a rule stopped the change. Find out which.
@@ -1221,13 +1288,14 @@ fn said(item: Model, terms: list<string>, values: map, params: list): Clause {
             continue
         }
         let left: Said = stack[stack.length - 2]
-        let sign = {"&": "AND", "|": "OR", "==": "IS NOT DISTINCT FROM", "!=": "IS DISTINCT FROM",
+        let sign = {"&": "AND", "|": "OR", "==": "IS NOT DISTINCT FROM", "!=": "IS NOT DISTINCT FROM",
             "<": "<", "<=": "<=", ">": ">", ">=": ">="}->get(term, "")
         if sign == "" => throw ModelError "Invalid rule"
         // Only the order of text differs between the databases.
         let ranked = term in ["<", "<=", ">", ">="]
         let exact = ranked and left.column == "TEXT" and sql.dialect() == "postgres" ? ' COLLATE "C"' : ""
-        stack = stack->slice(0, stack.length - 2)->push({text: "(" + left.text + " " + sign + " " + right.text + exact + ")", column: ""})
+        let joined = "(" + left.text + " " + sign + " " + right.text + exact + ")"
+        stack = stack->slice(0, stack.length - 2)->push({text: term == "!=" ? "(NOT " + joined + ")" : joined, column: ""})
     }
     return {text: stack[0].text, params: bound}
 }
@@ -1380,14 +1448,21 @@ export fn claim(self: Model, limit: PageSize, changes: Self.Partial): list<Self>
     unhooked(item, ["saving", "saved"])
     let change = changing(item, changes)
     let clause = change.clause
-    // SQLite writes one at a time, so only PostgreSQL has rows to skip.
-    let postgres = sql.dialect() == "postgres"
+    // SQLite writes one at a time, so only the servers have rows to skip.
+    let dialect = sql.dialect()
+    let postgres = dialect == "postgres"
     let key = quoted(item.key)
     let chosen = "SELECT " + key + " FROM " + quoted(item.table) + clause.text + ranked(item, clause.rank ?? "") + " LIMIT " + limit->toString() + (postgres ? " FOR UPDATE SKIP LOCKED" : "")
     // PostgreSQL may run a subquery after `IN` once for each row and then takes
     // more than the limit. An array is read once.
     let among = postgres ? " = ANY(ARRAY(" + chosen + "))" : " IN (" + chosen + ")"
-    let claimed = written(item, "UPDATE " + quoted(item.table) + " SET " + change.updates + " WHERE " + key + among, clause.params)
+    var claimed: Written? = null
+    if dialect == "mysql" { claimed = claimedByKeys(item, limit, change) }
+    else {
+        // More than one row comes back, and only these two databases say which.
+        let result = sql.executeReturning("UPDATE " + quoted(item.table) + " SET " + change.updates + " WHERE " + key + among + " RETURNING " + columns(item)->map(quoted)->join(", "), params: clause.params)
+        if result.ok or result.code != "sql_constraint" { claimed = {rows: taken(item, answered(result))} }
+    }
     if claimed == null => throw bulkRefused(item, change.values)
     if claimed.rows->isEmpty() {
         let gone = lost(item, change.values)
@@ -2224,6 +2299,12 @@ fn searched(column: string, op: string, slot: string, value: string, fold: bool,
 // `ignoreCase` folds A to Z only, as the language does.
 fn folded(text: string, fold: bool, dialect: string): string {
     if not fold { return text }
+    // MySQL has no translate, and its lower folds every letter.
+    if dialect == "mysql" {
+        var found = text
+        for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ" { found = "replace(" + found + ", '" + letter + "', '" + letter->lower() + "')" }
+        return found
+    }
     return dialect == "postgres" ? "translate(" + text + ", 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')" : "lower(" + text + ")"
 }
 
@@ -2262,15 +2343,17 @@ fn wordsOf(text: string): list<string> {
 // One test for each word, and how good a row is: a word counts for more in an
 // earlier field. Each word is one pattern, which both of those read.
 fn sought(item: Model, wanted: map, params: list, prefix: string): Clause {
-    let postgres = sql.dialect() == "postgres"
-    let sign = postgres ? " ~ " : " GLOB "
+    let dialect = sql.dialect()
+    // Both read a regular expression, each with its own word for it.
+    let regular = dialect != "sqlite"
+    let sign = dialect == "postgres" ? " ~ " : (dialect == "mysql" ? " REGEXP " : " GLOB ")
     let fields: list<string> = wanted.fields
     let letters = accents()
     var bound = params
     var tests = []
     var scores = []
     for word in wanted.words {
-        bound = bound->push(pattern(word, letters, postgres))
+        bound = bound->push(pattern(word, letters, regular))
         let slot = "$" + bound.length->toString()
         var held = []
         var score = "CASE"
@@ -2303,9 +2386,10 @@ fn accents(): Accents {
 }
 
 // A word as a pattern that finds it anywhere in a text, in either case and
-// with or without accents. SQLite reads it with GLOB and PostgreSQL with `~`.
+// with or without accents. SQLite reads it with GLOB, PostgreSQL with `~` and
+// MySQL with `REGEXP`.
 // Neither has to fold the column, and both take the pattern as a bound value.
-fn pattern(word: string, letters: Accents, postgres: bool): string {
+fn pattern(word: string, letters: Accents, regular: bool): string {
     var parts = []
     for letter in word {
         let base: string = letters.plain->get(letter, letter)
@@ -2318,15 +2402,15 @@ fn pattern(word: string, letters: Accents, postgres: bool): string {
         }
         // The dotted capital I has no lower case of one letter.
         if base == "i" { forms = forms + "İ" }
-        parts = parts->push(forms.length > 1 ? "[" + forms + "]" : literal(forms, postgres))
+        parts = parts->push(forms.length > 1 ? "[" + forms + "]" : literal(forms, regular))
     }
     let found = parts->join("")
-    return postgres ? found : "*" + found + "*"
+    return regular ? found : "*" + found + "*"
 }
 
 // One character that stands for itself.
-fn literal(letter: string, postgres: bool): string {
-    if not postgres { return letter in ["*", "?", "["] ? "[" + letter + "]" : letter }
+fn literal(letter: string, regular: bool): string {
+    if not regular { return letter in ["*", "?", "["] ? "[" + letter + "]" : letter }
     return '\\^$.|?*+()[]{}'->contains(letter) ? '\\' + letter : letter
 }
 
@@ -2576,7 +2660,7 @@ fn hiddenLink(item: Model, name: string): Relation {
 /// The `CREATE TABLE` statement of each hidden link table this model's `ManyToMany` relations use: `Post->linkSchema(dialect)`. Put them in a migration once, from one side of the relation. A relation with a link model is left out: its model has its own `schema`.
 export fn linkSchema(self: Model, dialect: string): list<string> {
     let item = unfiltered(self)
-    if dialect != "sqlite" and dialect != "postgres" => throw ModelError "Unknown dialect"
+    if not (dialect in ["sqlite", "postgres", "mysql"]) => throw ModelError "Unknown dialect"
     var statements = []
     for name in byName(item.relations ?? {}) {
         let relation: Relation = (item.relations ?? {})[name]

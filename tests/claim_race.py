@@ -3,6 +3,8 @@
   claim_race.py KSCRIPT SERVICES
 
 SQLite, and with KSCRIPT_TEST_POSTGRES also PostgreSQL, where `psql` holds the rows.
+With KSCRIPT_TEST_MYSQL, an empty database of MySQL or MariaDB, also that one.
+Two programs also write one row at once, and each reads back what it wrote.
 """
 import json
 import os
@@ -30,6 +32,14 @@ while more {
 }
 echo got->join(" ")
 """
+# What an update gives back is what it wrote, however busy the row is.
+WRITER = HEAD + """let mine = "MINE"
+for n in 0..60 {
+    let saved = Task->update(1, state: "{mine} {n}")
+    if saved.state != "{mine} {n}" => throw Conflict "Another writer came between"
+}
+echo "60"
+"""
 ONE = HEAD + 'echo Task->where(state: "new")->oldest(.id)->claim(2, state: "taken")->map(fn(task) => task.id)->sortBy(fn(id) => id)->join(" ")\n'
 
 
@@ -51,7 +61,7 @@ def check(cli, provider, work, database, postgres):
     env.pop("KSCRIPT_TEST_POSTGRES", None)
     run = ["--service", str(service), "--locked"]
 
-    for name, source in (("setup", SETUP), ("worker", WORKER), ("one", ONE)):
+    for name, source in (("setup", SETUP), ("worker", WORKER), ("left", WRITER.replace("MINE", "left")), ("right", WRITER.replace("MINE", "right")), ("one", ONE)):
         (work / f"{name}.kscript").write_text(source, encoding="utf-8")
         done = subprocess.run([cli, "lock", f"{name}.kscript"], cwd=work, env=env, capture_output=True, text=True, timeout=120)
         assert done.returncode == 0, done
@@ -69,6 +79,10 @@ def check(cli, provider, work, database, postgres):
     first, second = start("worker"), start("worker")
     taken = ids(first) + ids(second)
     assert sorted(taken) == list(range(1, ROWS + 1)), f"each row once: {len(taken)} taken, {len(set(taken))} different"
+
+    writers = [start("left"), start("right")]
+    for writer in writers:
+        assert ids(writer) == [60]
 
     if not postgres:
         return
@@ -94,6 +108,11 @@ def main():
     cli, provider = (str(Path(argument).resolve(strict=True)) for argument in sys.argv[1:3])
     if not newer.understands(Path(cli)):
         return
+    mysql = os.environ.pop("KSCRIPT_TEST_MYSQL", None)
+    if mysql:
+        with tempfile.TemporaryDirectory() as folder:
+            check(cli, provider, Path(folder).resolve(), mysql, False)
+        print("MySQL: two programs claimed every row once")
     for kind, url in (("SQLite", None), ("PostgreSQL", os.environ.get("KSCRIPT_TEST_POSTGRES"))):
         if kind == "SQLite" or url:
             with tempfile.TemporaryDirectory() as folder:

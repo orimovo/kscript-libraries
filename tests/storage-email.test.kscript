@@ -46,13 +46,17 @@ orm Visitor { id: orm.Id, mail: email(unique) }
 let own = [
     {version: 2, up: [Guest->schema(sql.dialect())], down: ["DROP TABLE guests"]},
     {version: 3, up: [Member->schema(sql.dialect())], down: ["DROP TABLE members"]},
-    {version: 4, up: ["CREATE TABLE visitors (id INTEGER PRIMARY KEY, mail TEXT NOT NULL UNIQUE)"], down: ["DROP TABLE visitors"]},
+    {version: 4, up: [sql.dialect() == "mysql" ? "CREATE TABLE visitors (id INTEGER PRIMARY KEY, mail VARCHAR(255) COLLATE utf8mb4_bin NOT NULL UNIQUE)" : "CREATE TABLE visitors (id INTEGER PRIMARY KEY, mail TEXT NOT NULL UNIQUE)"], down: ["DROP TABLE visitors"]}
+]
+// MySQL has no index over lower() and none over a part of the rows.
+let mysql = sql.dialect() == "mysql"
+let lower = [
     // Lower case `on`, and `lower(` after WHERE only.
     {version: 5, up: ["create index guests_hall on guests (hall) where lower(mail) <> ''"], down: ["DROP INDEX guests_hall"]},
     {version: 6, up: ["create index guests_pair on guests (lower(mail), hall)"], down: ["DROP INDEX guests_pair"]}
 ]
-let every = [migration.plan(plan, sql.dialect()), own]->flatten()
-assert(sql.migrate(every).version == 6)
+let every = [migration.plan(plan, sql.dialect()), own, mysql ? [] : lower]->flatten()
+assert(sql.migrate(every).version == (mysql ? 4 : 6))
 
 fn guest(id: int, mail: string, hall: int): bool => sql.execute("INSERT INTO guests (id, mail, hall) VALUES ($1, $2, $3)", params: [id, mail, hall]).ok
 fn member(id: int, mail: string): bool => sql.execute("INSERT INTO members (id, mail) VALUES ($1, $2)", params: [id, mail]).ok
@@ -63,8 +67,10 @@ assert(member(1, "a@x.com"))
 assert(not member(2, "A@x.com"))
 
 let listed = sql.indexes("guests")
-assert(listed->count(fn(index) => index.name == "guests_hall" and index.columns == ["hall"]) == 1)
-assert(listed->count(fn(index) => index.name == "guests_pair" and index.columns == ["mail", "hall"]) == 1)
+if not mysql {
+    assert(listed->count(fn(index) => index.name == "guests_hall" and index.columns == ["hall"]) == 1)
+    assert(listed->count(fn(index) => index.name == "guests_pair" and index.columns == ["mail", "hall"]) == 1)
+}
 
 assert(sql.execute("INSERT INTO visitors (id, mail) VALUES (1, $1), (2, $2)", params: ["Ann@x.com", "ann@x.com"]).ok)
 assert(Visitor->findBy(mail: "ann@x.com")?.id == 2 and Visitor->findBy(mail: "Ann@x.com")?.id == 1)
@@ -74,5 +80,5 @@ fn unsure(): bool {
 }
 assert(unsure())
 
-for undone in 0..6 { assert(sql.rollback(every->take(every.length - undone)).ok) }
+for undone in 0..every.length { assert(sql.rollback(every->take(every.length - undone)).ok) }
 echo "storage passed"
