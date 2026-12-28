@@ -76,7 +76,7 @@ fn checkService(name: string, spec: map, secrets: list<string>) {
         if value->type() != "string" or value.length > 1000 or value->contains("\n") or value->contains("\r") => throw Deployment "Expected one line of text for {key}"
         let authority = value->after("://")->before("/")->before("?")->before("#")
         let user = authority->split("@")
-        if (user.length > 1 and authority->before("@")->contains(":")) or value->lower()->contains("password=") => throw Deployment "{key} would show a password in the process list. Name it in secretFiles:"
+        if (user.length > 1 and user->slice(0, -1)->join("@")->contains(":")) or value->lower()->contains("password=") => throw Deployment "{key} would show a password in the process list. Name it in secretFiles:"
     }
     for key, value in spec->get("secretFiles") ?? {} {
         if not (key.length > 0 and key.length <= 128 and key->containsOnly("ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789")) => throw Deployment "Invalid variable name for {name}"

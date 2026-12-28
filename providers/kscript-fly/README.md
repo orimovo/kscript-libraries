@@ -38,3 +38,42 @@ Inside a [`kscript/run`](../../libraries/kscript-run/README.md) environment, `de
 A registration takes `variables: {REGION_NAME: "Europe"}` and `secrets:` itself.
 
 A KScript program reads a variable only when its command allows the name. Write the command of the image as `command: ["/app/shop", "--serve", "--listen-public", "0.0.0.0:8080"]`, and the plan adds `--read-env NAME` for each of these names, at most 16. Without `command` the image starts as it is, so allow the names there.
+
+## Services beside the application
+
+With `run(in: environment.docker)`, what `provide(..)` and `service(..)` name gets a Fly app of its own, `APP-NAME`, deployed before your application. It has a volume for its data and no public address. Create each app once, and create your application and its services on one private network of their own, so that no other app of your organisation can reach them:
+
+```
+fly apps create acme-shop-stage --network acme-shop-stage
+fly apps create acme-shop-stage-postgres --network acme-shop-stage
+```
+
+An app cannot change its network later, so an app that you made without one has to be made again. The services need a `region`.
+
+The application asks for a service by name, so tell it where each one is with `config(..)`, before you build the image:
+
+```
+provide([environment.postgres], database: "shop")
+config({database: "postgres://app@acme-shop-stage-postgres.internal:5432/shop"})
+```
+
+The plan stops until each service of `provide` is named this way. `redis` and `valkey` take `redis`, MailPit takes `mail.mailers.mailpit.host`, and Meilisearch takes `origins`.
+
+Give `FLY_API_TOKEN` a token of the organisation that holds these apps, made with `fly tokens create org`, and not your personal token, which may do everything that you may. A deploy token covers one app, so it does not do for services. An organisation that holds this application alone keeps the token narrow.
+
+Set passwords as Fly secrets on each app that reads them, the service's and yours, before you deploy. A secret that reaches a file holds base64: `printf 'DATABASE_PASSWORD=%s\n' "$(printf %s "$value" | base64 -w0)" | fly secrets import --app acme-shop-stage-postgres`. The files are `DATABASE_PASSWORD`, `DATABASE_ROOT_PASSWORD`, `REDIS_PASSWORD`, `VALKEY_PASSWORD` and `MEILI_MASTER_KEY` on a service, and the database and Redis passwords on your application. `printf` is built into the shell, so the value is in no process list.
+
+`services: {postgres: {memory: "1gb", volumeSize: 10}}` changes a service from `512mb` and 1 GB.
+
+- ⚠️ On the default network, every app in your Fly organisation can reach a service. MailPit has no password.
+- ⚠️ Fly sets who may read a secret file in a machine. There is no setting for it here.
+- ⚠️ A volume is on one machine and has no copy. Back the data up.
+- ⚠️ A rollback deploys your application alone.
+- Fly runs each image as its own user, and offers no read-only file system or readiness check here. A `user:` on a service of your own stops the plan.
+- `rustFs` does not run on Fly. Its image cannot write the volume there.
+
+The plans are checked, and the images were started with Docker as Fly starts them. Nothing was deployed to Fly. Two things to try on your first deployment, both untested:
+
+- Your application reaches each service by its `.internal` name over the private network, MailPit and Meilisearch included.
+- Each service reads its password file in the machine, and stops if it cannot.
+
