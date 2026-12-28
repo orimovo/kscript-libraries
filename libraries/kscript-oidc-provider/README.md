@@ -34,6 +34,16 @@ In the private settings file of the service. Everything is off without `oidcProv
 | `previousKeyFile` | The key before, still published. To rotate, first give every server the new key as `previousKeyFile`, then swap the two, and drop the old one ten minutes later |
 | `clients` | Up to 64. Redirect addresses match exactly. There is no registration over the web |
 
+## A new key
+
+Save this as `new-key.kscript`, and run it as `umask 077; kscript run new-key.kscript > /srv/site/keys/provider.pem`. Keys are PKCS8 `PRIVATE KEY` PEM.
+
+```kscript
+import "kscript/crypto" as crypto
+
+echo crypto.keyPair().privateKey->reveal()
+```
+
 ## Routes
 
 | Route | Function |
