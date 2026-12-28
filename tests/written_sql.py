@@ -147,6 +147,8 @@ def check(cli, work):
         newer.loosen(work / folder)
         deps[f"kscript/{slug}"] = {"path": folder, "service": True}
     del deps["kscript/migration"]["service"]
+    if newer.lists(cli):
+        deps["kscript/sql"]["databases"] = ["reports"]
     (work / "kscript.json").write_text(json.dumps({"schemaVersion": 1, "dependencies": deps}), encoding="utf-8")
 
     def codes(line):
@@ -161,7 +163,9 @@ def check(cli, work):
         return found
 
     for name, call in CALLS.items():
-        assert codes("let taken = " + call.format('"SELECT 1"')) == [], name
+        # `sql.on` takes the name of a database, which has to be listed.
+        written = '"reports"' if name == "sql.on.name" else '"SELECT 1"'
+        assert codes("let taken = " + call.format(written)) == [], name
         assert codes("let taken = " + call.format("built")) == ["KS_SQL"], name
     # Nor as a value, nor as a statement that was put together by hand.
     assert codes("let run = sql.query") == ["KS_SQL"]

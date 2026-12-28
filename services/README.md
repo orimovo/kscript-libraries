@@ -72,7 +72,7 @@ The service rejects unknown configuration fields, disabled operations and SQLite
 
 ## Further connections
 
-A program reaches them by name only. Every address stands here, never in a program.
+A program reaches them by name only. Every address stands here, never in a program. A further database also has to be [listed by the application](../libraries/kscript-sql/README.md#another-database).
 
 ```json
 {
@@ -92,6 +92,29 @@ A program reaches them by name only. Every address stands here, never in a progr
 | ⚠️ A server that is down | Every PostgreSQL database and job store is connected when the first request arrives, after at most 10 seconds for one that never answers. One that cannot be reached stops the whole service from starting, and one that hangs a connection later ends it. Redis servers are connected at first use. From 0.1.0-rc.38 the start log of a site does not wait for them |
 | A name that is not here | The call fails, and nothing goes to the main connection |
 | ⚠️ Transactions | `->atomic()` and `parallel` do not work on a named database. Both are refused |
+
+## An address from a variable
+
+A platform hands an address over in a variable, such as `DATABASE_URL`. The settings name it, and `passVariables` lets it reach the service. Nothing is picked up by itself.
+
+```json
+{
+  "database": { "variable": "DATABASE_URL" },
+  "redis": { "variable": "REDIS_URL" },
+  "jobs": { "variable": "REDIS_URL" },
+  "shared": { "url": { "variable": "REDIS_URL" } },
+  "passVariables": ["DATABASE_URL", "REDIS_URL"]
+}
+```
+
+| Setting | The variable holds |
+| --- | --- |
+| `database`, `databases` | `postgresql://`, `postgres://`, `mysql://` or `mariadb://` |
+| `identity` | `postgresql://` or `postgres://` |
+| `redis`, `redisNamed`, `identitySessions` | `redis://`, `rediss://`, `valkey://` or `valkeys://` |
+| `jobs`, `jobsNamed`, `shared.url` | One of PostgreSQL or Redis |
+
+The value follows the rules of a written address: TLS, `privateNetwork`, password files, and no two settings on one database. A variable that `passVariables` does not list, that is missing or that holds anything else, such as a file path, stops the service. `redis` can have `ca`, `name` and `scripts` beside `variable`. Needs a compiler that [passes variables](https://github.com/orimovo/kscript-lang/blob/main/docs/security.md#variables-that-a-provider-gets). Test: [the address rules](src/address.rs).
 
 ## A password in a file
 

@@ -29,6 +29,9 @@ def check(cli, provider, work):
         newer.loosen(work / folder)
         deps[f"kscript/{slug}"] = {"path": folder}
     deps["kscript/sql"]["service"] = True
+    listing = newer.lists(cli)
+    if listing:
+        deps["kscript/sql"]["databases"] = ["reports", "other"]
     (work / "kscript.json").write_text(json.dumps({"schemaVersion": 1, "dependencies": deps}), encoding="utf-8")
     service = Path(shutil.copy2(provider, work))
     config = work / "kscript-services.json"
@@ -67,6 +70,11 @@ def check(cli, provider, work):
     assert said(f"echo {returned}.rows.length") == "3"
     # A name that the settings do not have reaches no database.
     assert said('echo sql.on("other")->execute("DELETE FROM notes").code\necho ' + NAMED) == "no_connection\n3"
+
+    if listing:
+        # One that the application does not list.
+        done = ran('echo sql.on("secret")->query("SELECT 1").code')
+        assert done.returncode != 0 and "KS_GRANT" in done.stdout, done
 
     # A transaction is in the database of `database`: a named one is refused in it,
     # and nothing of either is saved, also when the program carries on.
