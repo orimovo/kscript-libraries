@@ -19,3 +19,9 @@ fn testNfkc() {
     // A pair that is left apart.
     assert("\u{958}"->nfkc() == "\u{915}\u{93c}")
 }
+
+fn testLongRunOfMarks() {
+    let text = "q" + "\u{307}"->repeat(2000) + "\u{323}"->repeat(2000)
+    let sorted = "q" + "\u{323}"->repeat(2000) + "\u{307}"->repeat(2000)
+    assert(text->nfd() == sorted)
+}

@@ -23,16 +23,28 @@ fn ordered(text: string, compatible: bool): list<int> {
     }
     var ranks: list<int> = classes()->split(";")->map(fn(number) => number->toInt())
     var points: list<int> = []
+    // Each run of marks is kept as `rank * 2097152 + point` and sorted once.
+    var marks: list<int> = []
     for letter in text->chars() {
         for point in decomposed(codePoint(letter), apart) {
-            var place = points.length
             let rank = classOf(ranks, point)
-            while rank > 0 and place > 0 and classOf(ranks, points[place - 1]) > rank { place -= 1 }
-            points->insert(place, point)
+            if rank > 0 {
+                marks->push(rank * 2097152 + point)
+                continue
+            }
+            if marks.length > 0 {
+                for mark in inOrder(marks) { points->push(mark) }
+                marks = []
+            }
+            points->push(point)
         }
     }
+    for mark in inOrder(marks) { points->push(mark) }
     return points
 }
+
+// Marks of one rank keep their order.
+fn inOrder(marks: list<int>): list<int> => marks->sortBy(fn(key) => key->divFloor(2097152))->map(fn(key) => key % 2097152)
 
 fn read(table: string): map {
     var found: map = {}
