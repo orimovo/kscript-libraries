@@ -605,3 +605,7 @@ An application that uses `kscript/routes` also lists `kscript/component`, `kscri
 * Return a string on every handler path. Only the selected, permitted handler runs. Keep route arguments free of side effects, and put application work inside the handler. The block sends one plain-text reply and returns the send result.
 
 For a standalone build, run `kscript build main.kscript --out ./site --locked` and `./site --serve --listen 127.0.0.1:8000`. The application still needs a runtime listener. Run `python3 -B libraries/kscript-routes/tests/plans.py /path/to/kscript` from the repository root to test both backends on private loopback.
+
+## The route table
+
+`routes.table()` gives every route with its method, path, name, handler, guards, `meta` and types, for a menu, a sitemap or [an API document](../kscript-openapi/README.md). `->meta({label: "Books"})` adds data: write it as a literal. `kscript routes` lists the same in the terminal.

@@ -309,6 +309,21 @@ export enum RouteName { unnamed }
 /// Placeholder for the route index the compiler generates from the program source.
 @internal
 export fn index(): map => {}
+/// Every route of the program, also the unnamed ones, in the order they are
+/// written: `method`, `path`, `name`, `handler`, `guards`, `meta`, `params`,
+/// `body`, `response` and `status`. Types are JSON Schema. `router.table` takes
+/// these rows once each has a name, and `openapi.fromRoutes` writes a document.
+export fn table(): list => tableJson()->parseJson() ?? []
+
+/// Placeholder for what the compiler reads from the routes blocks.
+@internal
+export fn tableJson(): string => "[]"
+
+/// Data of a route for `table()`, such as `->meta({label: "Books"})`. Write it
+/// as a literal: the compiler copies it, and nothing reads it while serving.
+@internal
+export fn modifyMeta(self: Scope, value: map): Scope => self
+
 /// Compiler hook behind the name modifier. Returns the Scope unchanged at runtime.
 @internal
 export fn modifyName(self: Scope, name: RouteName): Scope => self
