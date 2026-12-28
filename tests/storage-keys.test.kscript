@@ -1,0 +1,42 @@
+import "kscript/sql" as sql
+import "kscript/orm" as orm
+import "kscript/migration" as migration
+import "kscript/database" as database
+
+// A key of several columns. The verbs that take an id take its columns by name.
+orm Stock(key: ["shop", "item"]) { shop: string, item: int, count: int, note: string? = null }
+orm Numbered(key: ["id", "item"]) { id: orm.Id, item: int }
+orm Absent(key: ["shop", "other"]) { shop: string }
+
+let plan = [database.tables([Stock])]
+assert(database.migrate(plan) == 1)
+assert(Stock->create(shop: "a", item: 1, count: 5).count == 5)
+Stock->create(shop: "a", item: 2, count: 7)
+Stock->create(shop: "b", item: 1, count: 9)
+
+assert(Stock->find({shop: "b", item: 1})?.count == 9)
+assert(Stock->find({shop: "b", item: 2}) == null)
+assert(Stock->update({shop: "a", item: 2}, count: 8).count == 8)
+let first = Stock->find({shop: "a", item: 1}) ?? throw NotFound "No row"
+assert(Stock->save(first->set("count", 6)).count == 6)
+assert(Stock->find({shop: "a", item: 2})?.count == 8)
+assert(Stock->dirty(first->set("count", 1)) == ["count"])
+assert(Stock->fresh(first)?.count == 6)
+var taken = ""
+try { Stock->create(shop: "a", item: 1, count: 1) } catch Conflict as problem { taken = problem.message }
+assert(taken == "Another row has this key")
+assert(Stock->rows(10)->map(fn(row) => "{row.shop}{row.item}") == ["a1", "a2", "b1"])
+assert(Stock->where(shop: "a")->count() == 2)
+assert(Stock->delete({shop: "a", item: 1}))
+assert(not Stock->delete({shop: "a", item: 1}))
+assert(Stock->count() == 2)
+var refused = 0
+try { Stock->find(1) } catch Type { refused += 1 }
+try { Stock->find({shop: "a"}) } catch Type { refused += 1 }
+assert(refused == 2)
+try { Numbered->count() } catch ModelError { refused += 1 }
+try { Absent->count() } catch ModelError { refused += 1 }
+try { Stock->where(shop: "b")->claim(1, count: 0) } catch ModelError { refused += 1 }
+assert(refused == 5)
+assert(sql.rollback(migration.plan(plan, sql.dialect())).ok)
+echo "storage passed"

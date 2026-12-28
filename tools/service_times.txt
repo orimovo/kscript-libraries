@@ -78,6 +78,7 @@
 2 tests/storage.py --entry storage-fields.test.kscript
 1 tests/storage.py --entry storage-hashed.test.kscript
 1 tests/storage.py --entry storage-hooks.test.kscript
+1 tests/storage.py --entry storage-keys.test.kscript
 2 tests/storage.py --entry storage-many.test.kscript
 0 tests/storage.py --entry storage-model.test.kscript
 2 tests/storage.py --entry storage-native.test.kscript

@@ -56,6 +56,16 @@ An address stays as it was typed, and every other letter case is the same addres
 
 The table name is the model name in snake case and plural: `BlogPost` is `blog_posts`, `Category` is `categories`. Write `orm Shelf(table: "shelves")` for another one. A key of your own is `key: "code"` in the header, and then `create` takes it.
 
+A key can be several columns, named in the header. `find`, `update` and `delete` then take them by name:
+
+```text
+orm Stock(key: ["shop", "item"]) { shop: string, item: int, count: int }
+
+Stock->find({shop: "north", item: 7})
+```
+
+A key of several columns has 2 to 4 of them, each a number or a text. The model has no `orm.Id`, no relations and no `claim`, and no other model links to it.
+
 ## Hashed fields
 
 ```kscript
