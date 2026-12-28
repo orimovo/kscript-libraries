@@ -113,8 +113,12 @@ export fn progress(done: int, total: int, label: string = "") {
     let all = total->max(1)
     let shown = done->max(0)->min(all)
     if not to.output and shown < all => return
-    let filled = (shown * 20)->divFloor(all)
-    let percent = (shown * 100)->divFloor(all)
+    // A huge total is counted in larger steps, so that the sums below fit.
+    let step = all->divFloor(1000000)->max(1)
+    let part = shown->divFloor(step)
+    let whole = all->divFloor(step)
+    let filled = (part * 20)->divFloor(whole)
+    let percent = (part * 100)->divFloor(whole)
     var line = "[" + "#"->repeat(filled) + "-"->repeat(20 - filled) + "] {percent}%"
     if label != "" { line = line + " " + clean(label)->replace("\n", " ") }
     let back = to.output and done > 0 ? "\u{1b}[1A\u{1b}[2K" : ""
