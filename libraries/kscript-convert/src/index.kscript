@@ -1,7 +1,7 @@
 import "kscript/csv" as records
 
-/// Text formats that convert can read and encode can write.
-export enum Format { json, yaml, csv }
+/// Text formats that encode can write. convert reads the first three.
+export enum Format { json, yaml, csv, markdown, latex }
 
 /// The name of a file does not end in a format that encodeFor knows.
 export error FileFormat { name: string }
@@ -618,6 +618,7 @@ export fn convert(self: string, from: Format, header: bool = true, separator: re
     let text = self->startsWith("\ufeff") ? self->slice(1) : self
     if from == Format.json => return readJson(text)
     if from == Format.yaml => return readYaml(text)
+    if from != Format.csv => throw FileFormat(message: "Markdown and LaTeX are written, not read", name: "{from}")
     return readCsv(text, header, separator, numbers ?? [])
 }
 
@@ -740,7 +741,16 @@ fn outline(value: any, pad: string): string {
 
 // Writes a list of lists, or a list of maps under the names of their keys.
 fn table(value: any, separator: records.Separator): string {
-    if value->type() != "list" => throw Csv(message: "Only a list of rows can become CSV", line: null, row: null)
+    let encoded = records.encode(cells(value), separator: separator)
+    let message = encoded.message ?? ""
+    if encoded.error == records.Error.limit => throw Limit(message: message, line: null, row: encoded.row)
+    if encoded.error != null => throw Csv(message: message, line: null, row: encoded.row)
+    return encoded.text
+}
+
+// The rows of a list of lists, or of maps behind a row of their names, as text.
+fn cells(value: any): list {
+    if value->type() != "list" => throw Csv(message: "Only a list of rows can become a table", line: null, row: null)
     var items = []
     var seen = {}
     var maps = 0
@@ -770,16 +780,76 @@ fn table(value: any, separator: records.Separator): string {
         }
         rows->push(row)
     }
-    let encoded = records.encode(rows, separator: separator)
-    let message = encoded.message ?? ""
-    if encoded.error == records.Error.limit => throw Limit(message: message, line: null, row: encoded.row)
-    if encoded.error != null => throw Csv(message: message, line: null, row: encoded.row)
-    return encoded.text
+    return rows
 }
 
-/// Writes a value as JSON, YAML or CSV text that convert reads back within its limits. JSON is compact, or has two spaces a level when indented. YAML is always laid out on lines and quotes text that a reader could take for something else. CSV takes a list of lists, or of maps, whose names become the first row. Throws Limit for text of more than 1 MiB and Csv for a value that is no table.
+// ---- Tables of text ----
+
+// A cell as text that shows as it stands, on one line.
+fn markdownCell(text: string): string {
+    var safe = text->replace("\\", "\\\\")
+    for mark in ["`", "*", "_", "[", "]", "<", "|", "~", "&"] { safe = safe->replace(mark, "\\" + mark) }
+    return safe->replace("\r\n", "<br>")->replace("\n", "<br>")->replace("\r", "<br>")
+}
+
+fn latexCell(text: string): string {
+    var safe = ""
+    var at = 0
+    while at < text.length {
+        let part = text->slice(at, at + 1000)
+        safe += part->chars()->map(fn(one) => match one {
+            "\\" => "\\textbackslash\{\}",
+            "~" => "\\textasciitilde\{\}",
+            "^" => "\\textasciicircum\{\}",
+            "&" => "\\&",
+            "%" => "\\%",
+            "$" => "\\$",
+            "#" => "\\#",
+            "_" => "\\_",
+            "\{" => "\\\{",
+            "\}" => "\\\}",
+            "\n" => " ",
+            "\r" => "",
+            any => one
+        })->join("")
+        at += 1000
+    }
+    return safe
+}
+
+// A table whose first row is the heading. Short rows are filled with empty cells.
+fn drawn(value: any, latex: bool): string {
+    let rows = cells(value)
+    var width = 0
+    for row in rows { if row.length > width { width = row.length } }
+    if width == 0 { return "" }
+    var lines = latex ? ["\\begin\{tabular\}\{" + "l"->repeat(width) + "\}", "\\hline"] : []
+    var total = 0
+    for i in 0..rows.length {
+        var parts = []
+        for at in 0..width {
+            let cell = at < rows[i].length ? rows[i][at] : ""
+            parts->push(latex ? latexCell(cell) : markdownCell(cell))
+        }
+        let line = latex ? parts->join(" & ") + " \\\\" : "| " + parts->join(" | ") + " |"
+        total = grown(total, line, 1)
+        lines->push(line)
+        if i == 0 { lines->push(latex ? "\\hline" : "|" + " --- |"->repeat(width)) }
+    }
+    if latex {
+        lines->push("\\hline")
+        lines->push("\\end\{tabular\}")
+    }
+    let text = lines->join("\n") + "\n"
+    let _ = grown(0, text, 0)
+    return text
+}
+
+/// Writes a value as JSON, YAML or CSV text that convert reads back within its limits, or a table as Markdown or LaTeX. JSON is compact, or has two spaces a level when indented. YAML is always laid out on lines and quotes text that a reader could take for something else. CSV, Markdown and LaTeX take a list of lists, or of maps, whose names become the first row. Markdown and LaTeX show each cell as it stands and make the first row the heading. Throws Limit for text of more than 1 MiB and Csv for a value that is no table.
 export fn encode(value: any, to: Format, indented: bool = false, separator: records.Separator = comma): string {
     if to == Format.csv => return table(value, separator)
+    if to == Format.markdown => return drawn(value, false)
+    if to == Format.latex => return drawn(value, true)
     if to == Format.json => return indented ? spread(dataOf(value), "") : compact(value)
     let data = dataOf(value)
     let text = data->type() == "string" ? guarded(data) : outline(data, "")
@@ -787,7 +857,7 @@ export fn encode(value: any, to: Format, indented: bool = false, separator: reco
     return text + "\n"
 }
 
-/// The text that a list or a map is for a file of this name: `.json`, `.yaml` or `.yml`, `.csv`, or `.tsv` with tabs, in any case. Throws FileFormat for another name, and what encode throws.
+/// The text that a list or a map is for a file of this name: `.json`, `.yaml` or `.yml`, `.csv`, `.tsv` with tabs, `.md` or `.tex`, in any case. Throws FileFormat for another name, and what encode throws.
 export fn encodeFor(value: any, name: string, indented: bool = false): string {
     let file = name->split("/")->last()->lower()
     let ending = file->contains(".") ? file->split(".")->last() : ""
@@ -797,7 +867,9 @@ export fn encodeFor(value: any, name: string, indented: bool = false): string {
         "yml" => encode(value, to: yaml),
         "csv" => encode(value, to: csv),
         "tsv" => encode(value, to: csv, separator: tab),
-        any => throw FileFormat(message: "The name of the file must end in .json, .yaml, .yml, .csv or .tsv", name: name)
+        "md" => encode(value, to: markdown),
+        "tex" => encode(value, to: latex),
+        any => throw FileFormat(message: "The name of the file must end in .json, .yaml, .yml, .csv, .tsv, .md or .tex", name: name)
     }
 }
 
