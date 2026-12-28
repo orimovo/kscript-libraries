@@ -2,7 +2,7 @@
 
 Let other applications sign people in with the accounts of this one (OpenID Connect). Not released: it waits for its security review.
 
-The [provider service](../../services/README.md) keeps consents, codes, tokens and keys. This package reads requests and words the answers. It needs `"service": true`, accounts of `kscript/auth` in the identity file, and sessions kept in that file (not in Redis).
+The [provider service](../../services/README.md) keeps consents, codes, tokens and keys. This package reads requests and words the answers. It needs `"service": true`, `kscript/auth`, accounts of `kscript/auth` in the identity file, and sessions kept in that file (not in Redis).
 
 ## Settings
 
@@ -36,7 +36,7 @@ In the private settings file of the service. Everything is off without `oidcProv
 
 ## A new key
 
-`kscript-services new-key /srv/site/keys/provider.pem` writes a P-256 key that only you can read, and prints its `kid`. It does not print the key.
+`kscript-services new-key /srv/site/keys/provider.pem` writes a P-256 key that only you can read, and prints its `kid`. It does not print the key. On Windows the new file gets the rights of its folder.
 
 ## Routes
 
@@ -49,9 +49,17 @@ In the private settings file of the service. Everything is off without `oidcProv
 | `POST /oidc/token` | `token(request)` |
 | `GET /oidc/userinfo` | `userinfo(request)` |
 | `POST /oidc/revoke` | `revoke(request)` |
-| `GET /oidc/logout` | `afterSignOut(request)` |
+| `GET` and `POST /oidc/logout` | `signOut(request)` |
 
-`token` and `revoke` take no cookie and no CSRF token. A consent page is served with `pageHeaders()`, and `consentPage(step, csrf)` is a plain one; `csrf` is the token of `kscript/auth`. Keep the session cookie `Lax`, so that it comes with a person who follows a link from the application.
+After a sign-in, go only to `resume(step.back)`: it gives the authorization request back and nothing else, so your sign-in page is no open redirect.
+
+Send the `token` and `userinfo` answers with `Cache-Control: no-store`.
+
+`signOut` asks on a `GET` and signs out only on the checked `POST` of its page. An application that wants the person back sends its `client_id` and a registered `post_logout_redirect_uri`, with `state` if it likes.
+
+With a `page` in the answer, serve it as HTML. Otherwise send `setCookie` with `withSession` and redirect to `location`.
+
+`token` and `revoke` take no cookie and no CSRF token. `consentPage(step, csrf)` is a plain consent page; `csrf` is the token of `kscript/auth`. Serve pages with `routes.html`, which keeps other sites from framing them. After the consent or sign-out form, answer with `routes.html(provider.landing(location))` and status 200 rather than a redirect, which the page's `form-action` policy would stop. Keep the session cookie `Lax`, so that it comes with a person who follows a link from the application.
 
 ## Rules
 
@@ -64,5 +72,5 @@ In the private settings file of the service. Everything is off without `oidcProv
 | Consent | Asked once for each application and new scope, kept a year at most. A `trusted` application is not asked |
 | End of a grant | Signing out of the session it came from, a password change, account deletion and disconnecting. A session that only runs out leaves it |
 | Claims | `sub` is the account subject, the same for every application. `email` only when verified, and nobody unverified is signed in anywhere |
-| `prompt=login`, `max_age` | A sign-in of the last 60 seconds counts as fresh, also for `max_age=0`. An application that needs more checks `auth_time` itself |
+| `prompt=login`, `max_age` | A sign-in of the last 60 seconds counts as fresh, also for `max_age=0` or any `max_age` under 60. An application that needs more checks `auth_time` itself |
 | Wrong secrets | After 20 in a minute a wrong one is answered 429. The right one always works |

@@ -160,7 +160,8 @@ fn pairs(raw: &str) -> Option<HashMap<String, String>> {
     let url = Url::parse(&format!("http://form.invalid/?{}", raw.trim_start_matches('?'))).ok()?;
     let mut found = HashMap::new();
     for (name, value) in url.query_pairs() {
-        if found.insert(name.into_owned(), value.into_owned()).is_some() {
+        // A zero byte cannot be stored as text on a server.
+        if value.contains('\0') || found.insert(name.into_owned(), value.into_owned()).is_some() {
             return None;
         }
     }
@@ -838,9 +839,13 @@ impl Provider {
             return refused("invalid_request");
         };
         let secret = asked.get("token").map(String::as_str).unwrap_or_default();
-        if let Some(found) = find(db, secret)?.filter(|f| f.client == client) {
-            end_family(db, &found.family)?;
-        }
+        // A spent refresh token still names its grant.
+        let family = find(db, secret)?.map_or_else(|| family_of("refresh", secret), |f| f.family);
+        db.execute(
+            "DELETE FROM oidc_issued WHERE family=?1 AND client=?2",
+            params![family, client],
+        )
+        .map_err(|_| "storage")?;
         answer("200", json!({}))
     }
 

@@ -293,3 +293,20 @@ fn what_a_trusted_application_was_given_is_no_consent() {
     let asked = setup.call(&["idp.authorize", &Setup::query("shop", CALLBACK), SESSION]);
     assert_eq!(asked[0], "consent");
 }
+
+#[test]
+fn revoking_a_spent_refresh_token_ends_the_grant_and_a_zero_byte_is_refused() {
+    let mut setup = Setup::new();
+    let first = setup.signed_in();
+    let second = setup.refresh(&first["refresh_token"]).1;
+    let basic = format!("Basic {}", STANDARD.encode(format!("shop:{SECRET}")));
+    let other = format!("Basic {}", STANDARD.encode(format!("other:{SECRET}")));
+    let form = format!("token={}", first["refresh_token"].as_str().unwrap());
+    setup.call(&["idp.revoke", &other, &form]);
+    assert_eq!(setup.userinfo(&second["access_token"]), "200");
+    setup.call(&["idp.revoke", &basic, &form]);
+    assert_eq!(setup.userinfo(&second["access_token"]), "401");
+    let query = Setup::query("shop", CALLBACK).replace("state=s", "state=a%00b");
+    assert_eq!(setup.call(&["idp.authorize", &query, SESSION])[0], "error");
+    assert_eq!(setup.refresh(&json!("a%00b.c")).0, "400");
+}

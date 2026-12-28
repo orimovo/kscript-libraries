@@ -4,6 +4,7 @@
 import "kscript/service" as service
 import "kscript/http" as http
 import "kscript/query" as query
+import "kscript/auth" as auth
 
 /// What an authorization request comes to. `error` is a page of your own: send
 /// the person nowhere. `redirect` sends them back to the application. `login`
@@ -12,14 +13,19 @@ export enum Kind { error, redirect, login, consent }
 
 /// The next step. `location` is where to redirect, or your sign-in page. `request`,
 /// `application` and `scopes` belong to a consent page, and `reason` to an error.
-export struct Step { kind: Kind, location: string, request: string, application: string, scopes: list<string>, reason: string }
+/// `back` is the address to return to after a sign-in.
+export struct Step { kind: Kind, back: string, location: string, request: string, application: string, scopes: list<string>, reason: string }
 
 /// An answer of the token, userinfo or revocation endpoint: send `body` as
 /// `application/json` with `status`, and `Cache-Control: no-store`.
 export struct Answer { status: http.StatusCode, body: string }
 
+/// What `signOut` comes to. With a `page`, serve it as HTML.
+/// Otherwise set `setCookie` when it is not empty and redirect to `location`.
+export struct SignOut { status: http.StatusCode, page: string, location: string, setCookie: string }
+
 fn step(kind: Kind, location: string = "", request: string = "", application: string = "", scopes: list<string> = [], reason: string = ""): Step {
-    return {kind: kind, location: location, request: request, application: application, scopes: scopes, reason: reason}
+    return {kind: kind, back: "", location: location, request: request, application: application, scopes: scopes, reason: reason}
 }
 
 // The session cookie of kscript/auth. Empty when absent, repeated or malformed.
@@ -59,11 +65,20 @@ export fn discovery(): string => asked(["idp.discovery"])[0]
 /// The body of `GET /oidc/jwks`: the public keys.
 export fn keys(): string => asked(["idp.jwks"])[0]
 
-/// `GET /oidc/authorize`. For `login`, sign the person in with `kscript/auth`
-/// and send them to this address again, with the same query.
+/// `GET /oidc/authorize`. For `login`, sign the person in with `kscript/auth`,
+/// keeping `back`, and then redirect to `resume(back)`.
 export fn authorize(request: http.Request): Step {
     if request.method != "GET" { return step(Kind.error, reason: "invalid_request") }
-    return read(asked(["idp.authorize", request.query, session(request)]))
+    let found = read(asked(["idp.authorize", request.query, session(request)]))
+    if found.kind != Kind.login { return found }
+    return found->set("back", "/oidc/authorize?" + request.query)
+}
+
+/// Where to go after a sign-in: `back` when it is an authorization request of
+/// this application, and `/` for anything else. Redirect nowhere else.
+export fn resume(back: string): string {
+    let safe = "%&'()*+,-./0123456789:;=?@ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz~!$"
+    return back->startsWith("/oidc/authorize?") and back.length <= 4096 and back->containsOnly(safe) ? back : "/"
 }
 
 /// The answer of the consent form. `origin` is the public origin of this
@@ -136,17 +151,49 @@ fn meaning(scope: string): string {
     }
 }
 
-/// The headers a consent page needs, so that no other site can frame it.
-export fn pageHeaders(): map => {
-    "x-frame-options": "DENY",
-    "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
-    "cache-control": "no-store",
-    "referrer-policy": "no-referrer",
+/// A page that moves the browser on to `location`, which this package gave. Use
+/// it after a form, since a page's `form-action` policy stops a redirect to
+/// another site. Serve it as HTML with status 200.
+export fn landing(location: string): string {
+    let allowed = "!#$%&'()*+,-./0123456789:;=?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[]_abcdefghijklmnopqrstuvwxyz~"
+    let local = location->startsWith("/") and not location->startsWith("//")
+    let remote = location->startsWith("https://") or location->startsWith("http://127.0.0.1:") or location->startsWith("http://[::1]:")
+    let target = location->containsOnly(allowed) and (local or remote) ? location : "/"
+    let safe = target->replace("&", "&amp;")->replace("'", "&#39;")
+    return "<!doctype html><meta charset=\"utf-8\"><meta http-equiv=\"refresh\" content=\"0;url={safe}\"><a href=\"{safe}\">Continue</a>"
 }
 
 /// A plain consent page that posts to `action`. Write your own with the same
-/// three fields, `request`, `csrf` and `allow`, and `pageHeaders()`.
+/// three fields, `request`, `csrf` and `allow`. Serve it as HTML: a page of
+/// `kscript/routes` cannot be framed and is not stored.
 export fn consentPage(step: Step, csrf: string, action: string = "/oidc/authorize"): string {
     let wanted = step.scopes->map(fn(scope) => "<li>" + escaped(meaning(scope)) + "</li>")->join("")
     return "<!doctype html><meta charset=\"utf-8\"><title>Allow access</title><h1>" + escaped(step.application) + " asks to</h1><ul>" + wanted + "</ul><form method=\"post\" action=\"" + escaped(action) + "\"><input type=\"hidden\" name=\"request\" value=\"" + escaped(step.request) + "\"><input type=\"hidden\" name=\"csrf\" value=\"" + escaped(csrf) + "\"><button name=\"allow\" value=\"allow\">Allow</button> <button name=\"allow\" value=\"deny\">Deny</button></form>"
+}
+
+fn signedOut(request: http.Request, setCookie: string): SignOut {
+    let target = afterSignOut(request)
+    return {status: http.ok, page: "", location: target == "" ? "/" : target, setCookie: setCookie}
+}
+
+/// `GET` and `POST /oidc/logout`. A `GET` only asks, so that no link signs
+/// anybody out. The `POST` of its form signs out, after the checks of
+/// `kscript/auth`. An application sends `client_id` with
+/// `post_logout_redirect_uri`, and is returned there only when both are registered.
+export fn signOut(request: http.Request): SignOut {
+    if request.method == "POST" {
+        let form = query.decode(request.body, form: true)
+        var proof = ""
+        for pair in form.pairs {
+            if pair[0] === "csrf" { proof = pair[1] }
+        }
+        let cleared = auth.browserLogout(request, proof)
+        if cleared == null { return {status: http.forbidden, page: "", location: "", setCookie: ""} }
+        return signedOut(request, cleared ?? "")
+    }
+    let view = auth.browser(request)
+    if not view.identity->isSignedIn() { return signedOut(request, view.setCookie) }
+    let action = request.query == "" ? "/oidc/logout" : "/oidc/logout?" + request.query
+    let page = "<!doctype html><meta charset=\"utf-8\"><title>Sign out</title><h1>Sign out?</h1><form method=\"post\" action=\"" + escaped(action) + "\"><input type=\"hidden\" name=\"csrf\" value=\"" + escaped(view.csrf) + "\"><button>Sign out</button></form>"
+    return {status: http.ok, page: page, location: "", setCookie: view.setCookie}
 }
