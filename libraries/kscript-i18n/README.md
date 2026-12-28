@@ -148,3 +148,25 @@ Run the [unit cases](src/i18n.test.kscript) and [locked application checks](../.
 kscript test libraries/kscript-i18n
 python3 -B tests/i18n.py /path/to/kscript
 ```
+
+## A folder of translations and a default language
+
+Keep the messages in a file of the project and the language in a [setting](https://github.com/orimovo/kscript-lang/blob/main/docs/settings.md):
+
+```kscript
+import "kscript/i18n" as i18n
+import "kscript/io" as io
+import "kscript/settings" as settings
+
+settings Language(prefix: "app") {
+    locale: string = "en"
+}
+
+let messages: map = io.readText("translations/messages.json")->parseJson()
+echo i18n.translate(messages, "hi", Language.locale)
+```
+
+| To change the language | Do |
+| --- | --- |
+| For the project | `"settings": {"app": {"locale": "de"}}` in `kscript.json`, or `APP_LOCALE=de` in `.env` |
+| For one run | `APP_LOCALE=de kscript run main.kscript --read . --read-env APP_LOCALE` |
