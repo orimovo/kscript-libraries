@@ -4,6 +4,7 @@ import io
 import zipfile
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -15,9 +16,32 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import pr_native
+from preflight_groups import PACKAGE, groups
 
 
 class Native(unittest.TestCase):
+    def test_companion_producers_and_consumers_pair_every_profile(self):
+        prebuild = PACKAGE.split("\n  native:\n")[1]
+        workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
+        full = workflow.split("\n  companions:\n")[1].split("\n  host:\n")[0]
+        pairs = [(os_name, platform, role)
+                 for os_name, platform in (("ubuntu-24.04-arm", "linux-arm64"), ("macos-15", "macos-arm64"),
+                                           ("macos-15-intel", "macos-x64"), ("windows-2022", "windows-x64"),
+                                           ("windows-11-arm", "windows-arm64")) for role in ("build", "test")]
+        self.assertCountEqual(re.findall(r"os: ([^,]+), platform: ([^,]+), task: (\w+) }", full), pairs)
+        producers = [(runner, platform, role) for _, runner, platform, _, roles in groups() for role in roles]
+        companions = pairs + [("ubuntu-24.04", "linux-x64", task) for task in ("build", "test")]
+        windows = [(runner, platform, "window") for runner, platform, role in companions if role == "build"]
+        self.assertCountEqual(producers, companions + windows + [("macos-15-intel", "macos-x64", "window-tests")])
+        for _, platform, _ in pairs:
+            self.assertCountEqual(pr_native.files("build", platform) + pr_native.files("test", platform),
+                                  pr_native.files("all", platform))
+        # shared-key supersedes key in rust-cache. Match the names written by the main jobs.
+        self.assertIn("format('{0}-companions', inputs.platform)", prebuild)
+        self.assertIn("'linux-x64-companion-linux'", prebuild)
+        self.assertIn("if: matrix.task != 'test'\n        uses: actions/upload-artifact@", full)
+        self.assertIn("companions", workflow.split("\n  programs:\n")[1].splitlines()[0])
+
     def test_role_platform_flags_and_sdk_bound(self):
         with patch.object(pr_native, "read", return_value="version") as read:
             key = pr_native.key("test", "macos-x64")
@@ -129,8 +153,10 @@ class Native(unittest.TestCase):
             pr_native.receive("build", "macos-x64")
 
     def test_cross_harnesses_are_sent_before_optional_program_builds(self):
-        source = (ROOT / ".github/workflows/prebuild.yml").read_text()
-        self.assertIn("matrix.platform == 'macos-x64' && 'macos-15' || matrix.os", source)
+        source = PACKAGE
+        self.assertIn("inputs.platform == 'macos-x64' && 'macos-15' || inputs.os", source)
+        self.assertIn("runs-on: *builder", source)
+        self.assertEqual(source.count("run: bash tools/intel_target.sh"), 2)
         workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
         self.assertIn("intel-${{ steps.native-key.outputs.test-role }}-${{ github.run_attempt }}", workflow)
         companions = workflow.split("\n  companions:\n")[1].split("\n  host:\n")[0]
@@ -229,7 +255,7 @@ class Native(unittest.TestCase):
             self.assertIn(guard, key)
         self.assertNotIn("native-reuse", full.split("\n  tag:\n")[1])
         self.assertEqual(full.count("      - *native-install"), 5)
-        self.assertNotIn(": write", (ROOT / ".github/workflows/prebuild.yml").read_text())
+        self.assertNotIn(": write", PACKAGE)
 
     @unittest.skipIf(sys.platform == "win32", "POSIX stand-in for Windows test executables")
     def test_restored_tests_run_with_isolation_and_fail_closed(self):
@@ -248,7 +274,9 @@ if [ "${PWD##*/}" = "$FAIL" ]; then exit 8; fi
             for fail in ("", "services", "registry"):
                 env = dict(os.environ, PLATFORM="windows-arm64", RUNNER_OS="Windows",
                            NATIVE_MODE="restored", FAIL=fail, PATH="/usr/bin:/bin")
-                result = subprocess.run(["bash", ROOT / "tools/companions.sh"], env=env, cwd=root,
+                script = ROOT / "tools/companions.sh"
+                subprocess.run(["bash", script, "build"], env=env, cwd=root, check=True, timeout=10)
+                result = subprocess.run(["bash", script, "test"], env=env, cwd=root,
                                         capture_output=True, timeout=10)
                 self.assertEqual(result.returncode, 8 if fail else 0)
                 if not fail:

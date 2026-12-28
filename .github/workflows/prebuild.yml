@@ -9,162 +9,43 @@ concurrency:
   group: prebuild-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 jobs:
-  host:
-    if: github.event.pull_request.head.repo.id == github.event.repository.id
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: ubuntu-24.04, profile: packages }
-          - { os: ubuntu-24.04, profile: cost }
-          - { os: macos-15, profile: packages }
-          - { os: windows-2022, profile: packages }
-          - { os: ubuntu-24.04, profile: desktop }
-          - { os: ubuntu-24.04-arm, profile: desktop }
-          - { os: macos-15, profile: desktop }
-          - { os: macos-15-intel, profile: desktop }
-          - { os: windows-2022, profile: desktop }
-          - { os: windows-11-arm, profile: desktop }
-    env:
-      SCURRY_HOST_PROFILE: ${{ matrix.profile }}
-      PY: ${{ startsWith(matrix.os, 'windows-') && 'python' || 'python3' }}
-    runs-on: ${{ matrix.os == 'macos-15-intel' && 'macos-15' || matrix.os }}
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
-          fetch-depth: 0
-          persist-credentials: false
-      - id: compiler
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: '"$PY" -B tools/compilers.py gate >> "$GITHUB_OUTPUT"'
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: orimovo/kscript-lang
-          ref: ${{ steps.compiler.outputs.sha }}
-          path: toolchain
-          persist-credentials: false
-      - if: matrix.profile == 'desktop'
-        shell: bash
-        run: |
-          rustup toolchain install 1.95.0 --profile minimal --component clippy
-          {
-            echo "RUSTUP_TOOLCHAIN=1.95.0"
-            echo "CARGO_HOME=$RUNNER_TEMP/compiler-cargo"
-            echo "CARGO_PROFILE_DEV_DEBUG=0"
-          } >> "$GITHUB_ENV"
-      - if: matrix.os == 'macos-15-intel'
-        run: bash tools/intel_target.sh
-      - if: matrix.profile != 'cost'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-        with:
-          shared-key: ${{ matrix.profile == 'desktop' && 'desktop-compiler' || 'libraries-no-lto' }}
-          cache-bin: 'false'
-          workspaces: toolchain -> target
-          save-if: false
-      - if: matrix.profile == 'desktop'
-        shell: bash
-        run: bash tools/test_windows.sh "${{ matrix.os }}" --build-only
-      - if: matrix.profile == 'packages'
-        working-directory: toolchain
-        env:
-          CARGO_PROFILE_RELEASE_LTO: 'off'
-          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
-        run: cargo build --locked --release --features host,debug,ide,mcp,fast-build --bins
-      - if: matrix.profile == 'cost'
-        working-directory: toolchain
-        env:
-          KSCRIPT_FAST_TARGET: x86_64-unknown-linux-musl
-        run: |
-          rustup target add x86_64-unknown-linux-musl
-          cargo build --locked --release --features host,mcp,fmt,lsp,debug,ide,fast-build --bins
-      - id: compiler-key
-        shell: bash
-        run: |
-          "$PY" -B tools/pr_host.py key >> "$GITHUB_OUTPUT"
-          "$PY" -B tools/pr_host.py bundle
-      - uses: orimovo/scurry@v0.3.0-beta.7
-        with:
-          role: preflight
-          preflight: save
-          preflight-early: true
-          preflight-key: ${{ steps.compiler-key.outputs.key }}
-          preflight-path: test-host.tar
-
-  # Only executables cross the run boundary. CI still runs Clippy, the
-  # test harnesses, Debian compatibility checks and all application tests.
-  native:
-    if: github.event.pull_request.head.repo.id == github.event.repository.id
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: ubuntu-24.04, platform: linux-x64, role: build }
-          - { os: ubuntu-24.04, platform: linux-x64, role: test }
-          - { os: ubuntu-24.04-arm, platform: linux-arm64, role: all }
-          - { os: macos-15-intel, platform: macos-x64, role: build }
-          - { os: macos-15-intel, platform: macos-x64, role: test }
-          - { os: macos-15, platform: macos-arm64, role: all }
-          - { os: windows-2022, platform: windows-x64, role: all }
-          - { os: windows-11-arm, platform: windows-arm64, role: all }
-          - { os: ubuntu-24.04, platform: linux-x64, role: window }
-          - { os: ubuntu-24.04-arm, platform: linux-arm64, role: window }
-          - { os: macos-15-intel, platform: macos-x64, role: window }
-          - { os: macos-15-intel, platform: macos-x64, role: window-tests }
-          - { os: macos-15, platform: macos-arm64, role: window }
-          - { os: windows-2022, platform: windows-x64, role: window }
-          - { os: windows-11-arm, platform: windows-arm64, role: window }
-    runs-on: ${{ matrix.platform == 'macos-x64' && 'macos-15' || matrix.os }}
-    timeout-minutes: 35
-    env:
-      PLATFORM: ${{ matrix.platform }}
-      NATIVE_ROLE: ${{ matrix.role }}
-      NATIVE_MODE: save
-      RUSTUP_TOOLCHAIN: ${{ startsWith(matrix.role, 'window') && '1.95.0' || '1.91.1' }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
-          persist-credentials: false
-      - shell: bash
-        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-      - if: matrix.platform == 'macos-x64' && runner.arch == 'ARM64'
-        run: bash tools/intel_target.sh
-      - id: native-key
-        shell: bash
-        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B tools/pr_native.py key >> "$GITHUB_OUTPUT"
-      - if: matrix.role == 'window-tests'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-        with:
-          shared-key: intel-window-tests
-          workspaces: desktop
-          save-if: true
-      - if: "!startsWith(matrix.role, 'window') && (matrix.platform != 'linux-x64' || matrix.role == 'test')"
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-        with:
-          shared-key: ${{ matrix.platform == 'macos-x64' && matrix.role == 'test' && 'intel-companion-tests' || 'companions' }}
-          key: ${{ matrix.platform }}
-          workspaces: |
-            services -> ../target/services
-            registry -> ../target/registry
-          save-if: ${{ matrix.platform == 'macos-x64' && matrix.role == 'test' }}
-      - shell: bash
-        run: |
-          if [[ "$NATIVE_ROLE" == window ]]; then
-            bash tools/window_program.sh "$PLATFORM"
-          elif [[ "$NATIVE_ROLE" == window-tests ]]; then
-            python3 -B tools/pr_native.py compile-desktop
-          else
-            bash tools/companions.sh "$NATIVE_ROLE"
-          fi
-          ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B tools/pr_native.py pack
-      - uses: orimovo/scurry@v0.3.0-beta.7
-        with:
-          role: preflight
-          preflight: save
-          preflight-early: true
-          preflight-key: ${{ steps.native-key.outputs.key }}
-          preflight-path: native.tar
+  package-linux-x64:
+    if: &same-repo github.event.pull_request.head.repo.id == github.event.repository.id
+    uses: ./.github/workflows/prebuild-package.yml
+    with:
+      platform: linux-x64
+      os: ubuntu-24.04
+      hosts: '["packages", "cost", "desktop"]'
+  package-linux-arm64:
+    if: *same-repo
+    uses: ./.github/workflows/prebuild-package.yml
+    with:
+      platform: linux-arm64
+      os: ubuntu-24.04-arm
+  package-macos-arm64:
+    if: *same-repo
+    uses: ./.github/workflows/prebuild-package.yml
+    with:
+      platform: macos-arm64
+      os: macos-15
+      hosts: '["packages", "desktop"]'
+  package-intel:
+    if: *same-repo
+    uses: ./.github/workflows/prebuild-package.yml
+    with:
+      platform: macos-x64
+      os: macos-15-intel
+      native: '["build", "test", "window", "window-tests"]'
+  package-windows-x64:
+    if: *same-repo
+    uses: ./.github/workflows/prebuild-package.yml
+    with:
+      platform: windows-x64
+      os: windows-2022
+      hosts: '["packages", "desktop"]'
+  package-windows-arm64:
+    if: *same-repo
+    uses: ./.github/workflows/prebuild-package.yml
+    with:
+      platform: windows-arm64
+      os: windows-11-arm

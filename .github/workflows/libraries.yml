@@ -257,13 +257,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-24.04-arm, platform: linux-arm64 }
+          - { os: ubuntu-24.04-arm, platform: linux-arm64, task: build }
+          - { os: ubuntu-24.04-arm, platform: linux-arm64, task: test }
           # Run tests on Intel. Cross-compile only on non-publishing branches.
           - { os: macos-15-intel, platform: macos-x64, task: build }
           - { os: macos-15-intel, platform: macos-x64, task: test }
-          - { os: macos-15, platform: macos-arm64 }
-          - { os: windows-2022, platform: windows-x64 }
-          - { os: windows-11-arm, platform: windows-arm64 }
+          - { os: macos-15, platform: macos-arm64, task: build }
+          - { os: macos-15, platform: macos-arm64, task: test }
+          - { os: windows-2022, platform: windows-x64, task: build }
+          - { os: windows-2022, platform: windows-x64, task: test }
+          - { os: windows-11-arm, platform: windows-arm64, task: build }
+          - { os: windows-11-arm, platform: windows-arm64, task: test }
     runs-on: ${{ matrix.platform == 'macos-x64' && matrix.task == 'build' && github.ref != 'refs/heads/main' && !inputs.stable_editor && !inputs.release_sha && 'macos-15' || matrix.os }}
     timeout-minutes: 25
     env:
@@ -327,14 +331,20 @@ jobs:
         env:
           EXACT_KEY: ${{ steps.intel-key.outputs.key }}
         run: python3 -B tools/intel_cache.py prepare
-      - if: steps.intel.outputs.cache-hit != 'true' && steps.native-install.outputs.mode != 'restored'
+      - if: >-
+          steps.intel.outputs.cache-hit != 'true' && steps.native-install.outputs.mode != 'restored' &&
+          (matrix.task == 'test' || runner.os != 'Linux')
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ matrix.platform }}
           workspaces: |
             services -> ../target/services
             registry -> ../target/registry
-          save-if: ${{ matrix.task != 'test' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          # Only one main job per platform writes. Linux builds ship Debian
+          # binaries, so the Ubuntu test job owns that dependency cache.
+          save-if: >-
+            ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+                matrix.task == (runner.os == 'Linux' && 'test' || 'build') }}
       - name: Native companions
         shell: bash
         env:
@@ -377,6 +387,9 @@ jobs:
           ref: ${{ needs.discover.outputs.compiler }}
           path: toolchain
           persist-credentials: false
+      - &package-rust
+        name: Install the native Rust toolchain for the package host
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B tools/package_rust.py
       - &compiler-key
         id: compiler-key
         if: >-
@@ -753,6 +766,7 @@ jobs:
           ref: ${{ needs.discover.outputs.compiler }}
           path: toolchain
           persist-credentials: false
+      - *package-rust
       - *compiler-key
       - *reuse-host
       - *install-host
@@ -771,6 +785,8 @@ jobs:
           WORKER: ${{ matrix.worker }}
         run: |
           set -euo pipefail
+          # Tests compile disposable applications with the runner default as before.
+          unset RUSTUP_TOOLCHAIN
           packages() { bash tools/test_packages.sh toolchain/target/release/kscript || return $?; }
           if [[ "$WORKER" == -1 ]]; then
             packages
@@ -792,6 +808,7 @@ jobs:
     steps:
       - *package-source
       - *package-compiler
+      - *package-rust
       - *compiler-key
       - *reuse-host
       - *install-host
@@ -1164,9 +1181,17 @@ jobs:
       - uses: ./.github/actions/apt
         with:
           package: valgrind
+      - *package-rust
       - *compiler-key
       - *reuse-host
       - *install-host
+      - if: steps.install.outputs.installed != 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          shared-key: libraries-cost
+          cache-bin: 'false'
+          workspaces: toolchain -> target
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Build kscript as it is released
         if: steps.install.outputs.installed != 'true'
         working-directory: toolchain
