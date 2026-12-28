@@ -27,7 +27,7 @@ try {
 | `report.sentry(dsn, environment:, release:)` | Sentry, or a server that speaks its protocol |
 | `report.webhook(url, headers:)` | Gets `{"entries": [..]}` as JSON, with `Content-Type: application/json` unless you give one |
 | `report.failure(err, where:, fields:, message:)` | An entry of a caught error: its type, code and message, nothing else of it. `message: false` leaves the text out |
-| `fn f(..)->watched(url, where)` or `->watchedBySentry(dsn, where)`, with `import "kscript/report" as report { watched }` | Sends every failure of `f` that can be caught, then passes it on. The address is written in the program or is a `const`. It waits at most 2 s. Not for a route that anyone can call |
+| `fn f(..)->watched(url, where)` or `->watchedBySentry(dsn, where)`, with `import "kscript/report" as report { watched }` | Sends every failure of `f` that can be caught, then passes it on. A failure that cannot be caught, such as a wrong index in `list[5]`, is not sent. The address is written in the program or is a `const`. It waits at most 2 s. Without `--service` the program stops with `KS_GRANT`. Not for a route that anyone can call |
 | `report.entry(message, level:, where:, fields:)` | A line to send: `debug`, `info`, `warn` or `error` |
 | `target->send(entry)` | Waits for the answer. `ok`, `code`, `status`, `sent` |
 | `target->sendAll(entries)` | At most 100. One request to a web address, one for each entry to Sentry |
