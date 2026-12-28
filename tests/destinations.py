@@ -1,5 +1,6 @@
 """Compare `deploy(to: provider(...))` in a run environment with the provider's own registration."""
 
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -24,7 +25,7 @@ CARRIES = {"docker", "fly", "kubernetes"}
 # Docker reads the restart policy and the required names from the run setup.
 EXTRA = {"docker": ', restart: "unless-stopped", require: ["APP_KEY"]'}
 PORT = {"docker": "port", "fly": "port", "kubernetes": "port", "server": "sitePort", "systemd": "sitePort"}
-# Fly and systemd run the application alone, and never leave a service out without a word.
+# Fly runs the application alone, and never leaves a service out without a word.
 BESIDE = "provide(mailpit)"
 PROGRAMS = {"server": "ssh", "systemd": "ssh", "fly": "flyctl", "kubernetes": "kubectl", "docker": "docker"}
 
@@ -114,6 +115,25 @@ def allowed(run, project):
     # A program reads at most 16 variables, and refuses to start with more.
     many = json.dumps([f"KEY_{number}" for number in range(16)])
     plan("server-many", "server", site(secrets=many), error="KS_THROW")
+
+
+def systemd_beside(run, project):
+    """Every service that `provide(..)` knows goes to a systemd server, and the receiver takes each one."""
+    path = Path(__file__).resolve().parents[1] / "providers/kscript-systemd/remote/receiver.py"
+    spec = importlib.util.spec_from_file_location("systemd_receiver", path)
+    receiver = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(receiver)
+    secrets = ["DATABASE_PASSWORD", "DATABASE_ROOT_PASSWORD", "REDIS_PASSWORD", "VALKEY_PASSWORD",
+               "MEILI_MASTER_KEY", "RUSTFS_ACCESS_KEY", "RUSTFS_SECRET_KEY"]
+    for number, names in enumerate((["postgres", "redis", "mailpit", "rustFs", "meilisearch"], ["mySql"], ["mariaDb", "valkey"])):
+        folder = project(f"systemd-beside-{number}", ["kscript/run", "kscript/systemd"], (
+            'import "kscript/run" as environment\nimport "kscript/systemd" as target\n'
+            'environment staging {\n    run(as: site, entry: "web.kscript", port: 8080)\n'
+            f'    provide([{", ".join("environment." + name for name in names)}])\n'
+            f'    deploy(to: target({SETTINGS["systemd"].replace(json.dumps(["APP_KEY"]), json.dumps(secrets))}))\n}}\n'))
+        request = json.loads(run(folder, "deploy", "--env", "staging", "--plan")["input"])
+        assert set(request["services"]) == {name.lower() for name in names}, request
+        receiver.validate_services(request)
 
 
 def beside(run, project):
@@ -383,7 +403,7 @@ def check(cli, root):
     for slug, declared in (
             ("fly", 'require: ["LOST_KEY"]'), ("kubernetes", 'require: ["LOST_KEY"]'),
             ("systemd", 'require: ["LOST_KEY"]'), ("systemd", 'set: {LOST_KEY: "one"}'),
-            ("fly", BESIDE), ("systemd", BESIDE),
+            ("fly", BESIDE),
             ("server", 'require: ["LOST_KEY"]'), ("server", 'set: {LOST_KEY: "one"}')):
         folder = root / f"{slug}-listed"
         before = (folder / "environments.kscript").read_text(encoding="utf-8")
@@ -396,6 +416,7 @@ def check(cli, root):
         (folder / "environments.kscript").write_text(before, encoding="utf-8")
     allowed(run, project)
     beside(run, project)
+    systemd_beside(run, project)
     beside_kubernetes(root, env, run, project)
     print(f"{len(SETTINGS)} destinations matched their registrations and dispatched to mocks.")
 

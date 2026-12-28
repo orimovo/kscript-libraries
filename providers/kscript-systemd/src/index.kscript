@@ -7,7 +7,8 @@ export type WaitSeconds with [int] { min: 1, max: 90 }
 export interface Environment {
     name: string, host: string, folder: string, user: string, port: port,
     sitePort: SitePort, health: string, restart: string, secrets: list<string>, variables: list<string>,
-    keep: Retention, wait: WaitSeconds, action: Action, release: string, unit: string, runAs: string, memory: string
+    keep: Retention, wait: WaitSeconds, action: Action, release: string, unit: string, runAs: string, memory: string,
+    services?: map
 }
 
 fn label(text: string) {
@@ -42,8 +43,53 @@ fn checkMemory(memory: string) {
     if not memory->slice(0, -1)->containsOnly("0123456789") => throw Deployment "Expected digits before memory unit"
 }
 
+// What runs beside the application, one container each. The receiver checks the
+// same again, against the policy of whoever operates the server.
+fn checkService(name: string, spec: map, secrets: list<string>) {
+    label(name)
+    let known = ["command", "data", "image", "memory", "ports", "readOnly", "ready", "secretFiles", "temp", "user", "variables"]
+    for key, _ in spec { if not (key in known) => throw Deployment "Unknown field {key} of the service {name}" }
+    let image: string = spec->get("image") ?? ""
+    let digest = image->after("@sha256:")
+    let repository = image->before("@sha256:")
+    let letters = "abcdefghijklmnopqrstuvwxyz0123456789"
+    if not (digest.length == 64 and digest->containsOnly("0123456789abcdef") and repository.length > 0 and repository.length <= 200 and repository->containsOnly(letters + "./_-:") and letters->contains(repository[0])) => throw Deployment "Pin the image of {name} by its digest"
+    let user: string = spec->get("user") ?? ""
+    let ids = user->split(":")
+    if not (ids.length == 2 and ids->count(fn(id) => id.length > 0 and id.length <= 6 and id->containsOnly("0123456789") and id != "0") == 2) => throw Deployment "Run {name} as a user and group by number, not as root"
+    let data: string = spec->get("data") ?? ""
+    if data != "" { path(data) }
+    if data == "/run" or (data + "/")->startsWith("/run/secrets/") => throw Deployment "{name} keeps its data elsewhere than where its passwords are"
+    for folder in spec->get("temp") ?? [] { path(folder) }
+    for pair in spec->get("ports") ?? [] {
+        let ends: list<string> = pair->split(":")
+        if not (ends.length == 2 and ends->count(fn(end) => end.length > 0 and end.length <= 5 and end->containsOnly("0123456789") and not end->startsWith("0") and end->toInt() <= 65535) == 2) => throw Deployment "Expected host:container ports for {name}"
+    }
+    // A container limit is often written as Docker writes it, such as 64m.
+    let memory: string = spec->get("memory") ?? ""
+    checkMemory(memory->replace("m", "M")->replace("g", "G"))
+    for key, value in spec->get("variables") ?? {} {
+        if not (key.length > 0 and key.length <= 128 and key->containsOnly("ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789")) => throw Deployment "Invalid variable name for {name}"
+        for end in ["_PASSWORD", "_SECRET", "_TOKEN", "_KEY"] {
+            if key->endsWith(end) => throw Deployment "{key} would show its value in the process list. Name it in secretFiles:"
+        }
+        if value->type() != "string" or value.length > 1000 or value->contains("\n") or value->contains("\r") => throw Deployment "Expected one line of text for {key}"
+        let authority = value->after("://")->before("/")->before("?")->before("#")
+        let user = authority->split("@")
+        if (user.length > 1 and authority->before("@")->contains(":")) or value->lower()->contains("password=") => throw Deployment "{key} would show a password in the process list. Name it in secretFiles:"
+    }
+    for key, value in spec->get("secretFiles") ?? {} {
+        if not (key.length > 0 and key.length <= 128 and key->containsOnly("ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789")) => throw Deployment "Invalid variable name for {name}"
+        if not (value in secrets) => throw Deployment "The service {name} needs {value}. Name it in secrets:, and the server makes one"
+    }
+    for words in [spec->get("command") ?? [], spec->get("ready") ?? []] {
+        if words.length > 32 => throw Deployment "A command of {name} has at most 32 words"
+        for word in words { if word->type() != "string" or word.length > 2000 or word->contains("\r") => throw Deployment "Expected text in a command of {name}" }
+    }
+}
+
 fn checked(target: Environment): Environment {
-    if target->keys()->sortBy(fn(key) => key) != [
+    if target->keys()->filter(fn(key) => key != "services")->sortBy(fn(key) => key) != [
         "action", "folder", "health", "host", "keep", "memory", "name",
         "port", "release", "restart", "runAs", "secrets", "sitePort", "unit", "user", "variables", "wait"
     ] => throw Deployment "Unexpected deployment fields"
@@ -67,6 +113,9 @@ fn checked(target: Environment): Environment {
         if not first->contains(key[0]) => throw Deployment "Invalid initial character in a variable name"
         if not key->containsOnly(first + "0123456789") => throw Deployment "Invalid character in a variable name"
     }
+    let services: map = target->get("services") ?? {}
+    if services.length > 8 => throw Deployment "At most 8 services run beside the application"
+    for name, spec in services { checkService(name, spec, target.secrets) }
     label(target.unit)
     account(target.runAs)
     if target.runAs == target.user => throw Deployment "Run the service under a separate account"
@@ -86,15 +135,17 @@ export fn block(
     health: string = "", restart: string = "on-failure", secrets: list<string>? = null,
     unit: string? = null, runAs: string = "kscript", memory: string = "",
     keep: Retention = 3, wait: WaitSeconds = 60, action: Action = Action.deploy,
-    variables: list<string>? = null
+    variables: list<string>? = null, services: map? = null
 ): Environment {
-    return checked({
+    let beside: map = services ?? {}
+    let target: map = {
         name: name, host: host, folder: folder, user: user, port: port,
         sitePort: sitePort ?? 0, health: health, restart: restart,
         secrets: secrets ?? [], variables: variables ?? [],
         unit: unit ?? name, runAs: runAs, memory: memory,
         keep: keep, wait: wait, action: action, release: release
-    })
+    }
+    return checked(beside.length > 0 ? target->set("services", beside) : target)
 }
 
 // All strings have a closed ASCII alphabet. The receiver independently
@@ -103,7 +154,10 @@ fn request(target: Environment): string {
     let quoted = fn(names: list<string>): string { return names->map(fn(key) => '"' + key + '"')->join(",") }
     // A receiver of an earlier release knows no variables, so an empty list stays out.
     let variables = target.variables.length > 0 ? '"variables":[' + quoted(target.variables) + '],' : ""
-    return [
+    // As with variables, an empty setting stays out.
+    let beside: map = target->get("services") ?? {}
+    let services = beside.length > 0 ? '"services":' + beside->toJson() + "," : ""
+    let text = [
         '{"version":1,"name":"' + target.name + '"',
         '"action":"' + target.action + '"',
         '"release":"' + target.release + '"',
@@ -115,9 +169,11 @@ fn request(target: Environment): string {
         '"health":"' + target.health + '"',
         '"restart":"' + target.restart + '"',
         '"secrets":[' + quoted(target.secrets) + ']',
-        variables + '"keep":' + target.keep->toString(),
+        variables + services + '"keep":' + target.keep->toString(),
         '"wait":' + target.wait->toString() + '}'
     ]->join(",")
+    if text.length > 16000 => throw Deployment "The settings of the services are too long for one request"
+    return text
 }
 
 export fn deploy(name: string, target: Environment): map {
@@ -151,9 +207,6 @@ export fn destination(
     keep: Retention = 3, wait: WaitSeconds = 60, action: Action = Action.deploy,
     variables: list<string>? = null
 ): map {
-    for name, _ in setup.services ?? {} {
-        throw Deployment "{name} does not run beside the application here. Run it elsewhere and write provide({name}, external: true)"
-    }
     // The receiver takes names only. A value that never arrives is worse than a stop.
     for key, _ in setup.variables ?? {} {
         throw Deployment "{key} has a value in env(set:), which this target cannot send. Use config or kscript.json, or name it in variables:"
@@ -166,6 +219,7 @@ export fn destination(
     return deploy(setup.name, block(
         name: setup.name, host: host, folder: folder, release: release, user: user, port: port,
         sitePort: listen, health: health, restart: restart, secrets: secrets, unit: unit,
-        runAs: runAs, memory: memory, keep: keep, wait: wait, action: action, variables: variables
+        runAs: runAs, memory: memory, keep: keep, wait: wait, action: action, variables: variables,
+        services: setup.services
     ))
 }
