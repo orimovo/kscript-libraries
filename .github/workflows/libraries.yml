@@ -83,11 +83,36 @@ jobs:
         run: |
           [[ "$PIN" =~ ^[0-9a-f]{40}$ ]] || exit 1
           printf '%s' "$PIN" > "$RUNNER_TEMP/compiler.sha"
+      # Supply objects once to the matrix. A slow or unavailable upstream
+      # leaves just the pin, so workers can fetch independently as before.
+      - name: Share the pinned compiler objects
+        env:
+          GIT_CONFIG_NOSYSTEM: '1'
+          GIT_CONFIG_GLOBAL: /dev/null
+          GIT_TERMINAL_PROMPT: '0'
+          GIT_ALLOW_PROTOCOL: https
+        run: |
+          sha=$(cat "$RUNNER_TEMP/compiler.sha")
+          export HOME
+          HOME=$(mktemp -d "$RUNNER_TEMP/compiler-home.XXXXXXXX")
+          cd "$RUNNER_TEMP"
+          git init --quiet --bare --template= compiler.git
+          cd compiler.git
+          if timeout 20s git -c credential.helper= -c http.followRedirects=false fetch \
+              --depth=1 --no-tags --no-recurse-submodules https://github.com/orimovo/kscript-lang.git "$sha"; then
+            test "$(git rev-parse --verify 'FETCH_HEAD^{commit}')" = "$sha"
+            echo "$sha" | git pack-objects --revs --stdout > ../compiler.pack
+          else
+            echo "::notice::Workers will fetch the compiler directly"
+          fi
       - id: pin
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: compiler-pin-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/compiler.sha
+          compression-level: 0
+          path: |
+            ${{ runner.temp }}/compiler.sha
+            ${{ runner.temp }}/compiler.pack
           if-no-files-found: error
           retention-days: 1
       - id: list
