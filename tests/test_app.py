@@ -543,14 +543,18 @@ def check_same_answers(kscript, root):
     """What a test is told is what a visitor gets."""
     application(root, ["routes", "test-app"], {"main.kscript": CHECKED})
     source = 'import "kscript/test-app" as app\n'
-    for index, (method, path, headers, body, _) in enumerate(REQUESTS):
+    # The in-process test client serves one request. Give both sides the
+    # same connection policy, including routes that echo request headers.
+    requests = [(method, path, {"Connection": "close", **headers}, body, status)
+                for method, path, headers, body, status in REQUESTS]
+    for index, (method, path, headers, body, _) in enumerate(requests):
         fields = ", ".join(f"{literal(name)}: {literal(value)}" for name, value in headers.items())
         source += (f"fn test_{index}() {{\n    let reply = app.request({literal(method)}, {literal(path)}, "
                    f"{literal(body)}, headers: {{{fields}}})\n"
                    "    echo {status: reply.status, headers: reply.headers, body: reply.body}->toJson()\n}\n")
     cases, _ = run_tests(kscript, root, {"same.test.kscript": source})
     with listening([kscript, "serve", "main.kscript", "--port", "0", "--locked"], root) as (_, address):
-        for index, (method, path, headers, body, status) in enumerate(REQUESTS):
+        for index, (method, path, headers, body, status) in enumerate(requests):
             case = cases[f"test_{index}"]
             told = json.loads(case["output"])
             lines = [f"{method} {path} HTTP/1.1", *(f"{name}: {value}" for name, value in headers.items())]
