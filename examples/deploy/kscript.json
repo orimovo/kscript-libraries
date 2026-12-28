@@ -9,9 +9,9 @@
       ],
       "path": "libraries/kscript-docker",
       "pin": {
-        "manifestSha256": "0aee7414e8bfc3ebbb4b624d3392ad014740e1a6852c3521b58e8dbe8ae6aaf0",
-        "sourceSha256": "e958e85f3ed1a44f9b55be995b03979effdc70be0347cd4e2d669f1764526b27",
-        "version": "0.6.1"
+        "manifestSha256": "2c6ba524697664de515a7de55abe18050c71c1ad055a77f3aa4ed9c7f3518235",
+        "sourceSha256": "a4e9a59f03cf0152714cf4aba907ce46f370763133efdc0fd178a21ee0813e1c",
+        "version": "0.7.0"
       }
     },
     "kscript/providers": {
