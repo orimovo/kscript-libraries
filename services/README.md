@@ -52,6 +52,7 @@ Create `kscript-services.json` alongside that executable. Use a private director
 | `codes` | How long each mailed code works, in seconds |
 | `passwordMinimum` | A [shorter password minimum](#a-shorter-password-minimum), 8 to 15. Requires `identity` |
 | `passkeys` | [Sign-in with a passkey](#passkeys). Requires `identity` |
+| `sessions` | `{"seconds": 86400, "idleSeconds": 7200}`: the longest a sign-in lasts, and the longest it may stay quiet, whatever the program asks for. It only shortens. Requires `identity` |
 | `tokens` | The [longest life of a named token](#limit-how-long-tokens-last). Requires `identity` |
 | `accounts` | [Powers over every account](#give-an-application-powers-over-accounts) for one application. Requires `identity` |
 | `oidc` | [Sign-in with an OpenID Connect provider](#sign-in-with-openid-connect). Requires `identity` |

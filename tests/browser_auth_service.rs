@@ -223,3 +223,41 @@ fn failed_spooling_rolls_back_without_disclosing_account_or_code() {
     assert!(!dir.0.join(format!("ks-reset-{first}.json")).exists());
     assert!(dir.0.join(format!("ks-reset-{next}.json")).exists());
 }
+
+#[test]
+fn the_sessions_setting_only_shortens_a_sign_in() {
+    let dir = Private::new();
+    let settings = |text: &str| serde_json::from_str::<super::Sessions>(text).unwrap();
+    assert!(
+        dir.auth()
+            .with_sessions(Some(settings(r#"{"seconds":0}"#)))
+            .is_err()
+    );
+    assert!(
+        dir.auth()
+            .with_sessions(Some(settings(r#"{"seconds":600,"idleSeconds":900}"#)))
+            .is_err()
+    );
+    let limit = settings(r#"{"seconds":7200,"idleSeconds":900}"#);
+    assert_eq!(limit.lasts(3600), 3600);
+    assert_eq!(limit.lasts(86400), 7200);
+    assert_eq!(limit.quiet(None, 3600), Some(900));
+    assert_eq!(limit.quiet(Some(600), 3600), Some(600));
+    assert_eq!(limit.quiet(Some(1800), 3600), Some(900));
+    assert_eq!(limit.quiet(None, 600), None);
+    let mut auth = dir.auth().with_sessions(Some(limit)).unwrap();
+    auth.call(&args(&["auth.register", ADDRESS, PASSWORD]))
+        .unwrap();
+    for (life, seconds) in [("86400", "7200"), ("600", "600")] {
+        let guest = auth.call(&args(&["auth.beginBrowser"])).unwrap();
+        let fields = [
+            "auth.browserLogin",
+            &guest[0],
+            &guest[2],
+            ADDRESS,
+            PASSWORD,
+            life,
+        ];
+        assert_eq!(auth.call(&args(&fields)).unwrap()[1], seconds, "{life}");
+    }
+}

@@ -37,8 +37,8 @@
       "imports": {},
       "manifest": {
         "name": "kscript/i18n",
-        "sha256": "32191d98e52c8dcf3c157fcfbb9d741c0b15cb3a7c3169fc4eb45ef7ef337844",
-        "version": "0.5.0"
+        "sha256": "9127af20407b46dec4b68c7d2762e91f0c212be8a5c08f3de5b94120f87be41a",
+        "version": "0.5.1"
       },
       "sha256": "906f23f7a7f04d3fd0c040778c70811fbf03c662ed27087cd67bbe65b1c37b40"
     },
