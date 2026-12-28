@@ -102,11 +102,17 @@ jobs:
           MATCHED_KEY: ${{ steps.window-target.outputs.cache-matched-key }}
           EXACT_KEY: ${{ steps.window-key.outputs.key }}
         run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B tools/intel_cache.py prepare
+      # Share one decision between the build and the mandatory toolkit checks.
+      - if: >-
+          runner.os != 'Linux' &&
+          (steps.native-install.outputs.mode == 'restored' || steps.window-target.outputs.cache-hit == 'true')
+        shell: bash
+        run: echo "WINDOW_BUILD_MODE=--build-only" >> "$GITHUB_ENV"
       - name: Test and build the window program
         shell: bash
         env:
           NATIVE_MODE: ${{ steps.native-install.outputs.mode }}
-        run: bash tools/window_program.sh "$PLATFORM" ${{ (env.PLATFORM == 'macos-x64' || (runner.os != 'Linux' && steps.native-install.outputs.mode == 'restored')) && '--build-only' || '' }}
+        run: bash tools/window_program.sh "$PLATFORM" "${WINDOW_BUILD_MODE:-}"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: native-desktop-${{ env.PLATFORM }}
@@ -174,7 +180,7 @@ jobs:
         run: |
           # The window tests have their own compiler home. Check the toolkit
           # concurrently using its own cache, without competing for focus.
-          if [[ "$RUNNER_OS" != Linux && "${{ steps.native-install.outputs.mode }}" == restored ]]; then
+          if [[ "${WINDOW_BUILD_MODE:-}" == --build-only ]]; then
             (unset CARGO_HOME CARGO_PROFILE_DEV_DEBUG; bash tools/window_program.sh "$PLATFORM" --check-only) &
             checks=$!
           fi

@@ -204,8 +204,7 @@ class Workflow(unittest.TestCase):
             # Branch tests always build their own host before the same desktop suite.
             section = section.replace(" ${{ steps.install.outputs.installed == 'true' && '--prebuilt' || '' }}", "")
             # Only a non-Linux hit moves the toolkit checks to the application step.
-            section = section.replace(" ${{ (env.PLATFORM == 'macos-x64' || (runner.os != 'Linux' && "
-                                      "steps.native-install.outputs.mode == 'restored')) && '--build-only' || '' }}", "")
+            section = section.replace(' "${WINDOW_BUILD_MODE:-}"', "")
             section = section.replace('bash tools/window_program.sh "$PLATFORM" --check-only) &', '')
             commands = set(re.findall(r"(?:cargo (?:test|build|clippy)|bash tools/\w+\.sh) .*?(?= - | \(| \w+: | \|\| |$)", section))
             # The Windows shards run on no other system.

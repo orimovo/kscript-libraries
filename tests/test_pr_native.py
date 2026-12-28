@@ -201,6 +201,34 @@ class Native(unittest.TestCase):
             self.assertIn("MATCHED_KEY:", job)
             self.assertNotIn("restore-keys:", job)
 
+    @unittest.skipIf(sys.platform == "win32", "Bash test harness")
+    def test_window_hit_moves_checks_exactly_once_and_requires_both_results(self):
+        workflow = matrix("desktop")
+        self.assertIn("runner.os != 'Linux' && (steps.native-install.outputs.mode == 'restored' || "
+                      "steps.window-target.outputs.cache-hit == 'true')", " ".join(workflow.split()))
+        self.assertIn('echo "WINDOW_BUILD_MODE=--build-only" >> "$GITHUB_ENV"', workflow)
+        build = workflow.split("run: bash tools/window_program.sh ", 1)[1].splitlines()[0]
+        gui = workflow.split("name: Open windows, and pack and open an app", 1)[1].split("run: |", 1)[1]
+        gui = gui.replace("${{ steps.install.outputs.installed == 'true' && '--prebuilt' || '' }}", "--prebuilt")
+        with tempfile.TemporaryDirectory() as tmp:
+            tools = Path(tmp, "tools")
+            tools.mkdir()
+            (tools / "window_program.sh").write_text(
+                'if [[ "$2" != --check-only ]]; then echo build >> ran; fi\n'
+                'if [[ "$2" != --build-only ]]; then echo checks >> ran; exit "$CHECK_CODE"; fi\n')
+            (tools / "test_windows.sh").write_text('echo gui >> ran; exit "$GUI_CODE"\n')
+            for mode in ("", "--build-only"):
+                for check, gui_status in ((0, 0), (0, 2), (3, 0)):
+                    env = dict(os.environ, PLATFORM="windows-arm64", WINDOW_BUILD_MODE=mode,
+                               CHECK_CODE=str(check), GUI_CODE=str(gui_status))
+                    ran = Path(tmp, "ran")
+                    ran.write_text("")
+                    result = subprocess.run(["bash", "-eu", "-c", "bash tools/window_program.sh " + build + "\n" + gui],
+                                            cwd=tmp, env=env, timeout=10)
+                    self.assertEqual(result.returncode, check or gui_status)
+                    expected = ["build", "checks"] + (["gui"] if mode or not check else [])
+                    self.assertCountEqual(ran.read_text().splitlines(), expected)
+
     def test_preflight_pairs_exclude_only_progress_notes(self):
         keys = 0
         for path in (ROOT / ".github/workflows").glob("*.yml"):
