@@ -21,6 +21,28 @@ from preflight_groups import PACKAGE, groups
 
 
 class Native(unittest.TestCase):
+    def test_window_source_timestamps(self):
+        import intel_cache
+        import stat
+        from types import SimpleNamespace
+
+        with tempfile.TemporaryDirectory() as temp, patch.object(intel_cache, "identity", return_value="key"):
+            source = Path(temp).resolve() / "app.rs"
+            source.write_text("fn main() {}")
+            listing = b"100644 blob 0\t" + os.fsencode(source) + b"\0"
+            with patch.object(subprocess, "check_output", return_value=listing):
+                intel_cache.prepare("window", "key")
+                self.assertEqual(source.stat().st_mtime, 946684800)
+                real = Path.lstat
+                def junction(path):
+                    if path == source.parent:
+                        return SimpleNamespace(st_mode=stat.S_IFDIR, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
+                    return real(path)
+                with patch.object(Path, "lstat", junction), patch.object(os, "utime") as change:
+                    with self.assertRaises(ValueError):
+                        intel_cache.prepare("window", "key")
+                    change.assert_not_called()
+
     def test_companion_producers_and_consumers_pair_every_profile(self):
         prebuild = PACKAGE.split("\n  native:\n")[1]
         workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
