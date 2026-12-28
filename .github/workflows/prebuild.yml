@@ -58,6 +58,10 @@ jobs:
           } >> "$GITHUB_ENV"
       - if: matrix.os == 'macos-15-intel'
         run: bash tools/intel_target.sh
+      - name: Install the native Rust toolchain for the package host
+        if: matrix.profile == 'packages'
+        shell: bash
+        run: '"$PY" -B tools/package_rust.py'
       - if: matrix.profile != 'cost'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:

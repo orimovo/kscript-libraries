@@ -387,6 +387,9 @@ jobs:
           ref: ${{ needs.discover.outputs.compiler }}
           path: toolchain
           persist-credentials: false
+      - &package-rust
+        name: Install the native Rust toolchain for the package host
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B tools/package_rust.py
       - &compiler-key
         id: compiler-key
         if: >-
@@ -763,6 +766,7 @@ jobs:
           ref: ${{ needs.discover.outputs.compiler }}
           path: toolchain
           persist-credentials: false
+      - *package-rust
       - *compiler-key
       - *reuse-host
       - *install-host
@@ -781,6 +785,8 @@ jobs:
           WORKER: ${{ matrix.worker }}
         run: |
           set -euo pipefail
+          # Tests compile disposable applications with the runner default as before.
+          unset RUSTUP_TOOLCHAIN
           packages() { bash tools/test_packages.sh toolchain/target/release/kscript || return $?; }
           if [[ "$WORKER" == -1 ]]; then
             packages
@@ -802,6 +808,7 @@ jobs:
     steps:
       - *package-source
       - *package-compiler
+      - *package-rust
       - *compiler-key
       - *reuse-host
       - *install-host
