@@ -882,6 +882,7 @@ jobs:
     permissions: *test-host-permissions
     env:
       SCURRY_HOST_PROFILE: cost
+      COST_CACHE_MAIN: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       KSCRIPT_CATALOG: ${{ github.workspace }}/target/catalog/kscript-libraries-v1.json
       KSCRIPT_FAST_TARGET: x86_64-unknown-linux-musl
     runs-on: ubuntu-24.04
@@ -904,7 +905,12 @@ jobs:
       - *compiler-key
       - *reuse-host
       - *install-host
-      - if: steps.install.outputs.installed != 'true'
+      - id: saved-cost
+        if: env.COST_CACHE_MAIN == 'true' && steps.install.outputs.installed != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B tools/pr_host.py restore-cost >> "$GITHUB_OUTPUT"
+      - if: steps.install.outputs.installed != 'true' && steps.saved-cost.outputs.installed != 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           shared-key: libraries-cost
@@ -912,11 +918,28 @@ jobs:
           workspaces: toolchain -> target
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Build kscript as it is released
-        if: steps.install.outputs.installed != 'true'
+        id: local-cost
+        if: steps.install.outputs.installed != 'true' && steps.saved-cost.outputs.installed != 'true'
         working-directory: toolchain
         run: |
           rustup target add x86_64-unknown-linux-musl
           cargo build --locked --release --features host,mcp,fmt,lsp,debug,ide,fast-build --bins
+      # Capture before executing any candidate workloads. Never promote a PR bundle.
+      - id: cost-key
+        if: env.COST_CACHE_MAIN == 'true' && steps.local-cost.outcome == 'success'
+        run: python3 -B tools/pr_host.py save-cost >> "$GITHUB_OUTPUT"
+      - id: cost-export
+        name: Upload locally compiled cost host
+        if: steps.cost-key.outputs.name != ''
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: ${{ steps.cost-key.outputs.name }}
+          path: ${{ runner.temp }}/cost-host.tar
+          if-no-files-found: error
+          retention-days: 3
+      - name: Record cost host receipt
+        if: steps.cost-export.outcome == 'success' && steps.cost-export.outputs.artifact-id != ''
+        run: echo "Stored ${{ steps.cost-key.outputs.name }} artifact ${{ steps.cost-export.outputs.artifact-id }}"
       - uses: orimovo/scurry/wait-artifacts@v0.3.0-beta.5
         with:
           timeout: 1200
