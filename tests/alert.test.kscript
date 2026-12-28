@@ -1,0 +1,55 @@
+import "kscript/alert" as alert { watched }
+import "kscript/client" as client
+
+
+fn hook(): string => "https://hooks.example.com/errors"
+fn dsn(): string => "https://abc123@sentry.example.com/7"
+
+fn testAHookGetsTheErrorAndNothingElse() {
+    client.fake([client.reply(hook())])
+    try { throw Stock { message: "out of stock", code: "none", price: 5 } } catch err {
+        assert(alert.webhook(hook(), err, where: "checkout", fields: {id: 4}))
+    }
+    assert(client.sent()[0].body->parseJson() == {level: "error", type: "Stock", code: "none", message: "out of stock", where: "checkout", fields: {id: 4}})
+}
+
+fn testSentryGetsItsKeyInAHeader() {
+    client.fake([client.reply("https://sentry.example.com/api/7/store/")])
+    try { throw "broken" } catch err { assert(alert.sentry(dsn(), err)) }
+    assert(alert.sentryLine(dsn(), "warn", "slow", {took: 2}))
+    let calls = client.sent()
+    assert(calls[0].headers->contains(["x-sentry-auth", "Sentry sentry_version=7, sentry_client=kscript-alert/0.1, sentry_key=abc123"]))
+    assert(calls[0].body->parseJson().exception.values[0].value == "broken")
+    assert(calls[1].body->parseJson().level == "warning" and calls[1].body->parseJson().message == "slow")
+}
+
+fn testWhatIsNotTakenIsFalseAndNeverThrows() {
+    client.fake([client.reply(hook(), status: 500)])
+    assert(not alert.line(hook(), "error", "x"))
+    for bad in ["https://a@b/c/7", "https://a@b@c/7", "https://a@b?x/7", "https://a.b@c/7", "", "sentry.example.com/7", "http://a@b/7", "https://a@b/x", "https://a:b@c/7", "https://@c/7"] {
+        assert(not alert.sentryLine(bad, "info", "x"))
+    }
+    assert(client.sent().length == 1)
+}
+
+fn save(n: int): int->watched("https://hooks.example.com/errors", "save") {
+    if n == 0 { throw "nothing to save" }
+    return n
+}
+
+fn testAWatchedFunctionStillFails() {
+    client.fake([client.reply(hook())])
+    assert(save(2) == 2)
+    var seen = ""
+    try { let n = save(0) } catch err { seen = err.message }
+    assert(seen == "nothing to save")
+    assert(client.sent().length == 1)
+}
+
+fn testTheTextOfAnErrorCanBeLeftOut() {
+    client.fake([client.reply(hook())])
+    try { throw "ann@example.com is taken" } catch err {
+        assert(alert.webhook(hook(), err, message: false))
+    }
+    assert(client.sent()[0].body->parseJson().message == "")
+}
