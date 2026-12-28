@@ -1,0 +1,1 @@
+0.18.0 kscript/http 0.3.0-rc.17 is a new host adapter that only the next compiler reviews
