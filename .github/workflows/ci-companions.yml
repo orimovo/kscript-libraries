@@ -51,6 +51,8 @@ jobs:
         run: bash tools/intel_target.sh
       - id: native-key
         if: >-
+          (github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.task == 'test' &&
+           inputs.compiler == '' && !inputs.stable_editor && inputs.release_sha == '') ||
           (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/mergify/merge-queue/')) ||
           (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/') &&
            github.ref != 'refs/heads/main' && inputs.compiler == '' && !inputs.stable_editor && inputs.release_sha == '')
@@ -59,8 +61,8 @@ jobs:
           if ! ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B tools/pr_native.py ci-key >> "$GITHUB_OUTPUT"; then
             echo "No native fingerprint. Building locally."
           fi
-      # Relay the test-only bundle before compiling or restoring the shipped
-      # programs. On a miss wake the native worker to build its own tests.
+      # The ARM test job relays Intel harnesses on main. No shipping
+      # build consumes a PR bundle there. A miss wakes the native worker.
       - id: harness
         if: steps.native-key.outputs.harness != ''
         uses: orimovo/scurry@v0.3.0-beta.8
@@ -68,6 +70,7 @@ jobs:
           role: preflight
           preflight: restore
           preflight-early: true
+          preflight-merged: ${{ github.ref == 'refs/heads/main' && matrix.task == 'test' }}
           preflight-path: intel-harness.tar
           preflight-key: ${{ steps.native-key.outputs.harness }}
       - if: steps.native-key.outputs.harness != '' && steps.harness.outputs.preflight-hit != 'true'
@@ -86,6 +89,7 @@ jobs:
           role: preflight
           preflight: restore
           preflight-early: true
+          preflight-merged: ${{ github.ref == 'refs/heads/main' && matrix.task == 'test' }}
           preflight-path: native.tar
           preflight-key: ${{ steps.native-key.outputs.key }}
       - id: native-install
