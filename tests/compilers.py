@@ -77,6 +77,48 @@ class Choice(unittest.TestCase):
         self.addCleanup(SHA.pop, "feat/x")
         self.assertEqual(self.resolve("gate", "feat/x")["sha"], "4" * 40)
 
+    def verify(self, pin, inputs=None, ref="refs/heads/main", compare=None):
+        def ask(*args):
+            if args[:1] == ("api",) and "/compare/" in args[1]:
+                self.assertEqual(args[1], f"repos/orimovo/kscript-lang/compare/{pin}...{SHA['heads/main']}?per_page=1")
+                return json.dumps(compare)
+            return self.ask(*args)
+
+        payload = {"inputs": inputs, "repository": {"default_branch": "production"}}
+        return compilers.verify_pin(pin, ref, "push" if inputs is None else "workflow_dispatch",
+                                    payload, self.root, ask)
+
+    def test_worker_requires_the_exact_latest_release_when_not_waiting(self):
+        self.assertEqual(self.verify("1" * 40), "1" * 40)
+        for pin in ("main", "a" * 39, "b" * 40 + "\n", "A" * 40, SHA["heads/main"], SHA["tags/v0.18.0"]):
+            with self.subTest(pin=pin), self.assertRaises(ValueError):
+                self.verify(pin)
+
+    def test_worker_accepts_main_or_a_proven_ancestor_without_advancing(self):
+        self.waits_for_more_than("0.17.0 needs a newer compiler")
+        self.assertEqual(self.verify("2" * 40), "2" * 40)
+        pin = "4" * 40
+        proof = dict(status="ahead", base_commit={"sha": pin}, merge_base_commit={"sha": pin})
+        self.assertEqual(self.verify(pin, compare=proof), pin)
+        for change in (dict(status="diverged"), dict(status="behind"), dict(base_commit={"sha": "5" * 40}),
+                       dict(merge_base_commit={"sha": "5" * 40})):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.verify(pin, compare={**proof, **change})
+
+    def test_worker_only_permits_overrides_on_a_nonpublishing_manual_branch(self):
+        request = dict(compiler="test", stable_editor="false", release_sha="")
+        branch = "refs/heads/test"
+        pin = "6" * 40
+        self.assertEqual(self.verify(pin, request, branch), pin)
+        for ref in ("refs/heads/main", "refs/heads/production", "refs/tags/test"):
+            with self.subTest(ref=ref), self.assertRaises(ValueError):
+                self.verify(pin, request, ref)
+        for inputs in (None, {}, dict(request, stable_editor="true"), dict(request, release_sha=pin)):
+            with self.subTest(inputs=inputs), self.assertRaises(ValueError):
+                self.verify(pin, inputs, branch)
+        with self.assertRaises(ValueError):
+            self.verify("test", request, branch)
+
     def test_a_published_library_never_drops_out_by_its_range(self):
         self.package("orm", kscript=">=0.18.0")
         with self.assertRaises(ValueError):

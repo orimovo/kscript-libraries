@@ -14,6 +14,7 @@ release, which the catalogue is built for.
 """
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -82,10 +83,46 @@ def resolve(side, asked, root, tags, ask=gh):
     return dict(sha=sha, version=release, ref=ref)
 
 
+def verify_pin(pin, ref, event, payload, root, ask=gh):
+    """Bind reusable workers to the gate. Never silently advance discovery's pin."""
+    if not re.fullmatch(r"[0-9a-f]{40}", pin):
+        raise ValueError("Expected a full compiler commit")
+    # Use the original dispatch event, never the reusable workflow's inputs,
+    # to identify a test-only branch with an explicit compiler override.
+    if event == "workflow_dispatch":
+        inputs = payload.get("inputs") or {}
+        if inputs.get("compiler"):
+            default = payload["repository"]["default_branch"]
+            if (not ref.startswith("refs/heads/") or ref in ("refs/heads/main", f"refs/heads/{default}")
+                    or inputs.get("release_sha") or inputs.get("stable_editor") not in (None, False, "false")):
+                raise ValueError("Only a test branch may select another compiler")
+            return pin
+
+    # Discovery already checked catalogue eligibility with the full tag history.
+    # Workers independently verify the release/main selection on shallow clones.
+    trusted = resolve("gate", "", root, [], ask)
+    if trusted["sha"] == pin:
+        return trusted["sha"]
+    if trusted["ref"] == "heads/main":
+        # Upstream may have advanced while a worker was queued. Require the
+        # discovered commit itself to be the merge base of the two exact SHAs.
+        comparison = json.loads(ask("api", f"repos/{REPOSITORY}/compare/{pin}...{trusted['sha']}?per_page=1"))
+        if (comparison["status"] == "ahead" and comparison["base_commit"]["sha"] == pin
+                and comparison["merge_base_commit"]["sha"] == pin):
+            return comparison["merge_base_commit"]["sha"]
+    raise ValueError("Discovered compiler does not match the trusted KScript gate")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("side", choices=("gate", "other"))
+    parser.add_argument("side", choices=("gate", "other", "verify"))
     parser.add_argument("--compiler", default="", help="A branch or commit of kscript-lang, in place of the chosen one")
     args = parser.parse_args()
+    if args.side == "verify":
+        event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+        sha = verify_pin(os.environ["COMPILER_PIN"], os.environ["GITHUB_REF"], os.environ["GITHUB_EVENT_NAME"],
+                         event, ROOT)
+        print(f"sha={sha}")
+        raise SystemExit
     result = resolve(args.side, args.compiler, ROOT, git("tag", "--list").splitlines())
     print("\n".join(f"{name}={value}" for name, value in result.items()))
