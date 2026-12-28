@@ -371,6 +371,16 @@ class Workflow(unittest.TestCase):
                 key = intel_cache.identity("test")
                 window = intel_cache.identity("window")
                 self.assertNotEqual(key, window)
+                build = intel_cache.identity("build")
+                self.assertNotEqual(build, key)
+                with patch.dict(os.environ, RUSTFLAGS="-C opt-level=2"):
+                    self.assertNotEqual(build, intel_cache.identity("build"))
+                (root / "tests").mkdir()
+                (root / "tests/service_reads.rs").write_text("updated")
+                commit()
+                self.assertNotEqual(key, intel_cache.identity("test"))
+                self.assertEqual(build, intel_cache.identity("build"))
+                key = intel_cache.identity("test")
                 source = root / "services/Cargo.lock"
                 timestamp = source.stat().st_mtime
                 with self.assertRaises(ValueError):
@@ -390,6 +400,17 @@ class Workflow(unittest.TestCase):
                 companion.write_text("changed")
                 commit()
                 self.assertNotEqual(before, intel_cache.identity("test"))
+                with patch.dict(os.environ, RUNNER_OS="Windows", PLATFORM="windows-arm64"), \
+                        patch("pr_native.key", return_value="sdk-v1") as sdk:
+                    arm = intel_cache.identity("window")
+                    sdk.assert_called_once_with("window", "windows-arm64")
+                    sdk.return_value = "sdk-v2"
+                    self.assertNotEqual(arm, intel_cache.identity("window"))
+                if os.name != "nt":
+                    (root / "services/link").symlink_to(source)
+                    commit()
+                    with self.assertRaises(ValueError):
+                        intel_cache.prepare("build", intel_cache.identity("build"))
                 os.chdir(ROOT)
 
     def test_intel_hits_still_execute_tests_and_builds(self):

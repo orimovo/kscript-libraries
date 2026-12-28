@@ -176,6 +176,41 @@ class Native(unittest.TestCase):
         with self.assertRaises(ValueError):
             pr_native.receive("build", "macos-x64")
 
+    def test_first_attempt_allows_a_late_intel_relay_but_stays_bounded(self):
+        env = dict(GITHUB_RUN_ID="70", GITHUB_RUN_ATTEMPT="1", GITHUB_REPOSITORY="example/repo",
+                   RUNNER_ARCH="X64", GITHUB_REF="refs/heads/main", GH_TOKEN="fixture")
+        for status, calls in (("in_progress", 3), ("completed", 2), ("queued", 2)):
+            jobs = {"jobs": [{"name": "companions / companions (macos-15, macos-arm64, test)", "status": status}]}
+            with patch.dict(os.environ, env), patch.object(pr_native.time, "monotonic", side_effect=[0, 48, 52, 91]), \
+                    patch.object(pr_native.time, "sleep"), patch.object(pr_native.subprocess, "check_output",
+                    side_effect=['{"total_count":0}', json.dumps(jobs), '{"total_count":0}']) as poll:
+                self.assertFalse(pr_native.receive("test", "macos-x64"))
+                self.assertEqual(poll.call_count, calls)
+                self.assertIn("/attempts/1/jobs?", poll.call_args_list[1].args[0][-1])
+
+    def test_native_release_target_cache_is_separate_from_pr_transfers(self):
+        desktop = matrix("desktop")
+        self.assertIn("WINDOW_ROLE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main'", desktop)
+        self.assertIn("if: env.WINDOW_ROLE == 'window'", desktop)
+        self.assertEqual(desktop.count("path: target/window/release"), 2)
+        self.assertLess(desktop.index("tools/window_program.sh"), desktop.index("actions/cache/save@"))
+        self.assertLess(desktop.index("actions/cache/save@"), desktop.index("uses: ./.github/actions/compiler-pin"))
+        companions = matrix("companions")
+        self.assertIn("github.event_name == 'push' && github.ref == 'refs/heads/main' && 'build'", companions)
+        for job in (companions, desktop):
+            self.assertIn("MATCHED_KEY:", job)
+            self.assertNotIn("restore-keys:", job)
+
+    def test_preflight_pairs_exclude_only_progress_notes(self):
+        keys = 0
+        for path in (ROOT / ".github/workflows").glob("*.yml"):
+            lines = path.read_text(encoding="utf-8").splitlines()
+            for i, line in enumerate(lines):
+                if line.strip().startswith("preflight-key:"):
+                    self.assertEqual(lines[i + 1].strip(), "preflight-noninputs: progress", path)
+                    keys += 1
+        self.assertGreaterEqual(keys, 10)
+
     def test_cross_harnesses_are_sent_before_optional_program_builds(self):
         source = PACKAGE
         self.assertIn("inputs.platform == 'macos-x64' && 'macos-15' || inputs.os", source)
