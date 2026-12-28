@@ -57,6 +57,16 @@ An address stays as it was typed, and every other letter case is the same addres
 
 The table name is the model name in snake case and plural: `BlogPost` is `blog_posts`, `Category` is `categories`. Write `orm Shelf(table: "shelves")` for another one. A key of your own is `key: "code"` in the header, and then `create` takes it.
 
+A key can be several columns, named in the header. `find`, `update` and `delete` then take them by name:
+
+```text
+orm Stock(key: ["shop", "item"]) { shop: string, item: int, count: int }
+
+Stock->find({shop: "north", item: 7})
+```
+
+A key of several columns has 2 to 4 of them, each a number or a text. The model has no `orm.Id`, no relations and no `claim`, and no other model links to it.
+
 ## Hashed fields
 
 ```kscript
@@ -169,6 +179,19 @@ It prints `[early]` and `unique`.
 | `index: ["voter", ["poll_id", "voter"]]` | An index to read by, on one field or several |
 
 `database.tables` and `kscript db make` write both. ⚠️ Taking one out of the model leaves it in the database.
+
+Models that share fields through an interface can share their rules too, as an `orm.Shared`:
+
+```text
+interface Slugged { slug: string, section: string = "a" }
+
+fn slugged(): orm.Shared => orm.Shared(unique: ["slug"], index: ["section"], saving: shout)
+
+orm Book(shared: slugged()) with [Slugged] { id: orm.Id, title: string }
+orm Film(shared: slugged()) with [Slugged] { id: orm.Id }
+```
+
+`orm.Shared` takes `unique:`, `index:` and the hooks of a header. `shared:` takes one or a list, and adds to what the header says. A hook that is given twice is refused. A step on the rows of every model is a function with `self: orm.Model`.
 
 ## Owned rows
 
