@@ -199,6 +199,18 @@ export fn escapeUrl(value: any, attribute: string, next: string): string {
 }
 
 /// A later part of a URL, percent-encoded. It is never empty.
+/// The same with the source that opens the attribute, such as `href="`. Null
+/// for a URL that is refused: the compiler then writes a name with no effect in
+/// place of the attribute, and logs it.
+export fn openUrl(value: any, opening: string, attribute: string, next: string): string? {
+    let text = escapeUrl(value, attribute, next) catch => null
+    return text == null ? null : opening + text
+}
+
+/// A style value, or null for one that is refused: its declaration is then not
+/// valid, and the browser drops it.
+export fn tryCss(value: any): string? => escapeCss(value) catch => null
+
 export fn escapePath(value: any): string => pathPart(value)
 
 /// One name in the literal path of a script or stylesheet, such as `app` in

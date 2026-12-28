@@ -845,6 +845,10 @@ export fn go(address: string) {
     keep("go", address)
 }
 
+/// Says in an action that the page stays as it is: the browser draws nothing.
+/// For an action that changes no value the component shows or keeps.
+export fn unchanged() { keep("same", true) }
+
 // Letters that turn others around could hide what kind of file it is.
 fn fileName(name: string): string {
     let last = name->replace("\\", "/")->after("/", last)
@@ -985,9 +989,13 @@ export fn reply(markup: string): Reply {
     let live = holding(markup)
     if alone and gone != "" { let more: string = Gone(gone); parts += more }
     if alone and file != false { let more: string = Given(file.name, file.data->toBase64()); parts += more }
+    if skipped(alone, status) and gone == "" and file == false => return {status: http.noContent, body: "", live: live, client: drawn, location: "", file: null}
     if alone => return {status: status, body: parts, live: live, client: drawn, location: "", file: null}
     return {status: status, body: markup, live: live, client: drawn, location: gone, file: file == false ? null : file}
 }
+
+// An action that changed nothing on the page sends no part back.
+fn skipped(alone: bool, status: http.StatusCode): bool => alone and status == http.ok and note("same") == true
 
 /// Where an action led, or the file that it made, when the page could not be drawn
 /// again: that action may have removed what the page shows.
