@@ -15,6 +15,18 @@ export fn near(actual: float, expected: float, tolerance: float) {
     if tolerance < 0.0 => throw TestFailure "Tolerance cannot be negative"
     if actual < expected - tolerance or actual > expected + tolerance => throw TestFailure(message: "Value outside tolerance", expected: expected, actual: actual)
 }
+/// Fail the test unless the pattern is found in the text. Anchor it with `^` and `$` for the whole text.
+export fn matches(actual: string, pattern: regex) { if not actual->matches(pattern) => throw TestFailure(message: "Expected the pattern", expected: pattern.pattern, actual: actual) }
+/// Fail the test unless the list has this many items.
+export fn length(actual: list, expected: int) { if actual.length != expected => throw TestFailure(message: "Expected a list of another length", expected: expected, actual: actual.length) }
+/// Fail the test unless the item is in the list.
+export fn has(actual: list, item: any) { if item not in actual => throw TestFailure(message: "Expected item", expected: item, actual: actual) }
+/// Fail the test unless the function throws a failure of this type.
+export fn fails(run: fn(), type: string) {
+    var thrown: string? = null
+    try { run() } catch { thrown = err.type }
+    if thrown != type => throw TestFailure(message: "Expected a failure", expected: type, actual: thrown)
+}
 /// Leave this test out and count it as skipped, with the reason why.
 export fn skip(reason: string) { throw TestSkipped(message: reason) }
 

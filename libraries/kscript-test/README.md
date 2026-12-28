@@ -12,6 +12,16 @@ fn testDiscount() {
 
 `kscript test` searches the current directory recursively. You can pass a directory or one file. Functions named `testX` without parameters run separately with fresh VM state. Top-level statements run before each case. A script with only top-level assertions counts as one case. The JSON report includes failures, and the process returns a nonzero status when any test fails or discovery finds no cases. There are no implicit host grants.
 
+## Checks
+
+| Write | It fails unless |
+| --- | --- |
+| `test.equal(a, b)`, `test.different(a, b)`, `test.near(a, b, tolerance)` | The values are so |
+| `test.contains(text, part)`, `test.startsWith(text, start)`, `test.endsWith(text, end)` | The text is so |
+| `test.matches(text, /[a-z]-[0-9]/)` | The pattern is in the text. `^` and `$` make it the whole text |
+| `test.length(list, 2)`, `test.has(list, item)` | The list is so |
+| `test.fails(fn() => save(order), "NotFound")` | The function throws that type. A fatal failure, such as `KS_TYPE`, still ends the test |
+
 ## Setup, tables and skipping
 
 ⚠️ From KScript 0.18.0.
