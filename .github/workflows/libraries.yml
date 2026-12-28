@@ -742,9 +742,10 @@ jobs:
           else
             mkdir .windows-packages
             KSCRIPT_SERVICE_LIST=.windows-packages/inventory.txt packages
-            python -B tools/windows_packages.py plan "$WORKER"
+            words=("$WORKER" "$(cat .windows-packages/inventory.txt)" "$(cat .scurry/windows.json)")
+            bash tools/kscript_tool.sh windows_packages plan "${words[@]}" > .windows-packages/selected.txt
             KSCRIPT_SERVICE_SELECTION=.windows-packages/selected.txt KSCRIPT_SERVICE_TIMINGS=.windows-packages/timings.txt packages
-            python -B tools/windows_packages.py verify "$WORKER"
+            bash tools/kscript_tool.sh windows_packages verify "${words[@]}" --receipts "$(cat .windows-packages/timings.txt)"
           fi
 
   # Compile once while the catalogue and native workers start independently.

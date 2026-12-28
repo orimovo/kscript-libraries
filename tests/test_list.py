@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -10,8 +11,20 @@ import tempfile
 import unittest
 
 HELPER = Path(__file__).resolve().parents[1] / "tools/test_list.sh"
+ROOT = HELPER.parents[1]
 sys.path.insert(0, str(HELPER.parent))
-from service_parts import WORKERS, plan
+# One download of the pinned KScript serves every copy of the tools.
+os.environ.setdefault("KSCRIPT_TOOLS_CACHE", str(ROOT / "target/pinned-kscript"))
+WORKERS = int(re.search(r"let workers = (\d+)", (ROOT / "tools/service_parts.kscript").read_text())[1])
+
+
+def plan(rows):
+    """What tools/service_parts.kscript prints, as worker by command."""
+    done = subprocess.run([shutil.which("bash"), "tools/kscript_tool.sh", "service_parts", "\n".join(rows)],
+                          cwd=ROOT, capture_output=True, text=True)
+    if done.returncode:
+        raise ValueError(done.stdout + done.stderr)
+    return {name: int(worker) for worker, name in (row.split(" ", 1) for row in done.stdout.splitlines())}
 
 
 class Schedule(unittest.TestCase):
@@ -175,7 +188,7 @@ python3 -B tests/worker_deaths.py"""
 
     def test_weighted_workers_cover_the_exact_service_invocations(self):
         # Record the real script calls without starting databases or containers.
-        for name in ("service_parts.py", "service_times.txt"):
+        for name in ("kscript_tool.sh", "service_parts.kscript", "service_times.txt"):
             shutil.copy2(HELPER.with_name(name), self.root / "tools")
         services = HELPER.with_name("test_services.sh").read_text()
         before = services[services.index("python3 -B tests/provider_dispatch.py"):services.index("\n", services.index("python3 -B tests/adapter_integrity.py")) + 1]
