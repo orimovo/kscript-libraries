@@ -209,7 +209,9 @@ assert(setup.plan("staging", ready) == request)
               'let apply = {program: "kubectl", args: kube->push("apply", "--filename")->push("-"), input: "x", required: ["KUBECONFIG"]}\n'
               'let read = kube->push("get", "secret")->push("shop-secrets", "--allow-missing-template-keys=false")\n'
               "let names = look->set(\"args\", read->push('--output=go-template={{if .data.A_1}}{{end}}{{if .data.B}}{{end}}'))\n")
-    entry.write_text(example(PACKAGE) + "\n" + shell + '\nlet several = {steps: [push, copy, ssh, look, names, apply]}\n'
+    shell += ('let fly = {program: "flyctl", args: ["deploy", "--app", "shop-postgres", "--no-public-ips"], input: "x", '
+              'required: ["FLY_API_TOKEN", "FLY_CONFIG_DIR"]}\n')
+    entry.write_text(example(PACKAGE) + "\n" + shell + '\nlet several = {steps: [push, copy, ssh, look, names, apply, fly]}\n'
                      'assert(environment.plan("staging", staging->deploy(to: several)) == several)\necho "checked"\n', encoding="utf-8")
     invoke("lock")
     assert invoke("run")["output"] == "checked"
@@ -235,6 +237,10 @@ assert(setup.plan("staging", ready) == request)
             "x{{if .data.A}}{{end}}", "{{if .data.a b}}{{end}}", "{{range .data}}{{.}}{{end}}")],
         step('look->set("args", read->push("--output=name"))'),
         step('look->set("args", kube->push("get", "secret")->push("shop-secrets", "--output=name")->push("--output=name"))'),
+        # A step of Fly deploys without a public address, with Fly's two variables and nothing else.
+        step('fly->set("args", ["deploy", "--app", "shop-postgres"])'), step('fly->set("args", ["secrets", "list", "--no-public-ips"])'),
+        step('fly->set("required", [])'), step('fly->set("required", ["FLY_API_TOKEN", "FLY_CONFIG_DIR", "HOME"])'),
+        step('fly->set("digest", "out")'), step('fly->set("values", ["HOME"])'),
     ]
     for call in bad_steps:
         entry.write_text(example(PACKAGE) + "\n" + shell + "\necho " + call + "\n", encoding="utf-8")
