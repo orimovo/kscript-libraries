@@ -1659,6 +1659,20 @@ export fn docblock(source: string): Graph<any, map> {
     return result
 }
 
+/// The nodes of a graph block and its edges, for a block given to a typed `Graph<Node, Edge>`. The compiler checks
+/// both and hands them to `docblockOf`.
+export fn docblockParts(parsed: Graph<any, map>): list => [parsed.nodes, edges(parsed)]
+
+/// The typed graph of a graph block, from its checked nodes and edges.
+export fn docblockOf<N, E>(parsed: Graph<any, map>, nodes: list<N>, records: list<E>): Graph<N, E> {
+    // An edge type without `weight` would drop the number in brackets, and every route would be costed wrongly.
+    let written = edges(parsed)
+    for at in 0..records.length {
+        if written[at].weight !== 1 and not records[at]->has("weight") { refuse("Edge {at + 1} has a weight, and the edge type has no field weight to hold it") }
+    }
+    return fromRecords(records, nodes, directed: parsed.directed)
+}
+
 // The name of a node or the text of a value as a block has it, in quotes unless it is a plain word.
 fn written(value: any): string {
     let kind = value->type()
