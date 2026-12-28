@@ -130,6 +130,9 @@ impl Store {
     }
 
     fn count(&self, table: &str) -> i64 {
+        if let Some(found) = crate::identity::testing::count(self.file(), table) {
+            return found;
+        }
         crate::identity::testing::raw(self.file())
             .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
             .unwrap()
@@ -209,6 +212,10 @@ fn register(auth: &mut Identity, email: &str) -> Vec<String> {
 
 #[test]
 fn a_file_of_the_released_provider_keeps_its_accounts_and_credentials() {
+    // Changes session rows. `kept_sessions` covers the same in Redis.
+    if crate::identity::testing::sessions() {
+        return;
+    }
     // A store on a server starts empty, so there is no older one.
     if crate::identity::testing::server().is_some() {
         return;
@@ -384,6 +391,10 @@ fn an_account_keeps_a_name_and_facts() {
 
 #[test]
 fn a_session_ends_after_a_quiet_time_and_at_its_fixed_end() {
+    // Changes session rows. `kept_sessions` covers the same in Redis.
+    if crate::identity::testing::sessions() {
+        return;
+    }
     let store = Store::new();
     let mut auth = store.plain();
     register(&mut auth, JO);
@@ -1308,6 +1319,10 @@ fn a_deleted_account_leaves_nothing_behind() {
 
 #[test]
 fn an_account_without_a_password_needs_a_recent_sign_in() {
+    // Changes session rows. `kept_sessions` covers the same in Redis.
+    if crate::identity::testing::sessions() {
+        return;
+    }
     let store = Store::new();
     let mut auth = store.all();
     let made = app(&store, &mut auth, "create", &[JO, "", "Jo", "{}", "1"]).unwrap();

@@ -670,6 +670,10 @@ impl Identity {
             let user = accounts::signed_in(tx, secret)?;
             present(tx, &place, &answer, Some(user))?;
             let next = token()?;
+            if let Some(kept) = tx.kept() {
+                let left = kept.rotate(secret, &next, true)?.ok_or("credentials")?;
+                return Ok((vec![next, left.to_string()], recovery::cancel(tx, user)?));
+            }
             let left: i64 = tx
                 .query_row(
                     "UPDATE browsers SET digest=?1,passkey_at=unixepoch('subsec') WHERE digest=?2

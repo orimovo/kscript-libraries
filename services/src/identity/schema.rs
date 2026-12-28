@@ -15,7 +15,8 @@ pub(super) const STEPS: &[&str] = &["
         facts text COLLATE \"C\" NOT NULL DEFAULT '{}',
         created_at bigint,
         updated_at bigint,
-        verified_at bigint
+        verified_at bigint,
+        session_mark text COLLATE \"C\" NOT NULL DEFAULT ''
     );
     CREATE INDEX users_old_hash ON users (password_hash)
         WHERE substr(password_hash,1,31)<>'$argon2id$v=19$m=19456,t=2,p=1$' AND password_hash<>'!';

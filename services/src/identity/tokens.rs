@@ -179,6 +179,11 @@ impl Identity {
         if !is_token(token) {
             return Err("missing");
         }
+        if let Some(kept) = self.db.kept()
+            && let Some((user, _, _)) = kept.bearer(&self.db, token)?
+        {
+            return accounts::find(&self.db, user);
+        }
         const OF_TOKEN: &str = concat!(
                 "SELECT ",
                 accounts::columns!(),
@@ -221,6 +226,9 @@ impl Identity {
     /// Ends the credential that is presented, whichever kind it is.
     pub(super) fn logout(&self, token: &str) -> Reply {
         let mut changed = 0;
+        if let Some(kept) = self.db.kept() {
+            changed += usize::from(kept.drop_bearer(token)?);
+        }
         for sql in [
             "DELETE FROM sessions WHERE digest=?1 AND expires_at>unixepoch('subsec')",
             concat!("DELETE FROM tokens WHERE digest=?1 AND ", unended!()),
@@ -238,6 +246,11 @@ impl Identity {
     fn token_life(&self, token: &str) -> Reply {
         if !is_token(token) {
             return Err("missing");
+        }
+        if let Some(kept) = self.db.kept()
+            && let Some((_, ends, now)) = kept.bearer(&self.db, token)?
+        {
+            return Ok(vec![ends.to_string(), ((ends - now) / 1000).max(1).to_string()]);
         }
         self.db
             .query_row(

@@ -74,6 +74,8 @@ pub(super) fn migrate(db: &mut Connection) -> Result<(), &'static str> {
             ("browsers", "method", "TEXT NOT NULL DEFAULT 'password'"),
             ("browsers", "sid", "INTEGER"),
             ("browsers", "passkey_at", "REAL"),
+            // Changed by what ends every session of an account. See `kept`.
+            ("users", "session_mark", "TEXT NOT NULL DEFAULT ''"),
         ] {
             let found: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
@@ -231,7 +233,7 @@ fn update(db: &Db, user: i64, fields: &[String]) -> Result<(), &'static str> {
     if changed == 0 { Err("missing") } else { Ok(()) }
 }
 
-fn find(db: &Db, user: i64) -> Reply {
+pub(super) fn find(db: &Db, user: i64) -> Reply {
     db.query_row(
         concat!("SELECT ", columns!(), " FROM users u WHERE u.id=?1"),
         [user],
@@ -346,6 +348,15 @@ pub(super) fn open_browser(
     method: &str,
 ) -> Reply {
     let secret = token()?;
+    if let Some(kept) = db.kept() {
+        let passkey = method == PASSKEY;
+        kept.open_browser(db, &secret, guest, user, life.ttl, life.idle, method, passkey)?;
+        let mut values = vec![secret, life.ttl.to_string()];
+        if life.full {
+            values.extend(find(db, user)?);
+        }
+        return Ok(values);
+    }
     sweep_browsers(db)?;
     let key = digest(&secret);
     let guest = guest.map(digest).unwrap_or_default();
@@ -376,7 +387,23 @@ pub(super) fn open_browser(
     Ok(values)
 }
 
+/// Removes what a browser holds, whoever it is.
+pub(super) fn drop_browser(db: &Db, secret: &str) -> Result<(), &'static str> {
+    if let Some(kept) = db.kept() {
+        kept.drop_browser(secret)?;
+        return Ok(());
+    }
+    db.execute("DELETE FROM browsers WHERE digest=?1", [digest(secret)])
+        .map(|_| ())
+        .map_err(|_| "storage")
+}
+
 pub(super) fn signed_in(db: &Db, secret: &str) -> Result<i64, &'static str> {
+    if let Some(kept) = db.kept() {
+        let session = kept.visit(db, secret)?;
+        let account = session.and_then(|session| session.account);
+        return account.map(|account| account.user).ok_or("credentials");
+    }
     db.query_row(
         concat!(
             "SELECT user_id FROM browsers WHERE digest=?1 AND user_id IS NOT NULL AND ",
@@ -401,6 +428,32 @@ pub(super) struct Standing {
 }
 
 pub(super) fn standing(db: &Db, secret: &str) -> Result<Standing, &'static str> {
+    if let Some(kept) = db.kept() {
+        let session = kept.visit(db, secret)?.ok_or("credentials")?;
+        let user = session.account.as_ref().ok_or("credentials")?.user;
+        let (hash, address, passkey): (String, String, bool) = db
+            .query_row(
+                "SELECT password_hash,address,EXISTS(SELECT 1 FROM passkeys WHERE user_id=?1)
+                 FROM users WHERE id=?1",
+                [user],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()
+            .map_err(|_| "storage")?
+            .ok_or("credentials")?;
+        let proof = if hash == NO_PASSWORD && !passkey {
+            session.auth_ms
+        } else {
+            session.passkey_ms
+        };
+        let recent = proof.is_some_and(|at| at.abs_diff(session.now_ms) < FRESH_SECONDS as u64 * 1000);
+        return Ok(Standing {
+            user,
+            hash,
+            recent,
+            address,
+        });
+    }
     db.query_row(
         concat!(
             "SELECT u.id,u.password_hash,u.address,coalesce(abs(unixepoch('subsec')-CASE WHEN
@@ -746,8 +799,7 @@ impl Identity {
                     if guest {
                         guests.spend(tx, secret)?;
                     } else {
-                        tx.execute("DELETE FROM browsers WHERE digest=?1", [digest(secret)])
-                            .map_err(|_| "storage")?;
+                        drop_browser(tx, secret)?;
                     }
                     let opened = open_browser(tx, guest.then_some(secret), id, &life, "app")?;
                     Ok((opened, vec![]))

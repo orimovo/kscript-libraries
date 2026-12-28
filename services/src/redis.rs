@@ -92,6 +92,15 @@ pub(crate) fn near(address: IpAddr, private: bool) -> bool {
     }
 }
 
+/// Whether two addresses lead to one server, as far as they say.
+pub(crate) fn same(one: &str, other: &str) -> bool {
+    let place = |url: &str| {
+        let url = reqwest::Url::parse(url).ok()?;
+        Some((url.host_str()?.to_ascii_lowercase(), url.port().unwrap_or(6379)))
+    };
+    place(one).is_some_and(|one| Some(one) == place(other))
+}
+
 impl Target {
     fn new(place: Place<'_>) -> Result<Self> {
         // The parser would leave these out without a word.

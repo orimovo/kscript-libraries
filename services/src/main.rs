@@ -74,6 +74,13 @@ struct Config {
     identity_ca: Option<String>,
     #[serde(rename = "identityName")]
     identity_name: Option<String>,
+    /// A Redis or Valkey server for the sessions of `identity`.
+    #[serde(rename = "identitySessions")]
+    identity_sessions: Option<String>,
+    #[serde(rename = "identitySessionsCa")]
+    identity_sessions_ca: Option<String>,
+    #[serde(rename = "identitySessionsPasswordFile")]
+    identity_sessions_password_file: Option<String>,
     /// The shortest new password, 8 to 15. Only this file sets it.
     #[serde(rename = "passwordMinimum")]
     password_minimum: Option<usize>,
@@ -254,6 +261,11 @@ impl Services {
                 c.identity_password_file.take(),
             ),
             (
+                "identitySessionsPasswordFile",
+                c.identity_sessions.as_mut(),
+                c.identity_sessions_password_file.take(),
+            ),
+            (
                 "redisPasswordFile",
                 c.redis.as_mut().map(|redis| &mut redis.url),
                 c.redis_password_file.take(),
@@ -275,7 +287,21 @@ impl Services {
         if accounts && c.identity.is_none() {
             return Err("configuration");
         }
-        if (c.identity_ca.is_some() || c.identity_name.is_some()) && c.identity.is_none() {
+        if (c.identity_ca.is_some()
+            || c.identity_name.is_some()
+            || c.identity_sessions.is_some())
+            && c.identity.is_none()
+        {
+            return Err("configuration");
+        }
+        if c.identity_sessions_ca.is_some() && c.identity_sessions.is_none() {
+            return Err("configuration");
+        }
+        // Scripts of the application reach every key of their user.
+        if let (Some(redis), Some(sessions)) = (&c.redis, &c.identity_sessions)
+            && redis.scripts()
+            && redis::same(&redis.url, sessions)
+        {
             return Err("configuration");
         }
         if c.database_ca.is_some() && c.database.is_none() {
@@ -407,6 +433,8 @@ impl Services {
                     ca: c.identity_ca,
                     name: c.identity_name,
                     private: c.private_network,
+                    sessions: c.identity_sessions,
+                    sessions_ca: c.identity_sessions_ca,
                 };
                 identity::Identity::open_at(place, c.auth_throttle.unwrap_or_default())?
                     .with_recovery_outbox(c.recovery_outbox.as_deref())?

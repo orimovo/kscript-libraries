@@ -519,6 +519,30 @@ On the first open the provider makes that schema and its tables, and the `citext
 
 Tests: `KSCRIPT_TEST_IDENTITY=postgresql://… cargo test --locked --manifest-path services/Cargo.toml identity` runs the identity tests on a disposable database, and the same with `oidc`.
 
+## Keep sessions in Redis
+
+From 0.1.0-rc.45 browser sessions, the values kept in them and the sessions of `auth.login` can live in Redis or Valkey, while accounts stay in `identity`, a file or PostgreSQL. Named tokens, codes, passkeys and OpenID Connect sessions stay in `identity`.
+
+```json
+{
+  "identity": "postgresql://shop_accounts@db.example.org/shop",
+  "identitySessions": "rediss://shop_sessions@redis.example.org:6380",
+  "identitySessionsPasswordFile": "/srv/shop/secrets/sessions.password"
+}
+```
+
+| Setting | Meaning |
+| --- | --- |
+| `identitySessions` | The [address](../libraries/kscript-redis/README.md#address) of the server, with the [rules](#redis-or-valkey) of a queue there: TLS, version and no eviction of every key |
+| `identitySessionsCa`, `identitySessionsPasswordFile` | Its certificate authority and the [file with the password](#a-password-in-a-file) |
+| `identityName` | Also keeps the sessions of several sites apart on one server |
+
+Each use of a session still reads its account from `identity`. So signing out everywhere, a new password and a deleted account end every session even when Redis cannot be reached then. A server that restarts without its data signs everybody out. After a failover a session that was signed out on its own can come back until it ends.
+
+⚠️ Turning it on signs browsers out. Update every server before you turn it on: an older one that changes a password does not end the sessions in Redis. Everything is below `{kscript_sessions}:`, which `kscript/redis` cannot open. Give it a user of its own, as in [rights on a server](#rights-on-a-redis-server). A script of the application reaches every key of its user, so with `"redis": {"scripts": true}` the provider refuses the same server.
+
+Tests: `KSCRIPT_TEST_SESSIONS=redis python3 -B tests/redis_server.py cargo test --locked --manifest-path services/Cargo.toml identity`.
+
 ## Upgrade an identity file
 
 | From | What happens on open |

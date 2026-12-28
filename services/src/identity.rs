@@ -28,6 +28,7 @@ mod codes;
 pub(crate) mod db;
 mod guests;
 mod hashes;
+mod kept;
 mod keys;
 mod mailer;
 mod passkeys;
@@ -53,6 +54,9 @@ pub struct Place {
     /// Keeps the stores of several sites apart in one database.
     pub name: Option<String>,
     pub private: bool,
+    /// The Redis server for sessions, and the authority of its certificate.
+    pub sessions: Option<String>,
+    pub sessions_ca: Option<String>,
 }
 
 impl Place {
@@ -747,11 +751,21 @@ impl Identity {
         {
             return Err("configuration");
         }
-        let db = match place.on_server() {
+        let mut db = match place.on_server() {
             true => server(&place)?,
-            false if place.ca.is_some() || place.name.is_some() => return Err("configuration"),
+            false if place.ca.is_some() || place.name.is_some() && place.sessions.is_none() => {
+                return Err("configuration");
+            }
             false => file(&place.url)?,
         };
+        if let Some(url) = &place.sessions {
+            let server = crate::redis::Place {
+                url,
+                ca: place.sessions_ca.as_deref(),
+                private: place.private,
+            };
+            db.keep_sessions(kept::Kept::open(server, place.name.as_deref())?);
+        }
         Ok(Self {
             guests: guests::Guests::open(&db)?,
             tokens: None,
@@ -1024,6 +1038,10 @@ impl Identity {
     fn login(&mut self, email: &str, password: &str, ttl: i64) -> Reply {
         self.by_password(email, password, None, |tx, user| {
             let token = token()?;
+            if let Some(kept) = tx.kept() {
+                let expires = kept.open_bearer(tx, &token, user, ttl)?;
+                return Ok(vec![user.to_string(), token, expires.to_string()]);
+            }
             let expires: i64 = tx
                 .execute(
                     "DELETE FROM sessions WHERE rowid IN
@@ -1297,6 +1315,18 @@ impl Identity {
         if !is_token(secret) {
             return Err("credentials");
         }
+        if let Some(kept) = self.db.kept() {
+            let mut values = vec![csrf(secret)];
+            match kept.visit(&self.db, secret)? {
+                Some(session) => {
+                    if let Some(account) = session.account {
+                        values.extend(accounts::find(&self.db, account.user)?);
+                    }
+                }
+                None => self.guests.require(&self.db, secret)?,
+            }
+            return Ok((None, values));
+        }
         let key = digest(secret);
         type Row = (bool, bool, Option<i64>, Vec<String>);
         let row: Option<Row> = self
@@ -1347,6 +1377,11 @@ impl Identity {
     fn rotate(&mut self, secret: &str) -> Reply {
         // Rotate atomically without extending the absolute session lifetime.
         let next = token()?;
+        if let Some(kept) = self.db.kept() {
+            accounts::signed_in(&self.db, secret)?;
+            let left = kept.rotate(secret, &next, false)?.ok_or("credentials")?;
+            return Ok(vec![next, left.to_string()]);
+        }
         let remaining: i64 = self
             .db
             .query_row(
@@ -1365,6 +1400,11 @@ impl Identity {
     }
 
     fn end_browser(&mut self, secret: &str) -> Reply {
+        if let Some(kept) = self.db.kept() {
+            accounts::signed_in(&self.db, secret)?;
+            kept.drop_browser(secret)?;
+            return Ok(vec![]);
+        }
         let changed = self.db.execute(
             concat!("DELETE FROM browsers WHERE digest=?1 AND user_id IS NOT NULL AND ", live!()),
             [digest(secret)]
@@ -1379,16 +1419,13 @@ impl Identity {
         if current.is_empty() || current.len() > 1024 {
             return Err("credentials");
         }
-        let (user, hash, address): (i64, String, String) = self
+        let user = accounts::signed_in(&self.db, secret)?;
+        let (hash, address): (String, String) = self
             .db
             .query_row(
-                concat!(
-                    "SELECT u.id,u.password_hash,u.address FROM users u JOIN browsers b
-                     ON b.user_id=u.id WHERE b.digest=?1 AND ",
-                    live!()
-                ),
-                [digest(secret)],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                "SELECT password_hash,address FROM users WHERE id=?1",
+                [user],
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()
             .map_err(|_| "storage")?
@@ -1432,8 +1469,7 @@ impl Identity {
             .write()
             .map_err(|_| "storage")?;
         self.guests.spend(&tx, secret)?;
-        tx.execute("DELETE FROM browsers WHERE digest=?1", [digest(secret)])
-            .map_err(|_| "storage")?;
+        accounts::drop_browser(&tx, secret)?;
         let user = reset_user(&tx, &key, self.codes.reset)?;
         if passkeys::closed(&tx, user)? {
             return Err("credentials");
@@ -1687,6 +1723,17 @@ fn revoke(
         .map_err(|_| "storage")?;
     db.execute("DELETE FROM browsers WHERE user_id=?1", [user])
         .map_err(|_| "storage")?;
+    // What ends every session that is not a row of the store: see `kept`.
+    db.execute(
+        "UPDATE users SET session_mark=?2 WHERE id=?1",
+        params![user, token()?],
+    )
+    .map_err(|_| "storage")?;
+    if let Some(kept) = db.kept() {
+        // Only to free what they hold, so a server that is away ends nothing
+        // later than now.
+        let _ = kept.forget_user(user);
+    }
     codes::drop_all(db, user)
 }
 

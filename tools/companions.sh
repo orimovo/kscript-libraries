@@ -166,4 +166,7 @@ if [[ "$PLATFORM" == linux-x64 && ${NATIVE_MODE:-} != save ]]; then
   }
   redis_checks
   redis_checks --tls
+  # The identity tests again, with their sessions in Redis.
+  KSCRIPT_TEST_SESSIONS=redis "${redis[@]}" "${stores[@]}" identity:: | tee target/redis-identity-test.log
+  grep -F "test result: ok." target/redis-identity-test.log
 fi

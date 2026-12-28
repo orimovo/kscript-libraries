@@ -199,6 +199,10 @@ fn a_crash_leaves_no_message_behind() {
 
 #[test]
 fn a_clock_that_jumps_back_locks_nobody_out_and_keeps_nothing_alive() {
+    // Changes session rows. `kept_sessions` covers the same in Redis.
+    if crate::identity::testing::sessions() {
+        return;
+    }
     let store = Store::new();
     let mut auth = store.all();
     register(&mut auth, JO);
