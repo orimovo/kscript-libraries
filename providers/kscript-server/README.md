@@ -129,7 +129,7 @@ let target = server {
 | --- | --- |
 | `services.release`, `sha256` | The tag of a library catalogue, and the sum of its `kscript-services-linux-x64` (or `-arm64`). The build stops at another sum |
 | `services.stores` | `database`, `identity` (the accounts of sign-in), `jobs` and `shared`, each a SQLite file in `/data`. That folder has to be a volume |
-| `services.database`, `redis` | An address without a password: `postgresql://app@shop-database:5432/shop`. The password is the secret file `DATABASE_PASSWORD` or `REDIS_PASSWORD` |
+| `services.database`, `redis` | An address without a password: `postgresql://app@shop-database:5432/shop`, or the same with `mysql://` or `mariadb://` for the database. The password is the secret file `DATABASE_PASSWORD` or `REDIS_PASSWORD` |
 | None of these | The configuration lies on the server: `mounts: {"/app/service/kscript-services.json": "kscript-services.json"}`. Write it there before the first deployment, for user 65532 with mode 0600 |
 | `migrate` | One of `programs`. It runs before the application at each start, and a failure keeps the new release from starting |
 
