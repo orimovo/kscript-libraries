@@ -204,7 +204,7 @@ pub(super) const STEPS: &[&str] = &["
         user_id bigint NOT NULL REFERENCES users (id) ON DELETE CASCADE,
         client text COLLATE \"C\" NOT NULL, scopes text COLLATE \"C\" NOT NULL,
         granted_at bigint NOT NULL, expires_at bigint NOT NULL,
-        PRIMARY KEY (user_id, client)
+        asked bigint NOT NULL DEFAULT 0, PRIMARY KEY (user_id, client)
     );
     CREATE TABLE oidc_issued (
         digest text COLLATE \"C\" PRIMARY KEY, kind text COLLATE \"C\" NOT NULL,
@@ -214,7 +214,7 @@ pub(super) const STEPS: &[&str] = &["
         sid bigint NOT NULL, mark text COLLATE \"C\" NOT NULL,
         redirect text COLLATE \"C\" NOT NULL, state text COLLATE \"C\" NOT NULL,
         nonce text COLLATE \"C\" NOT NULL, challenge text COLLATE \"C\" NOT NULL,
-        auth_at bigint NOT NULL, used bigint NOT NULL, expires_at bigint NOT NULL
+        auth_at bigint NOT NULL, expires_at bigint NOT NULL
     );
     CREATE INDEX oidc_issued_family ON oidc_issued (family);
     CREATE INDEX oidc_issued_user ON oidc_issued (user_id, client);

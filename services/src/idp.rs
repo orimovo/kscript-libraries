@@ -41,8 +41,6 @@ const MAX_INPUT: usize = 4096;
 const MAX_CLIENTS: usize = 64;
 /// Pending requests and codes of one person, and grants to one application.
 const MAX_PENDING: i64 = 16;
-/// Spent refresh tokens of one grant that are remembered, to see a reuse.
-const MAX_SPENT: i64 = 64;
 /// Wrong client secrets of one application in a minute, before it waits.
 const MAX_FAILURES: u32 = 20;
 const SCOPES: [&str; 4] = ["openid", "profile", "email", "offline_access"];
@@ -52,15 +50,14 @@ pub(crate) const FILE_TABLES: &str = "
     CREATE TABLE IF NOT EXISTS oidc_grants (
         user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, client TEXT NOT NULL,
         scopes TEXT NOT NULL, granted_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,
-        PRIMARY KEY (user_id, client)
+        asked INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (user_id, client)
     ) STRICT;
     CREATE TABLE IF NOT EXISTS oidc_issued (
         digest TEXT PRIMARY KEY, kind TEXT NOT NULL, family TEXT NOT NULL,
         user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, client TEXT NOT NULL,
         scopes TEXT NOT NULL, sid INTEGER NOT NULL, mark TEXT NOT NULL,
         redirect TEXT NOT NULL, state TEXT NOT NULL, nonce TEXT NOT NULL,
-        challenge TEXT NOT NULL, auth_at INTEGER NOT NULL,
-        used INTEGER NOT NULL, expires_at INTEGER NOT NULL
+        challenge TEXT NOT NULL, auth_at INTEGER NOT NULL, expires_at INTEGER NOT NULL
     ) STRICT;
     CREATE INDEX IF NOT EXISTS oidc_issued_family ON oidc_issued(family);
     CREATE INDEX IF NOT EXISTS oidc_issued_user ON oidc_issued(user_id, client);
@@ -139,7 +136,6 @@ struct Issued {
     nonce: String,
     challenge: String,
     auth_at: i64,
-    used: i64,
     expires_at: i64,
 }
 
@@ -191,7 +187,11 @@ fn answer(status: &str, body: Value) -> Reply {
 }
 
 fn refused(error: &str) -> Reply {
-    let status = if error == "invalid_client" { "401" } else { "400" };
+    let status = match error {
+        "invalid_client" => "401",
+        "slow_down" => "429",
+        _ => "400",
+    };
     answer(status, json!({"error": error}))
 }
 
@@ -326,7 +326,7 @@ fn person(db: &Db, secret: &str) -> Result<Option<Person>, &'static str> {
 
 fn find(db: &Db, secret: &str) -> Result<Option<Issued>, &'static str> {
     db.query_row(
-        "SELECT kind,family,user_id,client,scopes,sid,mark,redirect,nonce,challenge,auth_at,used,expires_at
+        "SELECT kind,family,user_id,client,scopes,sid,mark,redirect,nonce,challenge,auth_at,expires_at
          FROM oidc_issued WHERE digest=?1",
         [digest(secret)],
         |row| {
@@ -342,8 +342,7 @@ fn find(db: &Db, secret: &str) -> Result<Option<Issued>, &'static str> {
                 nonce: row.get(8)?,
                 challenge: row.get(9)?,
                 auth_at: row.get(10)?,
-                used: row.get(11)?,
-                expires_at: row.get(12)?,
+                expires_at: row.get(11)?,
             })
         },
     )
@@ -354,11 +353,12 @@ fn find(db: &Db, secret: &str) -> Result<Option<Issued>, &'static str> {
 /// Whether the password is as it was and the consent still covers it. Signing
 /// out removes what a session gave, by a trigger on `browsers`. A session that
 /// only ran out leaves its grants.
-fn stands(db: &Db, found: &Issued, now: i64) -> Result<bool, &'static str> {
+fn stands(db: &Db, found: &Issued, trusted: bool, now: i64) -> Result<bool, &'static str> {
     let granted: Option<String> = db
         .query_row(
-            "SELECT scopes FROM oidc_grants WHERE user_id=?1 AND client=?2 AND expires_at>?3",
-            params![found.user, found.client, now],
+            "SELECT scopes FROM oidc_grants WHERE user_id=?1 AND client=?2 AND expires_at>?3
+             AND asked>=?4",
+            params![found.user, found.client, now, i64::from(!trusted)],
             |row| row.get(0),
         )
         .optional()
@@ -378,8 +378,8 @@ fn keep(
 ) -> Result<(), &'static str> {
     db.execute(
         "INSERT INTO oidc_issued(digest,kind,family,user_id,client,scopes,sid,mark,redirect,state,
-             nonce,challenge,auth_at,used,expires_at)
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,0,?14)",
+             nonce,challenge,auth_at,expires_at)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
         params![
             digest(secret),
             kind,
@@ -405,8 +405,8 @@ fn keep(
 /// the oldest going first.
 fn bound(db: &Db, kind: &str, user: i64, client: &str) -> Result<(), &'static str> {
     db.execute(
-        "DELETE FROM oidc_issued WHERE kind=?1 AND user_id=?2 AND client=?3 AND used=0 AND digest NOT IN
-         (SELECT digest FROM oidc_issued WHERE kind=?1 AND user_id=?2 AND client=?3 AND used=0
+        "DELETE FROM oidc_issued WHERE kind=?1 AND user_id=?2 AND client=?3 AND digest NOT IN
+         (SELECT digest FROM oidc_issued WHERE kind=?1 AND user_id=?2 AND client=?3
           ORDER BY expires_at DESC, digest LIMIT ?4)",
         params![kind, user, client, MAX_PENDING],
     )
@@ -414,29 +414,21 @@ fn bound(db: &Db, kind: &str, user: i64, client: &str) -> Result<(), &'static st
     .map_err(|_| "storage")
 }
 
-/// Marks a code or token as used. Only one of two that try at once wins. A
-/// spent code or refresh token is remembered, so that a second use is seen.
-fn spend(db: &Db, secret: &str, now: i64) -> Result<bool, &'static str> {
-    db.execute(
-        "UPDATE oidc_issued SET used=1,
-             expires_at=CASE WHEN kind='request' THEN expires_at ELSE CAST(?2 AS BIGINT) END
-         WHERE digest=?1 AND used=0",
-        params![digest(secret), now + CONSENT_SECONDS],
-    )
-    .map(|rows| rows == 1)
-    .map_err(|_| "storage")
+/// Takes a request, a code or a refresh token out. Of two that try at once
+/// only one wins, and nothing spent is kept.
+fn spend(db: &Db, secret: &str) -> Result<bool, &'static str> {
+    db.execute("DELETE FROM oidc_issued WHERE digest=?1", [digest(secret)])
+        .map(|rows| rows == 1)
+        .map_err(|_| "storage")
 }
 
-/// Forgets the oldest spent tokens of a grant.
-fn forget(db: &Db, family: &str) -> Result<(), &'static str> {
-    db.execute(
-        "DELETE FROM oidc_issued WHERE family=?1 AND kind='refresh' AND used=1 AND digest NOT IN
-         (SELECT digest FROM oidc_issued WHERE family=?1 AND kind='refresh' AND used=1
-          ORDER BY expires_at DESC, digest LIMIT ?2)",
-        params![family, MAX_SPENT],
-    )
-    .map(drop)
-    .map_err(|_| "storage")
+/// The grant that a code or a refresh token names, spent or not: a code by its
+/// digest, a refresh token by what stands before its dot.
+fn family_of(kind: &str, secret: &str) -> String {
+    match secret.split_once('.') {
+        Some((family, _)) if kind == "refresh" => family.to_owned(),
+        _ => digest(secret),
+    }
 }
 
 impl Provider {
@@ -492,6 +484,10 @@ impl Provider {
             "code_challenge_methods_supported": ["S256"],
             "scopes_supported": SCOPES,
         })
+    }
+
+    fn trusted(&self, id: &str) -> bool {
+        self.client(id).is_some_and(|c| c.trusted)
     }
 
     fn client(&self, id: &str) -> Option<&Client> {
@@ -582,8 +578,16 @@ impl Provider {
             )
             .optional()
             .map_err(|_| "storage")?;
-        let needed = prompt == "consent"
-            || !client.trusted && !granted.as_deref().is_some_and(|g| covers(g, &scopes));
+        // What a trusted application was given is not the person's consent.
+        let asked_before: bool = db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM oidc_grants WHERE user_id=?1 AND client=?2 AND asked=1)",
+                params![person.user, client.id],
+                |row| row.get(0),
+            )
+            .map_err(|_| "storage")?;
+        let covered = granted.as_deref().is_some_and(|g| covers(g, &scopes));
+        let needed = prompt == "consent" || !client.trusted && !(asked_before && covered);
         if needed && prompt == "none" {
             return back("consent_required");
         }
@@ -600,7 +604,6 @@ impl Provider {
             nonce: nonce.to_owned(),
             challenge: challenge.to_owned(),
             auth_at: person.auth_at,
-            used: 0,
             expires_at: 0,
         };
         let tx = db.write().map_err(|_| "storage")?;
@@ -612,8 +615,8 @@ impl Provider {
         }
         // A trusted application is recorded without being asked, also for a
         // scope it asks for later.
-        if !granted.as_deref().is_some_and(|g| covers(g, &scopes)) {
-            grant(&tx, &found, now)?;
+        if !covered {
+            grant(&tx, &found, now, false)?;
         }
         let address = self.code(&tx, found, state, now)?;
         tx.commit().map_err(|_| "storage")?;
@@ -658,11 +661,11 @@ impl Provider {
                 |row| row.get(0),
             )
             .map_err(|_| "storage")?;
-        if !spend(&tx, request, now)? || self.client(&found.client).is_none() {
+        if !spend(&tx, request)? || self.client(&found.client).is_none() {
             return reply(&["error", "expired"]);
         }
         let address = if allow {
-            grant(&tx, &found, now)?;
+            grant(&tx, &found, now, true)?;
             self.code(&tx, found, &state, now)?
         } else {
             with(
@@ -675,33 +678,34 @@ impl Provider {
     }
 
     /// The application of a `Basic` authorization header.
-    fn authenticated(&mut self, authorization: &str) -> Option<String> {
-        let encoded = authorization.strip_prefix("Basic ")?;
-        let text = String::from_utf8(STANDARD.decode(encoded.trim()).ok()?).ok()?;
-        let (id, secret) = text.split_once(':')?;
+    fn authenticated(&mut self, authorization: &str) -> Result<String, &'static str> {
+        let unknown = "invalid_client";
+        let encoded = authorization.strip_prefix("Basic ").ok_or(unknown)?;
+        let text = STANDARD.decode(encoded.trim()).map_err(|_| unknown)?;
+        let text = String::from_utf8(text).map_err(|_| unknown)?;
+        let (id, secret) = text.split_once(':').ok_or(unknown)?;
         let form = |part: &str| pairs(&format!("v={part}"))?.remove("v");
-        let (id, secret) = (form(id)?, form(secret)?);
-        let hash = self.client(&id)?.secret_hash.clone();
-        let entry = self
-            .failures
-            .entry(id.clone())
-            .or_insert((Instant::now(), 0));
+        let (id, secret) = (form(id).ok_or(unknown)?, form(secret).ok_or(unknown)?);
+        let hash = self.client(&id).ok_or("invalid_client")?.secret_hash.clone();
+        if equal(&digest(&secret), &hash) {
+            return Ok(id);
+        }
+        let entry = self.failures.entry(id).or_insert((Instant::now(), 0));
         if entry.0.elapsed().as_secs() >= 60 {
             *entry = (Instant::now(), 0);
         }
-        if entry.1 >= MAX_FAILURES {
-            return None;
-        }
-        if equal(&digest(&secret), &hash) {
-            return Some(id);
-        }
-        entry.1 += 1;
-        None
+        entry.1 = entry.1.saturating_add(1);
+        Err(if entry.1 > MAX_FAILURES {
+            "slow_down"
+        } else {
+            "invalid_client"
+        })
     }
 
     fn token(&mut self, db: &Db, authorization: &str, form: &str) -> Reply {
-        let Some(client) = self.authenticated(authorization) else {
-            return refused("invalid_client");
+        let client = match self.authenticated(authorization) {
+            Ok(client) => client,
+            Err(error) => return refused(error),
         };
         let Some(asked) = pairs(form) else {
             return refused("invalid_request");
@@ -716,15 +720,19 @@ impl Provider {
         sweep(db, now)?;
         let tx = db.write().map_err(|_| "storage")?;
         // Another application's code or token is left as it is.
-        let Some(found) = find(&tx, secret)?.filter(|f| f.kind == kind && f.client == client) else {
-            return refused("invalid_grant");
-        };
-        // Used twice: somebody else has a copy, so everything from it ends.
-        if found.used != 0 || !spend(&tx, secret, now)? {
-            end_family(&tx, &found.family)?;
+        let found = find(&tx, secret)?.filter(|f| f.kind == kind && f.client == client);
+        let taken = found.is_some() && spend(&tx, secret)?;
+        let Some(found) = found.filter(|_| taken) else {
+            // Spent already, or made up around a grant: somebody else may have
+            // a copy, so everything from it ends. Only for its own application.
+            tx.execute(
+                "DELETE FROM oidc_issued WHERE family=?1 AND client=?2",
+                params![family_of(kind, secret), client],
+            )
+            .map_err(|_| "storage")?;
             tx.commit().map_err(|_| "storage")?;
             return refused("invalid_grant");
-        }
+        };
         let proof = URL_SAFE_NO_PAD.encode(Sha256::digest(value("code_verifier").as_bytes()));
         let proven = kind != "code"
             || found.redirect == value("redirect_uri")
@@ -738,7 +746,7 @@ impl Provider {
                     .then(|| asked.join(" "))
             }
         };
-        if !proven || found.expires_at <= now || !stands(&tx, &found, now)? {
+        if !proven || found.expires_at <= now || !stands(&tx, &found, self.trusted(&client), now)? {
             end_family(&tx, &found.family)?;
             tx.commit().map_err(|_| "storage")?;
             return refused("invalid_grant");
@@ -774,10 +782,9 @@ impl Provider {
             "id_token": self.keys.sign("JWT", &id)?, "scope": found.scopes,
         });
         if found.scopes.split(' ').any(|s| s == "offline_access") {
-            let refresh = token()?;
+            let refresh = format!("{}.{}", found.family, token()?);
             keep(&tx, &refresh, "refresh", &found, "", (now + UNUSED_SECONDS).min(ends))?;
             bound(&tx, "refresh", found.user, &found.client)?;
-            forget(&tx, &found.family)?;
             body["refresh_token"] = json!(refresh);
         }
         tx.commit().map_err(|_| "storage")?;
@@ -815,7 +822,7 @@ impl Provider {
         else {
             return denied();
         };
-        if self.client(&found.client).is_none() || !stands(db, &found, now)? {
+        if self.client(&found.client).is_none() || !stands(db, &found, self.trusted(&found.client), now)? {
             end_family(db, &found.family)?;
             return denied();
         }
@@ -823,8 +830,9 @@ impl Provider {
     }
 
     fn revoke(&mut self, db: &Db, authorization: &str, form: &str) -> Reply {
-        let Some(client) = self.authenticated(authorization) else {
-            return refused("invalid_client");
+        let client = match self.authenticated(authorization) {
+            Ok(client) => client,
+            Err(error) => return refused(error),
         };
         let Some(asked) = pairs(form) else {
             return refused("invalid_request");
@@ -853,12 +861,20 @@ impl Provider {
 }
 
 /// Records what a person allowed, for a year at most.
-fn grant(db: &Db, found: &Issued, now: i64) -> Result<(), &'static str> {
+fn grant(db: &Db, found: &Issued, now: i64, asked: bool) -> Result<(), &'static str> {
     db.execute(
-        "INSERT INTO oidc_grants(user_id,client,scopes,granted_at,expires_at) VALUES(?1,?2,?3,?4,?5)
-         ON CONFLICT(user_id,client) DO UPDATE SET
-             scopes=excluded.scopes,granted_at=excluded.granted_at,expires_at=excluded.expires_at",
-        params![found.user, found.client, found.scopes, now, now + CONSENT_SECONDS],
+        "INSERT INTO oidc_grants(user_id,client,scopes,granted_at,expires_at,asked)
+         VALUES(?1,?2,?3,?4,?5,?6)
+         ON CONFLICT(user_id,client) DO UPDATE SET scopes=excluded.scopes,
+             granted_at=excluded.granted_at,expires_at=excluded.expires_at,asked=excluded.asked",
+        params![
+            found.user,
+            found.client,
+            found.scopes,
+            now,
+            now + CONSENT_SECONDS,
+            i64::from(asked)
+        ],
     )
     .map(drop)
     .map_err(|_| "storage")

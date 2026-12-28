@@ -250,3 +250,46 @@ fn a_trusted_application_is_recorded_and_can_be_disconnected() {
     disconnect(setup.identity.connection(), 1, "shop").unwrap();
     assert_eq!(setup.userinfo(&body["access_token"]), "401");
 }
+
+// However often it was renewed since, an old refresh token ends the grant.
+#[test]
+fn a_refresh_token_spent_long_ago_still_ends_the_grant() {
+    let mut setup = Setup::new();
+    let first = setup.signed_in();
+    let mut last = first.clone();
+    for _ in 0..200 {
+        last = setup.refresh(&last["refresh_token"]).1;
+    }
+    assert_eq!(setup.refresh(&first["refresh_token"]).0, "400");
+    assert_eq!(setup.refresh(&last["refresh_token"]).0, "400");
+    let rows = setup
+        .identity
+        .connection()
+        .query("SELECT digest FROM oidc_issued", params![])
+        .unwrap();
+    assert!(rows.is_empty(), "{}", rows.len());
+}
+
+#[test]
+fn wrong_secrets_never_lock_the_application_out() {
+    let mut setup = Setup::new();
+    let code = setup.code();
+    let wrong = format!("Basic {}", STANDARD.encode("shop:wrong"));
+    let statuses: Vec<String> = (0..40)
+        .map(|_| setup.call(&["idp.token", &wrong, ""])[0].clone())
+        .collect();
+    assert_eq!((statuses[0].as_str(), statuses[39].as_str()), ("401", "429"));
+    assert_eq!(setup.token("shop", &Setup::exchange(&code)).0, "200");
+}
+
+// An application that stops being trusted was never consented to.
+#[test]
+fn what_a_trusted_application_was_given_is_no_consent() {
+    let mut setup = Setup::new();
+    setup.provider.settings.clients[0].trusted = true;
+    let body = setup.signed_in();
+    setup.provider.settings.clients[0].trusted = false;
+    assert_eq!(setup.userinfo(&body["access_token"]), "401");
+    let asked = setup.call(&["idp.authorize", &Setup::query("shop", CALLBACK), SESSION]);
+    assert_eq!(asked[0], "consent");
+}
