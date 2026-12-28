@@ -189,8 +189,14 @@ fn reportedToMail(entry: Entry, wait: int): service.Reply {
 // Handed over without waiting for the mail server.
 fn handed(entry: Entry): bool {
     let reply = reportedToMail(entry, 0)
-    return reply.ok and reply.values[0] != "off"
+    if not reply.ok => return false
+    if reply.values[0] == "running" { leave(reply.values[1]) }
+    return reply.values[0] != "off"
 }
+
+// Nobody comes back for this answer, so the provider need not keep it. An older
+// one keeps it for some minutes.
+fn leave(task: string) { let told = service.call(["task.leave", task]) }
 
 // The provider groups them and decides who gets them: `mail.errors`.
 fn mailed(entry: Entry, until: int): string {
@@ -200,7 +206,11 @@ fn mailed(entry: Entry, until: int): string {
     }
     if not reply.ok => return reply.code
     // The provider has the failure and goes on sending it.
-    if reply.values[0] == "running" => return "pending"
+    if reply.values[0] == "running" {
+        leave(reply.values[1])
+        return "pending"
+    }
+    if reply.values[0] == "kept" => return "pending"
     if reply.values[0] == "off" => return "off"
     if reply.values[0] == "logged" {
         log.warn("No mail is sent: the configuration only logs it", {to: reply.values[1], subject: reply.values[2]})
