@@ -235,7 +235,8 @@ def listening(command, cwd, failures=0):
 
 
 def fetch(address, target, method="GET", headers=None):
-    lines = [f"{method} {target} HTTP/1.1", "Host: localhost"]
+    # This raw client reads through EOF, so request a single response.
+    lines = [f"{method} {target} HTTP/1.1", "Host: localhost", "Connection: close"]
     lines += [f"{k}: {v}" for k, v in (headers or {}).items()]
     with socket.create_connection(address, timeout=60) as stream:
         stream.sendall(("\r\n".join(lines) + "\r\n\r\n").encode())
