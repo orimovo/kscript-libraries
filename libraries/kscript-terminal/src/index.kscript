@@ -105,6 +105,22 @@ export fn interactive(): bool {
 /// How many characters fit on a line. 80 when that is not known.
 export fn width(): int => screen().width ?? 80
 
+/// Shows how far a job is. Start with `done: 0`, then call it again as the job
+/// goes on: a terminal draws the same line again, so print nothing in between.
+/// A file or a pipe gets one line, when `done` reaches `total`.
+export fn progress(done: int, total: int, label: string = "") {
+    let to = screen()
+    let all = total->max(1)
+    let shown = done->max(0)->min(all)
+    if not to.output and shown < all => return
+    let filled = (shown * 20)->divFloor(all)
+    let percent = (shown * 100)->divFloor(all)
+    var line = "[" + "#"->repeat(filled) + "-"->repeat(20 - filled) + "] {percent}%"
+    if label != "" { line = line + " " + clean(label)->replace("\n", " ") }
+    let back = to.output and done > 0 ? "\u{1b}[1A\u{1b}[2K" : ""
+    echo back + line->slice(0, (to.width ?? 80) - 1)
+}
+
 /// There is no answer: what the script reads has ended, or 100 answers in a
 /// row did not fit.
 export error NoAnswer { question: string }

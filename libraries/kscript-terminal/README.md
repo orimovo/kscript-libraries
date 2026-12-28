@@ -117,6 +117,7 @@ terminal.print(terminal.lines([title, terminal.lines(steps)]))
 | `print(text)` | Prints it |
 | `printError(text)` | Prints it on standard error, apart from the result of the script |
 | `width()` | How many characters fit on a line. 80 when that is not known |
+| `progress(done, total, label)` | A bar with the share that is done, redrawn on one line of a terminal. Start with `done: 0` |
 | `text.shown`, `text.plain` | The text with and without its colours. Write `plain` to a file or a log |
 
 Colours: `black`, `red`, `green`, `yellow`, `blue`, `magenta`, `cyan`, `white`, `grey`.
