@@ -39,3 +39,7 @@ fn testNewYear() {
 ```
 
 The hold ends with the case, and reaches every package that reads the clock. Outside `kscript test` it stops the program with `KS_TEST_ONLY`.
+
+## Wait, and move time in a test
+
+`clock.sleep(2s)` waits. In a test, `clock.freeze(at: ..)` holds the clock and `clock.advance(by: 1h)` moves it on, as if the time had passed.

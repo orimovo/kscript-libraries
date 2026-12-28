@@ -1,0 +1,29 @@
+import "./index.kscript" { retry }
+
+// A library's tests cannot use kscript/test, so they cannot count the tries.
+// They check what reaches the caller.
+fn down(kind: string): string {
+    if kind == "Network" => throw Network "down"
+    throw Argument "bad"
+}
+
+fn fetch(): string->retry(3, delay: 1ms) => down("Network")
+
+fn picky(kind: string): string->retry(3, delay: 1ms, only: "Network,Busy") => down(kind)
+
+fn fine(): string->retry(3, delay: 1ms) => "ok"
+
+fn failed(run: fn()): string {
+    try { run() } catch err { return err.type }
+    return ""
+}
+
+fn testWorkThatSucceedsGivesItsResult() {
+    assert(fine() == "ok")
+}
+
+fn testTheLastFailureIsTheCallers() {
+    assert(failed(fn() { echo fetch() }) == "Network")
+    assert(failed(fn() { echo picky("Network") }) == "Network")
+    assert(failed(fn() { echo picky("Argument") }) == "Argument")
+}
