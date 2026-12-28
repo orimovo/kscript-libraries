@@ -75,6 +75,7 @@ UNMARKED = set("""
 
 # The same types where every text in them is bound or quoted. A hook of
 # `orm.block` takes a function only, and what it gives back is bound.
+# Shared options feed the same field sets and hooks as direct arguments.
 BOUND = set("""
     migration.modifyDefault.value migration.modifyFill.value orm.askExists.except
     orm.askExists.values orm.askFree.except orm.askFree.values orm.delete.id orm.find.id
@@ -82,7 +83,7 @@ BOUND = set("""
     orm.unlink.other orm.update.id orm.restore.id orm.forceDelete.id orm.touch.id sql.execute.params sql.executeReturning.params
     orm.sync.id orm.sync.others orm.toggle.id orm.toggle.other
     orm.block.created orm.block.creating orm.block.deleted orm.block.deleting orm.block.saved orm.block.saving
-    orm.block.index orm.block.unique orm.fromSql.params
+    orm.block.index orm.block.unique orm.block.shared orm.fromSql.params
     sql.query.params sql.statement.params
 """.split())
 

@@ -21,6 +21,33 @@ from preflight_groups import PACKAGE, groups
 
 
 class Native(unittest.TestCase):
+    def test_window_source_timestamps(self):
+        import intel_cache
+        import stat
+        from types import SimpleNamespace
+
+        with tempfile.TemporaryDirectory() as temp, patch.object(intel_cache, "identity", return_value="key"):
+            source = Path(temp).resolve() / "app.rs"
+            source.write_text("fn main() {}")
+            listing = b"100644 blob 0\t" + os.fsencode(source) + b"\0"
+            with patch.object(subprocess, "check_output", return_value=listing):
+                intel_cache.prepare("window", "key")
+                self.assertEqual(source.stat().st_mtime, 946684800)
+                real = Path.lstat
+                def junction(path):
+                    if path == source.parent:
+                        return SimpleNamespace(st_mode=stat.S_IFDIR, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
+                    return real(path)
+                with patch.object(Path, "lstat", junction), patch.object(os, "utime") as change:
+                    with self.assertRaises(ValueError):
+                        intel_cache.prepare("window", "key")
+                    change.assert_not_called()
+                with patch.object(Path, "lstat", return_value=SimpleNamespace(st_mode=stat.S_IFREG, st_nlink=2)), \
+                        patch.object(os, "utime") as change:
+                    with self.assertRaises(ValueError):
+                        intel_cache.prepare("window", "key")
+                    change.assert_not_called()
+
     def test_companion_producers_and_consumers_pair_every_profile(self):
         prebuild = PACKAGE.split("\n  native:\n")[1]
         workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
@@ -175,6 +202,69 @@ class Native(unittest.TestCase):
             self.assertFalse(pr_native.receive("test", "macos-x64"))
         with self.assertRaises(ValueError):
             pr_native.receive("build", "macos-x64")
+
+    def test_first_attempt_allows_a_late_intel_relay_but_stays_bounded(self):
+        env = dict(GITHUB_RUN_ID="70", GITHUB_RUN_ATTEMPT="1", GITHUB_REPOSITORY="example/repo",
+                   RUNNER_ARCH="X64", GITHUB_REF="refs/heads/main", GH_TOKEN="fixture")
+        for status, calls in (("in_progress", 3), ("completed", 2), ("queued", 2)):
+            jobs = {"jobs": [{"name": "companions / companions (macos-15, macos-arm64, test)", "status": status}]}
+            with patch.dict(os.environ, env), patch.object(pr_native.time, "monotonic", side_effect=[0, 48, 52, 91]), \
+                    patch.object(pr_native.time, "sleep"), patch.object(pr_native.subprocess, "check_output",
+                    side_effect=['{"total_count":0}', json.dumps(jobs), '{"total_count":0}']) as poll:
+                self.assertFalse(pr_native.receive("test", "macos-x64"))
+                self.assertEqual(poll.call_count, calls)
+                self.assertIn("/attempts/1/jobs?", poll.call_args_list[1].args[0][-1])
+
+    def test_native_release_target_cache_is_separate_from_pr_transfers(self):
+        desktop = matrix("desktop")
+        self.assertIn("WINDOW_ROLE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main'", desktop)
+        self.assertIn("if: env.WINDOW_ROLE == 'window'", desktop)
+        self.assertEqual(desktop.count("path: target/window/release"), 2)
+        self.assertLess(desktop.index("tools/window_program.sh"), desktop.index("actions/cache/save@"))
+        self.assertLess(desktop.index("actions/cache/save@"), desktop.index("uses: ./.github/actions/compiler-pin"))
+        companions = matrix("companions")
+        self.assertIn("github.event_name == 'push' && github.ref == 'refs/heads/main' && 'build'", companions)
+        for job in (companions, desktop):
+            self.assertIn("MATCHED_KEY:", job)
+            self.assertNotIn("restore-keys:", job)
+
+    @unittest.skipIf(sys.platform == "win32", "Bash test harness")
+    def test_window_hit_moves_checks_exactly_once_and_requires_both_results(self):
+        workflow = matrix("desktop")
+        self.assertIn("runner.os != 'Linux' && (steps.native-install.outputs.mode == 'restored' || "
+                      "steps.window-target.outputs.cache-hit == 'true')", " ".join(workflow.split()))
+        self.assertIn('echo "WINDOW_BUILD_MODE=--build-only" >> "$GITHUB_ENV"', workflow)
+        build = workflow.split("run: bash tools/window_program.sh ", 1)[1].splitlines()[0]
+        gui = workflow.split("name: Open windows, and pack and open an app", 1)[1].split("run: |", 1)[1]
+        gui = gui.replace("${{ steps.install.outputs.installed == 'true' && '--prebuilt' || '' }}", "--prebuilt")
+        with tempfile.TemporaryDirectory() as tmp:
+            tools = Path(tmp, "tools")
+            tools.mkdir()
+            (tools / "window_program.sh").write_text(
+                'if [[ "$2" != --check-only ]]; then echo build >> ran; fi\n'
+                'if [[ "$2" != --build-only ]]; then echo checks >> ran; exit "$CHECK_CODE"; fi\n')
+            (tools / "test_windows.sh").write_text('echo gui >> ran; exit "$GUI_CODE"\n')
+            for mode in ("", "--build-only"):
+                for check, gui_status in ((0, 0), (0, 2), (3, 0)):
+                    env = dict(os.environ, PLATFORM="windows-arm64", WINDOW_BUILD_MODE=mode,
+                               CHECK_CODE=str(check), GUI_CODE=str(gui_status))
+                    ran = Path(tmp, "ran")
+                    ran.write_text("")
+                    result = subprocess.run(["bash", "-eu", "-c", "bash tools/window_program.sh " + build + "\n" + gui],
+                                            cwd=tmp, env=env, timeout=10)
+                    self.assertEqual(result.returncode, check or gui_status)
+                    expected = ["build", "checks"] + (["gui"] if mode or not check else [])
+                    self.assertCountEqual(ran.read_text().splitlines(), expected)
+
+    def test_preflight_pairs_exclude_only_progress_notes(self):
+        keys = 0
+        for path in (ROOT / ".github/workflows").glob("*.yml"):
+            lines = path.read_text(encoding="utf-8").splitlines()
+            for i, line in enumerate(lines):
+                if line.strip().startswith("preflight-key:"):
+                    self.assertEqual(lines[i + 1].strip(), "preflight-noninputs: progress", path)
+                    keys += 1
+        self.assertGreaterEqual(keys, 10)
 
     def test_cross_harnesses_are_sent_before_optional_program_builds(self):
         source = PACKAGE

@@ -57,6 +57,60 @@ def compares(cli):
     return found
 
 
+WORKED = """import "./library.kscript" as model
+model Book { id: int, title: string }
+echo Book->where(.title->trim() == "a").table
+"""
+
+
+def works(cli):
+    """Whether a condition of this compiler may work a side out."""
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, source in (("library.kscript", LIBRARY), ("main.kscript", WORKED)):
+            (Path(tmp) / name).write_text(source, encoding="utf-8")
+        found = subprocess.run([str(Path(cli).resolve()), "check", "main.kscript"], cwd=tmp, capture_output=True).returncode == 0
+    if not found:
+        print("Skipped: a worked out side of a condition needs the next KScript release")
+    return found
+
+
+KEYED = """import "./library.kscript" as model
+model Country { id: model.Uuid, name: string }
+let at: Country.Id = "7f2c0b54-6a0e-4a3b-9a1e-0d3c5b6a7f10"
+echo at
+"""
+
+
+def keys(cli):
+    """Whether this compiler gives a model with a `Uuid` key its own ID."""
+    with tempfile.TemporaryDirectory() as tmp:
+        library = LIBRARY + "export type Uuid with [string] { min: 36, max: 36 }\n"
+        for name, source in (("library.kscript", library), ("main.kscript", KEYED)):
+            (Path(tmp) / name).write_text(source, encoding="utf-8")
+        found = subprocess.run([str(Path(cli).resolve()), "check", "main.kscript"], cwd=tmp, capture_output=True).returncode == 0
+    if not found:
+        print("Skipped: a uuid key needs the next KScript release")
+    return found
+
+
+STEPS = """import "./library.kscript" as model
+model Book { id: int }
+fn late(self: Book.Query): Book.Query => self->where(.id > 1)
+echo Book->late().table
+"""
+
+
+def steps(cli):
+    """Whether a function of this compiler may take the rows of a model."""
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, source in (("library.kscript", LIBRARY), ("main.kscript", STEPS)):
+            (Path(tmp) / name).write_text(source, encoding="utf-8")
+        found = subprocess.run([str(Path(cli).resolve()), "check", "main.kscript"], cwd=tmp, capture_output=True).returncode == 0
+    if not found:
+        print("Skipped: steps of your own on a model need the next KScript release")
+    return found
+
+
 CHECKS = """export interface Model { asked: bool }
 export interface FieldType { name: string, nullable: bool, refinement: string?, default: any, fits?: fn(any): bool }
 export fn block(name: string): Model => {asked: false}

@@ -102,6 +102,7 @@ jobs:
           preflight: save
           preflight-early: true
           preflight-key: ${{ steps.compiler-key.outputs.key }}
+          preflight-noninputs: progress
           preflight-path: test-host.tar
 
   # Only executables cross the run boundary. CI still runs Clippy, the
@@ -130,6 +131,9 @@ jobs:
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
       - if: inputs.platform == 'macos-x64' && runner.arch == 'ARM64'
         run: bash tools/intel_target.sh
+      - name: Check native cache timestamps on Windows
+        if: runner.os == 'Windows' && matrix.role == 'window'
+        run: python -B tests/test_pr_native.py Native.test_window_source_timestamps
       - id: native-key
         shell: bash
         run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B tools/pr_native.py key >> "$GITHUB_OUTPUT"
@@ -169,4 +173,5 @@ jobs:
           preflight: save
           preflight-early: true
           preflight-key: ${{ steps.native-key.outputs.key }}
+          preflight-noninputs: progress
           preflight-path: native.tar

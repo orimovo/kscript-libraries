@@ -49,6 +49,8 @@ fn need(reply: service.Reply) {
     if reply.ok => return
     var why = "The store did not do this: {reply.code}. Run kscript-services check, which says what to change"
     if reply.code == "denied" { why = "Set `jobs` in kscript-services.json" }
+    if reply.code == "settings_missing" { why = "kscript-services has no settings file. Make kscript-services.json beside it, or run with --service local while you develop" }
+    if reply.code == "settings_open" { why = "Others can open kscript-services.json. Close it to them, as with chmod 600" }
     if reply.code == "no_connection" { why = "`jobsNamed` in kscript-services.json has no connection with this name" }
     throw ScheduleError(message: why, code: reply.code)
 }
