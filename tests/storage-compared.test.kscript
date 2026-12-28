@@ -1,0 +1,31 @@
+import "kscript/sql" as sql
+import "kscript/orm" as orm
+import "kscript/migration" as migration
+import "kscript/database" as database
+
+// A condition that compares two fields of the same row.
+orm Book { id: orm.Id, title: string, wanted: string? = null, sold: int, stock: int? = null, asked: email, answered: email? = null }
+
+let plan = [database.tables([Book])]
+assert(database.migrate(plan) == 1)
+Book->create(title: "a", wanted: "a", sold: 1, stock: 3, asked: "ann@x.test", answered: "ANN@x.test")
+Book->create(title: "b", wanted: "c", sold: 5, stock: 3, asked: "bo@x.test", answered: "cy@x.test")
+Book->create(title: "c", sold: 3, stock: 3, asked: "di@x.test")
+Book->create(title: "d", sold: 7, asked: "ed@x.test")
+
+fn ids(books: list<Book>): list => books->map(fn(book) => book.id)
+assert(ids(Book->where(.sold > .stock)->rows(10)) == [2])
+assert(ids(Book->where(.sold == .stock)->rows(10)) == [3])
+assert(ids(Book->where(.sold <= .stock)->rows(10)) == [1, 3])
+// A row with a null has no order, so it does pass the opposite of one.
+assert(ids(Book->where(not (.sold <= .stock))->rows(10)) == [2, 4])
+assert(ids(Book->where(.sold != .stock)->rows(10)) == [1, 2, 4])
+assert(ids(Book->where(.title == .wanted)->rows(10)) == [1])
+assert(ids(Book->where(.title != .wanted)->rows(10)) == [2, 3, 4])
+// Addresses in other letter case are the same one, and two nulls are equal.
+assert(ids(Book->where(.asked == .answered)->rows(10)) == [1])
+assert(Book->where(.stock == .sold or .sold > 0)->count() == 4)
+assert(Book->where(.sold > .stock)->updateAll(sold: 0) == 1)
+assert(Book->where(.sold > .stock)->count() == 0)
+assert(sql.rollback(migration.plan(plan, sql.dialect())).ok)
+echo "storage passed"

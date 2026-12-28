@@ -246,3 +246,43 @@ fn testAMigrationNamesASeeder() {
         assert(refused)
     }
 }
+
+fn testMysqlTakesItsRulesAsConstraintsOfTheTable() {
+    migration shelves { create("shelves") { id() } }
+    migration books {
+        create("books") {
+            id()
+            string("title")->unique()
+            text("code")->index()
+            text("note")->nullable()
+            reference("shelf_id", to: "shelves", onDelete: "cascade")
+        }
+    }
+    let up = migration.plan([shelves, books], "mysql")[1].up
+    assert(up[0] == 'CREATE TABLE "books" ("id" BIGINT AUTO_INCREMENT PRIMARY KEY, "title" VARCHAR(255) NOT NULL, "code" VARCHAR(255) NOT NULL, "note" MEDIUMTEXT NULL, "shelf_id" BIGINT NOT NULL, CONSTRAINT "books_title_key" UNIQUE ("title"), CONSTRAINT "books_shelf_id_fkey" FOREIGN KEY ("shelf_id") REFERENCES "shelves" ("id") ON DELETE CASCADE) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin')
+}
+
+fn testMysqlDropsTheIndexItMadeForAReference() {
+    migration shelves { create("shelves") { id() } }
+    migration books { create("books") { id(); bigInteger("shelf_id") } }
+    migration pointed { addReference("books", "shelf_id", to: "shelves") }
+    let list = [shelves, books, pointed]
+    assert(migration.plan(list, "mysql")[2].down == ['ALTER TABLE "books" DROP FOREIGN KEY "books_shelf_id_foreign"', 'DROP INDEX "books_shelf_id_index" ON "books"'])
+    migration bare { addReference("books", "shelf_id", to: "shelves", index: false) }
+    assert(migration.plan([shelves, books, bare], "mysql")[2].down == ['ALTER TABLE "books" DROP FOREIGN KEY "books_shelf_id_foreign"', 'DROP INDEX "books_shelf_id_foreign" ON "books"'])
+    assert(migration.plan([shelves, books, bare], "postgres")[2].down == ['ALTER TABLE "books" DROP CONSTRAINT "books_shelf_id_foreign"'])
+}
+
+fn testMysqlHasNoColumnChangeOfOneThing() {
+    migration books { create("books") { id(); string("title") } }
+    migration longer { table("books") { string("title", length: 80)->nullable()->change() } }
+    assert(migration.plan([books, longer], "mysql")[1].up == ['ALTER TABLE "books" MODIFY COLUMN "title" VARCHAR(80) NULL'])
+}
+
+fn testMysqlIndexesNoLongText() {
+    migration books { create("books") { id(); text("code") } }
+    migration only { table("books") { unique(["code"]) } }
+    let plan = migration.plan([books, only], "mysql")[1]
+    assert(plan.up[0] == 'ALTER TABLE "books" MODIFY COLUMN "code" VARCHAR(255) NOT NULL')
+    assert(plan.up.length == 2 and plan.down->last() == 'ALTER TABLE "books" MODIFY COLUMN "code" MEDIUMTEXT NOT NULL')
+}

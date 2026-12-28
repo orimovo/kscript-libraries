@@ -283,11 +283,14 @@ fn schema(operation: string, migrations: list): Schema {
     return {ok: true, code: "", version: reply.values[0]->toInt()}
 }
 
-/// PostgreSQL answers version(). SQLite rejects the unknown function, which
-/// the provider reports as sql_error. Any other failure stops the caller.
+/// PostgreSQL answers version() with its name, and MySQL and MariaDB, both
+/// "mysql", with a number. SQLite rejects the unknown function, which the
+/// provider reports as sql_error. Any other answer stops the caller.
 export fn dialect(): Dialect {
     let probe = query("SELECT version() AS v")
     if probe.ok and "{probe.rows[0].v}"->startsWith("PostgreSQL") { return "postgres" }
+    let first = probe.ok ? "{probe.rows[0].v}"->slice(0, 1) : ""
+    if first != "" and "0123456789"->contains(first) { return "mysql" }
     if not probe.ok and probe.code == "sql_error" { return "sqlite" }
     throw SqlError "Unable to detect the database dialect"
 }
@@ -354,7 +357,11 @@ export interface Reference { columns: list<string>, table: string, keys: list<st
 
 /// The tables of the database, by name. Those that KScript keeps for itself are left out.
 export fn tables(): list<string> {
-    if dialect() == "postgres" {
+    let kind = dialect()
+    if kind == "mysql" {
+        return looked("SELECT CAST(table_name AS CHAR) AS name FROM information_schema.tables WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE' ORDER BY 1", [])->map(fn(row) => "{row.name}")->filter(own)
+    }
+    if kind == "postgres" {
         return looked("SELECT table_name::text AS name FROM information_schema.tables WHERE table_schema = current_schema() AND table_type = 'BASE TABLE' ORDER BY 1", [])->map(fn(row) => "{row.name}")->filter(own)
     }
     let found = looked("SELECT name, upper(substr(sql, 1, 14)) = 'CREATE VIRTUAL' AS search FROM sqlite_master WHERE type = 'table' ORDER BY name", [])
@@ -369,7 +376,13 @@ export fn hasTable(name: string): bool => name in tables()
 
 /// The columns of a table in their order, or none when there is no such table. The type is the database's own word for it.
 export fn columns(table: string): list<Column> {
-    if dialect() == "postgres" {
+    let kind = dialect()
+    if kind == "mysql" {
+        let found = looked("SELECT CAST(column_name AS CHAR) AS name, CAST(column_type AS CHAR) AS type, CAST(is_nullable AS CHAR) AS nullable, CAST(column_default AS CHAR) AS initial, CAST(column_key AS CHAR) AS held FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = $1 ORDER BY ordinal_position", [table])
+        // MariaDB writes NULL for no default.
+        return found->map(fn(row): Column => {name: "{row.name}", type: "{row.type}", nullable: row.nullable == "YES", default: row.initial == "NULL" ? null : said(row.initial), key: row.held == "PRI"})
+    }
+    if kind == "postgres" {
         let keys = looked("SELECT a.attname::text AS name FROM pg_index i JOIN pg_class t ON t.oid = i.indrelid JOIN pg_namespace n ON n.oid = t.relnamespace JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = ANY(i.indkey::int2[]) WHERE i.indisprimary AND n.nspname = current_schema() AND t.relname = $1", [table])->map(fn(row) => "{row.name}")
         let found = looked("SELECT column_name::text AS name, data_type::text AS type, is_nullable::text AS nullable, column_default::text AS initial FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = $1 ORDER BY ordinal_position", [table])
         return found->map(fn(row): Column => {name: "{row.name}", type: "{row.type}", nullable: row.nullable == "YES" and not ("{row.name}" in keys), default: said(row.initial), key: "{row.name}" in keys})
@@ -379,7 +392,15 @@ export fn columns(table: string): list<Column> {
 
 /// The indexes of a table, with the one behind its key and each unique column.
 export fn indexes(table: string): list<Index> {
-    if dialect() == "postgres" {
+    let kind = dialect()
+    if kind == "mysql" {
+        let found = looked("SELECT CAST(index_name AS CHAR) AS name, non_unique AS many, CAST(column_name AS CHAR) AS part FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = $1 ORDER BY index_name, seq_in_index", [table])
+        return found->map(fn(row) => "{row.name}")->unique()->map(fn(name): Index {
+            let own = found->filter(fn(row) => row.name == name)
+            return {name: name, columns: own->map(fn(row) => "{row.part}"), unique: own[0].many == 0}
+        })
+    }
+    if kind == "postgres" {
         let found = looked("SELECT c.relname::text AS name, i.indisunique AS single, pg_get_indexdef(i.indexrelid, k.place::int4, true) AS part FROM pg_index i JOIN pg_class t ON t.oid = i.indrelid JOIN pg_namespace n ON n.oid = t.relnamespace JOIN pg_class c ON c.oid = i.indexrelid CROSS JOIN LATERAL generate_series(1, i.indnatts) AS k(place) WHERE n.nspname = current_schema() AND t.relname = $1 ORDER BY c.relname, k.place", [table])
         return found->map(fn(row) => "{row.name}")->unique()->map(fn(name): Index {
             let own = found->filter(fn(row) => row.name == name)
@@ -429,7 +450,15 @@ fn bracketed(text: string): list<string> {
 
 /// The columns of a table that point to another table.
 export fn references(table: string): list<Reference> {
-    if dialect() == "postgres" {
+    let kind = dialect()
+    if kind == "mysql" {
+        let found = looked("SELECT CAST(constraint_name AS CHAR) AS name, CAST(referenced_table_name AS CHAR) AS target, CAST(column_name AS CHAR) AS part, CAST(referenced_column_name AS CHAR) AS other FROM information_schema.key_column_usage WHERE table_schema = DATABASE() AND table_name = $1 AND referenced_table_name IS NOT NULL ORDER BY constraint_name, ordinal_position", [table])
+        return found->map(fn(row) => "{row.name}")->unique()->map(fn(name): Reference {
+            let own = found->filter(fn(row) => row.name == name)
+            return {columns: own->map(fn(row) => "{row.part}"), table: "{own[0].target}", keys: own->map(fn(row) => "{row.other}")}
+        })
+    }
+    if kind == "postgres" {
         let found = looked("SELECT c.conname::text AS name, t2.relname::text AS target, a.attname::text AS part, b.attname::text AS other FROM pg_constraint c JOIN pg_class t ON t.oid = c.conrelid JOIN pg_namespace n ON n.oid = t.relnamespace JOIN pg_class t2 ON t2.oid = c.confrelid CROSS JOIN LATERAL unnest(c.conkey, c.confkey) WITH ORDINALITY AS k(here, there, place) JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.here JOIN pg_attribute b ON b.attrelid = t2.oid AND b.attnum = k.there WHERE c.contype = 'f' AND n.nspname = current_schema() AND t.relname = $1 ORDER BY c.conname, k.place", [table])
         return found->map(fn(row) => "{row.name}")->unique()->map(fn(name): Reference {
             let own = found->filter(fn(row) => row.name == name)

@@ -1314,6 +1314,7 @@ fn narrows(node: map, flip: bool): bool {
     if node->has("has") { return true }
     if node->has("not") { return narrows(node["not"], not flip) }
     if node->has("field") {
+        if node->has("other") { return true }
         let value: any = node.value->isHidden() ? node.value->reveal() : node.value
         if node.op in ["startsWith", "endsWith", "contains"] { return value != "" or flip }
         if node.op == "in" and value == [] { return not flip }
@@ -1701,6 +1702,7 @@ export fn toSql(self: Model, limit: PageSize = 100): Query {
 }
 
 fn masked(node: map): map {
+    if node->has("other") { return node }
     if node->has("field") {
         let value: any = node.value
         if not value->isHidden() { return node }
@@ -1966,6 +1968,31 @@ fn differs(item: Model, node: map): bool {
     return node->get("fold", false) or node.op in ["lt", "le", "gt", "ge"] and textual(item, node.field)
 }
 
+// A test of one field against another reads two stored columns. The compiler
+// checks that they hold the same kind of value.
+fn paired(item: Model, node: map): map {
+    for name in [node.field, node.other] {
+        if not item.fields->has(name) => throw ModelError "Not a stored field"
+        if name in (item.hidden ?? []) or isTarget(item, name) or item.fields[name] in [Field.json, Field.money] => throw ModelError "These two fields cannot be compared"
+    }
+    if not (node.op in ["eq", "ne", "lt", "le", "gt", "ge"]) => throw ModelError "Invalid condition"
+    return node
+}
+
+// Two columns. Two that are null are equal, as in the language, and a null has
+// no order. `turned` asks for the rows that do not pass.
+fn between(item: Model, node: map, flip: bool, params: list, prefix: string, dialect: string): Clause {
+    let turned = (node.op == "ne") != flip
+    let op: string = node.op == "ne" ? "eq" : node.op
+    let fold = folds(item, node.field) or folds(item, node.other)
+    let left = prefix + quoted(node.field)
+    let right = prefix + quoted(node.other)
+    let test = op == "eq" ?
+        "COALESCE(" + lowered(left, fold) + " = " + lowered(right, fold) + ", " + left + " IS NULL AND " + right + " IS NULL)" :
+        "COALESCE(" + ordered(left, op, right, textual(item, node.field) and dialect == "postgres") + ", FALSE)"
+    return {text: turned ? "NOT " + test : test, params: params}
+}
+
 // Bounds the work of a condition and hides what is compared with a hidden
 // column, because a model can be printed.
 fn sized(item: Model, node: map, depth: int): map {
@@ -1978,6 +2005,7 @@ fn sized(item: Model, node: map, depth: int): map {
             return {}->set(word, parts->map(fn(part) => sized(item, part, depth + 1)))
         }
     }
+    if node->has("other") { return paired(item, node) }
     let name: string = node.field
     if not item.fields->has(name) => throw ModelError "Not a stored field"
     let value: any = node.value
@@ -2095,6 +2123,7 @@ fn existing(item: Model, link: Link, flip: bool, params: list, prefix: string, d
 fn tested(item: Model, node: map, flip: bool, params: list, prefix: string, dialect: string, depth: int = 1): Clause {
     if node->has("has") { return existing(item, node["has"], flip, params, prefix, dialect, depth) }
     if node->has("not") { return tested(item, node["not"], not flip, params, prefix, dialect, depth: depth) }
+    if node->has("other") { return between(item, node, flip, params, prefix, dialect) }
     if node->has("field") { return compared(item, node, flip, params, prefix, dialect) }
     var texts = []
     var bound = params
