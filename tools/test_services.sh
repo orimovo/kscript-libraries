@@ -7,6 +7,10 @@ set -euo pipefail
 source tools/test_list.sh
 cli=$1
 service=$2
+# A MariaDB that one part has beside it. Only the runs at the end use it, so
+# that no other test shares its database.
+mysql=${KSCRIPT_TEST_MYSQL:-}
+unset KSCRIPT_TEST_MYSQL
 if [[ -z "${KSCRIPT_SERVICE_LIST:-}" ]]; then
   chmod 700 "$service"
 fi
@@ -186,4 +190,19 @@ python3 -B tests/board.py "$cli" "$service"
 if ! parallel_part queues; then readme_examples; fi
 python3 -B tests/delivery.py "$cli" "$service"
 python3 -B tests/window.py "$cli" "$service"
+# Typed models and migrations on MariaDB, each script on an empty database.
+# `command` leaves them out of the parts, whose plan could move them away from
+# the server.
+if [[ -n "$mysql" ]]; then
+  scripts=(tests/claim_race.py tests/migration.py tests/storage.py)
+  for entry in atomic checked claim compared dates email everyday fake fields hooks many model native queries relations search stamps tables targets where; do
+    scripts+=("tests/storage.py --entry storage-$entry.test.kscript")
+  done
+  for script in "${scripts[@]}"; do
+    MYSQL_PWD=disposable command mysql -h 127.0.0.1 -u root -e 'DROP DATABASE IF EXISTS app; CREATE DATABASE app'
+    read -r file option entry <<< "$script"
+    echo "MariaDB: $script" >&2
+    KSCRIPT_TEST_POSTGRES='' KSCRIPT_TEST_MYSQL="$mysql" command python3 -B "$file" "$cli" "$service" ${option:+"$option" "$entry"}
+  done
+fi
 exit "$images"

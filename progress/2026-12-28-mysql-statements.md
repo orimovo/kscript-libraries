@@ -4,7 +4,7 @@
 
 The service rewrites what MySQL writes another way (`$1`, some casts, `length`, `NULLS LAST`, `IS NOT DISTINCT FROM`, `DEFAULT VALUES`), so the libraries keep one SQL text. `kscript/orm` writes and reads back inside `atomic`.
 
-`tests/storage.py` and `tests/claim_race.py` take `KSCRIPT_TEST_MYSQL`; CI does not run them. All typed-model files pass on MariaDB 11.8 and MySQL 8.4, apart from two that test what only SQLite and PostgreSQL have.
+`tests/storage.py`, `tests/claim_race.py` and `tests/migration.py` take `KSCRIPT_TEST_MYSQL`. Part 1 of the branch `services` job runs them on MariaDB; MySQL 8.4 is checked by hand. All typed-model files pass on MariaDB 11.8 and MySQL 8.4, apart from two that test what only SQLite and PostgreSQL have.
 
 These servers commit each schema statement by itself. A plan is therefore applied version by version, each recorded when all its statements ran. A dry run runs no migration statement, and a refused loss stops before the statement. SQLite and PostgreSQL are unchanged.
 

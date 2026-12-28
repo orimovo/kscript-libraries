@@ -130,6 +130,9 @@ class Workflow(unittest.TestCase):
                 command = command.replace("target/native/kscript-services-linux-x64", "target/native/release/kscript-services")
                 self.assertTrue(command in " ".join(branch.split()), f"{command}: not in branch.yml")
         self.assertIn("bash tools/companions.sh", branch)
+        # Without the server the typed models are not run on MariaDB, and
+        # nothing says so.
+        self.assertIn("KSCRIPT_TEST_MYSQL: ${{ matrix.part == 1 && 'mysql://", branch)
 
     def test_linux_companion_tests_gate_merge_and_release(self):
         source = (ROOT / ".github/workflows/libraries.yml").read_text()
