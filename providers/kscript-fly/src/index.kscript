@@ -169,8 +169,102 @@ export fn deploy(name: string, target: Environment): map {
     return {program: "flyctl", args: args, input: input, required: ["FLY_API_TOKEN", "FLY_CONFIG_DIR"]}
 }
 
+fn checkMemory(memory: string) {
+    if not (memory.length >= 3 and memory.length <= 7 and not memory->startsWith("0")) => throw Deployment "Invalid memory size"
+    if not (memory->slice(-2) in ["mb", "gb"] and memory->slice(0, -2)->containsOnly("0123456789")) => throw Deployment "Specify memory in mb or gb"
+}
+
+fn secretFile(path: string): string {
+    if not path->startsWith("/run/secrets/") => throw Deployment "A password file belongs in /run/secrets/"
+    let name = path->after("/run/secrets/")
+    variableName(name)
+    return name
+}
+
+// Fly writes the secret, which holds base64, into the file when the machine starts.
+fn files(names: list<string>): list<string> {
+    var lines: list<string> = []
+    for name in names {
+        lines = [lines, ["[[files]]", '  guest_path = "/run/secrets/' + name + '"', '  secret_name = "' + name + '"']]->flatten()
+    }
+    return lines
+}
+
+// A service has an app and a volume of its own, and no public address: it has
+// no `http_service` and no `services`, so only the private network reaches it.
+fn serviceConfig(app: string, name: string, spec: map, region: string, memory: string, size: VolumeGiB): string {
+    let data: string = spec->get("data") ?? ""
+    let secretFiles: map = spec->get("secretFiles") ?? {}
+    var variables: map = {}
+    for key, text in spec->get("variables") ?? {} {
+        variableName(key)
+        // The private network of Fly is IPv6.
+        variables = variables->set(key, text->replace("0.0.0.0:", "[::]:"))
+    }
+    var names: list<string> = []
+    for key, secret in secretFiles {
+        variableName(key)
+        variableName(secret)
+        variables = variables->set(key, "/run/secrets/" + secret)
+        names = names->push(secret)
+    }
+    var command: list<string> = spec->get("command") ?? []
+    // A new volume holds a folder of its own, in which a database will not start.
+    if name == "postgres" { variables = variables->set("PGDATA", data + "/db") }
+    if name in ["mysql", "mariadb"] { command = ["--datadir=" + data + "/db"] }
+    var lines = ['app = "' + app + '"']
+    if region != "" { lines = lines->push('primary_region = "' + region + '"') }
+    if variables.length > 0 {
+        lines = lines->push("[env]")
+        for key, text in variables { lines = lines->push("  " + key + " = " + text->toJson()) }
+    }
+    if command.length > 0 { lines = lines->push("[experimental]", "  cmd = " + command->toJson()) }
+    lines = [lines, files(names->unique())]->flatten()
+    if data != "" {
+        let volume = name->replace("-", "_") + "_data"
+        if region == "" => throw Deployment "{name} keeps data on a volume, which needs a region"
+        if volume.length > 30 => throw Deployment "Give the service {name} a name of at most 25 characters"
+        lines = [lines, ["[[mounts]]", '  source = "' + volume + '"', "  destination = " + data->toJson(), "  initial_size = " + size->toString()]]->flatten()
+    }
+    return [lines, ["[[vm]]", '  memory = "' + memory + '"', '  cpu_kind = "shared"', "  cpus = 1"]]->flatten()->join("\n") + "\n"
+}
+
+fn serviceSteps(setup: Source, app: string, region: string, wait: WaitSeconds, sizes: map): list<map> {
+    let services = setup.services ?? {}
+    for name, size in sizes {
+        if not services->has(name) => throw Deployment "services: names {name}, which the environment does not start"
+        for key, _ in size { if not (key in ["memory", "volumeSize"]) => throw Deployment "services: takes memory and volumeSize, not {key}" }
+    }
+    let settings = (setup.settings ?? {})->toJson()
+    var steps: list<map> = []
+    for name, spec in services {
+        if setup.runtime != "docker" => throw Deployment "{name} does not run beside the application here. Write run(in: environment.docker), or run it elsewhere and write provide({name}, external: true)"
+        if name == "rustfs" => throw Deployment "rustfs does not run on Fly, where its image cannot write its volume. Run it elsewhere and write provide(environment.rustFs, external: true)"
+        label(name)
+        let own = app + "-" + name
+        label(own)
+        let host = own + ".internal"
+        if (setup.images ?? {})->has(name) and not settings->contains(host) => throw Deployment "The application would not find {name}. Name {host} as its host with config(..)"
+        let image: string = spec->get("image") ?? ""
+        checkImage(image)
+        let chosen: map = sizes->get(name) ?? {}
+        let memory: string = chosen->get("memory") ?? "512mb"
+        checkMemory(memory)
+        let size: VolumeGiB = chosen->get("volumeSize") ?? 1
+        steps = steps->push({
+            program: "flyctl", input: serviceConfig(own, name, spec, region, memory, size),
+            args: [
+                "deploy", "--app", own, "--config", "/dev/stdin", "--image", image, "--strategy", "immediate",
+                "--wait-timeout", wait->toString() + "s", "--no-public-ips", "--skip-release-command", "--ha=false"
+            ],
+            required: ["FLY_API_TOKEN", "FLY_CONFIG_DIR"]
+        })
+    }
+    return steps
+}
+
 // In an environment block, `deploy(to: fly(...))` lowers to this hook with the setup built so far.
-export interface Source { name: string, kind: string, port: int, required?: list, variables?: map, services?: map }
+export interface Source { name: string, kind: string, port: int, required?: list, variables?: map, services?: map, images?: map, runtime?: string, settings?: map }
 
 export fn destination(
     setup: Source, app: string, image: string, region: string = "",
@@ -179,11 +273,10 @@ export fn destination(
     port: port? = null, https: bool = true, stopWhenIdle: bool = false,
     health: string = "", every: IntervalSeconds = 30, timeout: int = 5,
     volume: string = "", volumeSize: VolumeGiB = 1, action: Action = Action.deploy,
-    secrets: list<string>? = null, command: list<string>? = null
+    secrets: list<string>? = null, command: list<string>? = null, services: map? = null
 ): map {
-    for name, _ in setup.services ?? {} {
-        throw Deployment "{name} does not run beside the application here. Run it elsewhere and write provide({name}, external: true)"
-    }
+    // A rollback concerns the application alone.
+    let before = action == Action.deploy ? serviceSteps(setup, app, region, wait, services ?? {}) : []
     let variables = setup.variables ?? {}
     // A rollback starts what ran before, with what it had.
     for key in action == "deploy" ? setup.required ?? [] : [] {
@@ -191,11 +284,20 @@ export fn destination(
         throw Deployment "The app requires {key}. Set it with fly secrets set and name it in secrets:"
     }
     let listen: port? = port ?? (setup.kind == "site" ? setup.port : null)
-    return deploy(setup.name, block(
+    var plan = deploy(setup.name, block(
         name: setup.name, app: app, image: image, region: region, strategy: strategy,
         wait: wait, memory: memory, cpus: cpus, machines: machines, port: listen,
         https: https, stopWhenIdle: stopWhenIdle, health: health, every: every,
         timeout: timeout, volume: volume, volumeSize: volumeSize, action: action,
         variables: variables, secrets: secrets, command: command
     ))
+    if (setup.services ?? {}).length == 0 { return plan }
+    // The application reads the same passwords, from files too.
+    var names: list<string> = []
+    for key in ["databasePasswordFile", "redisPasswordFile"] {
+        let path: string = (setup.settings ?? {})->get(key) ?? ""
+        if path != "" { names = names->push(secretFile(path)) }
+    }
+    if names.length > 0 { plan = plan->set("input", plan.input + files(names->unique())->join("\n") + "\n") }
+    return before.length == 0 ? plan : {steps: before->push(plan)}
 }

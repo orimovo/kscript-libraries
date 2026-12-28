@@ -554,11 +554,18 @@ fn checkedStep(name: string, step: map) {
     let command: Plan = {program: step.program, args: step.args, input: step.input, required: step.required}
     let args = command.args
     let cluster = command.program == "kubectl"
-    if not (args.length > 0 and args.length <= 128 and command.required == (cluster ? ["KUBECONFIG"] : [])) => throw Validation "Expected 1 to 128 step arguments and no forwarded variables, or the configuration of kubectl"
+    let fly = command.program == "flyctl"
+    let forwarded = cluster ? ["KUBECONFIG"] : (fly ? ["FLY_API_TOKEN", "FLY_CONFIG_DIR"] : [])
+    if not (args.length > 0 and args.length <= 128 and command.required == forwarded) => throw Validation "Expected 1 to 128 step arguments and no forwarded variables, or the configuration of kubectl or flyctl"
     for arg in args {
         if arg->type() != "string" => throw Validation "Deployment arguments must be strings"
     }
-    if not (command.program in ["docker", "kubectl", "rsync", "ssh"]) => throw Validation "Unsupported deployment program"
+    if not (command.program in ["docker", "flyctl", "kubectl", "rsync", "ssh"]) => throw Validation "Unsupported deployment program"
+    // A step of Fly deploys one app, and asks for no public address.
+    if fly {
+        if step->keys()->sortBy(fn(key) => key) != ["args", "input", "program", "required"] => throw Validation "A flyctl step has no digest, values or files"
+        if not (args[0] == "deploy" and "--no-public-ips" in args) => throw Validation "Expected flyctl deploy without a public address"
+    }
     // A step of kubectl reads one Secret, or applies what stands in the plan. It keeps nothing that
     // kubectl prints, so no byte of a Secret reaches a later step.
     if cluster {
