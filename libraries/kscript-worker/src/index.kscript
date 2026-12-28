@@ -183,9 +183,11 @@ export const againFailed: int = 76
 
 /// Support for `kscript worker`: one turn. `job` names the handler to call with `data`. When it is
 /// empty there is nothing to call and `code` is the answer.
-export interface Turn { code: int, job: string, data: map, taken: Taken?, task: string, limit: duration?, why: store.Reason? }
+/// `task` names a job with a time limit, for a log. `held` is what settles it when its time is over:
+/// it has the payload and the lease, stays in the worker's process and is never written down.
+export interface Turn { code: int, job: string, data: map, taken: Taken?, task: string, limit: duration?, why: store.Reason?, held: string }
 
-fn nothing(code: int): Turn => {code: code, job: "", data: {}, taken: null, task: "", limit: null, why: null}
+fn nothing(code: int): Turn => {code: code, job: "", data: {}, taken: null, task: "", limit: null, why: null, held: ""}
 
 fn queuesOf(jobs: list<kjob.Spec>): list<store.Queue> {
     var found: list<store.Queue> = []
@@ -218,7 +220,8 @@ fn listedLine(queue: store.Queue, jobs: list<kjob.Spec>): string {
     return "{queue.name}  {queue.retries} attempts, {apart}{last}, lease {queue.lease}  {names}"
 }
 
-// The word that `kscript worker` gives after a job ran out of time: `expired job NAME #ID QUEUE`.
+// The word that `kscript worker` gives after a job ran out of time: `expired job NAME #ID QUEUE`,
+// and `held` on a second line.
 fn expiredWord(): string => "expired job "
 
 /// Support for `kscript worker`. Takes the next job, waiting up to a second for one. `hooks` names
@@ -273,29 +276,25 @@ fn begun(queue: store.Queue, jobs: list<kjob.Spec>, held: store.Job, log: string
         }
     }
     if data == null => return nothing(end(taken, {ok: false, reason: {job: name, code: "rejected"}}, log))
-    var task = ""
-    if limit != null {
-        store.remember(held)
-        task = "job {name} #{held.id} {queue.name}"
-    }
-    return {code: again, job: name, data: data, taken: taken, task: task, limit: limit, why: null}
+    let timed = limit != null
+    let task = timed ? "job {name} #{held.id} {queue.name}" : ""
+    return {code: again, job: name, data: data, taken: taken, task: task, limit: limit, why: null, held: timed ? held->toJson() : ""}
 }
 
 // Settles the attempt that the host stopped. `said` is the name, the number and the queue of the
-// job, as `begun` wrote them.
+// job, and what `begun` kept of it.
 fn expired(jobs: list<kjob.Spec>, said: string, hooks: list<string>, log: string): Turn {
     store.released()
-    let parts = said->split(" ")
+    let lines = said->split("\n")
+    // A KScript without the second line: the job comes back when its lease is over.
+    if lines.length != 2 => return nothing(againFailed)
+    let parts = lines[0]->split(" ")
     if parts.length != 3 => return nothing(2)
-    let id = parts[1]->slice(1)->toInt(0)
     let found = queuesOf(jobs)->filter(fn(each) => "{each.name}" == parts[2])
-    if id <= 0 or found.length == 0 => return nothing(2)
+    if found.length == 0 => return nothing(2)
     let queue = found[0]
-    let held = store.remembered(id, queue.connection ?? "")
-    // Without it the job comes back when its lease is over.
-    if held == null => return nothing(againFailed)
-    store.forgetRemembered(id, queue.connection ?? "")
-    let taken = opened(queue, jobs->filter(fn(spec) => listed(queue, spec)), held ?? throw WorkerError "No job")
+    let held: store.Job = lines[1]->parseJson() catch Type => return nothing(2)
+    let taken = opened(queue, jobs->filter(fn(spec) => listed(queue, spec)), held)
     let ended = taken.ended
     if ended != null => return nothing(told(taken, parts[0], ended, "", log))
     let why: store.Reason = {job: parts[0], code: "timeout"}
@@ -305,7 +304,7 @@ fn expired(jobs: list<kjob.Spec>, said: string, hooks: list<string>, log: string
     var data: map? = null
     for spec in jobs { if spec.name == parts[0] { data = spec->decode(taken.payload) } }
     if data == null => return nothing(code)
-    return {code: code, job: parts[0], data: data, taken: null, task: "", limit: null, why: why}
+    return {code: code, job: parts[0], data: data, taken: null, task: "", limit: null, why: why, held: ""}
 }
 
 fn end(self: Taken, ran: Ran, log: string): int => told(self, ran.reason.job, closed(self, ran), ran.reason.error ?? "", log)
@@ -324,11 +323,10 @@ export fn settle(self: Turn, answer: store.Answer, log: string): int => closing(
 export fn closing(self: Turn, answer: store.Answer, log: string): Turn {
     let taken = self.taken ?? throw WorkerError "This turn has no job"
     store.released()
-    if self.limit != null { store.forgetRemembered(taken.held.id, taken.queue.connection ?? "") }
     let reason: store.Reason = {job: self.job, code: answer.code, error: answer.error, message: answer.message}
     let outcome = closed(taken, {ok: answer.ok, reason: reason})
     let code = told(taken, self.job, outcome, answer.error ?? "", log)
-    return {code: code, job: self.job, data: self.data, taken: null, task: "", limit: null, why: over(taken, outcome) ? reason : null}
+    return {code: code, job: self.job, data: self.data, taken: null, task: "", limit: null, why: over(taken, outcome) ? reason : null, held: ""}
 }
 
 /// Support for `kscript worker`. A `failed` of a job threw. Its job is already settled.

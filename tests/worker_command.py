@@ -487,6 +487,7 @@ import "kscript/queue" as queue
 queue Slow(retries: 2, backoff: 0s, lease: 30s) {}
 job Sleep(queues: [Slow], timeout: 1s) {
     n: int
+    note: string = "__MARK__"
     fn handle(item: Sleep): bool {
         if item.n == 1 { wait(20s) }
         if item.n == 2 {
@@ -511,7 +512,7 @@ fn main(what: string, number: int) {
     if what == "sleep" { echo Sleep->dispatch(n: number) }
     if what == "boom" { echo Boom->dispatch(n: number) }
 }
-'''
+'''.replace("__MARK__", MARK)
 
 
 def limited(app, built):
@@ -529,9 +530,14 @@ def limited(app, built):
             said = out + err
             done = app.lines("\n".join(line for line in out.split("\n") if line.startswith('{"at":')))
             assert [(line["id"], line["attempt"], line["result"], line["reason"]) for line in done] == [(slow, 1, "retry", "timeout"), (slow, 2, "failed", "timeout")], said
+            # Neither the payload nor the lease of a timed job reaches a log, and nothing of it is written down.
+            assert MARK not in said and "lease" not in err, said
+            assert app.store.rows("SELECT count(*) FROM jobs WHERE name LIKE 'ks-held%'") == [("0",)]
             # Once, after the last attempt.
             assert said.count(f"gave up on {number}: timeout") == 1, said
             assert [(each["job"], each["code"]) for each in app.queue("failed")["jobs"]] == [("Sleep", "timeout")]
+        for none in ("0", "-1"):
+            app.call(*worker, f"--max-time={none}", code=2)
         for number in (0, 1):
             app.fresh()
             app.run("boom", number)
@@ -552,6 +558,20 @@ def limited(app, built):
         app.run("sleep", 0)
         until(lambda: app.counts()["slow"] == (0, 0, 0, 0))
 
+    # Killed in a timed job: the store has the job and no copy of it.
+    app.fresh()
+    app.run("sleep", 1)
+    process = begin(app, [app.cli, "worker", "--service", app.service, "--read", app.app])
+    try:
+        until(lambda: app.counts()["slow"][2] == 1)
+        process.kill()
+        process.communicate()
+        assert app.store.rows("SELECT count(*) FROM jobs WHERE payload LIKE '%" + MARK + "%'") == [("1",)]
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.communicate()
+
     # A running worker takes up a changed file, and keeps the old one while it does not load.
     app.fresh()
     process = begin(app, [app.cli, "worker", "--service", app.service, "--read", app.app])
@@ -563,7 +583,7 @@ def limited(app, built):
         main.write_text(LIMITED.replace("version one", "version three") + "nonsense(", encoding="utf-8")
         time.sleep(3)
         # `kscript queue` cannot read the broken file, so wait and then look.
-        app.store.add("slow", 'kjob1:Sleep:{"n":0}', 1)
+        app.store.add("slow", 'kjob1:Sleep:{"n":0,"note":"x"}', 1)
         time.sleep(5)
         process.send_signal(signal.SIGTERM)
         out, err = process.communicate(timeout=60)
@@ -615,7 +635,8 @@ def documented(app):
 def main():
     cli, provider, *databases = [sys.argv[1], sys.argv[2], *sys.argv[3:]]
     cli, provider = str(Path(cli).resolve()), Path(provider).resolve()
-    if "worker" not in json.loads(subprocess.run([cli, "context"], capture_output=True, check=True).stdout)["result"]["commands"]:
+    # Not the menu of `context`, which lists it only inside a project that has the package.
+    if subprocess.run([cli, "help", "worker"], capture_output=True).returncode != 0:
         print("skipped: this compiler has no kscript worker")
         return
     with tempfile.TemporaryDirectory() as folder:

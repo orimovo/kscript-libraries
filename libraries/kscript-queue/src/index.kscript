@@ -1028,29 +1028,6 @@ export fn runSchedule(name: slug, task: slug, payload: string, everySeconds: Int
 
 // ---- The job that runs ----
 
-fn heldName(id: JobId): slug => "ks-held-{id}"
-
-/// Support for `kscript/worker`. Writes a held job down, so that a later turn can settle it when
-/// its time ran out.
-export fn remember(held: Job) {
-    let connection = held.connection ?? ""
-    let dropped = dropRecords(heldName(held.id), connection)
-    let kept = keep(heldName(held.id), held->toJson(), "held", connection: connection)
-}
-
-/// Support for `kscript/worker`. The job that `remember` wrote down, or null.
-export fn remembered(id: JobId, connection: string = ""): Job? {
-    let text = kept(heldName(id), connection: connection)->first()?.payload
-    if text == null => return null
-    let held: Job = text->parseJson() catch Type => return null
-    return held
-}
-
-/// Support for `kscript/worker`. Drops what `remember` wrote.
-export fn forgetRemembered(id: JobId, connection: string = "") {
-    let dropped = dropRecords(heldName(id), connection)
-}
-
 /// Support for `kscript/worker`. Tells the store which job this program runs now, for
 /// `job.current()`. An older kscript-services cannot keep it, and jobs run as before.
 export fn holding(self: Queue, held: Job) {
