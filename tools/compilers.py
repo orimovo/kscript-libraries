@@ -32,7 +32,7 @@ VERSION = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
 
 
 def gh(*args):
-    return subprocess.check_output(["gh", *args], text=True).strip()
+    return subprocess.check_output(["gh", *args], encoding="utf-8").strip()
 
 
 def number(version):
@@ -157,7 +157,7 @@ def checkout(root, temp, ref, event, payload, ask=gh, *, host_sha=None):
 
         def run(*args):
             return subprocess.check_output(["git", *options, *args], cwd=target, env=env,
-                                           stdin=subprocess.DEVNULL, text=True).strip()
+                                           stdin=subprocess.DEVNULL, encoding="utf-8").strip()
 
         run("init", "--quiet", "--template=")
         run("fetch", "--quiet", "--depth=1", "--no-tags", "--no-recurse-submodules",
