@@ -353,3 +353,32 @@ export fn first(self: Lazy): any => take(self, 1)->first()
 
 /// Every result, as a list.
 export fn toList(self: Lazy): list => take(self, 9223372036854775807)
+
+// Marks that sit on the character before them, and the joiner of emoji.
+fn attaches(c: string): bool {
+    if c < "\u{300}" => return false
+    return (c <= "\u{36f}") or (c >= "\u{1ab0}" and c <= "\u{1aff}") or (c >= "\u{1dc0}" and c <= "\u{1dff}") or
+        (c >= "\u{200c}" and c <= "\u{200d}") or (c >= "\u{20d0}" and c <= "\u{20ff}") or (c >= "\u{fe00}" and c <= "\u{fe0f}") or
+        (c >= "\u{fe20}" and c <= "\u{fe2f}") or (c >= "\u{1f3fb}" and c <= "\u{1f3ff}") or (c >= "\u{e0020}" and c <= "\u{e007f}")
+}
+
+fn flag(c: string): bool => c >= "\u{1f1e6}" and c <= "\u{1f1ff}"
+
+/// The characters as a reader sees them: an accent stays on its letter, and an
+/// emoji with a skin tone, a flag or a joined family is one.
+export fn graphemes(self: string): list<string> {
+    var out: list<string> = []
+    var last = ""
+    var flags = 0
+    for c in self->chars() {
+        let joins = last != "" and (attaches(c) or last == "\u{200d}" or (flag(c) and flags == 1) or (last == "\r" and c == "\n"))
+        if joins {
+            out[out.length - 1] = out[out.length - 1] + c
+        } else {
+            out->push(c)
+        }
+        flags = flag(c) ? (flags == 1 ? 2 : 1) : 0
+        last = c
+    }
+    return out
+}
