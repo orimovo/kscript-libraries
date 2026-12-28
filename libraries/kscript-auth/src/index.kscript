@@ -42,8 +42,8 @@ export fn register(address: email, password: string, name: string = "", facts: m
 }
 
 /// Open a session for the credentials. Returns null when they are wrong. The session token is a 64 digit hex string.
-export fn login(address: email, password: string, ttlSeconds: SessionSeconds? = null): Session? {
-    let reply = taken(service.call(["auth.login", "{address}", password, seconds(ttlSeconds)]))
+export fn login(address: email, password: string, ttlSeconds: SessionSeconds = defaultSessionSeconds): Session? {
+    let reply = taken(service.call(["auth.login", "{address}", password, "{ttlSeconds}"]))
     if not reply.ok and reply.code == "credentials" { return null }
     if not reply.ok or reply.values.length != 3 => throw AuthService "Expected a login session"
     let id = reply.values[0]->toInt(0)
@@ -444,13 +444,13 @@ fn changes(name: string?, facts: map?): list<string> {
 
 /// Log in from a validated same-origin POST. Returns the new session cookie header, or null when rejected.
 /// With `idleSeconds` the session also ends after that long without a visit.
-export fn browserLogin(request: BrowserRequest, csrf: string, address: email, password: string, ttlSeconds: SessionSeconds? = null, sameSite: http.SameSite = http.SameSite.Lax, idleSeconds: IdleSeconds? = null): string? {
-    return issued(post(request, csrf, "auth.browserLogin", ["{address}", password, seconds(ttlSeconds), seconds(idleSeconds)]), sameSite)
+export fn browserLogin(request: BrowserRequest, csrf: string, address: email, password: string, ttlSeconds: SessionSeconds = defaultSessionSeconds, sameSite: http.SameSite = http.SameSite.Lax, idleSeconds: IdleSeconds? = null): string? {
+    return issued(post(request, csrf, "auth.browserLogin", ["{address}", password, "{ttlSeconds}", seconds(idleSeconds)]), sameSite)
 }
 
 /// `browserLogin` that also gives the person, so that the same handler can move what a guest made to the account.
-export fn attempt(request: BrowserRequest, csrf: string, address: email, password: string, ttlSeconds: SessionSeconds? = null, sameSite: http.SameSite = http.SameSite.Lax, idleSeconds: IdleSeconds? = null): SignIn? {
-    return signIn(post(request, csrf, "auth.browserLogin", ["{address}", password, seconds(ttlSeconds), seconds(idleSeconds), "v2"]), sameSite)
+export fn attempt(request: BrowserRequest, csrf: string, address: email, password: string, ttlSeconds: SessionSeconds = defaultSessionSeconds, sameSite: http.SameSite = http.SameSite.Lax, idleSeconds: IdleSeconds? = null): SignIn? {
+    return signIn(post(request, csrf, "auth.browserLogin", ["{address}", password, "{ttlSeconds}", seconds(idleSeconds), "v2"]), sameSite)
 }
 
 /// Mail a link that signs a guest in, in this browser only. True for every address, so the page can say no more than "look in your mailbox".
@@ -459,13 +459,13 @@ export fn requestLogin(request: BrowserRequest, csrf: string, address: email): b
 }
 
 /// Sign in with the code from the mailed link. Returns the new session cookie header, or null for a code that is wrong, used, too old or from another browser.
-export fn loginWithCode(request: BrowserRequest, csrf: string, code: string, ttlSeconds: SessionSeconds? = null, sameSite: http.SameSite = http.SameSite.Lax, idleSeconds: IdleSeconds? = null): string? {
-    return issued(post(request, csrf, "auth.redeemCode", ["signIn", code, seconds(ttlSeconds), seconds(idleSeconds)]), sameSite)
+export fn loginWithCode(request: BrowserRequest, csrf: string, code: string, ttlSeconds: SessionSeconds = defaultSessionSeconds, sameSite: http.SameSite = http.SameSite.Lax, idleSeconds: IdleSeconds? = null): string? {
+    return issued(post(request, csrf, "auth.redeemCode", ["signIn", code, "{ttlSeconds}", seconds(idleSeconds)]), sameSite)
 }
 
 /// `loginWithCode` that also gives the person.
-export fn attemptCode(request: BrowserRequest, csrf: string, code: string, ttlSeconds: SessionSeconds? = null, sameSite: http.SameSite = http.SameSite.Lax, idleSeconds: IdleSeconds? = null): SignIn? {
-    return signIn(post(request, csrf, "auth.redeemCode", ["signIn", code, seconds(ttlSeconds), seconds(idleSeconds), "v2"]), sameSite)
+export fn attemptCode(request: BrowserRequest, csrf: string, code: string, ttlSeconds: SessionSeconds = defaultSessionSeconds, sameSite: http.SameSite = http.SameSite.Lax, idleSeconds: IdleSeconds? = null): SignIn? {
+    return signIn(post(request, csrf, "auth.redeemCode", ["signIn", code, "{ttlSeconds}", seconds(idleSeconds), "v2"]), sameSite)
 }
 
 /// Replace the browser session secret after a validated POST. Returns the new cookie header, or null.
@@ -572,13 +572,13 @@ export fn passkey(request: BrowserRequest, use: PasskeyUse, setCookie: string = 
 
 /// Make an account that opens with a passkey and has no password. `answer` is the field that `passkey.js` filled. Signs the person in.
 /// Null for a wrong answer, and also for an address that has an account: say the same for both.
-export fn browserPasskeyRegister(request: BrowserRequest, csrf: string, address: email, answer: string, name: string = "", facts: map? = null, ttlSeconds: SessionSeconds? = null, sameSite: http.SameSite = http.SameSite.Lax, idleSeconds: IdleSeconds? = null): SignIn? {
-    return signIn(post(request, csrf, "auth.passkey.register", ["{address}", answer, name, json(facts), seconds(ttlSeconds), seconds(idleSeconds), "v2"]), sameSite)
+export fn browserPasskeyRegister(request: BrowserRequest, csrf: string, address: email, answer: string, name: string = "", facts: map? = null, ttlSeconds: SessionSeconds = defaultSessionSeconds, sameSite: http.SameSite = http.SameSite.Lax, idleSeconds: IdleSeconds? = null): SignIn? {
+    return signIn(post(request, csrf, "auth.passkey.register", ["{address}", answer, name, json(facts), "{ttlSeconds}", seconds(idleSeconds), "v2"]), sameSite)
 }
 
 /// Sign in with a passkey. The person types no address: the device knows the account.
-export fn browserPasskeyLogin(request: BrowserRequest, csrf: string, answer: string, ttlSeconds: SessionSeconds? = null, sameSite: http.SameSite = http.SameSite.Lax, idleSeconds: IdleSeconds? = null): SignIn? {
-    return signIn(post(request, csrf, "auth.passkey.login", [answer, seconds(ttlSeconds), seconds(idleSeconds), "v2"]), sameSite)
+export fn browserPasskeyLogin(request: BrowserRequest, csrf: string, answer: string, ttlSeconds: SessionSeconds = defaultSessionSeconds, sameSite: http.SameSite = http.SameSite.Lax, idleSeconds: IdleSeconds? = null): SignIn? {
+    return signIn(post(request, csrf, "auth.passkey.login", [answer, "{ttlSeconds}", seconds(idleSeconds), "v2"]), sameSite)
 }
 
 /// What the signed-in person has to show before a change of the account, on a GET. Pick the field of the form with it.
@@ -1011,12 +1011,12 @@ export struct Accounts {
     }
 
     /// Open a browser session for a person that your code identified. Returns the session cookie header, or null for an unknown account or a request from another site.
-    fn login(request: BrowserRequest, id: int, ttlSeconds: SessionSeconds? = null, sameSite: http.SameSite = http.SameSite.Lax, idleSeconds: IdleSeconds? = null): string? {
+    fn login(request: BrowserRequest, id: int, ttlSeconds: SessionSeconds = defaultSessionSeconds, sameSite: http.SameSite = http.SameSite.Lax, idleSeconds: IdleSeconds? = null): string? {
         known(request)
         if not (request.method in [BrowserMethod.GET, BrowserMethod.POST]) or not sameOrigin(request) { return null }
         let secret = browserSecret(request.headers)
         if secret == null { return null }
-        return issued(owned(this.key->reveal(), "login", [secret, "{id}", seconds(ttlSeconds), seconds(idleSeconds)]), sameSite)
+        return issued(owned(this.key->reveal(), "login", [secret, "{id}", "{ttlSeconds}", seconds(idleSeconds)]), sameSite)
     }
 
     /// Make an account outside the sign-up form. Without a password the person signs in with a mailed link. Null when the address is taken or a value is not allowed.

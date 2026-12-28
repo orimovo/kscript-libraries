@@ -41,21 +41,28 @@ pub use mailer::Settings as MailSettings;
 pub use passkeys::Settings as PasskeySettings;
 pub use tokens::TokenLimits;
 
-/// `sessions` in the configuration: how long a sign-in lasts when the program
-/// does not say, and after how long without a visit it ends.
-#[derive(Clone, Copy, serde::Deserialize)]
+/// `sessions` in the configuration: the longest a sign-in lasts and may stay
+/// quiet, whatever the program asks for. It only shortens.
+#[derive(Clone, Copy, Default, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields, default)]
 pub struct Sessions {
-    seconds: i64,
+    seconds: Option<i64>,
     idle_seconds: Option<i64>,
 }
 
-impl Default for Sessions {
-    fn default() -> Self {
-        Self {
-            seconds: 3600,
-            idle_seconds: None,
+impl Sessions {
+    fn lasts(self, asked: i64) -> i64 {
+        self.seconds.map_or(asked, |most| asked.min(most))
+    }
+
+    /// The quiet time of a sign-in that lasts `ttl`, from what was asked for.
+    fn quiet(self, asked: Option<i64>, ttl: i64) -> Option<i64> {
+        let most = self.idle_seconds.filter(|most| *most <= ttl);
+        match (asked, most) {
+            (Some(asked), Some(most)) => Some(asked.min(most)),
+            (asked, most) => asked.or(most),
         }
+        .filter(|quiet| *quiet <= ttl)
     }
 }
 
@@ -810,9 +817,10 @@ impl Identity {
 
     pub fn with_sessions(mut self, sessions: Option<Sessions>) -> Result<Self, &'static str> {
         if let Some(sessions) = sessions {
+            let most = sessions.seconds.unwrap_or(MAX_SESSION);
             let idle = sessions.idle_seconds;
-            if !(1..=MAX_SESSION).contains(&sessions.seconds)
-                || idle.is_some_and(|idle| !(MIN_IDLE..=sessions.seconds).contains(&idle))
+            if !(1..=MAX_SESSION).contains(&most)
+                || idle.is_some_and(|idle| !(MIN_IDLE..=most).contains(&idle))
             {
                 return Err("configuration");
             }
@@ -836,10 +844,7 @@ impl Identity {
                 Ok(short(created, 0, !profile.is_empty()))
             }
             [op, email, password, ttl] if op == "auth.login" => {
-                let ttl = match ttl.as_str() {
-                    "" => self.sessions.seconds,
-                    ttl => bound(ttl, 1, MAX_SESSION)?,
-                };
+                let ttl = self.sessions.lasts(bound(ttl, 1, MAX_SESSION)?);
                 self.login(email, password, ttl)
             }
             // A library that knows the full record asks for it by name.
@@ -1547,21 +1552,19 @@ struct Life {
 }
 
 impl Life {
-    fn read(fields: &[String], usual: Sessions) -> Result<Self, &'static str> {
+    fn read(fields: &[String], limit: Sessions) -> Result<Self, &'static str> {
         let (ttl, idle, version) = match fields {
             [ttl] => (ttl, "", &[][..]),
             [ttl, idle, version @ ..] => (ttl, idle.as_str(), version),
             [] => return Err("operation"),
         };
-        let ttl = match ttl.as_str() {
-            "" => usual.seconds,
-            ttl => bound(ttl, 1, MAX_SESSION)?,
-        };
+        let asked = bound(ttl, 1, MAX_SESSION)?;
         let idle = match idle {
-            // A sign-in shorter than the usual quiet time ends with itself.
-            "" => usual.idle_seconds.filter(|idle| *idle <= ttl),
-            idle => Some(bound(idle, MIN_IDLE, ttl)?),
+            "" => None,
+            idle => Some(bound(idle, MIN_IDLE, asked)?),
         };
+        let ttl = limit.lasts(asked);
+        let idle = limit.quiet(idle, ttl);
         let full = full(version)?;
         Ok(Self { ttl, idle, full })
     }

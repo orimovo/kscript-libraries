@@ -19,7 +19,7 @@ fn canRead(headers: map, storedOwner: string?): bool {
 ```
 
 - `register(address, password, name, facts)` returns a user or null for a duplicate or invalid registration. `name` and `facts` are [optional](#what-an-account-holds). Addresses match without ASCII case distinctions. Registration accepts at least `auth.minimumPasswordLength` (15) Unicode characters and at most 1024 UTF-8 bytes. A project can [lower that to 8](../../services/README.md#a-shorter-password-minimum). It uses the [Argon2id profile](../kscript-crypto/README.md) internally without granting general crypto access.
-- `login(address, password)` returns null for invalid credentials. A successful login issues a new independent session. Left out, the lifetime is `sessions.seconds` of the provider, else 3600 seconds, with a range of 1 to 2592000 seconds. `expiresAt` is a Unix timestamp in milliseconds.
+- `login(address, password)` returns null for invalid credentials. A successful login issues a new independent session. The default lifetime is `auth.defaultSessionSeconds` (3600 seconds), with a range of 1 to 2592000 seconds. `expiresAt` is a Unix timestamp in milliseconds.
 - `user(token)` returns the current user or null, for a session token or a [named token](#tokens-for-programs). The service checks expiration on every lookup. `logout(token)` revokes that token and returns true only when it was active. The database stores a SHA-256 digest of each random 256-bit token. Failed service operations stop execution.
 
 ## Pages with one command
@@ -158,7 +158,7 @@ The [account example](../../examples/browser-auth/README.md) includes sign-up, l
 | --- | --- | --- |
 | `browserPost` | None | A request-scoped `Identity`. Check sign-in and ownership before application writes. |
 | `browserRegister` | `address, password, name, facts` | True for both new and duplicate registrations. Guest only. |
-| `browserLogin` | `address, password, ttlSeconds, sameSite, idleSeconds` | New cookie. Consumes the anonymous session. Left out, the lifetime and the quiet time are those of `sessions` in the provider, else 3600 seconds and none. |
+| `browserLogin` | `address, password, ttlSeconds, sameSite, idleSeconds` | New cookie. Consumes the anonymous session. The lifetime defaults to 3600 seconds. |
 | `attempt` | As `browserLogin` | `{user, setCookie}`, to [move what a guest made](#guests). `attemptCode` is the same for a mailed link. |
 | `browserRotate` | None | New signed-in cookie and CSRF proof on the next GET. Preserves the original expiry. |
 | `browserLogout` | `everywhere, tokens` | Clearing cookie. Ends this session, or with `everywhere` [all of them](#when-a-session-ends). |
