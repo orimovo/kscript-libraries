@@ -58,10 +58,13 @@ jobs:
           } >> "$GITHUB_ENV"
       - if: matrix.os == 'macos-15-intel'
         run: bash tools/intel_target.sh
-      - if: matrix.profile != 'cost'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      - name: Install the native Rust toolchain for the package host
+        if: matrix.profile != 'desktop'
+        shell: bash
+        run: '"$PY" -B tools/package_rust.py'
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
-          shared-key: ${{ matrix.profile == 'desktop' && 'desktop-compiler' || 'libraries-no-lto' }}
+          shared-key: ${{ matrix.profile == 'desktop' && 'desktop-compiler' || matrix.profile == 'cost' && 'libraries-cost' || 'libraries-no-lto' }}
           cache-bin: 'false'
           workspaces: toolchain -> target
           save-if: false
@@ -104,12 +107,16 @@ jobs:
         include:
           - { os: ubuntu-24.04, platform: linux-x64, role: build }
           - { os: ubuntu-24.04, platform: linux-x64, role: test }
-          - { os: ubuntu-24.04-arm, platform: linux-arm64, role: all }
+          - { os: ubuntu-24.04-arm, platform: linux-arm64, role: build }
+          - { os: ubuntu-24.04-arm, platform: linux-arm64, role: test }
           - { os: macos-15-intel, platform: macos-x64, role: build }
           - { os: macos-15-intel, platform: macos-x64, role: test }
-          - { os: macos-15, platform: macos-arm64, role: all }
-          - { os: windows-2022, platform: windows-x64, role: all }
-          - { os: windows-11-arm, platform: windows-arm64, role: all }
+          - { os: macos-15, platform: macos-arm64, role: build }
+          - { os: macos-15, platform: macos-arm64, role: test }
+          - { os: windows-2022, platform: windows-x64, role: build }
+          - { os: windows-2022, platform: windows-x64, role: test }
+          - { os: windows-11-arm, platform: windows-arm64, role: build }
+          - { os: windows-11-arm, platform: windows-arm64, role: test }
           - { os: ubuntu-24.04, platform: linux-x64, role: window }
           - { os: ubuntu-24.04-arm, platform: linux-arm64, role: window }
           - { os: macos-15-intel, platform: macos-x64, role: window }
@@ -142,11 +149,16 @@ jobs:
           shared-key: intel-window-tests
           workspaces: desktop
           save-if: true
-      - if: "!startsWith(matrix.role, 'window') && (matrix.platform != 'linux-x64' || matrix.role == 'test')"
+      # Debian builds use a separate target directory. Ubuntu harnesses use
+      # the trusted main jobs' dependency caches, as do Windows and macOS.
+      - if: matrix.role == 'test' || (matrix.role == 'build' && runner.os != 'Linux')
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
-          shared-key: ${{ matrix.platform == 'macos-x64' && matrix.role == 'test' && 'intel-companion-tests' || 'companions' }}
-          key: ${{ matrix.platform }}
+          # shared-key replaces the entire key/job pair.
+          shared-key: >-
+            ${{ matrix.platform == 'macos-x64' && matrix.role == 'test' && 'intel-companion-tests' ||
+                matrix.platform == 'linux-x64' && 'linux-x64-companion-linux' ||
+                format('{0}-companions', matrix.platform) }}
           workspaces: |
             services -> ../target/services
             registry -> ../target/registry
@@ -161,7 +173,7 @@ jobs:
             bash tools/companions.sh "$NATIVE_ROLE"
           fi
           ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B tools/pr_native.py pack
-      - uses: orimovo/scurry@v0.3.0-beta.7
+      - uses: orimovo/scurry@latest
         with:
           role: preflight
           preflight: save

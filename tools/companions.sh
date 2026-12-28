@@ -9,8 +9,7 @@ if [[ "$RUNNER_OS" == Windows ]]; then ext=.exe; fi
 # Ubuntu runs its own release-profile tests in a separate job. Intel macOS
 # runs its tests natively and can cross-build the tools on Apple Silicon.
 case ${1:-all} in
-  all) ;;
-  build|test) [[ "$PLATFORM" == linux-x64 || "$PLATFORM" == macos-x64 ]] || exit 2 ;;
+  all|build|test) ;;
   *) exit 2 ;;
 esac
 if [[ ${1:-all} != test ]]; then

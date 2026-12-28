@@ -12,10 +12,34 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import pr_host
+import package_rust
 from scurry_packages import bundle, install
 
 
 class Hosts(unittest.TestCase):
+    def test_package_host_installs_only_the_pinned_native_toolchain(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(package_rust.subprocess, "run") as install:
+            pin, output = Path(tmp, "rust-toolchain.toml"), Path(tmp, "env")
+            package_rust.setup(pin, output)
+            pin.write_text('[toolchain]\nchannel = "nightly"\n')
+            package_rust.setup(pin, output)
+            install.assert_not_called()
+            self.assertFalse(output.exists())
+            pin.write_text('[toolchain]\nchannel = "1.95.0"\ncomponents = ["rustfmt", "clippy"]\n'
+                           'targets = ["aarch64-apple-darwin", "x86_64-unknown-linux-musl"]\n')
+            output.write_text("OTHER=1\n")
+            package_rust.setup(pin, output)
+            install.assert_called_once_with(["rustup", "toolchain", "install", "1.95.0", "--profile",
+                                             "minimal", "--no-self-update"], check=True)
+            self.assertEqual(output.read_text(), "OTHER=1\nRUSTUP_TOOLCHAIN=1.95.0\n")
+        workflows = ROOT / ".github/workflows"
+        prepare = (workflows / "prebuild.yml").read_text().split("\n  native:")[0]
+        full = (workflows / "libraries.yml").read_text()
+        self.assertLess(prepare.index("tools/package_rust.py"), prepare.index("Swatinem/rust-cache"))
+        self.assertLess(full.index("tools/package_rust.py"), full.index("      - &compiler-key"))
+        self.assertEqual(full.count("- *package-rust\n      - *compiler-key"), 3)
+        self.assertIn("unset RUSTUP_TOOLCHAIN", full.split("\n  libraries:")[1].split("\n  mac-package-host:")[0])
+
     def test_compiler_and_toolchain_changes_always_miss(self):
         def key(compiler=b"sha", rust=b"rustc", cargo=b"cargo", profile="packages"):
             with patch.object(pr_host.subprocess, "check_output", side_effect=[compiler, rust, cargo]) as run:
@@ -75,6 +99,9 @@ class Hosts(unittest.TestCase):
         source = (ROOT / ".github/workflows/prebuild.yml").read_text()
         full = (ROOT / ".github/workflows/libraries.yml").read_text().split("\n  cost:\n")[1].split("\n  versions:")[0]
         self.assertIn("SCURRY_HOST_PROFILE: cost", full)
+        self.assertIn("matrix.profile == 'cost' && 'libraries-cost'", source)
+        self.assertIn("shared-key: libraries-cost", full)
+        self.assertIn("save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}", full)
         self.assertIn("if: steps.install.outputs.installed != 'true'", full)
         for step in ("KSCRIPT_FAST_TARGET: x86_64-unknown-linux-musl", "rustup target add x86_64-unknown-linux-musl",
                      "cargo build --locked --release --features host,mcp,fmt,lsp,debug,ide,fast-build --bins"):
