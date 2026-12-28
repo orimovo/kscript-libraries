@@ -3,7 +3,10 @@
 //! statement that takes too long, or whose reader is gone, ends with its
 //! session: the server rolls back what that session had not saved.
 use super::open::{Levels, UNKNOWN};
-use super::{BIND, CACHE_SIZE, ERROR, INVALID, LIMIT, Request, Result, Rows, UNAVAILABLE, Value};
+use super::{
+    BIND, CACHE_SIZE, Driver, ERROR, INVALID, LIMIT, LONG, Request, Result, Rows, UNAVAILABLE,
+    Value, makes_view, migrations,
+};
 use crate::flight::Flight;
 use mysql_async::{
     Column, Conn, Error, Opts, OptsBuilder, PoolOpts, Row, SslOpts, Value as Cell,
@@ -274,6 +277,10 @@ impl Mysql {
             return Err(UNAVAILABLE);
         }
         self.connect()?;
+        let request = match request {
+            Request::Migrations(plan) => return self.migrate(&plan),
+            request => request,
+        };
         let mut until = Instant::now() + STATEMENT;
         if let Some(open) = open {
             until = until.min(open);
@@ -319,10 +326,204 @@ impl Mysql {
     }
 }
 
+impl Mysql {
+    /// Each statement that changes tables is saved at once, so there is no
+    /// transaction around them: see `Driver::undoable`. One plan at a time.
+    fn migrate(&mut self, plan: &migrations::Plan<'_>) -> Result<Vec<String>> {
+        const LOCK: &str = "SELECT GET_LOCK(CONCAT('_kscript_', MD5(DATABASE())), 10) AS held";
+        let limit = if plan.patient() { LONG } else { STATEMENT };
+        let conn = self.conn.take().ok_or(UNAVAILABLE)?;
+        let mut session = Session {
+            runtime: &self.runtime,
+            conn,
+            // The lock itself may take longer than a statement.
+            limit: STARTUP + GOODBYE,
+            lost: false,
+        };
+        let held = session.query(LOCK, &[]).map(|rows| rows.cells() == ["i1"]);
+        session.limit = limit;
+        let reply = match held {
+            Ok(true) => {
+                let reply = plan.answer(&mut session);
+                let _ = session.text("DO RELEASE_ALL_LOCKS()");
+                reply
+            }
+            Ok(false) => Err("sql_busy"),
+            Err(code) => Err(code),
+        };
+        if session.lost {
+            let conn = session.conn;
+            self.drop_session(conn);
+        } else {
+            self.conn = Some(session.conn);
+        }
+        reply
+    }
+}
+
+/// The connection of one plan, statement by statement.
+struct Session<'a> {
+    runtime: &'a Runtime,
+    conn: Conn,
+    limit: Duration,
+    /// A statement was left in the middle: the session is of no more use.
+    lost: bool,
+}
+
+macro_rules! timed {
+    ($session:ident, $conn:ident, $work:expr) => {{
+        if $session.lost {
+            return Err(UNAVAILABLE);
+        }
+        let limit = $session.limit;
+        let $conn = &mut $session.conn;
+        match $session
+            .runtime
+            .block_on(async { timeout(limit, $work).await })
+        {
+            Ok(done) => done,
+            Err(_) => {
+                $session.lost = true;
+                Err(LIMIT)
+            }
+        }
+    }};
+}
+
+impl Session<'_> {
+    /// A statement that takes no prepared form.
+    fn text(&mut self, text: &str) -> Result<()> {
+        timed!(self, conn, async {
+            conn.query_drop(text).await.map_err(error)
+        })
+    }
+
+    fn names(&mut self, text: &str) -> Result<Vec<String>> {
+        let rows = self.query(text, &[])?;
+        Ok(rows
+            .cells()
+            .iter()
+            .map(|cell| cell[1..].to_owned())
+            .collect())
+    }
+}
+
+/// Every name is made text: MySQL gives some of these as bytes.
+const COLUMNS: &str = "SELECT CAST(table_name AS CHAR) AS t, CAST(column_name AS CHAR) AS n, \
+    CAST(ordinal_position AS CHAR) AS p, CAST(column_type AS CHAR) AS k, \
+    CAST(is_nullable AS CHAR) AS o, CAST(column_default AS CHAR) AS d, \
+    CAST(CONCAT_WS(' ', extra, collation_name) AS CHAR) AS e \
+    FROM information_schema.columns \
+    WHERE table_schema = DATABASE() AND table_name <> '_kscript_migrations'";
+const INDEXES: &str = "SELECT CAST(table_name AS CHAR), CAST(index_name AS CHAR), \
+    CAST(seq_in_index AS CHAR), CAST(column_name AS CHAR), CAST(non_unique AS CHAR), \
+    CAST(sub_part AS CHAR), CAST(index_type AS CHAR) \
+    FROM information_schema.statistics \
+    WHERE table_schema = DATABASE() AND table_name <> '_kscript_migrations'";
+const REFERENCES: &str = "SELECT CAST(k.table_name AS CHAR), CAST(k.constraint_name AS CHAR), \
+    CAST(k.ordinal_position AS CHAR), CAST(k.column_name AS CHAR), \
+    CAST(CONCAT(k.referenced_table_name, '.', k.referenced_column_name) AS CHAR), \
+    CAST(r.delete_rule AS CHAR), CAST(r.update_rule AS CHAR) \
+    FROM information_schema.key_column_usage k JOIN information_schema.referential_constraints r \
+    ON r.constraint_schema = k.constraint_schema AND r.constraint_name = k.constraint_name \
+    AND r.table_name = k.table_name WHERE k.table_schema = DATABASE()";
+const CHECKS: &str = "SELECT CAST(t.table_name AS CHAR), CAST(t.constraint_name AS CHAR), \
+    '0', CAST(c.check_clause AS CHAR), NULL, NULL, NULL \
+    FROM information_schema.table_constraints t JOIN information_schema.check_constraints c \
+    ON c.constraint_schema = t.constraint_schema AND c.constraint_name = t.constraint_name \
+    WHERE t.table_schema = DATABASE() AND t.constraint_type = 'CHECK'";
+
+impl Driver for Session<'_> {
+    fn execute(&mut self, text: &str, args: &[Value<'_>]) -> Result<u64> {
+        timed!(self, conn, execute(conn, text, args))
+    }
+
+    fn own(&mut self, text: &str, args: &[Value<'_>]) -> Result<u64> {
+        let text = ["$1", "$2", "$3"]
+            .iter()
+            .fold(text.to_owned(), |text, mark| text.replace(mark, "?"));
+        self.execute(&text, args)
+    }
+
+    fn undoable(&self) -> bool {
+        false
+    }
+
+    fn query(&mut self, text: &str, args: &[Value<'_>]) -> Result<Rows> {
+        timed!(self, conn, query(conn, text, args))
+    }
+
+    fn returning(&mut self, text: &str, args: &[Value<'_>]) -> Result<Rows> {
+        self.query(text, args)
+    }
+
+    fn schema(&mut self) -> Result<Rows> {
+        // One list, so that one digest covers it. Views count by their columns.
+        self.query(
+            &format!(
+                "{COLUMNS} UNION ALL {INDEXES} UNION ALL {REFERENCES} UNION ALL {CHECKS} \
+                 ORDER BY 1, 2, 3, 4"
+            ),
+            &[],
+        )
+    }
+
+    fn tables(&mut self) -> Result<Rows> {
+        self.query(
+            "SELECT CAST(table_name AS CHAR) AS name FROM information_schema.tables \
+             WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE' ORDER BY 1",
+            &[],
+        )
+    }
+
+    fn recorded(&mut self) -> Result<bool> {
+        let tables = self.names(
+            "SELECT CAST(table_name AS CHAR) AS name FROM information_schema.tables \
+             WHERE table_schema = DATABASE() AND table_name = '_kscript_migrations'",
+        )?;
+        Ok(!tables.is_empty())
+    }
+
+    // MySQL changes a table in its place.
+    fn rebuild(&mut self, _: &str, _: &str, _: &[&str], _: &str) -> Result<()> {
+        Err(INVALID)
+    }
+
+    fn drop_views(&mut self, statements: &[&str]) -> Result<()> {
+        let views = self.names(
+            "SELECT CAST(table_name AS CHAR) AS name FROM information_schema.views \
+             WHERE table_schema = DATABASE()",
+        )?;
+        for name in views {
+            if statements.iter().any(|text| makes_view(text, &name)) {
+                let quoted = name.replace('"', "\"\"");
+                self.text(&format!("DROP VIEW IF EXISTS \"{quoted}\""))?;
+            }
+        }
+        Ok(())
+    }
+
+    // Tables that point to each other cannot go in any order.
+    fn drop_table(&mut self, quoted: &str) -> Result<()> {
+        self.text("SET SESSION foreign_key_checks = 0")?;
+        let dropped = self.text(&format!("DROP TABLE {quoted}"));
+        self.text("SET SESSION foreign_key_checks = 1")?;
+        dropped
+    }
+
+    fn describe(&mut self) -> Result<Vec<String>> {
+        Err("sql_unsupported")
+    }
+
+    fn differs(&mut self, _: &[&str]) -> Result<Vec<String>> {
+        Err("sql_unsupported")
+    }
+}
+
 /// `inside` an open transaction, which is what undoes a failure of the whole.
 async fn dispatch(conn: &mut Conn, request: Request<'_>, inside: bool) -> Result<Vec<String>> {
-    // The statements of migrations are not written for these databases yet.
-    if matches!(request, Request::Migrations(_) | Request::Describe) {
+    // Not written for these databases yet.
+    if matches!(request, Request::Describe) {
         return Err("sql_unsupported");
     }
     let query = matches!(request, Request::Query(_));

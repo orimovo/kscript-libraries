@@ -151,10 +151,6 @@ fn statements_and_transactions_on_a_server() {
     call(&mut db, &["sql.undo", "2"]).unwrap();
     assert_eq!(call(&mut db, &["sql.commit", "1"]).unwrap(), ["0"]);
     assert_eq!(call(&mut db, counted).unwrap(), ["1", "n", "i2"]);
-    assert_eq!(
-        call(&mut db, &["sql.status"]).unwrap_err(),
-        "sql_unsupported"
-    );
 
     // A deadline ends the transaction.
     call(&mut db, &["sql.begin", "200"]).unwrap();
@@ -241,4 +237,93 @@ fn a_configured_authority_means_tls() {
         .block_on(conn.query_first("SHOW SESSION STATUS LIKE 'Ssl_cipher'"))
         .unwrap();
     assert!(cipher.is_some_and(|(_, cipher)| !cipher.is_empty()));
+}
+
+#[test]
+#[ignore = "requires KSCRIPT_TEST_MYSQL pointing at a disposable empty database"]
+fn migrations_are_saved_version_by_version() {
+    let url = std::env::var("KSCRIPT_TEST_MYSQL").unwrap();
+    let clean = [
+        "DROP VIEW IF EXISTS ksql_titles",
+        "DROP TABLE IF EXISTS ksql_notes, ksql_books, _kscript_migrations",
+    ];
+    prepare(&url, &clean);
+    let mut db = Storage::open(&url).unwrap();
+    const BOOKS: &str = "CREATE TABLE ksql_books (id INTEGER PRIMARY KEY, \
+        title VARCHAR(80) NOT NULL UNIQUE, price DOUBLE CHECK (price >= 0))";
+    const NOTES: &str = "CREATE TABLE ksql_notes (id INTEGER PRIMARY KEY, book INTEGER, \
+        FOREIGN KEY (book) REFERENCES ksql_books (id) ON DELETE CASCADE)";
+    const VIEW: &str = "CREATE VIEW ksql_titles AS SELECT title FROM ksql_books";
+    let one: &[&str] = &["1", "1", BOOKS, "1", "DROP TABLE ksql_books"];
+    let two: &[&str] = &[
+        "2",
+        "2",
+        NOTES,
+        VIEW,
+        "2",
+        "DROP VIEW ksql_titles",
+        "DROP TABLE ksql_notes",
+    ];
+    let plan = |op: &'static str| [&[op][..], one, two].concat();
+    let status = |db: &mut Storage| call(db, &plan("sql.status")).unwrap();
+
+    assert_eq!(status(&mut db), ["mysql", "local", "new", "0"]);
+    assert_eq!(
+        call(&mut db, &plan("sql.verify")).unwrap_err(),
+        "stale_schema"
+    );
+    assert_eq!(call(&mut db, &plan("sql.migrate")).unwrap(), ["2"]);
+    assert_eq!(call(&mut db, &plan("sql.migrate")).unwrap(), ["2"]);
+    assert_eq!(call(&mut db, &plan("sql.verify")).unwrap(), ["2"]);
+    assert_eq!(status(&mut db), ["mysql", "local", "same", "2", "1", "2"]);
+    assert_eq!(call(&mut db, &plan("sql.rollback")).unwrap(), ["1"]);
+
+    let change = |action, dry, from, take, losses: &[&'static str]| {
+        let count = if losses.is_empty() { "0" } else { "1" };
+        let head = ["sql.change", action, dry, from, take, count];
+        [&head[..], losses, one, two].concat()
+    };
+    // A dry run changes nothing.
+    let up = change("up", "1", "1", "0", &[]);
+    assert_eq!(call(&mut db, &up).unwrap(), ["dry", "2"]);
+    assert_eq!(status(&mut db), ["mysql", "local", "same", "1", "1"]);
+    // Data that would be lost stops the change before it runs.
+    prepare(&url, &["INSERT INTO ksql_books VALUES (1, 'Emma', 1)"]);
+    let kept = ["1", "SELECT 1 AS found FROM ksql_books LIMIT 1"];
+    let down = change("down", "0", "1", "1", &kept);
+    assert_eq!(call(&mut db, &down).unwrap(), ["refused", "1", "1"]);
+    let fresh = change("fresh", "0", "0", "0", &[]);
+    assert_eq!(
+        call(&mut db, &fresh).unwrap(),
+        ["refused", "0", "ksql_books"]
+    );
+    assert_eq!(status(&mut db), ["mysql", "local", "same", "1", "1"]);
+    let agreed = change("fresh", "0", "0", "1", &[]);
+    assert_eq!(call(&mut db, &agreed).unwrap(), ["done", "2"]);
+    assert_eq!(status(&mut db), ["mysql", "local", "same", "2", "1", "2"]);
+    let all = change("down", "0", "2", "2", &[]);
+    assert_eq!(call(&mut db, &all).unwrap(), ["done", "0"]);
+    assert_eq!(status(&mut db), ["mysql", "local", "same", "0"]);
+
+    // A statement that fails is named, and what ran before it stays.
+    let broken = [
+        "sql.apply",
+        "up",
+        "0",
+        "0",
+        "0",
+        "0",
+        "1",
+        "2",
+        BOOKS,
+        "CREATE TABLE ksql_books (id INTEGER)",
+        "1",
+        "DROP TABLE ksql_books",
+    ];
+    let reply = call(&mut db, &broken).unwrap();
+    assert_eq!(reply[..3], ["failed", "1", "2"]);
+    assert_eq!(status(&mut db)[2..], ["changed", "1"]);
+    prepare(&url, &["DROP TABLE ksql_books"]);
+    assert_eq!(call(&mut db, &plan("sql.migrate")).unwrap(), ["2"]);
+    prepare(&url, &clean);
 }

@@ -455,6 +455,15 @@ impl Rows {
 
 trait Driver {
     fn execute(&mut self, text: &str, args: &[Value<'_>]) -> Result<u64>;
+    /// A statement of the provider's own history, with `$1` for its values.
+    fn own(&mut self, text: &str, args: &[Value<'_>]) -> Result<u64> {
+        self.execute(text, args)
+    }
+    /// Whether a change of tables can be taken back. MySQL saves each at once,
+    /// so what has to be refused is refused before it runs.
+    fn undoable(&self) -> bool {
+        true
+    }
     fn query(&mut self, text: &str, args: &[Value<'_>]) -> Result<Rows>;
     /// A write that yields rows. Callers run it inside a transaction.
     fn returning(&mut self, text: &str, args: &[Value<'_>]) -> Result<Rows>;

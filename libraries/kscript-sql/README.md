@@ -53,7 +53,7 @@ From `kscript-services` 0.1.0-rc.44, `database` can be a `mysql://` or `mariadb:
 { "database": "mysql://app:PASSWORD@127.0.0.1:3306/shop" }
 ```
 
-`query`, `execute`, `executeReturning`, `transaction` and `atomic` work. Migrations, `describe`, `sql.status`, `kscript/orm` and `databasePasswordFile` do not yet.
+`query`, `execute`, `executeReturning`, `transaction` and `atomic` work, and `migrate`, `rollback` and `verify` with statements you write. `kscript db`, `kscript/migration`, `kscript/orm`, `describe`, `dialect` and `databasePasswordFile` do not yet.
 
 - Bind with `?`, not `$1`.
 - A session uses `ANSI` mode, so `"name"` quotes a name and `||` joins text. Values that do not fit are refused, and times are UTC.
@@ -61,6 +61,12 @@ From `kscript-services` 0.1.0-rc.44, `database` can be a `mysql://` or `mariadb:
 - A statement has 5 seconds. One that takes longer ends its session on the server.
 - `BOOLEAN` columns read as booleans. Cast `DECIMAL`, dates and `JSON` to text or a number. The sum of whole numbers is a `DECIMAL`, so cast it too.
 - Without TLS a password reaches this machine only, or with `privateNetwork` a name or address of a private network. `databaseCa` means TLS that trusts that authority and no other, and checks the host name. The address takes no settings after `?`.
+
+MySQL and MariaDB save each statement that changes tables at once, so a migration is not one change there:
+
+- Each version is recorded when all its statements have run. A later one that fails leaves the earlier ones in place.
+- When a statement fails, those before it in the same version stay. `verify` and `migrate` then answer `stale_schema`. Undo them by hand and run it again.
+- A dry run of `change` runs no statement of a migration. It only looks for the data that would be lost.
 
 Use a user with rights to this database only. Such a user cannot read or write files of the server.
 
