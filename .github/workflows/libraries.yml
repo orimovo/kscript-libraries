@@ -208,7 +208,7 @@ jobs:
       - &native-reuse
         id: native
         if: steps.native-key.outputs.key != ''
-        uses: orimovo/scurry@v0.3.0-beta.5
+        uses: orimovo/scurry@v0.3.0-beta.8
         with:
           role: preflight
           preflight: restore
@@ -327,7 +327,7 @@ jobs:
       - &reuse-host
         id: reuse
         if: steps.compiler-key.outputs.key != ''
-        uses: orimovo/scurry@v0.3.0-beta.6
+        uses: orimovo/scurry@v0.3.0-beta.8
         with:
           role: preflight
           preflight: restore
@@ -410,7 +410,7 @@ jobs:
       - *native-key
       - id: harness
         if: steps.native-key.outputs.harness != ''
-        uses: orimovo/scurry@v0.3.0-beta.6
+        uses: orimovo/scurry@v0.3.0-beta.8
         with:
           role: preflight
           preflight: restore
@@ -552,7 +552,7 @@ jobs:
       - *desktop-rust
       # app_files compares the installer rules with this compiler's source.
       - *desktop-source
-      - uses: orimovo/scurry/wait-artifacts@v0.3.0-beta.5
+      - uses: orimovo/scurry/wait-artifacts@v0.3.0-beta.8
         with:
           timeout: 1200
           names: |
@@ -731,7 +731,7 @@ jobs:
           ref: ${{ needs.discover.outputs.compiler }}
           path: toolchain
           persist-credentials: false
-      - uses: orimovo/scurry/wait-artifacts@v0.3.0-beta.5
+      - uses: orimovo/scurry/wait-artifacts@v0.3.0-beta.8
         with:
           timeout: 1200
           names: |
@@ -814,7 +814,7 @@ jobs:
           --health-interval 2s --health-retries 60
     steps:
       - *service-source
-      - uses: orimovo/scurry/wait-artifacts@v0.3.0-beta.5
+      - uses: orimovo/scurry/wait-artifacts@v0.3.0-beta.8
         with:
           timeout: 1200
           names: |
@@ -852,7 +852,7 @@ jobs:
         env:
           RUSTFLAGS: --cfg kscript_socket_test_clock
         run: cargo build --locked --features host,fast-build --bin kscript
-      - uses: orimovo/scurry/wait-artifacts@v0.3.0-beta.5
+      - uses: orimovo/scurry/wait-artifacts@v0.3.0-beta.8
         with:
           timeout: 1200
           names: native-linux-x64
@@ -940,7 +940,7 @@ jobs:
       - name: Record cost host receipt
         if: steps.cost-export.outcome == 'success' && steps.cost-export.outputs.artifact-id != ''
         run: echo "Stored ${{ steps.cost-key.outputs.name }} artifact ${{ steps.cost-export.outputs.artifact-id }}"
-      - uses: orimovo/scurry/wait-artifacts@v0.3.0-beta.5
+      - uses: orimovo/scurry/wait-artifacts@v0.3.0-beta.8
         with:
           timeout: 1200
           names: |

@@ -45,7 +45,7 @@ jobs:
       - uses: ./.github/actions/apt
         with:
           package: redis-server
-      - uses: orimovo/scurry/wait-artifacts@v0.3.0-beta.5
+      - uses: orimovo/scurry/wait-artifacts@v0.3.0-beta.8
         with:
           timeout: 1200
           names: |

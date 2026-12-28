@@ -63,7 +63,7 @@ jobs:
       # programs. On a miss wake the native worker to build its own tests.
       - id: harness
         if: steps.native-key.outputs.harness != ''
-        uses: orimovo/scurry@v0.3.0-beta.6
+        uses: orimovo/scurry@v0.3.0-beta.8
         with:
           role: preflight
           preflight: restore
@@ -81,7 +81,7 @@ jobs:
           retention-days: 1
       - id: native
         if: steps.native-key.outputs.key != ''
-        uses: orimovo/scurry@v0.3.0-beta.5
+        uses: orimovo/scurry@v0.3.0-beta.8
         with:
           role: preflight
           preflight: restore
