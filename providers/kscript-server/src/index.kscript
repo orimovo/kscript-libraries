@@ -241,7 +241,7 @@ fn checkServices(services: Services) {
     if not (services.sha256.length == 64 and services.sha256->containsOnly("0123456789abcdef")) => throw Deployment "Pin kscript-services by SHA-256"
     path(services.folder)
     let stores = texts(services.stores)
-    checkAddress(services.database, "database", ["postgres://", "postgresql://"])
+    checkAddress(services.database, "database", ["postgres://", "postgresql://", "mysql://", "mariadb://"])
     checkAddress(services.redis, "redis", ["redis://", "rediss://", "valkey://", "valkeys://"])
     if services.database != "" and "database" in stores => throw Deployment "The database is a file of stores: or a server, not both"
     // Names only. An address can hold a password, and everybody who can pull an image can read it.
@@ -259,8 +259,8 @@ fn checkAddress(address: string, name: string, schemes: list<string>) {
     let who = parts[0]->split("@")
     if who.length > 2 or (who.length == 2 and (who[0]->contains(":") or who[0]->contains("/"))) => throw Deployment "Everybody who can pull the image could read this password. Leave it out of {name}: and write it to its secret file"
     if parts.length == 1 { return }
-    // `?password=` is a password, too.
-    let takes = name == "database" ? ["sslmode", "connect_timeout", "application_name"] : []
+    // `?password=` is a password, too. MySQL and MariaDB take no option at all.
+    let takes = name == "database" and address->startsWith("postgres") ? ["sslmode", "connect_timeout", "application_name"] : []
     let others = parts->slice(1)->join("?")->split("&")->filter(fn(option) => not (option->split("=")[0] in takes))
     if others.length > 0 => throw Deployment "The address of {name}: takes no such option. Write a password to its secret file"
 }
@@ -583,7 +583,7 @@ export fn policy(target: Environment): string {
 }
 
 // The release whose `remote/receiver.py` belongs to this planner.
-fn release(): string => "server/v0.6.4"
+fn release(): string => "server/v0.6.5"
 
 /// The shell lines that install the receiver on a server, with the policy of the target. Read them,
 /// then run them there. Nothing is run here.
