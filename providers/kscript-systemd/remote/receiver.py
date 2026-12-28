@@ -1,8 +1,10 @@
 #!/usr/bin/python3 -I
 """Operator-installed Linux receiver. Never loaded by the package or its installer."""
 
+import base64
 import fcntl
 import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
@@ -277,6 +279,16 @@ def database(policy):
     return found[0]
 
 
+def scram(value):
+    """What PostgreSQL stores for a password, so that the password itself is not sent."""
+    salt = secrets.token_bytes(16)
+    salted = hashlib.pbkdf2_hmac("sha256", value.encode("ascii"), salt, 4096)
+    client, server = (hmac.digest(salted, word, "sha256") for word in (b"Client Key", b"Server Key"))
+    parts = (salt, hashlib.sha256(client).digest(), server)
+    given, stored, proof = (base64.b64encode(part).decode("ascii") for part in parts)
+    return f"SCRAM-SHA-256$4096:{given}${stored}:{proof}"
+
+
 def password_change(policy, name, value):
     """The command and what it reads. The password is in the input alone."""
     variables = policy["services"][name].get("variables", {})
@@ -290,7 +302,7 @@ def password_change(policy, name, value):
         # A statement that fails would else be written to the log, with the password.
         text = ("SET log_statement TO 'none';\nSET log_min_error_statement TO 'panic';\n"
                 "SET log_min_duration_statement TO -1;\n"
-                f"ALTER USER \"{user}\" WITH PASSWORD '{value}';\n")
+                f"ALTER USER \"{user}\" WITH PASSWORD '{scram(value)}';\n")
         return command + ["psql", "-q", "-v", "ON_ERROR_STOP=1", "-U", user, "-d", base], text
     client = "mysql" if name == "mysql" else "mariadb"
     ask = f'MYSQL_PWD="$(cat /run/secrets/DATABASE_ROOT_PASSWORD)" exec {client} -u root'
@@ -306,7 +318,7 @@ def change_password(policy):
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def password_unit(policy):
+def rotation_unit(policy):
     needed = container(policy, database(policy)) + ".service"
     return "\n".join([
         "[Unit]", "Requires=" + needed, "After=" + needed,
@@ -333,6 +345,8 @@ def rotate(folder, policy):
             require(time.monotonic() < deadline)
             time.sleep(1)
 
+    # The file is written anew, so a name that the policy no longer has would be lost.
+    require(all(line.partition("=")[0] in policy["secrets"] for line in state_lines(secret)))
     old = secret_values(policy, policy["secrets"])
     if os.path.lexists(following):
         # An earlier change stopped half way. The database takes what the application reads.
@@ -460,7 +474,7 @@ def units(policy):
     parts = [f"# {policy['unit']}.service\n{app}"]
     parts += [f"# {container(policy, name)}.service\n{service_unit(policy, name)}" for name in services]
     if PASSWORD in policy["secrets"] and len([name for name in services if name in DATABASES]) == 1:
-        parts.append(f"# {policy['unit']}.password.service\n{password_unit(policy)}")
+        parts.append(f"# {policy['unit']}.password.service\n{rotation_unit(policy)}")
     return "\n\n".join(parts)
 
 

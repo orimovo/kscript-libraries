@@ -81,6 +81,8 @@ Add the `services` of the request to the policy as they are, after you have read
 
 `--print-unit` prints one more unit, `<unit>.password.service`. Install it, and let the deployment account run `sudo -n /usr/bin/systemctl start` for it. It runs as root and changes the password inside the database. The database is not restarted, and your application is, once.
 
+Connections that are already open stay open. After a password has leaked, restart the unit of the database as well, which restarts your application too. Whoever holds the deployment key can ask for this change, and with it for the restart of your application.
+
 The server keeps the old password until the application is healthy with the new one. When it is not, the old one comes back, in the database too, and the request fails.
 
 ⚠️ A change that stops half way, for instance when the server restarts, leaves `.secret.next` in the folder. Until you run `rotate` again, your application may not reach its database, and a deployment or rollback is refused. Running it again puts both on the same password first, then changes it.

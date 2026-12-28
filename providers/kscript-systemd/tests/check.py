@@ -1,7 +1,9 @@
 """Locked systemd plans and local recovery tests. No SSH connection or real command grant."""
 
 import argparse
+import base64
 import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
@@ -239,7 +241,14 @@ def rotation(receiver, folder, policy):
     # The password is in what the client reads, never in its command.
     command, text = receiver.password_change(named, "postgres", other)
     assert command[:4] == ["/usr/bin/docker", "exec", "-i", "shop-postgres"] and other not in " ".join(command)
-    assert f"ALTER USER \"app\" WITH PASSWORD '{other}';" in text and "log_min_error_statement TO 'panic'" in text
+    assert "log_min_error_statement TO 'panic'" in text and other not in text
+    # PostgreSQL is sent what it stores for the password, and that is of this password.
+    head, stored_as, keys = text.split("ALTER USER \"app\" WITH PASSWORD '")[1].split("'")[0].split("$")
+    iterations, salt = stored_as.split(":")
+    salted = hashlib.pbkdf2_hmac("sha256", other.encode(), base64.b64decode(salt), int(iterations))
+    client, server = (hmac.digest(salted, word, "sha256") for word in (b"Client Key", b"Server Key"))
+    assert head == "SCRAM-SHA-256" and keys == ":".join(
+        base64.b64encode(part).decode() for part in (hashlib.sha256(client).digest(), server))
     for kind, client in (("mysql", "mysql"), ("mariadb", "mariadb")):
         spec = dict(base, variables={kind.upper() + "_USER": "app"})
         command, text = receiver.password_change(dict(named, services={kind: spec}), kind, other)
@@ -254,7 +263,8 @@ def rotation(receiver, folder, policy):
     following.write_text(f"DATABASE_PASSWORD={other}\n")
     with patch.object(receiver.subprocess, "run") as run:
         receiver.change_password(named)
-        assert run.call_args.kwargs["input"].decode().count(other) == 1
+        given = run.call_args.kwargs["input"].decode()
+        assert "PASSWORD 'SCRAM-SHA-256$4096:" in given and other not in given
     following.unlink()
 
     def stored(path):
@@ -282,6 +292,11 @@ def rotation(receiver, folder, policy):
             receiver.rotate(app, named)
         return database, started
 
+    # A name that the policy no longer has is not dropped from the file.
+    secret.write_text(given + "GONE=" + "5" * 64 + "\n")
+    refused(rotate)
+    assert "GONE=" in secret.read_text() and not following.exists()
+    secret.write_text(given)
     database, started = rotate()
     new = stored(secret)
     assert new != old and database == [old, new] and started == [new] and not following.exists()
