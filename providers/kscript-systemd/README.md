@@ -57,6 +57,23 @@ Grant the deployment account only noninteractive `/usr/bin/sudo` access to `/usr
 
 The receiver serializes changes and attempts to restore the previous release if activation or health checks fail. On a first failure it attempts to stop the service. Inspect remote state after a timeout or failed recovery. `secrets` lists approved variable names, generated once as random hex values in a private `.secret` file. Keep that list stable across releases. The receiver rejects unexpected names in the existing file. Values stay on the server.
 
+## Services beside the application
+
+With `deploy(to: systemd(..))` in an environment block, what `provide(..)` names runs on the server too, each as a container with a unit of its own. The server needs Docker. Name every password that a service uses in `secrets:`, such as `secrets: ["DATABASE_PASSWORD"]`, so that the server makes it.
+
+Add the `services` of the request to the policy as they are, after you have read them. `--print-unit` then prints the unit of each service too, under its file name. Install and enable them all, pull each image with `docker pull`, and let the deployment account run `sudo -n /usr/bin/systemctl start` for each service unit.
+
+| | |
+| --- | --- |
+| What a unit holds | Names only. It calls the receiver, which reads the policy that root owns |
+| Secrets | Files in `/run`, readable by the user of the container. None stands in a unit, a command or a variable |
+| Ports | On `127.0.0.1` of the server only |
+| Data | A Docker volume `<unit>-<service>-data`. ⚠️ No backup is made of it |
+| Containers | No root user, no capabilities, a read-only image unless the service says otherwise |
+| A change of a service | Change the policy, then restart its unit. A deployment starts what does not run and restarts no service |
+
+⚠️ No password changes by itself. ⚠️ Whoever may use Docker on the server can do anything there, so give it to no other account.
+
 ## Variables with a value of their own
 
 `variables: ["DATABASE_URL"]` names what you give the server yourself. Add the same list to the policy, and write the values as root in `/etc/kscript/systemd/staging.env`, with mode 0600:

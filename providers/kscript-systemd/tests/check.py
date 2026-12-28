@@ -99,6 +99,28 @@ echo rollback.input
             if field == "action" and value != "rollback":
                 code = "KS_ENUM"
             cli("run", code=code)
+    # What `provide` starts goes into the request, and only with values that are no secret.
+    store = {"image": "registry.example.org/store@sha256:" + "a" * 64, "user": "999:999", "ports": ["5432:5432"],
+             "secretFiles": {"STORE_PASSWORD_FILE": "APP_KEY"}, "variables": {"STORE_USER": "app"}}
+    literal = lambda spec: json.dumps({"store": spec})
+    entry.write_text(source + f"""
+let beside: map = {literal(store)}->replace("\\u0000", "")->parseJson()
+""" if False else source + f"""
+let beside: map = '{literal(store)}'->parseJson()
+echo environment.deploy("staging", target->set("services", beside)).input
+""")
+    assert json.loads(cli("run")["output"].splitlines()[-1])["services"] == {"store": store}
+    broken = [
+        {"image": "store:latest"}, {"user": "0:0"}, {"user": "root"}, {"ports": ["0.0.0.0:1:1"]}, {"data": "data"},
+        {"variables": {"STORE_PASSWORD": "open"}}, {"secretFiles": {"STORE_PASSWORD_FILE": "OTHER"}},
+        {"privileged": True}, {"volumes": ["/:/host"]},
+    ]
+    for change in broken:
+        entry.write_text(source + f"""
+let beside: map = '{literal(dict(store, **change))}'->parseJson()
+echo environment.deploy("staging", target->set("services", beside))
+""")
+        cli("run", code="KS_THROW")
     # An undeclared key is rejected by 0.7.0 and dropped by later compilers; it must never reach the plan.
     entry.write_text(source + '''
 let extra = environment.deploy("staging", target->set("command", "id")) catch Deployment => plan
@@ -125,6 +147,49 @@ def refused(call, *args, **kwargs):
     except (ValueError, OSError, subprocess.SubprocessError):
         return
     raise AssertionError("Expected refusal")
+
+
+def beside(receiver, folder, policy):
+    """Services run from the policy, with their secrets in files and never in a command."""
+    app = folder / "beside"
+    app.mkdir()
+    value = "f" * 64
+    (app / ".secret").write_text(f"APP_KEY={value}\n")
+    store = {"image": "registry.example.org/store@sha256:" + "a" * 64, "user": "999:999", "ports": ["5432:5432"],
+             "data": "/var/lib/store", "temp": ["/tmp"], "secretFiles": {"STORE_PASSWORD_FILE": "APP_KEY"},
+             "variables": {"STORE_USER": "app"}, "command": ["serve", "$HOME;id"], "ready": ["ask"]}
+    named = dict(policy, services={"store": store})
+    receiver.validate(named)
+    for change in [{"image": "store:latest"}, {"user": "0:0"}, {"ports": ["8080:1"]}, {"data": "/a/../b"},
+                   {"variables": {"STORE_TOKEN": "x"}}, {"secretFiles": {"F": "OTHER"}}, {"privileged": True}]:
+        refused(receiver.validate, dict(policy, services={"store": dict(store, **change)}))
+    refused(receiver.validate, dict(policy, services={"--privileged": store}))
+    text = receiver.units(named)
+    assert "# shop-store.service" in text and "Requires=shop-store.service" in text
+    assert "ExecStart=/usr/local/libexec/kscript-systemd --run store" in text.splitlines()
+    # A unit holds names only.
+    assert value not in text and "registry.example.org" not in text and "$HOME" not in text
+    assert receiver.units(policy) == receiver.unit_file(policy)
+    here = dict(named, folder=str(app))
+    with patch.object(receiver, "RUNTIME", folder / "run"), patch.object(receiver.os, "geteuid", return_value=1):
+        (folder / "run").mkdir()
+        receiver.prepare(here, "store")
+        secret = folder / "run" / "shop-store" / "APP_KEY"
+        assert secret.read_text() == value and secret.stat().st_mode & 0o777 == 0o400
+        command = receiver.run_arguments(here, "store")
+        assert not any(value in word for word in command)
+        assert command[command.index("--publish") + 1] == "127.0.0.1:5432:5432"
+        for word in ["--read-only", "--cap-drop", "no-new-privileges", "shop-store-data:/var/lib/store"]:
+            assert word in command
+        assert command[-3:] == [store["image"], "serve", "$HOME;id"] and "--privileged" not in command
+        # A link in the place of the secrets is not followed, and other text is not taken.
+        (app / "elsewhere").write_text(f"APP_KEY={value}\n")
+        (app / ".secret").unlink()
+        (app / ".secret").symlink_to(app / "elsewhere")
+        refused(receiver.prepare, here, "store")
+        (app / ".secret").unlink()
+        (app / ".secret").write_text("APP_KEY=root:x:0\n")
+        refused(receiver.prepare, here, "store")
 
 
 def recovery(folder, request):
@@ -161,6 +226,9 @@ def recovery(folder, request):
     assert "EnvironmentFile=/etc/kscript/systemd/staging.env" in unit.splitlines()
     for names in (["PATH"], ["APP_KEY"], ["A", "A"], ["a"], "A", [f"KEY_{number}" for number in range(16)]):
         refused(receiver.unit_file, dict(policy, variables=names))
+    beside(receiver, folder, policy)
+    shutil.rmtree(folder / "beside")
+    shutil.rmtree(folder / "run")
     history = folder / receiver.HISTORY
     secret = folder / ".secret"
     rollback = dict(request, action="rollback", release="")
