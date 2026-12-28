@@ -16,7 +16,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, mpsc},
     thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, UNIX_EPOCH},
 };
 
 const POLL: Duration = Duration::from_secs(5);
@@ -479,7 +479,7 @@ fn files(dir: &Path) -> Vec<(PathBuf, Purpose, String, Option<u64>)> {
 }
 
 fn seconds() -> u64 {
-    SystemTime::now()
+    crate::test_clock::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |time| time.as_secs())
 }
@@ -533,6 +533,7 @@ impl Sender {
             if open.is_none() {
                 let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW;
                 open = Connection::open_with_flags(&self.database, flags).ok();
+                open.iter().for_each(crate::test_clock::apply);
             }
             let Some(live) = open
                 .as_ref()

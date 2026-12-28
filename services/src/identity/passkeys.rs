@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use std::{
     io::Write,
     path::PathBuf,
-    time::{SystemTime, UNIX_EPOCH},
+    time::UNIX_EPOCH,
 };
 
 mod cbor;
@@ -129,7 +129,7 @@ pub(super) fn migrate(db: &Connection, key: &str) -> rusqlite::Result<()> {
 }
 
 fn seconds() -> Result<i64, &'static str> {
-    let now = SystemTime::now()
+    let now = crate::test_clock::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| "clock")?;
     i64::try_from(now.as_secs()).map_err(|_| "clock")

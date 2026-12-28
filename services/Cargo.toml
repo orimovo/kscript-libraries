@@ -5,6 +5,10 @@ edition = "2024"
 rust-version = "1.91"
 publish = false
 
+[features]
+# The time of a test, for `clock.freeze`. No release has it.
+test-clock = ["rusqlite/functions"]
+
 [dependencies]
 argon2 = { version = "0.5", features = ["zeroize"] }
 base64 = "0.22"
