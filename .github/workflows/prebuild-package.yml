@@ -14,8 +14,7 @@ on:
       native:
         type: string
         default: '["build", "test", "window"]'
-permissions:
-  contents: read
+# Inherit the caller's read-only permissions. Only Linux x64 reads main artifacts.
 jobs:
   host:
     if: &eligible >-
@@ -63,7 +62,13 @@ jobs:
         if: matrix.profile != 'desktop'
         shell: bash
         run: '"$PY" -B tools/package_rust.py'
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      - id: saved-cost
+        if: matrix.profile == 'cost'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B tools/pr_host.py restore-cost >> "$GITHUB_OUTPUT"
+      - if: steps.saved-cost.outputs.installed != 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           shared-key: ${{ matrix.profile == 'desktop' && 'desktop-compiler' || matrix.profile == 'cost' && 'libraries-cost' || 'libraries-no-lto' }}
           cache-bin: 'false'
@@ -80,7 +85,7 @@ jobs:
           CARGO_PROFILE_RELEASE_LTO: 'off'
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
         run: cargo build --locked --release --features host,debug,ide,mcp,fast-build --bins
-      - if: matrix.profile == 'cost'
+      - if: matrix.profile == 'cost' && steps.saved-cost.outputs.installed != 'true'
         working-directory: toolchain
         env:
           KSCRIPT_FAST_TARGET: x86_64-unknown-linux-musl
@@ -103,6 +108,8 @@ jobs:
   # Only executables cross the run boundary. CI still runs Clippy, the
   # test harnesses, Debian compatibility checks and all application tests.
   native:
+    permissions:
+      contents: read
     if: *eligible
     strategy:
       fail-fast: false
