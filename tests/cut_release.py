@@ -91,7 +91,7 @@ class Workflow(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
         self.assertIn('"$RELEASE_SHA" != "$GITHUB_SHA"', workflow)
         tag = workflow.split("\n  tag:\n")[1].split("\n  publish:\n")[0]
-        self.assertIn("needs: [libraries, mac-packages, compiler-tests, linux-packages, services, cost, host, desktop, desktop-intel-window, desktop-intel-host, desktop-intel-tests, desktop-intel, programs, versions, companion-linux, typed-servers, relay-real-time]", tag)
+        self.assertIn("needs: [libraries, mac-packages, compiler-tests, linux-packages, services, cost, host, desktop, desktop-intel-window, desktop-intel-host, desktop-intel-tests, desktop-intel, programs, versions, companion-linux, typed-servers, companions]", tag)
         self.assertIn("inputs.release_sha == github.sha", tag)
         self.assertIn("github.ref == 'refs/heads/main'", tag)
 
@@ -145,13 +145,17 @@ class Workflow(unittest.TestCase):
     def test_compiler_pin_is_only_fetched_by_one_immutable_id_in_this_run(self):
         discover = workflow_jobs((ROOT / ".github/workflows/libraries.yml").read_text())["discover"]
         self.assertIn("compiler_pin: ${{ steps.pin.outputs.artifact-id }}", discover)
-        self.assertIn("PIN: ${{ steps.compiler.outputs.sha }}", discover)
-        self.assertIn('printf \'%s\' "$PIN" > "$RUNNER_TEMP/compiler.sha"', discover)
-        self.assertIn("- id: pin\n        uses: actions/upload-artifact@", discover)
-        self.assertIn("git pack-objects --revs --stdout > ../compiler.pack", discover)
-        self.assertIn("path: |\n            ${{ runner.temp }}/compiler.sha\n            ${{ runner.temp }}/compiler.pack", discover)
-        self.assertIn("retention-days: 1", discover)
-        self.assertNotIn("overwrite:", discover)
+        self.assertIn("uses: ./.github/actions/share-compiler", discover)
+        self.assertIn("sha: ${{ steps.compiler.outputs.sha }}", discover)
+        share = (ROOT / ".github/actions/share-compiler/action.yml").read_text()
+        self.assertIn("value: ${{ steps.upload.outputs.artifact-id }}", share)
+        self.assertIn("PIN: ${{ inputs.sha }}", share)
+        self.assertIn('printf \'%s\' "$PIN" > "$RUNNER_TEMP/compiler.sha"', share)
+        self.assertIn("- id: upload\n      uses: actions/upload-artifact@", share)
+        self.assertIn("git pack-objects --revs --stdout > ../compiler.pack", share)
+        self.assertIn("path: |\n          ${{ runner.temp }}/compiler.sha\n          ${{ runner.temp }}/compiler.pack", share)
+        self.assertIn("retention-days: 1", share)
+        self.assertNotIn("overwrite:", share)
         action = (ROOT / ".github/actions/compiler-pin/action.yml").read_text()
         guard, download = action.split("    - uses: actions/download-artifact@")
         self.assertIn("PIN_ID: ${{ inputs.artifact-id }}", guard)
@@ -186,7 +190,7 @@ class Workflow(unittest.TestCase):
         self.assertEqual(jobs["required"] - jobs["branch"], {
             "discover", "build", "catalog", "programs", "versions", "companions", "cost",
             "mac-package-host", "mac-package-shards", "mac-packages",
-            "relay-real-time", "service-shards", "service-relay", "relay-clock",
+            "service-shards", "service-relay", "relay-clock",
             # branch.yml runs these in the first part of its services job.
             "typed-servers",
             "desktop-intel", "desktop-intel-window", "desktop-intel-host", "desktop-intel-tests",
@@ -258,7 +262,7 @@ class Workflow(unittest.TestCase):
 
     def test_released_and_virtual_relay_are_required(self):
         workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
-        relay = workflow.split("\n  service-relay:\n")[1].split("\n  relay-real-time:\n")[0]
+        relay = workflow.split("\n  service-relay:\n")[1].split("\n  service-shards:\n")[0]
         self.assertNotIn("matrix:", relay)
         self.assertNotIn("KSCRIPT_CATALOG", relay)
         self.assertEqual(workflow.count("python3 -B examples/relay/check.py"), 2)
@@ -267,20 +271,19 @@ class Workflow(unittest.TestCase):
         self.assertIn("--cfg kscript_socket_test_clock", clock)
         self.assertIn("--virtual-time", clock)
         self.assertNotIn("upload-artifact", clock)
-        self.assertIn("--real-time", relay)
+        self.assertNotIn("--real-time", relay)
         self.assertIn("needs: [versions, service-shards, service-relay, relay-clock]", workflow)
         script = textwrap.dedent(relay.split("      - run: |\n")[1])
-        for code, live in ((0, "false"), (5, "false"), (0, "true"), (5, "true")):
-            with self.subTest(code=code, live=live), tempfile.TemporaryDirectory() as folder:
+        for code in (0, 5):
+            with self.subTest(code=code), tempfile.TemporaryDirectory() as folder:
                 root = Path(folder)
                 for name in ("target/native", "toolchain/target/release", "examples/relay"):
                     (root / name).mkdir(parents=True)
                 (root / "target/native/kscript-services-linux-x64").touch()
                 (root / "toolchain/target/release/kscript").touch()
                 (root / "examples/relay/check.py").write_text(
-                    f"import sys\nassert ('--real-time' in sys.argv) == {live == 'true'}\nraise SystemExit({code})")
-                result = subprocess.run(["bash", "-e", "-c", script], cwd=root, timeout=5,
-                                        env=dict(os.environ, RELAY_REAL_TIME=live))
+                    f"import sys\nassert '--real-time' not in sys.argv\nraise SystemExit({code})")
+                result = subprocess.run(["bash", "-e", "-c", script], cwd=root, timeout=5)
                 self.assertEqual(result.returncode, code)
 
     def test_a_host_handed_on_is_of_the_compiler_under_test(self):
@@ -409,7 +412,7 @@ class Workflow(unittest.TestCase):
         self.assertIn("TASK: ${{ matrix.task || 'all' }}", jobs)
         self.assertIn('run: bash tools/companions.sh "$TASK"', jobs)
         self.assertIn("if: matrix.task != 'test'\n        uses: actions/upload-artifact@", jobs)
-        self.assertIn("companions", workflow.split("\n  programs:\n")[1].splitlines()[0])
+        self.assertIn("companions", workflow_jobs(workflow)["tag"].split("needs:")[1].splitlines()[0])
 
     @unittest.skipIf(sys.platform == "win32", "POSIX stand-in for native runners")
     def test_separate_intel_jobs_run_the_same_commands_and_stage_only_builds(self):
@@ -764,13 +767,12 @@ class Released(unittest.TestCase):
 
     def test_intel_windows_run_with_both_native_builds_before_packaging(self):
         self.assertEqual(self.needs("desktop-intel"), {"discover"})
-        self.assertIn("desktop-intel", self.needs("programs"))
-        self.assertIn("desktop-intel-tests", self.needs("programs"))
+        self.assertLessEqual({"desktop-intel", "desktop-intel-tests", "desktop-intel-host"}, self.needs("tag"))
         self.assertFalse(self.needs("desktop-intel-tests"))
         self.assertIn("pr_native.py check-desktop", self.jobs["desktop-intel-tests"])
         self.assertFalse(self.needs("desktop-intel-window"))
         self.assertEqual(self.needs("desktop-intel-host"), {"discover"})
-        self.assertLessEqual({"desktop-intel-window", "desktop-intel-host"}, self.needs("programs"))
+        self.assertIn("desktop-intel-window", self.needs("programs"))
         for name in ("desktop-intel", "desktop-intel-tests"):
             self.assertIn("runs-on: macos-15-intel", self.jobs[name])
         self.assertIn("runs-on: macos-15\n", self.jobs["desktop-intel-host"])
@@ -791,14 +793,31 @@ class Released(unittest.TestCase):
         self.assertIn("bash tools/test_windows.sh macos-x64 --prebuilt", self.jobs["desktop-intel"])
 
     def test_the_required_check_waits_for_the_same_tests(self):
-        self.assertEqual(self.needs("ci-ok"), self.tests - {"relay-real-time"})
-        live = self.jobs["relay-real-time"]
-        self.assertIn("if: github.ref == 'refs/heads/main'", live)
-        self.assertIn("steps: *relay-steps", live)
-        self.assertIn("RELAY_REAL_TIME: 'true'", live)
-        self.assertIn("RELAY_REAL_TIME: 'false'", self.jobs["service-relay"])
-        self.assertIn("relay-real-time", self.needs("tag"))
-        self.assertIn("relay-real-time", self.before("publish"))
+        self.assertEqual(self.needs("ci-ok"), self.tests)
+        self.assertLessEqual({"service-relay", "relay-clock"}, self.before("tag"))
+        self.assertNotIn("--real-time", self.workflow)
+        nightly = (ROOT / ".github/workflows/relay-nightly.yml").read_text()
+        for expected in ("schedule:", "cron:", "workflow_dispatch:", "contents: read",
+                         "tools/compilers.py gate", "tools/compilers.py checkout", "tools/companions.sh build",
+                         "examples/relay/check.py", "kscript-services-linux-x64 --real-time"):
+            self.assertIn(expected, nightly)
+        self.assertNotIn(": write", nightly)
+        self.assertNotIn("kscript_socket_test_clock", nightly)
+        self.assertNotIn("continue-on-error", nightly)
+
+    def test_catalogue_waits_for_all_builds_without_serializing_on_tests(self):
+        self.assertEqual(self.needs("programs"), {"catalog", "companion-linux-build", "desktop-intel-window"})
+        self.assertLessEqual({"programs", "companions", "desktop"}, self.needs("tag"))
+        job = self.jobs["programs"]
+        self.assertLess(job.index("wait-artifacts@"), job.index("download-artifact@"))
+        for name in ("companions", "desktop"):
+            rows = re.findall(r"os: ([^,]+), platform: ([^, ]+)(?:, task: build)? }", matrix(name))
+            self.assertEqual(len(rows), 5)
+            for os_name, platform in rows:
+                suffix = ", build" if name == "companions" else ""
+                prefix = "native-" if name == "companions" else "native-desktop-"
+                self.assertIn("            " + prefix + platform + "\n", job)
+                self.assertIn(f"            {name} ({os_name}, {platform}{suffix})\n", job)
 
     def test_a_failed_test_cannot_be_passed_over(self):
         self.assertNotIn("continue-on-error", self.workflow)

@@ -273,7 +273,7 @@ class Hosts(unittest.TestCase):
                               + [("ubuntu-24.04", "cost")])
         self.assertEqual(CALLER.count("uses: ./.github/workflows/prebuild-package.yml"), 6)
         self.assertIn("if: &same-repo github.event.pull_request.head.repo.id == github.event.repository.id", CALLER)
-        self.assertEqual(CALLER.count("if: *same-repo"), 5)
+        self.assertEqual(CALLER.count("if: *same-repo"), 6)
         self.assertIn("cancel-in-progress: true", CALLER)
         self.assertIn("github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main'", PACKAGE)
         self.assertIn("if: *eligible", PACKAGE)
@@ -281,8 +281,33 @@ class Hosts(unittest.TestCase):
         self.assertEqual(PACKAGE.count("fail-fast: false"), 2)
         self.assertIn("profile: ${{ fromJSON(inputs.hosts) }}", PACKAGE)
         self.assertIn("role: ${{ fromJSON(inputs.native) }}", PACKAGE)
-        self.assertNotIn("needs:", CALLER + PACKAGE)
+        self.assertNotIn("needs:", PACKAGE)
         self.assertNotIn(": write", CALLER + PACKAGE)
+
+    def test_one_verified_compiler_per_preflight_even_when_main_moves(self):
+        discover, *groups = CALLER.split("\n  package-")
+        self.assertIn("if: &same-repo", discover)
+        self.assertIn("ref: ${{ github.event.pull_request.head.sha }}", discover)
+        self.assertIn("fetch-depth: 0", discover)
+        self.assertIn("persist-credentials: false", discover)
+        self.assertEqual(CALLER.count("tools/compilers.py gate"), 1)
+        self.assertIn("compiler_pin: ${{ steps.pin.outputs.artifact-id }}", discover)
+        self.assertIn("uses: ./.github/actions/share-compiler", discover)
+        self.assertIn("sha: ${{ steps.compiler.outputs.sha }}", discover)
+        for group in groups:
+            self.assertEqual(group.count("needs:"), 1)
+            self.assertIn("needs: discover", group)
+            self.assertIn("compiler_pin: ${{ needs.discover.outputs.compiler_pin }}", group)
+        host, native = PACKAGE.split("\n  native:\n")
+        self.assertNotIn("tools/compilers.py gate", PACKAGE)
+        self.assertNotIn("compiler_pin", native)
+        self.assertNotIn("repository: orimovo/kscript-lang", PACKAGE)
+        self.assertIn("uses: ./.github/actions/compiler-pin", host)
+        self.assertIn("artifact-id: ${{ inputs.compiler_pin }}", host)
+        check = host.index("tools/compilers.py checkout")
+        self.assertLess(host.index("artifact-id:"), check)
+        self.assertLess(check, host.index("tools/pr_host.py restore-cost"))
+        self.assertLess(check, host.index("cargo build --locked"))
 
     def test_same_build_flags_and_no_privileged_consumer(self):
         source = PACKAGE

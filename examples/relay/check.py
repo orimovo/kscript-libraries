@@ -295,6 +295,21 @@ def advance(clock, step, *clients):
         assert chunk and expected.startswith(received), f"invalid clock reply {received!r}"
 
 
+def virtual_idle(clock, run, idle, active):
+    # Both pairs opened at clock zero. Refresh only one pair, one millisecond
+    # before the idle limit. Receiving the forwarded frames synchronises both
+    # directions with the reactor before the next scan.
+    advance(clock, 299_999, *idle, *active)
+    run.forwards(*active)
+    for pair, live, deadline in ((idle, active, 300_000), (active, (), 599_999)):
+        advance(clock, deadline, *pair, *live)
+        streams = [peer.stream for peer in (*pair, *live)]
+        assert not select.select(streams, [], [], 0.1)[0], "idle closed early"
+        advance(clock, deadline + 1, *pair, *live)
+        codes = [peer.closed(timeout=8) for peer in pair]
+        assert 1008 in codes and set(codes) <= {1000, 1008}, codes
+
+
 def cases(run, pool, pair_seconds, idle_seconds, clock=None):
     owner, other_owner = run.sign_in("player-1"), run.sign_in("player-9")
 
@@ -415,6 +430,8 @@ def cases(run, pool, pair_seconds, idle_seconds, clock=None):
     idle_side, idle_other, _ = run.paired(second, two, idle_control)
     if clock is None:
         idle = pool.submit(idle_close, idle_started, idle_seconds, idle_side, idle_other)
+    else:
+        active = run.paired(second, two, idle_control)[:2]
 
     # A captured upgrade cannot be replayed to take over the control socket:
     # the replay is refused and the first socket goes on hearing of streams.
@@ -549,11 +566,7 @@ def cases(run, pool, pair_seconds, idle_seconds, clock=None):
     if clock is None:
         idle.result()
     else:
-        advance(clock, 300_000, idle_side, idle_other)
-        assert not select.select([idle_side.stream, idle_other.stream], [], [], 0.1)[0], "idle closed early"
-        advance(clock, 300_001, idle_side, idle_other)
-        codes = [idle_side.closed(timeout=8), idle_other.closed(timeout=8)]
-        assert 1008 in codes and set(codes) <= {1000, 1008}, codes
+        virtual_idle(clock, run, (idle_side, idle_other), active)
 
 
 def main():

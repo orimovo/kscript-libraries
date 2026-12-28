@@ -2,6 +2,9 @@ name: Preflight package
 on:
   workflow_call:
     inputs:
+      compiler_pin:
+        required: true
+        type: string
       platform:
         required: true
         type: string
@@ -34,19 +37,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
-          fetch-depth: 0
           persist-credentials: false
-      - id: compiler
+      - uses: ./.github/actions/compiler-pin
+        with:
+          artifact-id: ${{ inputs.compiler_pin }}
+      - name: Verify and check out the discovered compiler
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: '"$PY" -B tools/compilers.py gate >> "$GITHUB_OUTPUT"'
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: orimovo/kscript-lang
-          ref: ${{ steps.compiler.outputs.sha }}
-          path: toolchain
-          persist-credentials: false
+        run: '"$PY" -B tools/compilers.py checkout'
       - if: matrix.profile == 'desktop'
         shell: bash
         run: |

@@ -190,6 +190,27 @@ class Choice(unittest.TestCase):
         self.assertEqual((target / ".git" / "shallow").read_text().strip(), sha)
         self.assertFalse((target / ".git" / "FETCH_HEAD").exists())
 
+    def test_preflight_keeps_the_shared_pack_when_main_advances(self):
+        self.waits_for_more_than("0.17.0 needs a newer compiler")
+        pin = self.compiler_objects()
+        (self.root / "compiler-pin/compiler.sha").write_bytes(pin.encode("ascii"))
+
+        def ask(*args):
+            if args[:1] == ("api",) and "/compare/" in args[1]:
+                self.assertEqual(args[1], f"repos/orimovo/kscript-lang/compare/{pin}...{SHA['heads/main']}?per_page=1")
+                return json.dumps(dict(status="ahead", base_commit={"sha": pin}, merge_base_commit={"sha": pin}))
+            return self.ask(*args)
+
+        for runner in ("linux", "windows"):
+            worker = self.root / runner
+            worker.mkdir()
+            (worker / "libraries").mkdir()
+            (worker / compilers.MARKER).write_bytes((self.root / compilers.MARKER).read_bytes())
+            revision = pin if runner == "linux" else "3" * 40
+            with patch.dict(SHA, {"heads/main": revision}):
+                compilers.checkout(worker, self.root, "refs/pull/1/merge", "pull_request", {}, ask)
+            self.assertEqual((worker / "toolchain/.git/HEAD").read_text().strip(), pin)
+
     def test_wrong_pack_does_not_replace_the_verified_revision(self):
         self.compiler_objects()
         with self.assertRaises(subprocess.CalledProcessError):

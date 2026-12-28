@@ -41,7 +41,8 @@ class Native(unittest.TestCase):
         self.assertIn("format('{0}-companions', inputs.platform)", prebuild)
         self.assertIn("'linux-x64-companion-linux'", prebuild)
         self.assertIn("if: matrix.task != 'test'\n        uses: actions/upload-artifact@", full)
-        self.assertIn("companions", workflow.split("\n  programs:\n")[1].splitlines()[0])
+        self.assertIn("companions", workflow.split("\n  tag:\n")[1].split("needs:")[1].splitlines()[0])
+        self.assertIn("companions (macos-15-intel, macos-x64, build)", workflow.split("\n  programs:\n")[1])
 
     def test_role_platform_flags_and_sdk_bound(self):
         with patch.object(pr_native, "read", return_value="version") as read:
@@ -98,6 +99,28 @@ class Native(unittest.TestCase):
                 self.assertNotEqual(keys["key"], native["key"])
                 self.assertEqual(pr_native.ci_keys(test, "macos-x64"), {"receive": "true"})
             self.assertEqual(set(pr_native.ci_keys("test", "linux-x64")), {"key"})
+
+    def test_merged_companions_relay_only_release_test_harnesses(self):
+        full = matrix("companions")
+        guards = full.split("- id: native-key")[1].split("shell: bash")[0]
+        self.assertIn("github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.task == 'test'", guards)
+        self.assertIn("inputs.compiler == '' && !inputs.stable_editor && inputs.release_sha == ''", guards)
+        self.assertEqual(full.count("preflight-merged: ${{ github.ref == 'refs/heads/main' && matrix.task == 'test' }}"), 2)
+        with patch.object(pr_native, "read", return_value="version"), patch.dict(os.environ, clear=True):
+            arm = pr_native.key("test", "macos-arm64")
+            with patch.dict(os.environ, CARGO_BUILD_TARGET="x86_64-apple-darwin"):
+                intel = pr_native.key("test", "macos-x64")
+            # Only the test worker may relay. Its own build must still target ARM.
+            self.assertEqual(pr_native.ci_keys("test", "macos-arm64", merged=True),
+                             {"key": arm, "test-role": "test", "harness": intel})
+            self.assertNotIn("CARGO_BUILD_TARGET", os.environ)
+            self.assertEqual(pr_native.ci_keys("test", "macos-arm64"), {"key": arm})
+            self.assertEqual(pr_native.ci_keys("test", "macos-x64", merged=True), {"receive": "true"})
+            self.assertEqual(pr_native.ci_keys("test", "linux-arm64", merged=True),
+                             {"key": pr_native.key("test", "linux-arm64")})
+            for role in ("build", "all", "window", "window-tests"):
+                with self.assertRaises(ValueError):
+                    pr_native.ci_keys(role, "macos-arm64", merged=True)
 
     def test_intel_handoff_is_attempt_scoped_complete_and_x64_only(self):
         env = dict(GITHUB_RUN_ID="70", GITHUB_RUN_ATTEMPT="3", GITHUB_REPOSITORY="example/repo", RUNNER_ARCH="X64",
@@ -249,7 +272,7 @@ class Native(unittest.TestCase):
                 self.assertFalse(dest.exists())
             self.assertFalse((Path(directory) / "extra").exists())
 
-    def test_release_and_main_always_build_locally(self):
+    def test_release_and_main_always_build_shipping_binaries_locally(self):
         full = (ROOT / ".github/workflows/libraries.yml").read_text()
         key = full.split("      - &native-key\n")[1].split("      - &native-reuse")[0]
         for guard in ("refs/heads/mergify/merge-queue/", "github.ref != 'refs/heads/main'",
@@ -259,7 +282,12 @@ class Native(unittest.TestCase):
         self.assertEqual(full.count("      - *native-install"), 3)
         for name in ("companions", "desktop"):
             consumer = matrix(name).split("- id: native-key")[1].split("\n      - ", 1)[0].split("\n      # ", 1)[0]
-            self.assertEqual(key.split("id: native-key")[1].strip(), consumer.strip())
+            expected = key.split("id: native-key")[1].strip()
+            if name == "companions":
+                expected = expected.replace("if: >-\n", "if: >-\n"
+                    "          (github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.task == 'test' &&\n"
+                    "           inputs.compiler == '' && !inputs.stable_editor && inputs.release_sha == '') ||\n")
+            self.assertEqual(expected, consumer.strip())
             self.assertIn("tools/pr_native.py", matrix(name).split("- id: native-install")[1])
         self.assertNotIn(": write", PACKAGE)
 
