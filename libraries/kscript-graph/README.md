@@ -101,7 +101,7 @@ To type a block, read its edges as records: `let listed: list<Road> = graph.edge
 
 A block given to a typed graph is checked and converted: `let roads: graph.Graph<City, Road> = ` followed by a `graph` block. `kscript check` reports a node or edge that does not fit on its line, and an editor completes node names and edge value names. Nodes and edges get the checks a parsed value gets, so every field of `Road` is written on every edge and text never becomes a number. A number in brackets needs a field `weight` in `Road`.
 
-This needs the KScript release after 0.18.0. An older one reports that `Graph<any, map>` is not the typed graph; use `fromRecords` there.
+This needs a KScript release newer than 0.19.0. That and older releases report that `Graph<any, map>` is not the typed graph; use `fromRecords` there.
 
 ## Routes
 
