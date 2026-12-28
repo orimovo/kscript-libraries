@@ -463,14 +463,33 @@ fn posted(request: http.Request): bool => request.headers->get("content-type", "
 /// such as `input: NewBook`. A name sent more than once is a list, and a field
 /// typed `http.Upload` takes a file of a `multipart/form-data` form. The
 /// compiler reads each field as its declared type and checks the interface
-/// before the handler runs. Null for any other body, or one that cannot be read.
+/// before the handler runs. A GET or HEAD request gives the query the same way,
+/// so a record such as `search: Search` reads `?q=owl&page=2`. Null for any
+/// other body, or one that cannot be read.
 @internal
-export fn form(self: Scope): map? => posted(self.request) ? web.body(self.request).values : null
+export fn form(self: Scope): map? {
+    if self.request.method in [http.Method.GET, http.Method.HEAD] { return queried(self.request.query) }
+    return posted(self.request) ? web.body(self.request).values : null
+}
 
 /// The JSON object of the body for the same parameter, when no form was
 /// posted. JSON has its own types, so its text is never read as a number. A
 /// body that cannot be read gives `null`, which the compiler turns into `reject`.
 export fn input(self: Scope): map? => posted(self.request) ? null : web.body(self.request).values
+
+// The query as the fields of a form: a name sent more than once is a list.
+fn queried(query: string): map? {
+    let decoded = codec.decode(query, form: true)
+    if decoded.error != null { return null }
+    var sent = {}
+    for pair in decoded.pairs {
+        let key: string = pair[0]
+        sent = sent->set(key, sent->get(key, [])->push(pair[1]))
+    }
+    var taken = {}
+    for key, values in sent { taken = taken->set(key, values.length == 1 ? values[0] : values) }
+    return taken
+}
 
 fn jsonSent(request: http.Request): bool {
     let mime = request.headers->get("content-type", "")->lower()

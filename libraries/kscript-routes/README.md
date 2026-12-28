@@ -609,3 +609,5 @@ For a standalone build, run `kscript build main.kscript --out ./site --locked` a
 ## The route table
 
 `routes.table()` gives every route with its method, path, name, handler, guards, `meta` and types, for a menu, a sitemap or [an API document](../kscript-openapi/README.md). `->meta({label: "Books"})` adds data: write it as a literal. `kscript routes` lists the same in the terminal.
+
+A handler of a GET route that takes a record, as in `fn search(input: Search)`, reads its fields from the query.

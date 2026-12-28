@@ -298,3 +298,11 @@ A redirect status (301, 302, 303, 307 or 308) requires `location:`, and any othe
 This HTTP listener sends no Strict-Transport-Security header by itself. Add it to [`headers`](#for-every-answer) once your whole site uses HTTPS.
 
 For browser authentication, pass the session helper's entire cookie value as `setCookie:`. The adapter accepts only the host-only `__Host-kscript` cookie, with a lowercase 64-character hexadecimal ID, path `/`, a lifetime of 1 to 2,592,000 seconds, `Secure`, `HttpOnly` and `SameSite=Lax` or `Strict`. With `"http": {"sessionSameSite": ["Strict"]}` in the root manifest, the adapter sends `Strict` for this cookie and for `__Host-oidc-session`. Deletion requires an empty ID and zero lifetime. `setCookie:` accepts no extra attributes. Use `cookies:` for other cookies. Serve the public endpoint over HTTPS.
+
+## Your own 500 page, and file versions
+
+| Do | How |
+| --- | --- |
+| Show your page when something fails | `"http": {"errorPage": "errors/500.html"}` in kscript.json. It is read when the program is compiled, up to 64KB. It may load styles and pictures of the site, and runs no script |
+| Let browsers keep a public file for a year | `http.assetUrl("site.css")` gives `/static/site.css?v=…` |
+| Cache an answer for one person | `->withHeader("Cache-Control", "private, max-age=60")` needs no declaring |
