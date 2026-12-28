@@ -106,10 +106,19 @@ class Choice(unittest.TestCase):
                 self.verify(pin, compare={**proof, **change})
 
     def test_worker_only_permits_overrides_on_a_nonpublishing_manual_branch(self):
+        SHA["test"] = "6" * 40
+        self.addCleanup(SHA.pop, "test")
         request = dict(compiler="test", stable_editor="false", release_sha="")
         branch = "refs/heads/test"
         pin = "6" * 40
         self.assertEqual(self.verify(pin, request, branch), pin)
+        with self.assertRaises(ValueError):
+            self.verify("7" * 40, request, branch)
+        for invalid in ("test\nsha=other", "test\rsealed", "../test", "test\t"):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                self.verify(pin, dict(request, compiler=invalid), branch)
+            with self.assertRaises(ValueError):
+                self.resolve("gate", invalid)
         for ref in ("refs/heads/main", "refs/heads/production", "refs/tags/test"):
             with self.subTest(ref=ref), self.assertRaises(ValueError):
                 self.verify(pin, request, ref)
@@ -168,6 +177,7 @@ class Workflows(unittest.TestCase):
         self.assertNotIn("CARRY_ON", (ROOT / ".github/workflows/libraries.yml").read_text())
         self.assertIn("tools/compilers.py gate", job("libraries", "discover"))
         self.assertNotIn("ref: main", job("libraries", "discover"))
+        self.assertIn("github.ref_name == github.event.repository.default_branch", job("libraries", "discover"))
 
 
 if __name__ == "__main__":

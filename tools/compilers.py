@@ -18,6 +18,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+from urllib.parse import quote
 
 from compiler_range import parse, satisfies
 from releases import git, packages
@@ -68,6 +69,17 @@ def left_out(release, root, tags):
     return lost
 
 
+def commit(ref, ask):
+    # The ref is also written to GITHUB_OUTPUT. Keep it to one printable
+    # line and encode it as a path, never a query or a relative path.
+    if not ref.isprintable() or any(part in ("", ".", "..") for part in ref.split("/")):
+        raise ValueError("Expected a compiler branch or commit")
+    sha = ask("api", f"repos/{REPOSITORY}/commits/{quote(ref)}", "--jq", ".sha")
+    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise ValueError(f"GitHub gave no commit for {ref}")
+    return sha
+
+
 def resolve(side, asked, root, tags, ask=gh):
     """The commit of kscript-lang for one side, resolved once for a whole run."""
     release = newest(ask("release", "list", "--repo", REPOSITORY, "--exclude-drafts", "--limit", "100",
@@ -77,10 +89,7 @@ def resolve(side, asked, root, tags, ask=gh):
         raise ValueError(f"A catalogue for KScript {release} would lose published libraries: {', '.join(lost)}")
     # By its full name: a branch can have the name of a tag.
     ref = asked or ("heads/main" if main else f"tags/v{release}")
-    sha = ask("api", f"repos/{REPOSITORY}/commits/{ref}", "--jq", ".sha")
-    if not re.fullmatch(r"[0-9a-f]{40}", sha):
-        raise ValueError(f"GitHub gave no commit for {ref}")
-    return dict(sha=sha, version=release, ref=ref)
+    return dict(sha=commit(ref, ask), version=release, ref=ref)
 
 
 def verify_pin(pin, ref, event, payload, root, ask=gh):
@@ -96,7 +105,10 @@ def verify_pin(pin, ref, event, payload, root, ask=gh):
             if (not ref.startswith("refs/heads/") or ref in ("refs/heads/main", f"refs/heads/{default}")
                     or inputs.get("release_sha") or inputs.get("stable_editor") not in (None, False, "false")):
                 raise ValueError("Only a test branch may select another compiler")
-            return pin
+            requested = commit(inputs["compiler"], ask)
+            if requested != pin:
+                raise ValueError("Discovered compiler does not match the requested revision")
+            return requested
 
     # Discovery already checked catalogue eligibility with the full tag history.
     # Workers independently verify the release/main selection on shallow clones.
