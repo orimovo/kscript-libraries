@@ -64,8 +64,8 @@
       },
       "manifest": {
         "name": "kscript/policy",
-        "sha256": "da6a6e398bdbb54adac2ba742bbdd3b527bed6cd184b066ed727b85973526c2b",
-        "version": "0.3.0-rc.4"
+        "sha256": "581122aee2eafcb38ff65f1e17fa6c7aa4e099c4de7c9fda7b71b65f4d9331d3",
+        "version": "0.3.0-rc.5"
       },
       "sha256": "18072b9bc44096a75fa9b13e7a045813c40a79d577d366a5f9c586131bfe8402"
     },

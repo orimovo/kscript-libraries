@@ -10,12 +10,16 @@ struct Site {
     auth: Identity,
     oidc: Oidc,
     path: String,
-    folder: std::path::PathBuf,
+    /// Last, so that the databases are closed when it goes: Windows does not
+    /// remove a file that is open.
+    _folder: Folder,
 }
 
-impl Drop for Site {
+struct Folder(std::path::PathBuf);
+
+impl Drop for Folder {
     fn drop(&mut self) {
-        std::fs::remove_dir_all(&self.folder).unwrap();
+        std::fs::remove_dir_all(&self.0).unwrap();
     }
 }
 
@@ -42,7 +46,7 @@ impl Site {
             auth,
             oidc,
             path,
-            folder,
+            _folder: Folder(folder),
         }
     }
 
