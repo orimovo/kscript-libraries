@@ -544,6 +544,17 @@ fn namesOnly(flag: string): bool {
     return true
 }
 
+// The arguments of a step of Fly, each in its place: one app, its settings from the plan, one image,
+// no public address, and nothing that the plan does not show.
+fn flyStep(args: list<string>): bool {
+    if not (args.length >= 12 and args.length <= 14) => return false
+    let values = [args[2], args[6], args[8], args[10]]
+    if values->count(fn(value) => value.length > 0 and not value->startsWith("-")) != 4 => return false
+    let fixed = [args[0], args[1], args[3], args[4], args[5], args[7], args[9], args[11]]
+    if fixed != ["deploy", "--app", "--config", "/dev/stdin", "--image", "--strategy", "--wait-timeout", "--no-public-ips"] => return false
+    return args->skip(12)->count(fn(word) => word in ["--skip-release-command", "--ha=false", "--rollback"]) == args.length - 12
+}
+
 // One command of a plan with several. Values reach it through the host's own
 // markers, so none is named in `required`. It catches a mistaken or unknown
 // provider. The reviewed lock and `--exec` are what limit a plan.
@@ -564,7 +575,7 @@ fn checkedStep(name: string, step: map) {
     // A step of Fly deploys one app, and asks for no public address.
     if fly {
         if step->keys()->sortBy(fn(key) => key) != ["args", "input", "program", "required"] => throw Validation "A flyctl step has no digest, values or files"
-        if not (args[0] == "deploy" and "--no-public-ips" in args) => throw Validation "Expected flyctl deploy without a public address"
+        if not flyStep(args) => throw Validation "Expected flyctl deploy of one app without a public address"
     }
     // A step of kubectl reads one Secret, or applies what stands in the plan. It keeps nothing that
     // kubectl prints, so no byte of a Secret reaches a later step.

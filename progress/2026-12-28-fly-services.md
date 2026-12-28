@@ -4,4 +4,6 @@
 
 Checked: `tests/destinations.py` and `providers/kscript-fly/tests/plans.py`. The images were started with Docker with their own user and a volume owned by root. Nothing was deployed to Fly, so the private network, the secret files and the volumes there are not verified.
 
+rustFs is refused on Fly, where its image cannot write the volume. Keeping the services to one application is a step of the operator: the README creates the apps on a private network of their own.
+
 Still open: rustFs on Fly, and changing a password.

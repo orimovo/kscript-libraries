@@ -41,7 +41,14 @@ A KScript program reads a variable only when its command allows the name. Write 
 
 ## Services beside the application
 
-With `run(in: environment.docker)`, what `provide(..)` and `service(..)` name gets a Fly app of its own, `APP-NAME`, deployed before your application. It has a volume for its data and no public address. Create each app once, as you create the app of your application. The services need a `region`.
+With `run(in: environment.docker)`, what `provide(..)` and `service(..)` name gets a Fly app of its own, `APP-NAME`, deployed before your application. It has a volume for its data and no public address. Create each app once, and create your application and its services on one private network of their own, so that no other app of your organisation can reach them:
+
+```
+fly apps create acme-shop-stage --network acme-shop-stage
+fly apps create acme-shop-stage-postgres --network acme-shop-stage
+```
+
+An app cannot change its network later, so an app that you made without one has to be made again. The services need a `region`.
 
 The application asks for a service by name, so tell it where each one is with `config(..)`, before you build the image:
 
@@ -56,7 +63,8 @@ Set passwords as Fly secrets on each app that reads them, the service's and your
 
 `services: {postgres: {memory: "1gb", volumeSize: 10}}` changes a service from `512mb` and 1 GB.
 
-- ⚠️ Every app in your Fly organisation can reach a private address. The password is what keeps a service yours, and MailPit has none.
+- ⚠️ On the default network, every app in your Fly organisation can reach a service. MailPit has no password.
+- ⚠️ Fly sets who may read a secret file in a machine. There is no setting for it here.
 - ⚠️ A volume is on one machine and has no copy. Back the data up.
 - ⚠️ A rollback deploys your application alone.
 - Fly runs each image as its own user, and offers no read-only file system or readiness check here.

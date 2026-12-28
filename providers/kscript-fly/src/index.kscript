@@ -198,6 +198,9 @@ fn serviceConfig(app: string, name: string, spec: map, region: string, memory: s
     var variables: map = {}
     for key, text in spec->get("variables") ?? {} {
         variableName(key)
+        let authority = text->after("://")->before("/")->before("?")->before("#")
+        let user = authority->split("@")
+        if (user.length > 1 and authority->before("@")->contains(":")) or text->lower()->contains("password=") => throw Deployment "{key} would show a password in the plan. Name it in secretFiles:"
         // The private network of Fly is IPv6.
         variables = variables->set(key, text->replace("0.0.0.0:", "[::]:"))
     }
@@ -209,6 +212,7 @@ fn serviceConfig(app: string, name: string, spec: map, region: string, memory: s
         names = names->push(secret)
     }
     var command: list<string> = spec->get("command") ?? []
+    if data == "/run" or (data + "/")->startsWith("/run/secrets/") => throw Deployment "{name} keeps its data elsewhere than where its passwords are"
     // A new volume holds a folder of its own, in which a database will not start.
     if name == "postgres" { variables = variables->set("PGDATA", data + "/db") }
     if name in ["mysql", "mariadb"] { command = ["--datadir=" + data + "/db"] }
