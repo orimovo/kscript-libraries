@@ -2683,7 +2683,9 @@ fn unavailable(code: string): map {
         sql_no_column: "A column of the model is not in the database. Check that a migration made it",
         sql_syntax: "The database cannot read the statement",
         sql_bind: "The database cannot take one of these values. A text may not hold the character \\u0000",
-        denied: "This program may not use the database. Name the service with --service"
+        denied: "This program may not use the database. Name the service with --service",
+        settings_missing: "kscript-services has no settings file. Make kscript-services.json beside it, or run with --service local while you develop",
+        settings_open: "Others can open kscript-services.json. Close it to them, as with chmod 600"
     }
     return {type: "Unavailable", message: reasons->get(code, "The database did not answer"), code: code}
 }
