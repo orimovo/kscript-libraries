@@ -27,7 +27,9 @@ export interface Setup {
     serviceName: string, restart: string, args: list, reload: bool,
     providers: list, variables: map, required: list, envFile: string,
     settings: map, before: list, after: list, health: map, services: map, images: map, database: string,
-    destination: map, overrides: map, requirements: list
+    destination: map, overrides: map, requirements: list,
+    // Whether `restart:` was written, or is the default of the kind.
+    restartSaid?: bool
 }
 
 /// Deployment command produced by a provider: program, arguments, standard input and required variable names. Validated before use; only the host grants execution. A provider that builds or uploads first gives `{steps: [...]}` instead.
@@ -307,11 +309,15 @@ export fn run(
         if stem + ".kscript" != entry => throw Validation "Expected a single .kscript extension"
         for part in stem->split("/") => label(part)
     }
-    return resolved(self->merge({
+    var next = self->merge({
         runtime: in ?? self.runtime, kind: kind, port: listen, restart: policy,
         serviceName: name ?? self.serviceName, entry: entry ?? self.entry,
         args: args ?? self.args, reload: reload ?? self.reload, health: changed ? {} : self.health
-    }))
+    })
+    // A service says "on-failure" by itself, which a local run does not act on.
+    let said = restart != null or (not changed and self->get("restartSaid") == true)
+    if said or self->has("restartSaid") => next = next->set("restartSaid", said)
+    return resolved(next)
 }
 
 fn selected(providers: string|list<string>): list<string> {

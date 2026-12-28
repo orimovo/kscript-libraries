@@ -65,6 +65,12 @@ assert(second.settings.app == {debug: false, title: "Shop"} and first.settings.a
 assert(second.before == ["first", "second"] and second.after == ["stop"])
 let job = second->run(as: environment.Process.service, name: "sync", args: ["one"], reload: true)
 assert(job.health == {} and job.port == 0 and job.restart == "on-failure")
+// A written restart: is told apart from the default of a kind, and is inherited.
+assert(not job->has("restartSaid"))
+let kept = job->run(restart: "on-failure")
+assert(kept.restartSaid == true and kept->run(port: null).restartSaid == true)
+assert(environment.block("job", kept).restartSaid == true)
+assert(kept->run(as: environment.Process.script).restartSaid == false)
 assert(job.serviceName == "sync" and job.reload and job.args == ["one"])
 let changed = job->provide([environment.mailpit, environment.mySql, environment.mySql])
 assert(changed.providers == ["mailpit", "mysql"])
