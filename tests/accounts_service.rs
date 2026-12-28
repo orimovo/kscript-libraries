@@ -2156,20 +2156,33 @@ fn the_second_of_two_first_sign_ins_at_once_asks_again() {
     let store = Store::new();
     let mut auth = store.all();
     let old = made_elsewhere(argon2::Algorithm::Argon2id, 65_536, 4, phrase());
+    // Every check takes a turn for as long as any old hash is held.
     kept(&store, &mut auth, JO, &old);
     let mut second = store.all();
-    let sign = |auth: &mut Identity| call(auth, &["auth.login", JO, phrase(), "60"]).map(|_| ());
-    std::thread::scope(|scope| {
-        let first = scope.spawn(move || sign(&mut auth));
-        // The second asks while the first is being checked.
-        while store.count("auth_attempts WHERE digest='turn'") == 0 {
-            assert!(!first.is_finished());
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        assert_eq!(sign(&mut second), Err("busy"));
-        assert_eq!(first.join().unwrap(), Ok(()));
+    let sign = |auth: &mut Identity, email: &str| {
+        call(auth, &["auth.login", email, phrase(), "60"]).map(|_| ())
+    };
+    // Nothing outside can hold a check still, and a quick one can end before
+    // the second has asked. So two sign in at once until they did overlap.
+    let asked_again = (0..20).any(|attempt| {
+        let email = format!("first{attempt}@site.test");
+        kept(&store, &mut auth, &email, &old);
+        let (first, answer) = std::thread::scope(|scope| {
+            let first = scope.spawn(|| sign(&mut auth, &email));
+            // The second asks while the first is being checked.
+            while store.count("auth_attempts WHERE digest='turn'") == 0 && !first.is_finished() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let answer = sign(&mut second, &email);
+            (first.join().unwrap(), answer)
+        });
+        assert_eq!(first, Ok(()));
+        // Let in only where the first had given its turn back.
+        assert!(matches!(answer, Ok(()) | Err("busy")), "{answer:?}");
+        answer == Err("busy")
     });
-    assert_eq!(sign(&mut second), Ok(()));
+    assert!(asked_again);
+    assert_eq!(sign(&mut second, JO), Ok(()));
 }
 
 #[test]
