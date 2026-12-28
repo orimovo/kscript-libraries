@@ -8,6 +8,7 @@ mod client;
 mod desktop;
 mod flight;
 mod identity;
+mod idp;
 mod jobs;
 #[cfg(test)]
 mod lab;
@@ -146,6 +147,9 @@ struct Config {
     crypto: bool,
     desktop: Option<desktop::Desktop>,
     oidc: Option<oidc::Settings>,
+    /// Off unless given: signs people of the identity store in to other apps.
+    #[serde(rename = "oidcProvider")]
+    oidc_provider: Option<idp::Settings>,
     origins: Vec<String>,
     /// Off by default. Only this file turns it on, never a program or a
     /// package.
@@ -205,6 +209,7 @@ struct Services {
     buckets: Option<bucket::Buckets>,
     later: client::Later,
     oidc: Option<oidc::Oidc>,
+    idp: Option<idp::Provider>,
     mail: mail::Mail,
     ai: ai::Ai,
     tasks: tasks::Tasks,
@@ -531,6 +536,13 @@ impl Services {
             }
             _ => None,
         };
+        let idp = match (c.oidc_provider, &identity) {
+            (Some(settings), Some(identity)) => {
+                Some(idp::Provider::open(settings, identity.connection())?)
+            }
+            (Some(_), None) => return Err("configuration"),
+            (None, _) => None,
+        };
         let notices = notices(c.password_minimum);
         Ok(Self {
             notices,
@@ -543,6 +555,7 @@ impl Services {
                 .transpose()?,
             identity,
             oidc,
+            idp,
             mail,
             ai,
             later,
@@ -700,6 +713,10 @@ impl Services {
                 self.identity.as_mut().ok_or("denied")?.outside(oidc, args)
             }
             "oidc" => self.oidc.as_mut().ok_or("denied")?.call(
+                args,
+                self.identity.as_ref().ok_or("denied")?.connection(),
+            ),
+            "idp" => self.idp.as_mut().ok_or("denied")?.call(
                 args,
                 self.identity.as_ref().ok_or("denied")?.connection(),
             ),
