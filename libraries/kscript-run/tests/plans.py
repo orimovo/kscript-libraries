@@ -65,6 +65,12 @@ assert(second.settings.app == {debug: false, title: "Shop"} and first.settings.a
 assert(second.before == ["first", "second"] and second.after == ["stop"])
 let job = second->run(as: environment.Process.service, name: "sync", args: ["one"], reload: true)
 assert(job.health == {} and job.port == 0 and job.restart == "on-failure")
+// A written restart: is told apart from the default of a kind, and is inherited.
+assert(not job->has("restartSaid"))
+let kept = job->run(restart: "on-failure")
+assert(kept.restartSaid == true and kept->run(port: null).restartSaid == true)
+assert(environment.block("job", kept).restartSaid == true)
+assert(kept->run(as: environment.Process.script).restartSaid == false)
 assert(job.serviceName == "sync" and job.reload and job.args == ["one"])
 let changed = job->provide([environment.mailpit, environment.mySql, environment.mySql])
 assert(changed.providers == ["mailpit", "mysql"])
@@ -78,6 +84,8 @@ assert(custom.services.db == {
     ready: ["probe", "--quiet"], data: "/db/data", memory: "128m", readOnly: true, secretFiles: {DB_KEY_FILE: "DB_KEY"},
     user: "70:70", temp: ["/run/db"]
 })
+let set = site->service("web", image, files: {"/etc/web/web.conf": "conf/web.conf"}, entrypoint: ["web", "-g"])
+assert(set.services.web == {image: image, entrypoint: ["web", "-g"], files: {"/etc/web/web.conf": "conf/web.conf"}})
 let managed = custom->provide([environment.mySql], images: {mysql: image})
 let inherited = environment.block("test-app", managed)
 assert(inherited.services.mysql.variables.MYSQL_DATABASE == "test_app")
@@ -180,6 +188,13 @@ assert(setup.plan("staging", ready) == request)
         'base->provide(environment.postgres, database: "Shop")', 'base->provide(environment.postgres, database: "")',
         'base->provide(environment.postgres, database: "a b")', 'base->provide(environment.postgres, database: "1a")',
         'site->service("db", image, command: [""])',
+        'site->service("db", image, entrypoint: ["-c"])',
+        'site->service("db", image, files: {"web.conf": "web.conf"})',
+        'site->service("db", image, files: {"/run/secrets/x": "web.conf"})',
+        'site->service("db", image, files: {"/etc/a:b": "web.conf"})',
+        'site->service("db", image, files: {"/etc/x": ".env"})', 'site->service("db", image, files: {"/etc/x": "conf/.secrets"})',
+        'site->service("db", image, files: {"/etc/x": "../x"})', 'site->service("db", image, files: {"/etc/x": "/etc/passwd"})',
+        'site->service("db", image, files: {"/etc/x": "a b"})', 'site->service("db", image, files: {"/etc/x": 1})',
         'site->service("db", image, ready: ["--privileged"])',
         'base->steps(before: [" "])', 'base->steps(after: [[]])',
         'base->steps(before: [["tool", 1]])', 'base->steps(after: [1])',
@@ -209,7 +224,10 @@ assert(setup.plan("staging", ready) == request)
               'let apply = {program: "kubectl", args: kube->push("apply", "--filename")->push("-"), input: "x", required: ["KUBECONFIG"]}\n'
               'let read = kube->push("get", "secret")->push("shop-secrets", "--allow-missing-template-keys=false")\n'
               "let names = look->set(\"args\", read->push('--output=go-template={{if .data.A_1}}{{end}}{{if .data.B}}{{end}}'))\n")
-    entry.write_text(example(PACKAGE) + "\n" + shell + '\nlet several = {steps: [push, copy, ssh, look, names, apply]}\n'
+    shell += ('let fly = {program: "flyctl", args: ["deploy", "--app", "shop-postgres", "--config", "/dev/stdin", "--image", "registry.example.org/a/b:1", '
+              '"--strategy", "immediate", "--wait-timeout", "120s", "--no-public-ips"], input: "x", '
+              'required: ["FLY_API_TOKEN", "FLY_CONFIG_DIR"]}\n')
+    entry.write_text(example(PACKAGE) + "\n" + shell + '\nlet several = {steps: [push, copy, ssh, look, names, apply, fly]}\n'
                      'assert(environment.plan("staging", staging->deploy(to: several)) == several)\necho "checked"\n', encoding="utf-8")
     invoke("lock")
     assert invoke("run")["output"] == "checked"
@@ -235,6 +253,14 @@ assert(setup.plan("staging", ready) == request)
             "x{{if .data.A}}{{end}}", "{{if .data.a b}}{{end}}", "{{range .data}}{{.}}{{end}}")],
         step('look->set("args", read->push("--output=name"))'),
         step('look->set("args", kube->push("get", "secret")->push("shop-secrets", "--output=name")->push("--output=name"))'),
+        # A step of Fly deploys without a public address, with Fly's two variables and nothing else.
+        step('fly->set("args", ["deploy", "--app", "shop-postgres", "--no-public-ips"])'),
+        step('fly->set("args", fly.args->filter(fn(arg) => arg != "--no-public-ips"))'),
+        step('fly->set("args", fly.args->push("--yes"))'),
+        step('fly->set("args", fly.args->map(fn(arg) => arg == "/dev/stdin" ? "fly.toml" : arg))'),
+        step('fly->set("args", fly.args->map(fn(arg) => arg == "deploy" ? "destroy" : arg))'),
+        step('fly->set("required", [])'), step('fly->set("required", ["FLY_API_TOKEN", "FLY_CONFIG_DIR", "HOME"])'),
+        step('fly->set("digest", "out")'), step('fly->set("values", ["HOME"])'),
     ]
     for call in bad_steps:
         entry.write_text(example(PACKAGE) + "\n" + shell + "\necho " + call + "\n", encoding="utf-8")

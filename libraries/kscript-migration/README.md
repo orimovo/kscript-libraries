@@ -120,7 +120,7 @@ These steps need to know the table, so the list must hold the migration that mad
 
 ## Views, triggers and full-text search
 
-On SQLite a `statement()` can make a view, a trigger and an `fts5` table. PostgreSQL has views this way, and no trigger or function body.
+On SQLite a `statement()` can make a view, a trigger and an `fts5` table. PostgreSQL has views this way, and [functions and triggers](#functions-and-triggers-on-postgresql).
 
 ```kscript
 import "kscript/migration" as migration
@@ -147,6 +147,32 @@ export migration addSearch {
 | Rows that were there before the search table | `statement("INSERT INTO books_search (books_search) VALUES ('rebuild')")` |
 
 This needs a `kscript` and a kscript-services that know the operator's mark. Older ones refuse these statements.
+
+### Functions and triggers on PostgreSQL
+
+A trigger runs a function, so a migration makes both. Needs `kscript-services` 0.1.0-rc.51.
+
+```kscript
+import "kscript/migration" as migration
+
+export migration shoutTitles {
+    up() {
+        statement("CREATE OR REPLACE FUNCTION shout() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN NEW.title := upper(NEW.title); RETURN NEW; END; $$")
+        statement("CREATE TRIGGER shouted BEFORE INSERT ON books FOR EACH ROW EXECUTE FUNCTION shout()")
+    }
+    down() {
+        statement("DROP TRIGGER shouted ON books")
+        statement("DROP FUNCTION shout()")
+    }
+}
+```
+
+| | |
+| --- | --- |
+| Who makes them | Only the commands that run the views above. From `kscript-services` 0.1.0-rc.52 `database.migrate()` and a test make no function and no procedure |
+| A body with `;` | Only after `CREATE OR REPLACE FUNCTION`. One statement, as everywhere |
+| What it may do | All that the database user of the migrations may do, also for whoever calls a `SECURITY DEFINER` function |
+| ⚠️ `kscript db fresh` | Drops tables, their triggers and views, and no function. `OR REPLACE` makes it again. One whose result type a later migration changed has to be dropped by hand first |
 
 ## Point to another table
 

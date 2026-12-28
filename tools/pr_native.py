@@ -17,13 +17,15 @@ def read(*args):
     return subprocess.check_output(args, text=True).strip()
 
 
-def key(role, platform):
+def key(role, platform, *, target=None):
     # Scurry also binds the entire tracked tree (includes both workflows,
     # dependencies, build scripts and Debian image digest) and hosted image.
-    inputs = [role, platform, str(Path.cwd()), read("rustc", "-vV"), read("cargo", "-Vv"),
-              {k: v for k, v in os.environ.items() if k.startswith((
-                  "RUSTFLAGS", "RUSTC", "CARGO_PROFILE_", "CARGO_TARGET_", "CARGO_BUILD_",
-                  "CARGO_ENCODED_RUSTFLAGS", "MACOSX_DEPLOYMENT_TARGET", "SDKROOT", "CC", "CFLAGS"))}]
+    flags = {k: v for k, v in os.environ.items() if k.startswith((
+        "RUSTFLAGS", "RUSTC", "CARGO_PROFILE_", "CARGO_TARGET_", "CARGO_BUILD_",
+        "CARGO_ENCODED_RUSTFLAGS", "MACOSX_DEPLOYMENT_TARGET", "SDKROOT", "CC", "CFLAGS"))}
+    if target is not None:
+        flags["CARGO_BUILD_TARGET"] = target
+    inputs = [role, platform, str(Path.cwd()), read("rustc", "-vV"), read("cargo", "-Vv"), flags]
     if platform.startswith("macos-"):
         inputs += [read("xcodebuild", "-version"), read("xcrun", "--show-sdk-version")]
     elif platform.startswith("windows-"):
@@ -37,15 +39,22 @@ def key(role, platform):
     return "native-" + hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
 
 
-# On non-publishing CI runs only, the Apple Silicon producers can look up
-# two Preflight keys with the exact same image, SDK and cross-target.
+# Branch builds can look up both Preflight keys on a single Apple Silicon
+# runner. On main, the Apple Silicon test worker handles both test keys.
 TEST_ROLES = {"build": "test", "window": "window-tests"}
 
 
-def ci_keys(role, platform):
+def ci_keys(role, platform, *, merged=False):
+    if merged and role != "test":
+        raise ValueError("Only companion tests can reuse merged native bundles")
     if platform == "macos-x64" and role in TEST_ROLES.values():
         return {"receive": "true"}
     result = {"key": key(role, platform)}
+    if merged and platform == "macos-arm64":
+        # Recreate the same target fingerprint as intel_target.sh without
+        # retargeting this worker or installing the cross toolchain.
+        result["test-role"] = "test"
+        result["harness"] = key("test", "macos-x64", target="x86_64-apple-darwin")
     if (platform == "macos-x64" and role in TEST_ROLES
             and os.environ.get("CARGO_BUILD_TARGET") == "x86_64-apple-darwin"):
         result["test-role"] = TEST_ROLES[role]
@@ -220,7 +229,8 @@ if __name__ == "__main__":
     if command == "key":
         print("key=" + key(role, platform))
     elif command == "ci-key":
-        for name, value in ci_keys(role, platform).items():
+        merged = os.environ.get("GITHUB_REF") == "refs/heads/main"
+        for name, value in ci_keys(role, platform, merged=merged).items():
             print(f"{name}={value}")
     elif command == "receive":
         if not receive(role, platform):

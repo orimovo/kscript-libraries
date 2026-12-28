@@ -245,6 +245,46 @@ fn config(path: &Path) -> Result<Config, &'static str> {
     Ok(settings)
 }
 
+/// The two mistakes of a first setup, which the program is told. A provider
+/// that only ends leaves it with no reason at all.
+fn unready(path: &Path) -> Option<&'static str> {
+    match path.symlink_metadata() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Some("settings_missing"),
+        Err(_) => None,
+        Ok(meta) => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                if meta.is_file() && meta.mode() & 0o077 != 0 {
+                    return Some("settings_open");
+                }
+            }
+            #[cfg(not(unix))]
+            let _ = meta;
+            None
+        }
+    }
+}
+
+/// Nothing is read or opened. Every request is told what is wrong with the
+/// settings, and nothing else. Once that is put right this ends without an
+/// answer, so the host starts a provider that reads them.
+fn refuse(mut input: impl Read, mut output: impl Write, path: &Path) -> Result<(), &'static str> {
+    let mut intake = flight::Intake::saying(Vec::new());
+    while let Some((fields, data)) = wire::read(&mut input)? {
+        // Looked at each time: the file may have been made or closed since.
+        let Some(why) = unready(path) else {
+            break;
+        };
+        let reply = match intake.accept(fields, data) {
+            flight::Job::Answer(reply) | flight::Job::Stop(reply) => reply,
+            _ => Err(why),
+        };
+        wire::write(&mut output, reply.map(|values| (values, None)))?;
+    }
+    Ok(())
+}
+
 impl Services {
     fn open(mut c: Config) -> Result<Self, &'static str> {
         if let Some(redis) = &mut c.redis {
@@ -530,6 +570,13 @@ impl Services {
             _ => args,
         };
         match named.first().map(String::as_str) {
+            Some("crypto.sha256Bytes") if named.len() == 1 => {
+                if !self.crypto {
+                    return Err("denied");
+                }
+                let data = data.ok_or("input")?;
+                return Ok((vec![identity::digest_bytes(&data)], None));
+            }
             Some("http.requestBytes") => {
                 self.outside("http.requestBytes")?;
                 return self.client.as_mut().ok_or("denied")?.bytes(
@@ -815,6 +862,9 @@ fn run() -> Result<(), &'static str> {
     let path = std::env::current_exe()
         .map_err(|_| "configuration")?
         .with_file_name("kscript-services.json");
+    if !checks && unready(&path).is_some() {
+        return refuse(io::stdin(), io::stdout().lock(), &path);
+    }
     let mut settings = config(&path)?;
     let beside = |name| path.with_file_name(name).display().to_string();
     let state = &mut settings.state;

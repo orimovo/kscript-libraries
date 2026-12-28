@@ -30,6 +30,8 @@ pub(super) struct Postgres {
     client: Option<Client>,
     pub(super) target: Target,
     cache: Cache,
+    /// As `Sqlite::operator`.
+    pub(super) operator: bool,
 }
 
 /// A checked address, the authority it needs and the settings of its sessions.
@@ -51,6 +53,8 @@ pub(crate) struct Target {
 struct Session<'a, C> {
     client: &'a mut C,
     cache: &'a mut Cache,
+    /// This process serves `kscript db`: a program cannot say so.
+    operator: bool,
 }
 
 const STARTUP: Duration = Duration::from_secs(10);
@@ -317,6 +321,7 @@ impl Postgres {
             client: Some(target.connect(None)?),
             target,
             cache: Cache::new(),
+            operator: super::sqlite::marked(),
         })
     }
 
@@ -389,6 +394,7 @@ impl Postgres {
                 request.apply(&mut Session {
                     client: &mut tx,
                     cache: &mut self.cache,
+                    operator: self.operator,
                 })
             });
             *clean = false;
@@ -404,6 +410,7 @@ impl Postgres {
             return request.apply(&mut Session {
                 client,
                 cache: &mut self.cache,
+                operator: self.operator,
             });
         }
         let mut tx = client.transaction().map_err(error)?;
@@ -424,6 +431,7 @@ impl Postgres {
         let reply = request.apply(&mut Session {
             client: &mut tx,
             cache,
+            operator: self.operator,
         })?;
         // Dropping it rolls it back.
         if !(tentative && UNDONE.contains(&reply[0].as_str())) {
@@ -469,6 +477,7 @@ impl Postgres {
         let result = request.apply(&mut Session {
             client,
             cache: &mut self.cache,
+            operator: self.operator,
         });
         let end = if query || result.is_err() {
             "ROLLBACK TO _kscript; RELEASE _kscript"
@@ -644,8 +653,13 @@ fn encode(row: &Row, index: usize, ty: &Type) -> Result<String> {
 
 impl<C: GenericClient> Driver for Session<'_, C> {
     fn execute(&mut self, text: &str, args: &[Value<'_>]) -> Result<u64> {
-        // Only a trigger of SQLite may have a body.
-        if text.contains(';') {
+        // A function or a procedure comes from the operator, whatever it holds.
+        if !self.operator && super::creates_routine(text) {
+            return Err(INVALID);
+        }
+        // A text of several statements is refused by the protocol too: only one
+        // is prepared. Only the body of a function has `;`.
+        if text.contains(';') && !(self.operator && super::makes_function(text)) {
             return Err(INVALID);
         }
         let statement = self.prepare(text)?;

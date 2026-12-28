@@ -18,6 +18,8 @@ def identity(role):
     # Include all tracked crate files, including locks, assets and build scripts.
     paths = [*CRATES[role], ".cargo", "tools/companions.sh", "tools/window_program.sh",
              "tools/intel_cache.py", ".github/workflows/libraries.yml"]
+    if role == "test":
+        paths.append(".github/workflows/ci-companions.yml")
     subprocess.run(["git", "diff", "--quiet", "HEAD", "--", *paths], check=True)
     inputs = [role, str(Path.cwd()), read("git", "ls-tree", "HEAD", "--", *paths),
               read("rustc", "-vV"), read("cargo", "-V"), read("xcodebuild", "-version"),

@@ -151,6 +151,7 @@ fn short_reads_share_one_attempt_to_connect_again() {
     server.set_nonblocking(true).unwrap();
     let port = server.local_addr().unwrap().port();
     let mut db = super::Postgres {
+        operator: false,
         client: None,
         target: super::Target::new(
             &format!("postgresql://u:p@127.0.0.1:{port}/db"),

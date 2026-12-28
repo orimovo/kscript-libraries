@@ -9,8 +9,7 @@ if [[ "$RUNNER_OS" == Windows ]]; then ext=.exe; fi
 # Ubuntu runs its own release-profile tests in a separate job. Intel macOS
 # runs its tests natively and can cross-build the tools on Apple Silicon.
 case ${1:-all} in
-  all) ;;
-  build|test) [[ "$PLATFORM" == linux-x64 || "$PLATFORM" == macos-x64 ]] || exit 2 ;;
+  all|build|test) ;;
   *) exit 2 ;;
 esac
 if [[ ${1:-all} != test ]]; then
@@ -134,7 +133,8 @@ if [[ "$PLATFORM" == linux-x64 && ${NATIVE_MODE:-} != save ]]; then
   for test in postgres_migrations_binds_and_rollback \
     atomic::postgres_one_transaction_over_many_requests atomic::postgres_two_that_decide_on_the_same_row \
     change::a_person_changes_the_tables_on_postgres \
-    schema_objects::fresh_on_postgres_drops_the_views_that_a_migration_makes; do
+    schema_objects::fresh_on_postgres_drops_the_views_that_a_migration_makes \
+    schema_objects::postgres_takes_a_function_from_the_operator_only; do
     number=$((number + 1))
     "$pgbin/createdb" -h "$pg" -p 54329 -U kscript "storage$number"
     KSCRIPT_TEST_POSTGRES="postgresql://kscript:disposable@127.0.0.1:54329/storage$number" \

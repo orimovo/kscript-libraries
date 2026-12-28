@@ -2,7 +2,7 @@
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import check
 
@@ -49,6 +49,29 @@ class RelayClock(unittest.TestCase):
                     check.advance(server, 300001, side)
         with patch.object(check.select, "select", return_value=([side.stream], [], [])), self.assertRaises(AssertionError):
             check.advance(server, 300001, side)
+
+    @patch.object(check.select, "select", return_value=([], [], []))
+    @patch.object(check, "advance")
+    def test_traffic_resets_only_the_active_pair(self, advance, select):
+        clock, run = Mock(), Mock()
+        idle, active = (Mock(), Mock()), (Mock(), Mock())
+        for pair in (idle, active):
+            pair[0].closed.return_value = 1008
+            pair[1].closed.return_value = 1000
+        check.virtual_idle(clock, run, idle, active)
+        run.forwards.assert_called_once_with(*active)
+        self.assertEqual(advance.call_args_list, [
+            call(clock, step, *idle, *active) for step in (299_999, 300_000, 300_001)
+        ] + [call(clock, step, *active) for step in (599_999, 600_000)])
+        for peer in (*idle, *active):
+            peer.closed.assert_called_once_with(timeout=8)
+
+        active[0].closed.return_value = 1000
+        with self.assertRaises(AssertionError):
+            check.virtual_idle(clock, run, idle, active)
+        select.side_effect = [([], [], []), ([active[1].stream], [], [])]
+        with self.assertRaisesRegex(AssertionError, "idle closed early"):
+            check.virtual_idle(clock, run, idle, active)
 
     def test_first_close_time_and_both_codes_are_checked(self):
         side, other = Mock(), Mock()

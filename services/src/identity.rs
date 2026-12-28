@@ -340,6 +340,10 @@ pub(super) fn digest(value: &str) -> String {
     format!("{:x}", Sha256::digest(value.as_bytes()))
 }
 
+pub(super) fn digest_bytes(value: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(value))
+}
+
 fn hash_password(password: &str) -> Result<String, &'static str> {
     if password.is_empty() || password.len() > 1024 {
         return Err("input");

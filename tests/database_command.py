@@ -637,8 +637,12 @@ def seeded_views(project, postgres):
     # The second view reads no table, so dropping the tables does not take it.
     up = 'statement("CREATE VIEW titles AS SELECT title FROM books"); statement("CREATE VIEW one AS SELECT 1 AS n")'
     down = 'statement("DROP VIEW titles"); statement("DROP VIEW one")'
-    # PostgreSQL takes no trigger body and has no fts5.
-    if not postgres:
+    # PostgreSQL has its trigger bodies in functions, and no fts5.
+    if postgres:
+        up += ('; statement("CREATE OR REPLACE FUNCTION shout() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN NEW.title := upper(NEW.title); RETURN NEW; END; $$")'
+               '; statement("CREATE TRIGGER added BEFORE INSERT ON books FOR EACH ROW EXECUTE FUNCTION shout()")')
+        down += '; statement("DROP TRIGGER added ON books"); statement("DROP FUNCTION shout()")'
+    else:
         up += ('; statement("CREATE VIRTUAL TABLE found USING fts5(title)")'
                '; statement("CREATE TRIGGER added AFTER INSERT ON books BEGIN INSERT INTO found (title) VALUES (new.title); END")')
         down += '; statement("DROP TRIGGER added"); statement("DROP TABLE found")'

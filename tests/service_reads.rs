@@ -201,7 +201,11 @@ fn postgres_marked_queries_cannot_write() {
         "1",
         "DROP SEQUENCE ks_reads_seq",
     ]);
+    assert_eq!(call(&mut services, &plan).unwrap_err(), "invalid_sql");
+    services.database.as_mut().unwrap().by_operator();
     call(&mut services, &plan).unwrap();
+    drop(services);
+    let mut services = open(&url);
     let query =
         |services: &mut Services, sql: &str| call(services, &["read", "sql.query", sql, "0"]);
 

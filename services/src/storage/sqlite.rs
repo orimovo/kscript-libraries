@@ -40,7 +40,7 @@ pub(super) struct Sqlite {
 /// The host sets this in the provider that serves `kscript db`, and in no
 /// other. A program cannot: it sends frames, and the host clears the
 /// environment of a provider that it starts.
-fn marked() -> bool {
+pub(super) fn marked() -> bool {
     std::env::var_os("KSCRIPT_OPERATOR_MIGRATION").is_some_and(|v| v == "1")
 }
 

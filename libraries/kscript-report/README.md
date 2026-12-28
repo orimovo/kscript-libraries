@@ -26,7 +26,8 @@ try {
 | --- | --- |
 | `report.sentry(dsn, environment:, release:)` | Sentry, or a server that speaks its protocol |
 | `report.webhook(url, headers:)` | Gets `{"entries": [..]}` as JSON, with `Content-Type: application/json` unless you give one |
-| `report.failure(err, where:, fields:)` | An entry of a caught error: its type, code and message, nothing else of it |
+| `report.failure(err, where:, fields:, message:)` | An entry of a caught error: its type, code and message, nothing else of it. `message: false` leaves the text out |
+| `fn f(..)->watched(url, where)` or `->watchedBySentry(dsn, where)`, with `import "kscript/report" as report { watched }` | Sends every failure of `f` that can be caught, then passes it on. A failure that cannot be caught, such as a wrong index in `list[5]`, is not sent. The address is written in the program or is a `const`. It waits at most 2 s. Without `--service` the program stops with `KS_GRANT`. Not for a route that anyone can call |
 | `report.entry(message, level:, where:, fields:)` | A line to send: `debug`, `info`, `warn` or `error` |
 | `target->send(entry)` | Waits for the answer. `ok`, `code`, `status`, `sent` |
 | `target->sendAll(entries)` | At most 100. One request to a web address, one for each entry to Sentry |
@@ -74,6 +75,7 @@ The operator lists the host in `kscript-services.json`, as for any call of `kscr
 | A DSN | Anything else is `ReportError` with `code` `dsn`. The old secret part of a DSN is not sent |
 | `start` | It is sent once, waits at most 3.5 s and keeps at most 4 KiB of the answer, which nobody reads. A script that ends right after may not send it: use `send` there |
 | Sizes | A message is cut at 8,000 characters. ⚠️ Entries whose JSON is over 1 MiB stop the program with `KS_VALUE_LIMIT`: send fewer at once |
+| Personal data | An error's message can quote what a visitor typed, and it leaves your server. `message: false` still sends the type and code |
 | Uncaught failures | Only what you catch is sent. Wrap the call that can fail |
 
 Check: `python3 -B tests/report.py /path/to/kscript /path/to/kscript-services`.
