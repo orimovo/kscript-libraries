@@ -873,8 +873,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          npm install --prefix "$RUNNER_TEMP/browser" --ignore-scripts --no-audit --no-fund playwright@1.62.1
-          "$RUNNER_TEMP/browser/node_modules/.bin/playwright" install --with-deps chromium firefox webkit
+          bash tools/browser_worker.sh prepare
       - uses: orimovo/scurry/wait-artifacts@v0.3.0-beta.5
         with:
           timeout: 1200
@@ -907,7 +906,7 @@ jobs:
           RUNTIME: ${{ matrix.runtime }}
         run: |
           set -euo pipefail
-          NODE_PATH="$RUNNER_TEMP/browser/node_modules" python3 -B tests/live.py toolchain/target/release/kscript --browser-only --runtime "$RUNTIME"
+          bash tools/browser_worker.sh run tests/live.py toolchain/target/release/kscript --browser-only --runtime "$RUNTIME"
 
   # Enumerate from the existing service script while its binaries build.
   # Publish the plan before checking versions so workers can start immediately.
