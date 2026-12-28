@@ -35,6 +35,7 @@ Follow the [SQL setup](../kscript-sql/README.md) first, and give the program ser
 | `pages: int = 100` | Used when you leave the field out |
 | `name: string(unique)` | No two rows with the same value |
 | `secret: hidden string` | Read as a hidden value: never in output, logs or JSON |
+| `password: hidden string(hashed)` | [Kept as a hash](#hashed-fields), never as the text |
 | `author_id: Author.Id` | The ID of an author. The table gets a foreign key |
 | `rule starts < ends` | Checked before anything is saved |
 
@@ -54,6 +55,49 @@ An address stays as it was typed, and every other letter case is the same addres
 | Order, `distinct`, `countBy` | As written: the two spellings stand apart |
 
 The table name is the model name in snake case and plural: `BlogPost` is `blog_posts`, `Category` is `categories`. Write `orm Shelf(table: "shelves")` for another one. A key of your own is `key: "code"` in the header, and then `create` takes it.
+
+## Hashed fields
+
+```kscript
+import "kscript/orm" as orm
+import "kscript/database" as database
+import "kscript/crypto" as crypto
+
+type Password with [string] { min: 12, max: 200 }
+orm Member { id: orm.Id, name: string, password: hidden Password(hashed) }
+database.migrate([database.tables([Member])])
+
+let ann = Member->create(name: "ann", password: "correct horse battery")
+echo crypto.verifyPassword("correct horse battery", ann.password->reveal())
+```
+
+It prints `true`. The column holds an Argon2id hash. The service makes it, so `kscript-services.json` needs `"crypto": true`. Without it the write throws `Unavailable` and saves nothing. The program also needs `kscript/crypto`, with service access, to check a password.
+
+| | |
+| --- | --- |
+| `create`, `update`, `updateAll`, `claim`, `fake` | Hash what you give |
+| `save` | Never writes the field. A record with a new value throws `ModelError` with code `hashed_field`: use `update` |
+| `save` of a record with `null` there | Leaves the stored hash. `update(id, password: null)` clears it |
+| A value that already is such a hash | Refused with `Validation`, code `hashed` |
+| `where`, `findBy` | `null` only. Read the row, then `crypto.verifyPassword` |
+| `unique`, `unique:`, `index:`, a default, a rule of the model | Refused |
+| The type of the field | Checks what you give. A record holds the hash, so a type that refuses one is refused: a `max` below 128, a `pattern`, a list or case folding |
+| ⚠️ `trim` | The hash is of the trimmed text. Trim before you verify |
+| `creating` and `saving` hooks | See the text as given |
+| Longer than 1,024 bytes, or empty | Refused with `Validation`, code `rule` |
+
+**What `hashed` protects:** someone who reads the table, a backup of it or a record does not read the password.
+
+**What it does not:**
+
+| | |
+| --- | --- |
+| A weak password | The hash can be guessed at by someone who has it. Ask for a length |
+| The text before it is hashed | Your program, its hooks and the request still hold it. Do not log it |
+| Written SQL | `sql.execute`, a seeder in SQL or another program can store anything |
+| Rows from before the flag | Stay as they are. Set each with `update`: `save` refuses a row that holds no hash |
+| Guessing at your sign-in | Nothing here counts attempts. For accounts use [kscript/auth](../kscript-auth/README.md) |
+| A value you must read back | A hash cannot be turned back. It is no place for an API key |
 
 ## Money and other types
 

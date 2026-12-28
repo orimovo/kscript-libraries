@@ -91,7 +91,7 @@ INVENTORY = {
     "nginx": 1,
     "oidc": 0,
     "openapi": 2,
-    "orm": 12,
+    "orm": 13,
     "pdf": 4,
     "policy": 1,
     "postgres": 1,
@@ -355,6 +355,9 @@ def exercise(cli, version, ahead, service, root, case, code, first):
             config = {}
         if case.startswith("crypto:"):
             config = {"crypto": True}
+        # A hashed field is made by the provider.
+        if case.startswith("orm:") and "(hashed)" in code:
+            config["crypto"] = True
         if case.startswith(("event:", "queue:", "job:", "mail:", "schedule:")):
             config = {"jobs": str(db)}
         if case.startswith("mail:"):

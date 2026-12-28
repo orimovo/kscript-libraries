@@ -1,4 +1,5 @@
 import "kscript/sql" as sql
+import "kscript/service" as service
 
 // SQL identifiers are drawn from the declared model. Validate even a model
 // supplied as a structural record instead of through the factory.
@@ -34,6 +35,13 @@ fn checked(item: Model): Model {
             let code = currencyOf(name)
             if not identifier(code) or item.fields->has(code) => throw refusing("money_column", "A money field also has a column with _currency after its name")
         }
+    }
+    for name in item.hashing ?? [] {
+        if item.fields->get(name, null) != Field.text or name == item.key or not (name in (item.hidden ?? [])) => throw ModelError "A hashed field is a hidden string"
+        // Two hashes of one password differ, so nothing can compare them.
+        if name in (item.unique ?? []) or (item.references ?? {})->has(name) or (item.defaults ?? {})->has(name) => throw ModelError "A hashed field takes no unique, reference or default"
+        for entry in [item.sets ?? [], item.indexes ?? []]->flatten() { if name in entry => throw ModelError "unique: and index: take no hashed field" }
+        for rule in splitAt(item.checks ?? [], ";") { if name in fieldsOf(rule) => throw ModelError "A rule of a model cannot read a hashed field" }
     }
     for name in item.nullable { if not item.fields->has(name) => throw ModelError "Unknown nullable field" }
     for name, value in item.targets ?? {} {
@@ -341,8 +349,30 @@ export fn field(self: Model, name: string, type: FieldType): Model {
     // The compiler's value rules as data: [min, max, oneOf, fold, pattern, ...values].
     if type.rule != null and kind(type) != Field.json { item = item->set("rules", (item.rules ?? {})->set(name, type.rule)) }
     if type.hidden == true { item = item->set("hidden", (item.hidden ?? [])->push(name)) }
+    if type.hashed == true {
+        if kind(type) != Field.text or type.hidden != true or name == self.key or type.unique == true or type.default != null or type.references != null => throw ModelError "A hashed field is a hidden string with no unique, reference or default"
+        if not takesHash(type) => throw {type: "ModelError", code: "hashed_type", message: "A record holds the hash, which the type of this hashed field does not take. Give it a minimum length, or a maximum of 128 or more, and no pattern, list or case folding", path: name}
+        item = item->set("hashing", (item.hashing ?? [])->push(name))
+    }
     if type.default != null { item = item->set("defaults", (item.defaults ?? {})->set(name, type.hidden == true ? type.default->hide() : type.default)) }
     return referring(item, name, type)
+}
+
+// A record that was read holds the hash where the password was, and the type
+// of the field is asked of it as of any value. A type that refuses a hash would
+// fail after the row was written, so the field is refused where it is declared.
+fn takesHash(type: FieldType): bool {
+    // As long as a hash of the provider, with letters of both cases.
+    let sample = "$argon2id$v=19$m=19456,t=2,p=1$" + "Ab0+/xY9zQ1r2S3t4U5v6W" + "$" + "Ab0+/xY9zQ1r2S3t4U5v6WAb0+/xY9zQ1r2S3t4U5v"
+    if type.rule != null {
+        let rule = ruled(type.rule)
+        if rule[4] != null and rule[4] != "" or folding(rule, sample) != sample or outside(rule, sample) { return false }
+    }
+    if type.fits != null {
+        let check: fn(any): bool = type.fits
+        if not check(sample) { return false }
+    }
+    return true
 }
 
 // Which of the three times a field holds: by its type, `orm.CreatedAt` and so
@@ -542,6 +572,8 @@ fn mismatched(item: Model, column: string, key: any): map {
 // Whether a value read from the database is one that the field takes. The
 // compiler's check knows what a list of records or enums holds.
 fn readBack(item: Model, name: string, value: any): bool {
+    // The column holds a hash, which the rules of the password do not describe.
+    if name in (item.hashing ?? []) { return value == null ? name in item.nullable : value->type() == "string" }
     if not valid(item, name, value) { return false }
     let checks: map = item.fits->reveal() ?? {}
     if value == null or not checks->has(name) { return true }
@@ -746,7 +778,7 @@ export fn schema(self: Model, dialect: string): string {
         if name in (item.unique ?? []) {
             if folds(item, name) { lasting = lasting->push(lowerUnique(item, [name], dialect)) } else { text = text + " UNIQUE" }
         }
-        if rules->has(name) {
+        if rules->has(name) and not (name in (item.hashing ?? [])) {
             let clause = condition(column, kind, ruled(rules[name]), dialect)
             if clause != "" { text = text + " CHECK (" + clause + ")" }
         }
@@ -856,7 +888,7 @@ export fn layout(self: Model): list<Table> {
         if fold and (unique or indexed) { folded = folded->push({columns: [name], lower: [name], unique: unique}) }
         columns = columns->push({
             name: name, kind: numbered ? "numbered" : columnKind(kind), nullable: name in item.nullable, unique: unique and not fold,
-            index: indexed and not fold, check: numbered ? "" : ruleText(item, name),
+            index: indexed and not fold, check: numbered or name in (item.hashing ?? []) ? "" : ruleText(item, name),
             fallback: given != null, value: given, references: to == null ? "" : to.table, key: to == null ? "" : to.key, onDelete: to == null ? "" : to.onDelete
         })
     }
@@ -898,6 +930,25 @@ fn untimed(item: Model, values: map): map {
     for what, name in item.stamps ?? {} { if what != "owner" { given = given->remove(name) } }
     return given
 }
+
+// The hashed fields of a write, as their columns take them. The provider
+// makes each hash, which needs "crypto": true in kscript-services.json.
+fn sealed(item: Model, values: map): map {
+    var found = values
+    for name in item.hashing ?? [] {
+        let value: any = found->get(name, null)
+        if value == null { continue }
+        // A hash is never taken as given, and never hashed a second time.
+        if hashForm(value) => throw refusal(name, "hashed")
+        let reply = service.call(["crypto.hashPassword", value])
+        if reply.code == "input" => throw refusal(name, "rule")
+        if not reply.ok or reply.values.length != 1 => throw {type: "Unavailable", message: "A hashed field could not be hashed. The service needs \"crypto\": true", code: reply.code}
+        found = found->set(name, reply.values[0])
+    }
+    return found
+}
+
+fn hashForm(value: any): bool => value->type() == "string" and value->startsWith("$argon2id$")
 
 // A deleted row is still in its table, so the database takes its ID. This SQL
 // holds while the row that an ID names is not a deleted one, and is empty for a
@@ -969,7 +1020,7 @@ fn refusal(path: string, code: string): map {
 export fn create(self: Model, values: Self.New): Self {
     let item = unfiltered(self)
     let asked = before(item, "saving", before(item, "creating", values))
-    let given = timed(item, owned(item, stored(item, asked)), ["created", "updated"], moment())
+    let given = sealed(item, timed(item, owned(item, stored(item, asked)), ["created", "updated"], moment()))
     let row = cells(item, given)
     let names = row->keys()->map(quoted)->join(", ")
     var slots = []
@@ -1090,6 +1141,13 @@ export fn save(self: Model, values: Self): Self {
     var given: map = untimed(item, values)
     let owner = ownerField(item)
     if owner != null { given = given->remove(owner) }
+    // A record holds the hash it was read with. Saving never writes a hashed
+    // field, so an old record cannot put an old password back.
+    for name in item.hashing ?? [] {
+        let value: any = opened(given->get(name, null))
+        if value != null and not hashForm(value) => throw {type: "ModelError", code: "hashed_field", message: "save does not change a hashed field. Change it with update", path: name}
+        given = given->remove(name)
+    }
     return edited(item, keyValue(item, values[item.key]), given)
 }
 
@@ -1098,6 +1156,7 @@ fn changed(item: Model, key: any, given: map): map {
     var values = given->remove(item.key)
     let updated: string? = (item.stamps ?? {})->get("updated", null)
     if not values->isEmpty() and updated != null and not values->has(updated) { values = values->set(updated, moment()) }
+    values = sealed(item, values)
     let row = cells(item, values)
     if row->isEmpty() { return only(item, key) ?? throw NotFound "No row with this key" }
     var updates = []
@@ -1358,7 +1417,7 @@ fn changing(item: Model, changes: map): map {
     if values->has(item.key) => throw ModelError "The key of a row cannot change"
     if values->isEmpty() => throw ModelError "Name at least one field"
     if not unchecked(item, values)->isEmpty() => throw ModelError "Name every field that a rule of the model reads"
-    values = timed(item, values, ["updated"], moment())
+    values = sealed(item, timed(item, values, ["updated"], moment()))
     let row = cells(item, values)
     var updates = []
     for name in row->keys() { updates = updates->push(quoted(name) + " = $" + (updates.length + 1)->toString()) }
@@ -2009,6 +2068,7 @@ fn sized(item: Model, node: map, depth: int): map {
     let name: string = node.field
     if not item.fields->has(name) => throw ModelError "Not a stored field"
     let value: any = node.value
+    if name in (item.hashing ?? []) and (value != null or node.op == "in") => throw ModelError "A hashed field is compared with null only. Read the row and verify the password"
     if item.fields[name] == Field.json and (value != null or node.op == "in") => throw ModelError "A list or map field is compared with null only"
     if node.op == "in" and value.length > 200 => throw ModelError "A list in a condition takes at most 200 values"
     return name in (item.hidden ?? []) and value != null and not value->isHidden() ? node->set("value", value->hide()) : node
