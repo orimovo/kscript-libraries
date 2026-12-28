@@ -9,6 +9,7 @@ catalogue would leave it out until after the release that should bring it.
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -146,6 +147,26 @@ def lists(cli):
         found = subprocess.run([str(Path(cli).resolve()), "lock", "main.kscript"], cwd=tmp, capture_output=True).returncode == 0
     if not found:
         print("Skipped: the list of further databases needs the next KScript release")
+    return found
+
+
+def names(cli):
+    """Whether this compiler knows that a model may name a further database."""
+    with tempfile.TemporaryDirectory() as tmp:
+        deps = {}
+        for slug in ("service", "sql", "orm"):
+            shutil.copytree(ROOT / "libraries" / f"kscript-{slug}", Path(tmp) / slug)
+            loosen(Path(tmp) / slug)
+            deps[f"kscript/{slug}"] = {"path": slug, "service": True}
+        deps["kscript/sql"]["databases"] = ["reports"]
+        (Path(tmp) / "kscript.json").write_text(json.dumps({"schemaVersion": 1, "dependencies": deps}), encoding="utf-8")
+        source = 'import "kscript/orm" as orm\norm Sale(database: "unlisted") { id: orm.Id }\necho 1\n'
+        (Path(tmp) / "main.kscript").write_text(source, encoding="utf-8")
+        run = lambda *words: subprocess.run([str(Path(cli).resolve()), *words], cwd=tmp, capture_output=True, text=True).stdout
+        run("lock", "main.kscript")
+        found = "KS_GRANT" in run("check", "main.kscript")
+    if not found:
+        print("Skipped: a model on a further database needs the next KScript release")
     return found
 
 

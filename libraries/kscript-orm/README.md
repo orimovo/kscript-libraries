@@ -67,6 +67,27 @@ Stock->find({shop: "north", item: 7})
 
 A key of several columns has 2 to 4 of them, each a number or a text. The model has no `orm.Id`, no relations and no `claim`, and no other model links to it.
 
+## A further database
+
+A model is in the database of `database` unless its header names one of [`databases`](../kscript-sql/README.md#another-database), which `kscript.json` lists:
+
+```text
+orm Sale(database: "reports") { id: orm.Id, total: int }
+```
+
+| | |
+| --- | --- |
+| Reads and writes | Every verb goes there, also in a `parallel` entry |
+| The name | Written as text in the header, and listed: else the program does not build |
+| Relations and references | Between models of one database only: `ModelError` |
+| Table names | Still unique over all models of the program |
+| ⚠️ `->atomic()` | Not there. A call in an atomic function throws `InTransaction` |
+| ⚠️ MySQL and MariaDB | `claim` and writes that need a transaction for their row throw `ModelError` |
+| ⚠️ One of several models | A field such as `Post.Id \| Video.Id` is for the database of `database` |
+| Needs | A KScript after 0.18.0 and the services of its release |
+
+Test: [named_model.py](../../tests/named_model.py).
+
 ## Hashed fields
 
 ```kscript

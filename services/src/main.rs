@@ -727,6 +727,8 @@ impl Services {
 fn read(fields: &[String]) -> Result<&[String], &'static str> {
     let listed = match fields {
         [op, ..] if op == "sql.query" || op == "http.wait" => true,
+        // The same read of a further database.
+        [op, _, inner, ..] if op == "sql.on" => inner == "sql.query",
         [op, method, rest @ ..]
             if ["http.request", "http.requestBytes", "http.start"].contains(&op.as_str()) =>
         {

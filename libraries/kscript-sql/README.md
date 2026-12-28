@@ -231,13 +231,14 @@ let found = reports->query("SELECT name, total FROM sales WHERE total > $1", par
 
 | | |
 | --- | --- |
-| Calls | `->query`, `->execute`, `->executeReturning`, `->transaction([..])`, with written SQL only, like the others |
+| Calls | `->query`, `->read`, `->execute`, `->executeReturning`, `->transaction([..])`, with written SQL only, like the others |
 | The name | Written in the program. A name from data fails to build with `KS_SQL` |
 | A name that is not in `"databases"` | `KS_GRANT` |
 | A listed name that is not in the settings | The reply has code `no_connection` |
 | ⚠️ `->atomic()` | Not yet. A call in an atomic function throws `InTransaction`, and nothing is saved |
-| ⚠️ `parallel` | Not yet. The compiler refuses `->query` in an entry |
-| Models and migrations | Not yet: they use the database of `database` |
+| `parallel` | `->read` only. The compiler refuses `->query` in an entry |
+| Models | [`orm Sale(database: "reports")`](../kscript-orm/README.md#a-further-database) |
+| Migrations | [`migration addSales(database: "reports")`](../kscript-database/README.md#a-further-database). `sql.migrate`, `verify`, `rollback`, `status` and `change` take `database:` |
 | Needs | `kscript-services` 0.1.0-rc.35 or later |
 
 ## Look at the tables
