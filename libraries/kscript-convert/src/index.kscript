@@ -814,6 +814,12 @@ fn latexCell(text: string): string {
         })->join("")
         at += 1000
     }
+    // After the end of a row, LaTeX takes these as an argument of it.
+    let first = safe->trim()->first()
+    if first == "[" or first == "*" {
+        let start = safe->indexOf(first)
+        return safe->slice(0, start) + "\{{first}\}" + safe->slice(start + 1)
+    }
     return safe
 }
 

@@ -318,6 +318,7 @@ testEncodesForAFileName()
 let priced = [{fruit: "a|b", price: 3}, {fruit: "*two*\nlines", price: null}]
 assert(formats.encode(priced, to: markdown) == "| fruit | price |\n| --- | --- |\n| a\\|b | 3 |\n| \\*two\\*<br>lines |  |\n")
 assert(formats.encode([["n", "x"], ["50% & $1_\{2\}\\"]], to: latex) == "\\begin\{tabular\}\{ll\}\n\\hline\nn & x \\\\\n\\hline\n50\\% \\& \\$1\\_\\\{2\\\}\\textbackslash\{\} &  \\\\\n\\hline\n\\end\{tabular\}\n")
+assert(formats.encode([["a"], ["[1]"], [" *x [y]"]], to: latex) == "\\begin\{tabular\}\{l\}\n\\hline\na \\\\\n\\hline\n\{[\}1] \\\\\n \{*\}x [y] \\\\\n\\hline\n\\end\{tabular\}\n")
 assert(formats.encode([], to: markdown) == "" and formats.encode([], to: latex) == "")
 assert(formats.encodeFor([["a"]], "t.MD") == "| a |\n| --- |\n" and formats.encodeFor([["a"]], "t.tex")->startsWith("\\begin"))
 var refused = ""
