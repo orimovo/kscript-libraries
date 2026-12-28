@@ -417,7 +417,16 @@ fn kept_to(item: Model, prefix: string, params: list): Clause {
     if name == null or item.everyone == true and item.acting == null { return {text: "", params: params} }
     if item.acting == null => throw ModelError "This model is owned. Use ownedBy(who), or anyOwner() for every row"
     let bound = params->push(item.acting)
-    return {text: prefix + quoted(name) + " = $" + bound.length->toString(), params: bound}
+    return {text: ownerIs(prefix + quoted(name), "$" + bound.length->toString()), params: bound}
+}
+
+// An owner is the same only byte for byte. MySQL and MariaDB may take another
+// case, an accent or a space at the end for the same text, as the collation of
+// a table says. The plain test stays, for its index.
+fn ownerIs(column: string, value: string): string {
+    let plain = column + " = " + value
+    if sql.dialect() != "mysql" { return plain }
+    return plain + " AND CAST(" + column + " AS BINARY) = CAST(" + value + " AS BINARY)"
 }
 
 // A relation of rows that keep to an owner keeps to the same one.
@@ -958,7 +967,8 @@ fn same_owner(item: Model, name: string, slot: string, params: list): Clause {
     let bound = params->push(item.acting)
     let who = "CAST($" + bound.length->toString() + " AS TEXT)"
     let mark = quoted(column)
-    let test = "(SELECT COUNT(*) FROM (SELECT " + who + " AS " + mark + ") AS fallback WHERE (SELECT CASE WHEN CAST(" + mark + " AS TEXT) = " + who + " THEN 1 ELSE 0 END FROM " + source(item, to["table"]) + " WHERE " + quoted(to["key"]) + " = " + slot + " LIMIT 1) = 1) = 1"
+    let held = "CAST(" + mark + " AS TEXT)"
+    let test = "(SELECT COUNT(*) FROM (SELECT " + who + " AS " + mark + ") AS fallback WHERE (SELECT CASE WHEN " + ownerIs(held, who) + " THEN 1 ELSE 0 END FROM " + source(item, to["table"]) + " WHERE " + quoted(to["key"]) + " = " + slot + " LIMIT 1) = 1) = 1"
     return {text: test, params: bound}
 }
 

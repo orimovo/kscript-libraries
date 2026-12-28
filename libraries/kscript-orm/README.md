@@ -633,6 +633,7 @@ The same models work on a `mysql://` or `mariadb://` [database](../kscript-sql/R
 - `create`, `update` and `claim` write and then read the row back as one `atomic` change, as neither server returns every row it writes.
 - A unique email field ignores letter case by the way its column compares, so every comparison of it does.
 - `ignoreCase` in a condition folds A to Z, as elsewhere.
+- An owner of `ownedBy` is compared byte for byte, whatever the collation of the table.
 - A sum too large for an `int` throws `Unavailable`, as elsewhere. A `rule` of a field that a deleted row changes or removes is checked by the model and not by the table.
 - A statement that changes tables is saved at once: see [what a failed migration leaves](../kscript-sql/README.md#mysql-and-mariadb).
 

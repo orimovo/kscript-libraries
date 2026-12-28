@@ -13,3 +13,9 @@ Checked on MariaDB 11 and MySQL 8.4, with `cargo test mysql -- --ignored` and th
 The program grows by about 3.2 MB on Linux x64.
 
 `tests/migration.py` takes `KSCRIPT_TEST_MYSQL` for the whole migration suite. Run by hand on MariaDB 11.8 and MySQL 8.4.
+
+From `kscript-services` 0.1.0-rc.49, release note: on MySQL and MariaDB, hand-written SQL that makes a text safe by doubling its quotes is no longer safe, as a backslash starts an escape there. Bind values.
+
+Owners (`orm.Owned`) are compared byte for byte, and the tables and sessions use collations without padding. Before that, `bob `, and on a create also `BOB` and `bób`, passed for `bob`.
+
+On MySQL and MariaDB, what an `->atomic()` function reads stays locked until it ends, and `claim` gives each row to one caller. Versions before 0.1.0-rc.49 did not keep this for reads made before the first write. The service turns MariaDB's `innodb_snapshot_isolation` off, so that a writer waits for another one, as on MySQL and PostgreSQL, and is not refused.

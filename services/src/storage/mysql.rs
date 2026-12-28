@@ -137,6 +137,23 @@ fn nearest(addresses: &[IpAddr]) -> Result<Vec<IpAddr>> {
 
 /// Also gives the address that answered, when the server has a name.
 async fn connect(opts: Opts, near: Option<(String, u16)>) -> Result<(Conn, Option<IpAddr>)> {
+    let (mut conn, address) = reach(opts, near).await?;
+    // Text that the session brings compares as the tables do: see `words`.
+    let version: Option<String> = conn.query_first("SELECT VERSION()").await.map_err(error)?;
+    let collation = words::meet(&version.ok_or(UNAVAILABLE)?);
+    let names = format!("SET NAMES utf8mb4 COLLATE {collation}");
+    conn.query_drop(names).await.map_err(error)?;
+    // MariaDB 11.6 and later refuse to change a row that another one changed
+    // while the statement waited, where MySQL and PostgreSQL wait and go on.
+    // Reads in a transaction lock their rows, so nothing is lost without it.
+    // An older server does not know the setting and works this way already.
+    let _ = conn
+        .query_drop("SET SESSION innodb_snapshot_isolation = OFF")
+        .await;
+    Ok((conn, address))
+}
+
+async fn reach(opts: Opts, near: Option<(String, u16)>) -> Result<(Conn, Option<IpAddr>)> {
     let name = opts.ip_or_hostname().trim_matches(['[', ']']).to_owned();
     let said = |e: Error| {
         super::said::keep(&e.to_string());
@@ -774,7 +791,10 @@ impl Levels for Mysql {
         let seconds = limit.as_secs() + 2;
         self.control(&format!("SET SESSION wait_timeout = {seconds}"))?;
         self.control("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")?;
-        self.control("START TRANSACTION")
+        // The tables' engine has to be in the transaction before a savepoint
+        // is made. Undoing one that is older undoes the whole transaction in
+        // the engine, with the locks of the reads before it.
+        self.control("START TRANSACTION WITH CONSISTENT SNAPSHOT")
     }
 
     fn commit(&mut self) -> Result<()> {

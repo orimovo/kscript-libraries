@@ -7,10 +7,38 @@
 //! - `a IS NOT DISTINCT FROM b`.
 //! - `INSERT INTO t DEFAULT VALUES`.
 //! - `ORDER BY x DESC NULLS LAST`.
+//! - `utf8mb4_bin` and `utf8mb4_general_ci`, which take a space at the end for
+//!   nothing and, the second, `é` for `e`. Each server has names of its own for
+//!   the collations that do neither.
 //!
 //! Quoted text, quoted names and comments stay as they are.
 use super::{BIND, Result, Value};
+use std::cell::Cell;
 use std::ops::Range;
+
+thread_local! {
+    /// The session of this worker is with MariaDB.
+    static MARIA: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The collation that compares text byte for byte, and as SQLite's `NOCASE`
+/// and `lower()` do, on the server that `version` names.
+pub(super) fn meet(version: &str) -> &'static str {
+    MARIA.set(version.contains("MariaDB"));
+    collation("utf8mb4_bin").unwrap_or_default()
+}
+
+fn collation(written: &str) -> Option<&'static str> {
+    let maria = MARIA.get();
+    if written.eq_ignore_ascii_case("utf8mb4_bin") {
+        Some(if maria { "utf8mb4_nopad_bin" } else { "utf8mb4_0900_bin" })
+    } else if written.eq_ignore_ascii_case("utf8mb4_general_ci") {
+        let folded = "utf8mb4_uca1400_nopad_as_ci";
+        Some(if maria { folded } else { "utf8mb4_0900_as_ci" })
+    } else {
+        None
+    }
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -136,7 +164,12 @@ fn changes(text: &Text<'_>) -> Vec<(Range<usize>, String)> {
     let span = |from: usize, to: usize| text.tokens[from].at.start..text.tokens[to].at.end;
     let mut changes = Vec::new();
     for index in 0..text.tokens.len() {
-        if text.says(index, "AS") {
+        let token = &text.tokens[index];
+        if token.kind == Kind::Word
+            && let Some(name) = collation(&text.text[token.at.clone()])
+        {
+            changes.push((token.at.clone(), name.to_owned()));
+        } else if text.says(index, "AS") {
             for (words, name) in [
                 (&["BIGINT", ")"][..], "SIGNED"),
                 (&["DOUBLE", "PRECISION", ")"], "DOUBLE"),
@@ -281,6 +314,21 @@ mod tests {
             ("SELECT $99999999999999999999", &args[..1]),
         ] {
             assert_eq!(said(text, args).unwrap_err(), BIND, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_collation_has_the_name_of_the_server() {
+        let text = "a TEXT COLLATE utf8mb4_bin, b TEXT COLLATE utf8mb4_general_ci, 'utf8mb4_bin'";
+        for (version, bin, folded) in [
+            ("8.4.0", "utf8mb4_0900_bin", "utf8mb4_0900_as_ci"),
+            ("11.8.2-MariaDB", "utf8mb4_nopad_bin", "utf8mb4_uca1400_nopad_as_ci"),
+        ] {
+            assert_eq!(meet(version), bin);
+            assert_eq!(
+                said(text, &[]).unwrap().0,
+                format!("a TEXT COLLATE {bin}, b TEXT COLLATE {folded}, 'utf8mb4_bin'")
+            );
         }
     }
 

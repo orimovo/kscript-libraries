@@ -184,6 +184,22 @@ fn statements_and_transactions_on_a_server() {
         ["1"]
     );
 
+    // What a transaction read first stays locked until it ends, so two that
+    // read one row and then write it do not both win.
+    for read in [
+        "SELECT price FROM ksql_things WHERE name = 'one' FOR UPDATE",
+        "SELECT price FROM ksql_things WHERE name = 'one'",
+    ] {
+        call(&mut db, &["sql.begin", "10000"]).unwrap();
+        call(&mut db, &["sql.query", read, "0"]).unwrap();
+        assert_eq!(
+            call(&mut other, &["sql.execute", price, "0"]).unwrap_err(),
+            "sql_busy",
+            "{read}"
+        );
+        call(&mut db, &["sql.undo", "1"]).unwrap();
+    }
+
     // A session lock does not outlive the read that took it.
     let lock = "SELECT GET_LOCK('ksql', 0) AS got";
     assert_eq!(

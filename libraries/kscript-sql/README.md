@@ -56,7 +56,7 @@ From `kscript-services` 0.1.0-rc.46, `database` can be a `mysql://` or `mariadb:
 `query`, `execute`, `executeReturning`, `transaction`, `atomic`, the migration functions, `dialect` (which answers `mysql` for both), `tables`, `columns`, `indexes` and `references` work, and so do [`kscript/migration`](../kscript-migration/README.md#mysql-and-mariadb), `kscript db` and [`kscript/orm`](../kscript-orm/README.md#mysql-and-mariadb). `describe`, `kscript db adopt` and `databasePasswordFile` do not yet.
 
 - Bind with `$1`, `$2` as on the others. `?` works too.
-- ⚠️ A backslash in quoted SQL text starts an escape, as MySQL has it. Bind such text instead.
+- ⚠️ A backslash in quoted SQL text starts an escape, as MySQL has it. SQL that you build by doubling quotes, which was enough before `kscript-services` 0.1.0-rc.49, is no longer safe here. Bind the value.
 - A session uses `ANSI` mode, so `"name"` quotes a name and `||` joins text. Values that do not fit are refused, and times are UTC.
 - `executeReturning` needs MariaDB, for `INSERT` and `DELETE`. MariaDB has no `UPDATE ... RETURNING`, and MySQL has no `RETURNING` at all.
 - A statement has 5 seconds. One that takes longer ends its session on the server.
@@ -65,7 +65,7 @@ From `kscript-services` 0.1.0-rc.46, `database` can be a `mysql://` or `mariadb:
 - Without TLS a password reaches this machine only, or with `privateNetwork` a name or address of a private network. `databaseCa` means TLS that trusts that authority and no other, and checks the host name. The address takes no settings after `?`.
 - ⚠️ With `privateNetwork` and no TLS, somebody on that network can take the password itself, not only read what is sent.
 - ⚠️ Compare text with text. MySQL compares a text column with a number or `false` as numbers, so `name = 0` matches most rows. Check the type of a value before you bind it.
-- ⚠️ A column compares as its collation says, which by default ignores letter case, accents and spaces at the end. Give a column of tokens and codes a binary collation, such as `utf8mb4_bin`. `kscript/migration` does.
+- ⚠️ A column compares as its collation says, which by default ignores letter case, accents and spaces at the end. A session here, and the tables of `kscript/migration` and `kscript/orm`, compare byte for byte: `utf8mb4_bin` in your own SQL means the collation of the server that keeps a space at the end (`utf8mb4_nopad_bin` or `utf8mb4_0900_bin`). A table from elsewhere keeps its own. MariaDB needs 10.10 or later.
 
 MySQL and MariaDB save each statement that changes tables at once, so a migration is not one change there:
 
