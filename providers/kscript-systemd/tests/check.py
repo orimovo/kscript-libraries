@@ -263,8 +263,8 @@ def rotation(receiver, folder, policy):
     following.write_text(f"DATABASE_PASSWORD={other}\n")
     with patch.object(receiver.subprocess, "run") as run:
         receiver.change_password(named)
-        given = run.call_args.kwargs["input"].decode()
-        assert "PASSWORD 'SCRAM-SHA-256$4096:" in given and other not in given
+        sent = run.call_args.kwargs["input"].decode()
+        assert "PASSWORD 'SCRAM-SHA-256$4096:" in sent and other not in sent
     following.unlink()
 
     def stored(path):
