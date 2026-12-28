@@ -4,6 +4,7 @@ import io
 import zipfile
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -18,6 +19,26 @@ import pr_native
 
 
 class Native(unittest.TestCase):
+    def test_companion_producers_and_consumers_pair_every_profile(self):
+        prebuild = (ROOT / ".github/workflows/prebuild.yml").read_text().split("\n  native:\n")[1]
+        workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
+        full = workflow.split("\n  companions:\n")[1].split("\n  host:\n")[0]
+        pairs = [(os_name, platform, role)
+                 for os_name, platform in (("ubuntu-24.04-arm", "linux-arm64"), ("macos-15", "macos-arm64"),
+                                           ("macos-15-intel", "macos-x64"), ("windows-2022", "windows-x64"),
+                                           ("windows-11-arm", "windows-arm64")) for role in ("build", "test")]
+        self.assertCountEqual(re.findall(r"os: ([^,]+), platform: ([^,]+), task: (\w+) }", full), pairs)
+        self.assertCountEqual(re.findall(r"os: ([^,]+), platform: ([^,]+), role: (build|test|all) }", prebuild),
+                              pairs + [("ubuntu-24.04", "linux-x64", task) for task in ("build", "test")])
+        for _, platform, _ in pairs:
+            self.assertCountEqual(pr_native.files("build", platform) + pr_native.files("test", platform),
+                                  pr_native.files("all", platform))
+        # shared-key supersedes key in rust-cache. Match the names written by the main jobs.
+        self.assertIn("format('{0}-companions', matrix.platform)", prebuild)
+        self.assertIn("'linux-x64-companion-linux'", prebuild)
+        self.assertIn("if: matrix.task != 'test'\n        uses: actions/upload-artifact@", full)
+        self.assertIn("companions", workflow.split("\n  programs:\n")[1].splitlines()[0])
+
     def test_role_platform_flags_and_sdk_bound(self):
         with patch.object(pr_native, "read", return_value="version") as read:
             key = pr_native.key("test", "macos-x64")
@@ -248,7 +269,9 @@ if [ "${PWD##*/}" = "$FAIL" ]; then exit 8; fi
             for fail in ("", "services", "registry"):
                 env = dict(os.environ, PLATFORM="windows-arm64", RUNNER_OS="Windows",
                            NATIVE_MODE="restored", FAIL=fail, PATH="/usr/bin:/bin")
-                result = subprocess.run(["bash", ROOT / "tools/companions.sh"], env=env, cwd=root,
+                script = ROOT / "tools/companions.sh"
+                subprocess.run(["bash", script, "build"], env=env, cwd=root, check=True, timeout=10)
+                result = subprocess.run(["bash", script, "test"], env=env, cwd=root,
                                         capture_output=True, timeout=10)
                 self.assertEqual(result.returncode, 8 if fail else 0)
                 if not fail:
