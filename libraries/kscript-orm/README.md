@@ -628,7 +628,7 @@ Tested on SQLite and PostgreSQL 17 with `python3 -B tests/storage.py KSCRIPT SER
 
 ## MySQL and MariaDB
 
-The same models work on a `mysql://` or `mariadb://` [database](../kscript-sql/README.md#mysql-and-mariadb). Needs `kscript-services` 0.1.0-rc.46. What differs:
+The same models work on a `mysql://` or `mariadb://` [database](../kscript-sql/README.md#mysql-and-mariadb). Needs `kscript-services` 0.1.0-rc.48. What differs:
 
 - `create`, `update` and `claim` write and then read the row back as one `atomic` change, as neither server returns every row it writes.
 - A unique email field ignores letter case by the way its column compares, so every comparison of it does.
