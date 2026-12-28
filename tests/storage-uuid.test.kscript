@@ -1,0 +1,35 @@
+import "kscript/sql" as sql
+import "kscript/orm" as orm
+import "kscript/migration" as migration
+import "kscript/database" as database
+
+// Links to a model whose key is a uuid that the program gives.
+orm Country { id: orm.Uuid, name: string, cities: orm.HasMany<City> }
+orm City { id: orm.Id, name: string, country_id: Country.Id, country: orm.BelongsTo<Country>, tags: orm.ManyToMany<Tag> }
+orm Tag { id: orm.Uuid, word: string }
+
+let plan = [database.tables([Country, City, Tag])]
+assert(database.migrate(plan) == 1)
+let france = Country->create(id: "7f2c0b54-6a0e-4a3b-9a1e-0d3c5b6a7f10", name: "France")
+let italy = Country->create(id: "3b9a1d22-91f4-4c0b-8f4a-5c2e7d9b1a44", name: "Italy")
+let big = Tag->create(id: "c1a7e6f0-2222-4f7a-9c0d-1234567890ab", word: "big")
+let paris = City->create(name: "Paris", country_id: france.id)
+City->create(name: "Lyon", country_id: france.id)
+City->create(name: "Rome", country_id: italy.id)
+
+assert(Country->find(italy.id)?.name == "Italy")
+let found = Country->with([.cities])->find(france.id) ?? throw NotFound "No country"
+assert(found.cities->all().length == 2)
+assert(City->with([.country])->find(paris.id)?.country?.item?.name == "France")
+assert(City->where(country_id: italy.id)->count() == 1)
+assert(City->where(.country_id == france.id)->count() == 2)
+assert(City->link(paris.id, .tags, big.id))
+let shown = City->with([.tags])->find(paris.id) ?? throw NotFound "No city"
+assert(shown.tags->all().length == 1)
+// A link to a row that is not there is refused.
+let gone: Country.Id = "00000000-0000-0000-0000-000000000000"
+var refused = ""
+try { City->create(name: "Nowhere", country_id: gone) } catch Validation as problem { refused = problem.message }
+assert(refused != "")
+assert(sql.rollback(migration.plan(plan, sql.dialect())).ok)
+echo "storage passed"

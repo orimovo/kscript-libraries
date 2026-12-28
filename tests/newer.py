@@ -74,6 +74,25 @@ def works(cli):
     return found
 
 
+KEYED = """import "./library.kscript" as model
+model Country { id: model.Uuid, name: string }
+let at: Country.Id = "7f2c0b54-6a0e-4a3b-9a1e-0d3c5b6a7f10"
+echo at
+"""
+
+
+def keys(cli):
+    """Whether this compiler gives a model with a `Uuid` key its own ID."""
+    with tempfile.TemporaryDirectory() as tmp:
+        library = LIBRARY + "export type Uuid with [string] { min: 36, max: 36 }\n"
+        for name, source in (("library.kscript", library), ("main.kscript", KEYED)):
+            (Path(tmp) / name).write_text(source, encoding="utf-8")
+        found = subprocess.run([str(Path(cli).resolve()), "check", "main.kscript"], cwd=tmp, capture_output=True).returncode == 0
+    if not found:
+        print("Skipped: a uuid key needs the next KScript release")
+    return found
+
+
 CHECKS = """export interface Model { asked: bool }
 export interface FieldType { name: string, nullable: bool, refinement: string?, default: any, fits?: fn(any): bool }
 export fn block(name: string): Model => {asked: false}

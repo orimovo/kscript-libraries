@@ -14,7 +14,7 @@ check_server() {
   local name=$1 port=$2 url=$3 script file option entry
   local -a scripts
   scripts=(tests/claim_race.py tests/migration.py tests/storage.py)
-  for entry in atomic checked claim compared dates email everyday fake fields hashed hooks many model native queries relations search stamps tables targets where worked; do
+  for entry in atomic checked claim compared dates email everyday fake fields hashed hooks many model native queries relations search stamps tables targets uuid where worked; do
     scripts+=("tests/storage.py --entry storage-$entry.test.kscript")
   done
   for script in "${scripts[@]}"; do

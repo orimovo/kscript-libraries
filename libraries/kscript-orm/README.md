@@ -29,6 +29,7 @@ Follow the [SQL setup](../kscript-sql/README.md) first, and give the program ser
 | In the block | Meaning |
 | --- | --- |
 | `id: orm.Id` | The database numbers the row. `create` takes no ID and gives the row back with it |
+| `id: orm.Uuid` | You give the key, a uuid in small letters, to `create`. `Country.Id` then links to the model as it does for `orm.Id`. ⚠️ Needs a KScript release later than 0.18.0 |
 | `int`, `float`, `bool`, `string`, `email`, `uuid`, `slug` | A column. A type of your own, or an enum of text, works too |
 | `money`, `handle`, `ip`, `cidr`, `mac`, `semver`, `hex`, `port`, `duration` | See [money and other types](#money-and-other-types) |
 | `price: float?` | May be null |
