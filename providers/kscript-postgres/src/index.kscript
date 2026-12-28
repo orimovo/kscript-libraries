@@ -23,11 +23,13 @@ export fn block(
 
 export fn settings(target: Environment, local: bool = true): map {
     let db = checked(target)
-    let connection = {
-        driver: "postgres", host: local ? "127.0.0.1" : "postgres", port: local ? db.port : 5432,
-        database: db.database, username: db.user, password: {env: db.passwordEnv}
+    // `PASSWORD` is for the operator to fill in, in a file that stays private.
+    if local { return {database: "postgres://{db.user}:PASSWORD@127.0.0.1:{db.port}/{db.database}"} }
+    // Beside the program the password is a mounted file and the server has no TLS.
+    return {
+        database: "postgres://{db.user}@postgres:5432/{db.database}",
+        databasePasswordFile: "/run/secrets/{db.passwordEnv}", privateNetwork: true
     }
-    return {database: {connections: {main: connection}}}
 }
 
 export fn deploy(name: string, target: Environment): map {

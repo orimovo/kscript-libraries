@@ -14,4 +14,6 @@ Set `port` to change the published port (default 3306). The `mysql` connection u
 
 The image must provide `healthcheck.sh --connect --innodb_initialized`. Data persists at `/var/lib/mysql` in a named volume. Initialization settings apply to an empty volume. Review existing users and rotate credentials separately for an existing installation.
 
+`settings` gives the lines of `kscript-services.json` for this server. On this machine that is `database`, where you write the password over `PASSWORD` or take it out and name a [password file](../../services/README.md#a-password-in-a-file). With `local: false` the address has no password, `databasePasswordFile` names the mounted file and `privateNetwork` is on. ⚠️ `kscript-services` does not speak to MySQL or MariaDB yet, and refuses a `mysql://` address.
+
 `deploy` checks the selected name and returns the Docker Compose arguments and input. No credentials are read and no process runs. For automatic discovery, copy the import and bare `environment { ... }` block to `environments/staging.kscript`. Omit `let target =` and the calls after the block. See the [shared contract](../../libraries/kscript-service-plan/README.md) for grants, loopback ports, network settings and test commands.

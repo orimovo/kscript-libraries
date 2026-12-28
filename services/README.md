@@ -37,7 +37,7 @@ Create `kscript-services.json` alongside that executable. Use a private director
 
 | Property | Authority |
 | --- | --- |
-| `database` | [SQL](../libraries/kscript-sql/README.md) and [typed models](../libraries/kscript-orm/README.md) for a private SQLite file or PostgreSQL role |
+| `database` | [SQL](../libraries/kscript-sql/README.md) and [typed models](../libraries/kscript-orm/README.md) for a private SQLite file or PostgreSQL role. [MySQL and MariaDB](../libraries/kscript-sql/README.md#mysql-and-mariadb) take statements, migrations and `kscript db` so far, not typed models |
 | `databaseCa` | Certificate authority for [PostgreSQL over TLS](../libraries/kscript-sql/README.md), required for any host other than loopback, or a `privateNetwork` |
 | `logDatabaseErrors` | Set to true to write [what the database said](#see-what-the-database-said) to a file. Off by default. ⚠️ Rows and values can appear in it |
 | `databasePasswordFile`, `identityPasswordFile`, `jobsPasswordFile`, `redisPasswordFile` | The [file with the password](#a-password-in-a-file) of that address. In `shared` it is `passwordFile` |
@@ -61,7 +61,7 @@ Create `kscript-services.json` alongside that executable. Use a private director
 | `shared` | [Cache, locks and limits](#share-state-between-workers) shared by all workers, in its own SQLite file, in PostgreSQL or in Redis |
 | `redis` | [Values, counters and lists](../libraries/kscript-redis/README.md) in Redis or Valkey. With `"scripts": true` also [scripts of your own](../libraries/kscript-redis/README.md#scripts-of-your-own), which reach every key. Then every script the program or any package with a service grant sends runs, also one built at run time |
 | `databases`, `redisNamed`, `jobsNamed` | [Further connections by name](#further-connections) |
-| `privateNetwork` | Set to true to allow Redis and PostgreSQL without TLS on private addresses as well as this machine, such as on a container network |
+| `privateNetwork` | Set to true to allow Redis, PostgreSQL, MySQL and MariaDB without TLS on private addresses as well as this machine, such as on a container network. From 0.1.0-rc.46 a name in `origins` or a bucket’s `origin` may also be asked over plain HTTP, when it resolves to such addresses only. ⚠️ Anybody on that network can read what is sent. To ask a server that these rules refuse, the application, not this file, names the bucket or the exact origin in [`allowPlainHttp`](https://github.com/orimovo/kscript-lang/blob/main/docs/security.md#optional-service-processes) of its `kscript.json`. It takes a KScript release later than 0.18.0 |
 | `origins` | Array of exact [HTTP client origins](../libraries/kscript-client/README.md) |
 | `anyPublicOrigin` | Set to true to let `kscript/client` call [any public HTTPS address](#call-any-public-address). Off by default |
 | `proxy` | [Proxy](#send-requests-through-a-proxy) of `kscript/client`, with `proxyAuthFile` or `proxyAuthEnv` for its sign-in |
@@ -365,7 +365,7 @@ From 0.1.0-rc.33 the provider signs requests to an S3-compatible server for [ksc
 
 | Setting | Meaning |
 | --- | --- |
-| `origin` | HTTPS, or plain HTTP to a numeric address of this machine. It does not need to be in `origins` |
+| `origin` | HTTPS, or plain HTTP to a numeric address of this machine, or to a name on a `privateNetwork`. It does not need to be in `origins` |
 | `bucket` | The one bucket of this entry |
 | `region` | Default `us-east-1`. `auto` for Cloudflare R2 |
 | `keyId` | The access key id |

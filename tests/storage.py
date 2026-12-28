@@ -153,6 +153,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if not newer.understands(args.kscript.resolve(strict=True)):
         raise SystemExit
+    if args.entry == "storage-compared.test.kscript" and not newer.compares(args.kscript.resolve(strict=True)):
+        raise SystemExit
     if args.entry == "storage-checked.test.kscript" and not newer.checks(args.kscript.resolve(strict=True)):
         raise SystemExit
     with tempfile.TemporaryDirectory() as tmp:

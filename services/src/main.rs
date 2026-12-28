@@ -380,10 +380,14 @@ impl Services {
             true if c.database.is_none() => return Err("configuration"),
             true => Some(storage::Log::open(c.database_log.into())?),
         };
+        // `allowPlainHttp` of the application. The host alone sets this name.
+        let plain: Vec<String> = std::env::var("KSCRIPT_ALLOW_PLAIN_HTTP")
+            .map(|listed| listed.lines().map(str::to_owned).collect())
+            .unwrap_or_default();
         let client = if c.origins.is_empty() && !c.any_public_origin && c.proxy.is_none() {
             None
         } else {
-            let mut client = client::Client::open(&c.origins)?;
+            let mut client = client::Client::open_in(&c.origins, c.private_network, &plain)?;
             if let Some(address) = &c.proxy {
                 client = client.through(address, sign_in)?;
             }
@@ -457,7 +461,10 @@ impl Services {
             databases,
             redis_named,
             jobs_named,
-            buckets: c.buckets.map(bucket::Buckets::open).transpose()?,
+            buckets: c
+                .buckets
+                .map(|buckets| bucket::Buckets::open(buckets, c.private_network, &plain))
+                .transpose()?,
             identity,
             oidc,
             mail,
