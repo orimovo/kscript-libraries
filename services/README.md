@@ -37,7 +37,7 @@ Create `kscript-services.json` alongside that executable. Use a private director
 
 | Property | Authority |
 | --- | --- |
-| `database` | [SQL](../libraries/kscript-sql/README.md) and [typed models](../libraries/kscript-orm/README.md) for a private SQLite file or PostgreSQL role. [MySQL and MariaDB](../libraries/kscript-sql/README.md#mysql-and-mariadb) take statements, migrations and `kscript db` so far, not typed models |
+| `database` | [SQL](../libraries/kscript-sql/README.md) and [typed models](../libraries/kscript-orm/README.md) for a private SQLite file or PostgreSQL role. [MySQL and MariaDB](../libraries/kscript-sql/README.md#mysql-and-mariadb) take statements, migrations, `kscript db` and typed models |
 | `databaseCa` | Certificate authority for [PostgreSQL over TLS](../libraries/kscript-sql/README.md), required for any host other than loopback, or a `privateNetwork` |
 | `logDatabaseErrors` | Set to true to write [what the database said](#see-what-the-database-said) to a file. Off by default. ⚠️ Rows and values can appear in it |
 | `databasePasswordFile`, `identityPasswordFile`, `jobsPasswordFile`, `redisPasswordFile` | The [file with the password](#a-password-in-a-file) of that address. In `shared` it is `passwordFile` |

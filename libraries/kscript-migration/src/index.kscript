@@ -403,8 +403,14 @@ fn keyed(column: map): bool {
 fn held(table: map, column: map): map {
     var names = table->get("keys", [])
     for list in table->get("unique", []) { names = append(names, list) }
-    for item in table->get("indexes", []) { names = append(names, item.columns) }
-    return column->set("keyed", column.name in names or column.unique or column.fallback == true or column.references != "")
+    var folded = []
+    for item in table->get("indexes", []) {
+        names = append(names, item.columns)
+        folded = append(folded, item->get("lower", []))
+    }
+    let found = column->set("keyed", column.name in names or column.unique or column.fallback == true or column.references != "")
+    // An index over lower() makes the column compare without regard to case.
+    return column.name in folded ? found->set("ignoreCase", true) : found
 }
 
 // MySQL indexes no long text, so a text column is a short one while a key or an
@@ -417,11 +423,14 @@ fn retyped(op: map, state: map, next: map, short: bool): list<string> {
         if old == null or old?.raw == true or table.raw == true { continue }
         let before: map = old ?? {}
         for column in table.columns {
-            if column.kind != "text" or not has(before, column.name) { continue }
+            if not (column.kind in ["text", "string"]) or not has(before, column.name) { continue }
             if op.kind == "change" and op.table == name and op.column.name == column.name { continue }
-            let was: map = before.columns[at(before, column.name)]
+            let old = held(before, before.columns[at(before, column.name)])
             let now = held(table, column)
-            if keyed(held(before, was)) == keyed(now) or keyed(now) != short { continue }
+            if definition(name, old, "mysql") == definition(name, now->set("name", old.name), "mysql") { continue }
+            // What an index is about to need runs before the step, and the rest after.
+            let needs = (keyed(now) and not keyed(old)) or (now->get("ignoreCase", false) and not old->get("ignoreCase", false))
+            if needs != short { continue }
             result = result->push("ALTER TABLE {quoted(name)} MODIFY COLUMN {definition(name, now, "mysql")}")
         }
     }
@@ -452,6 +461,14 @@ fn definition(table: string, column: map, dialect: Dialect): string {
     return text
 }
 
+// The rule of a column that MySQL takes. It takes none on a column that a
+// deleted row changes or removes. Such a value is the key of a row that is
+// there, or none.
+fn ruled(column: map): string {
+    let moved = column->get("references", "") != "" and column->get("onDelete", "restrict") != "restrict"
+    return moved ? "" : column->get("check", "")
+}
+
 // The constraints of one column on MySQL, which reads a rule that stands
 // beside a column in no version or in part.
 fn rules(table: string, column: map): list<string> {
@@ -459,7 +476,7 @@ fn rules(table: string, column: map): list<string> {
     if column.kind in ["id", "numbered"] { return result }
     let name = quoted(column.name)
     if column.unique { result = result->push("CONSTRAINT {quoted(table + "_" + column.name + "_key")} UNIQUE ({name})") }
-    if column->get("check", "") != "" { result = result->push("CONSTRAINT {quoted(table + "_" + column.name + "_check")} CHECK (" + column.check + ")") }
+    if ruled(column) != "" { result = result->push("CONSTRAINT {quoted(table + "_" + column.name + "_check")} CHECK (" + column.check + ")") }
     if column.references != "" and not column->get("late", false) {
         result = result->push("CONSTRAINT {quoted(table + "_" + column.name + "_fkey")} FOREIGN KEY ({name}) REFERENCES {target(column)}")
     }
@@ -516,11 +533,12 @@ fn indexes(table: string, columns: list): list<string> {
 }
 
 // MySQL names the table of an index that goes.
-fn dropped(name: string, dialect: Dialect, state: map): string {
+fn dropped(name: string, dialect: Dialect, state: map, known: string): string {
     if dialect != "mysql" { return "DROP INDEX {quoted(name)}" }
     for table, about in state {
         if not about.indexes->filter(fn(item: map): bool => item.name == name)->isEmpty() { return "DROP INDEX {quoted(name)} ON {quoted(table)}" }
     }
+    if known != "" { return "DROP INDEX {quoted(name)} ON {quoted(known)}" }
     throw MigrationError "On MySQL this step needs to know the table of the index, and no step before it says so. Use statement()"
 }
 
@@ -533,10 +551,13 @@ fn createIndex(op: map): string {
 fn createTable(name: string, op: map, dialect: Dialect): string {
     var parts = []
     let keys: list<string> = op->get("keys", [])
+    var folded = []
+    for item in op->get("indexes", []) { folded = append(folded, item->get("lower", [])) }
     var looked = keys
     for names in op->get("unique", []) { looked = append(looked, names) }
     for item in op->get("indexes", []) { looked = append(looked, item.columns) }
-    let columns: list = op.columns->map(fn(column: map): map => column.name in looked ? column->set("keyed", true) : column)
+    var columns: list = op.columns->map(fn(column: map): map => column.name in looked ? column->set("keyed", true) : column)
+    if dialect == "mysql" { columns = columns->map(fn(column: map): map => column.name in folded ? column->set("ignoreCase", true) : column) }
     for column in columns { parts = parts->push(definition(name, column, dialect)) }
     if not keys->isEmpty() { parts = parts->push("PRIMARY KEY (" + listed(keys) + ")") }
     for names in op->get("unique", []) { parts = parts->push("UNIQUE (" + listed(names) + ")") }
@@ -838,10 +859,10 @@ fn modified(op: map, table: map, old: map, new: map): list {
     if op.column->has("fill") { result = result->push("UPDATE {quoted(op.table)} SET {quoted(name)} = {literal(op.column.fill)} WHERE {quoted(name)} IS NULL") }
     let points = target(old->set("references", "x")) + old.references != target(new->set("references", "x")) + new.references
     if points and old.references != "" { result = result->push(alter(op, "DROP FOREIGN KEY {quoted(old.foreignName)}")) }
-    if old.check != new.check and old.check != "" { result = result->push(alter(op, unnamed(old.checkName))) }
+    if ruled(old) != ruled(new) and ruled(old) != "" { result = result->push(alter(op, unnamed(old.checkName))) }
     let same = definition(op.table, old->set("unique", false), "mysql") == definition(op.table, new->set("unique", false), "mysql")
     if not same { result = result->push(alter(op, "MODIFY COLUMN {definition(op.table, new, "mysql")}")) }
-    if old.check != new.check and new.check != "" { result = result->push(alter(op, "ADD CONSTRAINT {quoted(new.checkName)} CHECK ({new.check})")) }
+    if ruled(old) != ruled(new) and ruled(new) != "" { result = result->push(alter(op, "ADD CONSTRAINT {quoted(new.checkName)} CHECK ({new.check})")) }
     if new.unique and not old.unique { result = result->push(alter(op, "ADD CONSTRAINT {quoted(new.uniqueName)} UNIQUE ({quoted(name)})")) }
     if points and new.references != "" { result = result->push(alter(op, "ADD CONSTRAINT {quoted(new.foreignName)} FOREIGN KEY ({quoted(name)}) REFERENCES {target(new)}")) }
     if op.column.index and not indexedBy(table, name) { result = result->push(createIndex(plainIndex(op.table, name))) }
@@ -899,7 +920,7 @@ fn dropping(op: map, dialect: Dialect, state: map, next: map, up: bool): list {
         // MySQL keeps a column that a rule of the table still reads.
         var first = []
         if column.references != "" { first = first->push(alter(op, "DROP FOREIGN KEY {quoted(column.foreignName)}")) }
-        if column.check != "" { first = first->push(alter(op, unnamed(column.checkName))) }
+        if ruled(column) != "" { first = first->push(alter(op, unnamed(column.checkName))) }
         return append(first, plain)
     }
     if dialect == "postgres" or table == null or table?.raw == true { return plain }
@@ -916,7 +937,7 @@ fn dropping(op: map, dialect: Dialect, state: map, next: map, up: bool): list {
 fn render(op: map, dialect: Dialect, state: map, next: map, up: bool): list {
     if op.kind == "create" {
         let list = append([createTable(op.table, op, dialect)], indexes(op.table, op.columns))
-        return append(list, op->get("indexes", [])->map(createIndex))
+        return append(list, op->get("indexes", [])->map(fn(item: map): string => createIndex(dialect == "mysql" ? item->remove("lower") : item)))
     }
     if op.kind == "add" { return adding(op, dialect, state, next) }
     if op.kind == "change" { return changing(op, dialect, state, next) }
@@ -924,10 +945,8 @@ fn render(op: map, dialect: Dialect, state: map, next: map, up: bool): list {
     if op.kind == "statement" { return [op.text] }
     // Changes nothing. The name stands in it, so another seeder is another plan.
     if op.kind == "seed" { return [dialect == "mysql" ? "DROP VIEW IF EXISTS \"kscript_seed_{op.name}\"" : "DROP INDEX IF EXISTS \"kscript_seed_{op.name}\""] }
-    if op.kind == "index" {
-        if dialect == "mysql" and not op->get("lower", [])->isEmpty() => throw MigrationError "MySQL has no index over lower(). Make the column with ->ignoreCase() and index it"
-        return [createIndex(op)]
-    }
+    // MySQL has no index over lower(). The column compares that way: `retyped`.
+    if op.kind == "index" { return [createIndex(dialect == "mysql" ? op->remove("lower") : op)] }
     if op.kind == "addUnique" {
         if dialect == "sqlite" { return [createIndex(uniqueIndex(op.table, op.column))] }
         return [alter(op, "ADD CONSTRAINT {quoted(op.table + "_" + op.column + "_key")} UNIQUE ({quoted(op.column)})")]
@@ -937,12 +956,12 @@ fn render(op: map, dialect: Dialect, state: map, next: map, up: bool): list {
         let column: map = table.columns[at(table, op.column)]
         let mine = table.indexes->filter(fn(item: map): bool => alone(item, op.column))
         if not column.unique and mine->isEmpty() => throw MigrationError "This column is not unique"
-        let drops = mine->map(fn(item: map): string => dropped(item.name, dialect, state))
+        let drops = mine->map(fn(item: map): string => dropped(item.name, dialect, state, op.table))
         if not column.unique { return drops }
         if dialect == "sqlite" { return rebuild(op.table, table, next[op.table], {}) }
         return drops->push(alter(op, dialect == "mysql" ? "DROP INDEX {quoted(column.uniqueName)}" : unnamed(column.uniqueName)))
     }
-    if op.kind == "dropIndex" { return [dropped(op.name, dialect, state)] }
+    if op.kind == "dropIndex" { return [dropped(op.name, dialect, state, op->get("table", ""))] }
     if op.kind == "renameColumn" {
         return ["ALTER TABLE {quoted(op.table)} RENAME COLUMN {quoted(op.from)} TO {quoted(op.to)}"]
     }
@@ -1005,7 +1024,7 @@ fn undone(op: map, state: map): list {
         var result = []
         for entry in op.columns->reverse() {
             let column: map = entry
-            if column.index { result = result->push({kind: "dropIndex", name: indexName(op.table, column.name)}) }
+            if column.index { result = result->push({kind: "dropIndex", name: indexName(op.table, column.name), table: op.table}) }
             result = result->push({kind: "dropColumn", table: op.table, column: column.name})
         }
         return result
@@ -1020,7 +1039,7 @@ fn undone(op: map, state: map): list {
             else { result = [{kind: "change", table: op.table, column: old->merge({change: true, unique: false, index: false})}] }
         }
         if op.column.unique and not uniqueIn(table, name) { result = append([{kind: "dropUnique", table: op.table, column: name}], result) }
-        if op.column.index and not indexedBy(table, name) { result = append([{kind: "dropIndex", name: indexName(op.table, name)}], result) }
+        if op.column.index and not indexedBy(table, name) { result = append([{kind: "dropIndex", name: indexName(op.table, name), table: op.table}], result) }
         return result
     }
     if op.kind == "renameColumn" { return [{kind: "renameColumn", table: op.table, from: op.to, to: op.from}] }
@@ -1045,7 +1064,7 @@ fn undone(op: map, state: map): list {
     }
     if op.kind in ["addReference", "lateReference"] {
         let drop = {kind: "dropReference", table: op.table, column: op.column, late: op.kind == "lateReference"}
-        return op->get("index", false) ? [{kind: "dropIndex", name: indexName(op.table, op.column)}, drop] : [drop]
+        return op->get("index", false) ? [{kind: "dropIndex", name: indexName(op.table, op.column), table: op.table}, drop] : [drop]
     }
     throw MigrationError "Add down() to reverse this migration"
 }

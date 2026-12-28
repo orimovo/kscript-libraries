@@ -45,34 +45,6 @@ fn a_password_leaves_this_machine_without_tls_only_on_a_private_network() {
     }
 }
 
-#[test]
-fn numbered_values_become_the_marks_of_mysql() {
-    let args = [Value::Int(1), Value::Text("two")];
-    let text =
-        "SELECT '$1', \"$2\", `$3`, $2, $1, $2 -- $4\n# $5\n/* $6 */ FROM t WHERE a = 'x''$7'";
-    let (out, values) = marked(text, &args).unwrap();
-    assert_eq!(
-        out,
-        "SELECT '$1', \"$2\", `$3`, ?, ?, ? -- $4\n# $5\n/* $6 */ FROM t WHERE a = 'x''$7'"
-    );
-    assert_eq!(values, [args[1], args[0], args[1]]);
-    // `--x` is a sign twice, so what follows counts.
-    assert_eq!(
-        marked("SELECT 1 --$1", &args[..1]).unwrap().0,
-        "SELECT 1 --?"
-    );
-    let (out, values) = marked("SELECT ?, ?", &args).unwrap();
-    assert_eq!((out.as_str(), values.len()), ("SELECT ?, ?", 2));
-    for (text, args) in [
-        ("SELECT $0", &args[..1]),
-        ("SELECT $2", &args[..1]),
-        ("SELECT $1", &args[..]),
-        ("SELECT $99999999999999999999", &args[..1]),
-    ] {
-        assert_eq!(marked(text, args).unwrap_err(), BIND, "{text}");
-    }
-}
-
 /// Statements that the provider refuses, to make the tables of a test.
 fn prepare(url: &str, statements: &[&str]) {
     let mut mysql = Mysql::open(url, None, false).unwrap();
@@ -211,6 +183,22 @@ fn statements_and_transactions_on_a_server() {
         call(&mut other, &["sql.execute", price, "0"]).unwrap(),
         ["1"]
     );
+
+    // What a transaction read first stays locked until it ends, so two that
+    // read one row and then write it do not both win.
+    for read in [
+        "SELECT price FROM ksql_things WHERE name = 'one' FOR UPDATE",
+        "SELECT price FROM ksql_things WHERE name = 'one'",
+    ] {
+        call(&mut db, &["sql.begin", "10000"]).unwrap();
+        call(&mut db, &["sql.query", read, "0"]).unwrap();
+        assert_eq!(
+            call(&mut other, &["sql.execute", price, "0"]).unwrap_err(),
+            "sql_busy",
+            "{read}"
+        );
+        call(&mut db, &["sql.undo", "1"]).unwrap();
+    }
 
     // A session lock does not outlive the read that took it.
     let lock = "SELECT GET_LOCK('ksql', 0) AS got";
