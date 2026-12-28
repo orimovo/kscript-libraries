@@ -44,6 +44,19 @@ def check_document(slug, text, custom):
     else:
         assert "volumes" not in spec and "volumes" not in doc and spec["mem_limit"] == "64m"
 
+    def guarded(command, ref):
+        """No server starts with an empty password, which would leave it open."""
+        guard = f"head -n 1 {ref} | grep -q . && "
+        assert command.startswith(guard), command
+        if os.name != "posix":
+            return
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder) / "password"
+            for text, runs in (("", False), ("\n", False), ("one\n", True), ("one", True)):
+                file.write_text(text, encoding="utf-8")
+                check = guard.replace(ref, str(file)) + "true"
+                assert (subprocess.run(["sh", "-c", check]).returncode == 0) == runs, text
+
     def secret(env):
         """The path of a file that Compose fills. No variable and no command has the value."""
         assert env in spec["secrets"] and doc["secrets"][env] == {"environment": env}
@@ -66,6 +79,7 @@ def check_document(slug, text, custom):
         ref = secret("CACHE_PASSWORD" if custom else prefix + "_PASSWORD")
         expected = None
         assert spec["command"][:2] == ["sh", "-c"] and ref in spec["command"][2] and "--appendonly yes" in spec["command"][2]
+        guarded(spec["command"][2], ref)
         assert ref in spec["healthcheck"]["test"][3] and service + "-cli ping" in spec["healthcheck"]["test"][3]
     elif service == "rustfs":
         expected = {"RUSTFS_ADDRESS": ":9000", "RUSTFS_CONSOLE_ADDRESS": ":9001",
@@ -74,7 +88,8 @@ def check_document(slug, text, custom):
                     "RUSTFS_SECRET_KEY_FILE": secret("PRIVATE_KEY" if custom else "RUSTFS_SECRET_KEY")}
     elif service == "meilisearch":
         expected = {"MEILI_HTTP_ADDR": "0.0.0.0:7700", "MEILI_NO_ANALYTICS": "true", "MEILI_ENV": "production"}
-        assert secret("SEARCH_KEY" if custom else "MEILI_MASTER_KEY") in spec["command"][2]
+        ref = secret("SEARCH_KEY" if custom else "MEILI_MASTER_KEY")
+        guarded(spec["command"][2], ref)
     else:
         expected = {"MP_SMTP_BIND_ADDR": "0.0.0.0:1025", "MP_UI_BIND_ADDR": "0.0.0.0:8025",
                     "MP_MAX_MESSAGES": "500" if custom else "200"}

@@ -186,6 +186,8 @@ def beside(run, project):
     assert database["secretFiles"] == {"POSTGRES_PASSWORD_FILE": "DATABASE_PASSWORD"} and database["ready"], database
     assert database["volumes"] == {"postgres-data": "/var/lib/postgresql/data"} and not database["publish"], database
     assert cache["command"] and cache["ready"] and not cache["publish"], cache
+    # An empty password file would leave the cache open, so it does not start.
+    assert cache["command"][2].startswith("head -n 1 /run/secrets/REDIS_PASSWORD | grep -q . && "), cache
     # The application asked for neither, but its kscript-services needs both.
     assert worker["secretFiles"] == {"DATABASE_PASSWORD_FILE": "DATABASE_PASSWORD", "REDIS_PASSWORD_FILE": "REDIS_PASSWORD"}, worker
     [config] = [line.split("'")[1] for line in found["steps"][0]["input"].splitlines() if line.startswith("RUN echo ")]
