@@ -1581,6 +1581,17 @@ fn readPlain(text: string, operator: string, line: int): list? {
     return row
 }
 
+// What `kscript check` knows about the lines of a graph block, read as data and never called: a rule a line, tried in
+// order. `! words /pattern/` is a mistake and `kind /pattern/` a line of a kind, and a block has one kind. A line that
+// no rule matches is left to `docblock`.
+fn docblockLines(): string => ```text
+! An edge needs a node on each side /\s*(?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|[^\s'"<>():\-\/]+(?:-[^\s'"<>():\->\/]+)*)\s*(?:--|->)\s*(?:\/\/.*)?/
+! Join two nodes with -- or -> /\s*(?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|[^\s'"<>():\-\/]+(?:-[^\s'"<>():\->\/]+)*)\s*(?:=>|<->|<-)\s*(?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|[^\s'"<>():\-\/]+(?:-[^\s'"<>():\->\/]+)*).*/
+! The bracket of the weight is not closed /\s*(?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|[^\s'"<>():\-\/]+(?:-[^\s'"<>():\->\/]+)*)\s*(?:--|->)\s*(?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|[^\s'"<>():\-\/]+(?:-[^\s'"<>():\->\/]+)*)\s*\([^)]*/
+-- /\s*(?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|[^\s'"<>():\-\/]+(?:-[^\s'"<>():\->\/]+)*)\s*--\s*(?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|[^\s'"<>():\-\/]+(?:-[^\s'"<>():\->\/]+)*).*/
+-> /\s*(?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|[^\s'"<>():\-\/]+(?:-[^\s'"<>():\->\/]+)*)\s*->\s*(?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|[^\s'"<>():\-\/]+(?:-[^\s'"<>():\->\/]+)*).*/
+```
+
 /// Reads a graph block. Each line is a node or an edge: `a -- b` goes both ways and `a -> b` one way. An edge may give
 /// a weight in brackets, then named values and flags after a colon: `a -> b (12): toll, lanes 3`.
 /// Malformed text is a GraphError with the number of its line.
