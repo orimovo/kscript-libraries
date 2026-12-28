@@ -31,7 +31,7 @@ export struct Started {
     /// still running after `timeout`. It then runs on.
     fn wait(timeout: duration = 5s): Result => hostProcess([], timeout, {end: "wait", id: this.id})
 
-    /// Asks it to end, and ends it when it does not within 5 s.
+    /// Ends it and what it started, at once. Its code is 130.
     fn stop(): Result => hostProcess([], 30s, {end: "stop", id: this.id})
 
     /// Ends it at once.
