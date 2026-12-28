@@ -24,6 +24,16 @@ class Choice(unittest.TestCase):
         (self.root / "libraries").mkdir()
         self.releases = ["v0.9.0", "v0.17.0", "v0.16.0"]
 
+    def test_github_compare_uses_utf8_even_on_windows(self):
+        # GitHub includes commit messages and patch text in its JSON response.
+        raw = '{"message":"⚠️"}'.encode("utf-8")
+
+        def output(command, **kwargs):
+            return raw.decode(kwargs.get("encoding", "cp1252"))
+
+        with patch.object(subprocess, "check_output", side_effect=output):
+            self.assertEqual(json.loads(compilers.gh("api", "compare"))["message"], "⚠️")
+
     def ask(self, *args):
         if args[:2] == ("release", "list"):
             self.assertIn("--exclude-drafts", args)
