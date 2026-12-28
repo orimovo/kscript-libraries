@@ -1,1 +1,1 @@
-0.18.0 kscript/http 0.3.0-rc.18 is a new host adapter that only the next compiler reviews, and tests/ai.py answers ai.fake from a function, which only the next compiler allows
+0.19.0 tests/ai.py and the kscript/ai README answer ai.fake from a function, which only the next compiler allows
