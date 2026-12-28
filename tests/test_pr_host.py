@@ -1,5 +1,7 @@
 """Check local Preflight inputs, archive installation and the queue fallback."""
+import hashlib
 import io
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -7,6 +9,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+import zipfile
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -98,6 +101,92 @@ class Hosts(unittest.TestCase):
             self.assertEqual({f.name for f in dest.iterdir()}, {"kscript", "kscript-fmt", "kscript-css"})
             self.assertEqual(pr_host.executables("packages", True),
                              {"kscript.exe", "kscript-fmt.exe", "kscript-css.exe"})
+
+    def test_cost_cache_distinguishes_compiler_and_runner_image(self):
+        with patch.dict(os.environ, ImageVersion="v1", RUNNER_OS="Linux", RUNNER_ARCH="X64"), \
+                patch.object(pr_host, "compiler_key", return_value="cost-inputs") as key:
+            first = pr_host.cost_name(ROOT)
+            key.assert_called_once_with("cost")
+            key.return_value = "different-compiler"
+            self.assertNotEqual(first, pr_host.cost_name(ROOT))
+            key.return_value = "cost-inputs"
+            os.environ["ImageVersion"] = "v2"
+            self.assertNotEqual(first, pr_host.cost_name(ROOT))
+
+    def test_cost_cache_requires_a_successful_hosted_main_push_and_upload_receipt(self):
+        origin = dict(head_branch="main", id=12, repository_id=1, head_repository_id=1, head_sha="commit")
+        artifact = dict(name="bundle", expired=False, id=40, workflow_run=origin, size_in_bytes=500)
+        run = dict(head_sha="commit", id=12, event="push", head_branch="main", status="completed",
+                   conclusion="success", path=".github/workflows/libraries.yml", run_attempt=1,
+                   repository={"id": 1}, head_repository={"id": 1})
+        job = dict(id=90, name="cost", run_id=12, run_attempt=1, head_sha="commit", conclusion="success",
+                   runner_group_id=0, runner_group_name="GitHub Actions")
+        job["steps"] = [dict(name=name, conclusion="success") for name in
+                        ("Build kscript as it is released", "Upload locally compiled cost host",
+                         "Record cost host receipt")]
+        pages = {"artifacts?name=bundle&per_page=10": {"artifacts": [artifact]}, "runs/12": run,
+                 "runs/12/attempts/1/jobs?per_page=100": {"jobs": [job], "total_count": 1}}
+        def get(endpoint):
+            if endpoint == "jobs/90/logs":
+                return b"2026-12-28T12:00:00.000Z Stored bundle artifact 40\n"
+            return json.dumps(pages[endpoint])
+        self.assertEqual(pr_host.cost_artifact("bundle", 1, get), artifact)
+        for target, field, invalid in [
+                (origin, "head_repository_id", 2), (run, "event", "pull_request"),
+                (run, "head_branch", "feature"), (run, "head_sha", "other"),
+                (run, "conclusion", "failure"), (run, "path", ".github/workflows/other.yml"),
+                (job["steps"][1], "conclusion", "skipped"), (job, "runner_group_id", 1), (job, "run_attempt", 2), (job, "conclusion", "failure"),
+                (artifact, "id", 4), (artifact, "size_in_bytes", pr_host.MAX_SIZE + 1)]:
+            with self.subTest(field=field), patch.dict(target, {field: invalid}), self.assertRaises(ValueError):
+                pr_host.cost_artifact("bundle", 1, get)
+
+    def test_cost_archive_rejects_wrong_digest_or_unexpected_member_before_install(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name in pr_host.executables("cost"):
+                executable = root / name
+                executable.write_bytes(b"fixture")
+                executable.chmod(0o755)
+            bundle(root / "host.tar", root)
+            path, dest = root / "cost.zip", root / "dest"
+            for member in ("../cost-host.tar", "cost-host.tar"):
+                with zipfile.ZipFile(path, "w") as output:
+                    output.write(root / "host.tar", member)
+                item = dict(size_in_bytes=path.stat().st_size, digest="wrong")
+                with self.assertRaises(ValueError):
+                    pr_host.unpack_cost(path, item, dest)
+                item["digest"] = "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
+                if member.startswith(".."):
+                    with self.assertRaises(ValueError):
+                        pr_host.unpack_cost(path, item, dest)
+                    self.assertFalse(dest.exists())
+            pr_host.unpack_cost(path, item, dest)
+            self.assertEqual({f.name for f in dest.iterdir()}, pr_host.executables("cost"))
+
+    def test_malformed_cost_download_falls_back_without_partial_install(self):
+        data = b"not a zip file"
+        item = dict(id=42, size_in_bytes=len(data), digest="sha256:" + hashlib.sha256(data).hexdigest())
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, GITHUB_REPOSITORY_ID="1"), \
+                patch.object(pr_host, "cost_name", return_value="key"), \
+                patch.object(pr_host, "cost_artifact", return_value=item), \
+                patch.object(pr_host, "request", side_effect=lambda url, stream: stream.write(data)), \
+                patch("sys.stdout", new_callable=io.StringIO) as output, \
+                patch("sys.stderr", new_callable=io.StringIO) as error:
+            destination = Path(folder, "release")
+            pr_host.restore_cost(destination)
+            self.assertFalse(destination.exists())
+            self.assertEqual(output.getvalue(), "")
+            self.assertIn("Building locally", error.getvalue())
+
+    def test_only_local_main_release_builds_seed_cost_cache(self):
+        cost = (ROOT / ".github/workflows/libraries.yml").read_text().split("\n  cost:\n")[1].split("\n  ci-ok:")[0]
+        self.assertIn("COST_CACHE_MAIN: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}", cost)
+        self.assertIn("if: env.COST_CACHE_MAIN == 'true' && steps.local-cost.outcome == 'success'", cost)
+        self.assertIn("steps.install.outputs.installed != 'true' && steps.saved-cost.outputs.installed != 'true'", cost)
+        self.assertLess(cost.index("cost-export"), cost.index("tools/deployed.py"))
+        self.assertEqual(CALLER.count("actions: read"), 1)
+        self.assertLess(PACKAGE.index("restore-cost"), PACKAGE.index("Swatinem/rust-cache"))
+        self.assertIn("matrix.profile == 'cost' && steps.saved-cost.outputs.installed != 'true'", PACKAGE)
 
     def test_deployed_checks_need_the_full_release_build(self):
         source = PACKAGE

@@ -83,11 +83,36 @@ jobs:
         run: |
           [[ "$PIN" =~ ^[0-9a-f]{40}$ ]] || exit 1
           printf '%s' "$PIN" > "$RUNNER_TEMP/compiler.sha"
+      # Supply objects once to the matrix. A slow or unavailable upstream
+      # leaves just the pin, so workers can fetch independently as before.
+      - name: Share the pinned compiler objects
+        env:
+          GIT_CONFIG_NOSYSTEM: '1'
+          GIT_CONFIG_GLOBAL: /dev/null
+          GIT_TERMINAL_PROMPT: '0'
+          GIT_ALLOW_PROTOCOL: https
+        run: |
+          sha=$(cat "$RUNNER_TEMP/compiler.sha")
+          export HOME
+          HOME=$(mktemp -d "$RUNNER_TEMP/compiler-home.XXXXXXXX")
+          cd "$RUNNER_TEMP"
+          git init --quiet --bare --template= compiler.git
+          cd compiler.git
+          if timeout 20s git -c credential.helper= -c http.followRedirects=false fetch \
+              --depth=1 --no-tags --no-recurse-submodules https://github.com/orimovo/kscript-lang.git "$sha"; then
+            test "$(git rev-parse --verify 'FETCH_HEAD^{commit}')" = "$sha"
+            echo "$sha" | git pack-objects --revs --stdout > ../compiler.pack
+          else
+            echo "::notice::Workers will fetch the compiler directly"
+          fi
       - id: pin
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: compiler-pin-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/compiler.sha
+          compression-level: 0
+          path: |
+            ${{ runner.temp }}/compiler.sha
+            ${{ runner.temp }}/compiler.pack
           if-no-files-found: error
           retention-days: 1
       - id: list
@@ -183,7 +208,7 @@ jobs:
       - &native-reuse
         id: native
         if: steps.native-key.outputs.key != ''
-        uses: orimovo/scurry@v0.3.0-beta.5
+        uses: orimovo/scurry@v0.3.0-beta.8
         with:
           role: preflight
           preflight: restore
@@ -302,7 +327,7 @@ jobs:
       - &reuse-host
         id: reuse
         if: steps.compiler-key.outputs.key != ''
-        uses: orimovo/scurry@v0.3.0-beta.6
+        uses: orimovo/scurry@v0.3.0-beta.8
         with:
           role: preflight
           preflight: restore
@@ -385,7 +410,7 @@ jobs:
       - *native-key
       - id: harness
         if: steps.native-key.outputs.harness != ''
-        uses: orimovo/scurry@v0.3.0-beta.6
+        uses: orimovo/scurry@v0.3.0-beta.8
         with:
           role: preflight
           preflight: restore
@@ -527,7 +552,7 @@ jobs:
       - *desktop-rust
       # app_files compares the installer rules with this compiler's source.
       - *desktop-source
-      - uses: orimovo/scurry/wait-artifacts@v0.3.0-beta.5
+      - uses: orimovo/scurry/wait-artifacts@v0.3.0-beta.8
         with:
           timeout: 1200
           names: |
@@ -706,7 +731,7 @@ jobs:
           ref: ${{ needs.discover.outputs.compiler }}
           path: toolchain
           persist-credentials: false
-      - uses: orimovo/scurry/wait-artifacts@v0.3.0-beta.5
+      - uses: orimovo/scurry/wait-artifacts@v0.3.0-beta.8
         with:
           timeout: 1200
           names: |
@@ -789,7 +814,7 @@ jobs:
           --health-interval 2s --health-retries 60
     steps:
       - *service-source
-      - uses: orimovo/scurry/wait-artifacts@v0.3.0-beta.5
+      - uses: orimovo/scurry/wait-artifacts@v0.3.0-beta.8
         with:
           timeout: 1200
           names: |
@@ -827,7 +852,7 @@ jobs:
         env:
           RUSTFLAGS: --cfg kscript_socket_test_clock
         run: cargo build --locked --features host,fast-build --bin kscript
-      - uses: orimovo/scurry/wait-artifacts@v0.3.0-beta.5
+      - uses: orimovo/scurry/wait-artifacts@v0.3.0-beta.8
         with:
           timeout: 1200
           names: native-linux-x64
@@ -857,6 +882,7 @@ jobs:
     permissions: *test-host-permissions
     env:
       SCURRY_HOST_PROFILE: cost
+      COST_CACHE_MAIN: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       KSCRIPT_CATALOG: ${{ github.workspace }}/target/catalog/kscript-libraries-v1.json
       KSCRIPT_FAST_TARGET: x86_64-unknown-linux-musl
     runs-on: ubuntu-24.04
@@ -879,7 +905,12 @@ jobs:
       - *compiler-key
       - *reuse-host
       - *install-host
-      - if: steps.install.outputs.installed != 'true'
+      - id: saved-cost
+        if: env.COST_CACHE_MAIN == 'true' && steps.install.outputs.installed != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B tools/pr_host.py restore-cost >> "$GITHUB_OUTPUT"
+      - if: steps.install.outputs.installed != 'true' && steps.saved-cost.outputs.installed != 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           shared-key: libraries-cost
@@ -887,12 +918,29 @@ jobs:
           workspaces: toolchain -> target
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Build kscript as it is released
-        if: steps.install.outputs.installed != 'true'
+        id: local-cost
+        if: steps.install.outputs.installed != 'true' && steps.saved-cost.outputs.installed != 'true'
         working-directory: toolchain
         run: |
           rustup target add x86_64-unknown-linux-musl
           cargo build --locked --release --features host,mcp,fmt,lsp,debug,ide,fast-build --bins
-      - uses: orimovo/scurry/wait-artifacts@v0.3.0-beta.5
+      # Capture before executing any candidate workloads. Never promote a PR bundle.
+      - id: cost-key
+        if: env.COST_CACHE_MAIN == 'true' && steps.local-cost.outcome == 'success'
+        run: python3 -B tools/pr_host.py save-cost >> "$GITHUB_OUTPUT"
+      - id: cost-export
+        name: Upload locally compiled cost host
+        if: steps.cost-key.outputs.name != ''
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: ${{ steps.cost-key.outputs.name }}
+          path: ${{ runner.temp }}/cost-host.tar
+          if-no-files-found: error
+          retention-days: 3
+      - name: Record cost host receipt
+        if: steps.cost-export.outcome == 'success' && steps.cost-export.outputs.artifact-id != ''
+        run: echo "Stored ${{ steps.cost-key.outputs.name }} artifact ${{ steps.cost-export.outputs.artifact-id }}"
+      - uses: orimovo/scurry/wait-artifacts@v0.3.0-beta.8
         with:
           timeout: 1200
           names: |
