@@ -404,7 +404,8 @@ def policies(site, linked=STRICT):
     for path, status, policy in (("/pages/maybe", 200, STRICT), ("/", 200, POLICY), ("/pages/unused", 200, STRICT),
             # An error page is like any other: only what it holds counts.
             ("/pages/lostLit", 404, POLICY), ("/pages/lost", 404, STRICT), ("/pages/lostLit", 404, POLICY), ("/pages/down", 503, text)):
-        got, headers, _ = site.ask(path)
+        # A later KScript keeps a connection open unless the request says to close it.
+        got, headers, _ = site.ask(path, Connection="close")
         assert (got, headers["Content-Security-Policy"], headers["Connection"]) == (status, policy, "close"), path
     # What a page that is not there shows of the address is text, never markup.
     for asked in ("%3Cscript%3Ealert(1)%3C/script%3E", "x%22%3E%3Cscript%3Ealert(1)%3C/script%3E"):
