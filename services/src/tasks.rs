@@ -71,6 +71,17 @@ impl Tasks {
         limit: Duration,
         work: impl FnOnce(&Stop) -> Reply + Send + 'static,
     ) -> Reply {
+        self.start_waiting(limit, LONGEST_WAIT, work)
+    }
+
+    /// As `start`, and answers `running` after `first` when the caller has
+    /// less time than `LONGEST_WAIT`.
+    pub(crate) fn start_waiting(
+        &mut self,
+        limit: Duration,
+        first: Duration,
+        work: impl FnOnce(&Stop) -> Reply + Send + 'static,
+    ) -> Reply {
         let now = Instant::now();
         self.0.retain(|_, task| now < task.until + KEEP);
         for task in self.0.values_mut().filter(|task| task.ended.is_none()) {
@@ -104,7 +115,7 @@ impl Tasks {
                 until,
             },
         );
-        self.wait(&id, LONGEST_WAIT)
+        self.wait(&id, first.min(LONGEST_WAIT))
     }
 
     fn wait(&mut self, id: &str, longest: Duration) -> Reply {
