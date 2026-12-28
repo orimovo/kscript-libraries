@@ -1,10 +1,13 @@
 """The KScript that decides a release and the one that is only reported on. Offline: no GitHub."""
 import json
+import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -77,6 +80,150 @@ class Choice(unittest.TestCase):
         self.addCleanup(SHA.pop, "feat/x")
         self.assertEqual(self.resolve("gate", "feat/x")["sha"], "4" * 40)
 
+    def verify(self, pin, inputs=None, ref="refs/heads/main", compare=None):
+        def ask(*args):
+            if args[:1] == ("api",) and "/compare/" in args[1]:
+                self.assertEqual(args[1], f"repos/orimovo/kscript-lang/compare/{pin}...{SHA['heads/main']}?per_page=1")
+                return json.dumps(compare)
+            return self.ask(*args)
+
+        payload = {"inputs": inputs, "repository": {"default_branch": "production"}}
+        return compilers.verify_pin(pin, ref, "push" if inputs is None else "workflow_dispatch",
+                                    payload, self.root, ask)
+
+    def test_discovery_artifact_must_contain_one_exact_pin(self):
+        folder = self.root / "compiler-pin"
+        folder.mkdir()
+        pin = folder / "compiler.sha"
+        with self.assertRaises(ValueError):
+            compilers.read_pin(self.root)
+        for data in (b"x" * 39, b"1" * 40 + b"\n", b"\xff" * 40):
+            pin.write_bytes(data)
+            with self.assertRaises(ValueError):
+                compilers.read_pin(self.root)
+        pin.write_bytes(b"1" * 40)
+        self.assertEqual(self.verify(compilers.read_pin(self.root)), "1" * 40)
+        (folder / "extra").touch()
+        with self.assertRaises(ValueError):
+            compilers.read_pin(self.root)
+
+    def checkout(self, sha="1" * 40, host_sha=None):
+        folder = self.root / "compiler-pin"
+        folder.mkdir(exist_ok=True)
+        (folder / "compiler.sha").write_text(sha)
+        compilers.checkout(self.root, self.root, "refs/heads/main", "push", {}, self.ask, host_sha=host_sha)
+
+    def test_checkout_is_anonymous_shallow_and_detached_at_the_verified_commit(self):
+        sha = SHA["tags/v0.17.0"]
+        with patch.dict(os.environ, {"GH_TOKEN": "fixture", "GIT_CONFIG_COUNT": "1", "GIT_DIR": "elsewhere"}), \
+                patch("compilers.subprocess.check_output", side_effect=["", "", sha, "", sha]) as git:
+            self.checkout(host_sha=sha)
+        commands = []
+        for call in git.call_args_list:
+            command, = call.args
+            self.assertEqual(command[0], "git")
+            self.assertEqual(call.kwargs["cwd"], self.root / "toolchain")
+            self.assertEqual(call.kwargs["stdin"], subprocess.DEVNULL)
+            env = call.kwargs["env"]
+            self.assertFalse({"GH_TOKEN", "GIT_CONFIG_COUNT", "GIT_DIR"} & env.keys())
+            self.assertEqual(env["GIT_CONFIG_NOSYSTEM"], "1")
+            self.assertEqual(env["GIT_TERMINAL_PROMPT"], "0")
+            self.assertEqual(env["GIT_ALLOW_PROTOCOL"], "https")
+            self.assertIn(f"core.hooksPath={Path(env['HOME']) / 'no-hooks'}", command)
+            self.assertIn("credential.helper=", command)
+            self.assertIn("http.followRedirects=false", command)
+            args = command[1:]
+            while args[0] == "-c":
+                args = args[2:]
+            commands.append(args)
+        self.assertEqual(commands, [
+            ["init", "--quiet", "--template="],
+            ["fetch", "--quiet", "--depth=1", "--no-tags", "--no-recurse-submodules",
+             "https://github.com/orimovo/kscript-lang.git", sha],
+            ["rev-parse", "--verify", "FETCH_HEAD^{commit}"],
+            ["checkout", "--quiet", "--detach", "--no-recurse-submodules", sha, "--"],
+            ["rev-parse", "--verify", "HEAD"],
+        ])
+
+    def test_host_artifact_must_match_the_verified_revision_before_checkout(self):
+        for host in ("", "main", "2" * 40):
+            with self.subTest(host=host), patch("compilers.subprocess.check_output") as git:
+                with self.assertRaisesRegex(ValueError, "Host artifact"):
+                    self.checkout(host_sha=host)
+                git.assert_not_called()
+
+    def test_checkout_refuses_untrusted_commit_or_existing_target_before_git(self):
+        with patch("compilers.subprocess.check_output") as git:
+            with self.assertRaises(ValueError):
+                self.checkout("4" * 40)
+            target = self.root / "toolchain"
+            target.mkdir()
+            with self.assertRaises(FileExistsError):
+                self.checkout()
+            git.assert_not_called()
+
+    def test_checkout_refuses_dangling_toolchain_link(self):
+        (self.root / "toolchain").symlink_to(self.root / "absent", target_is_directory=True)
+        with patch("compilers.subprocess.check_output") as git, self.assertRaises(FileExistsError):
+            self.checkout()
+        git.assert_not_called()
+
+    def test_mismatched_fetch_stops_before_checkout(self):
+        with patch("compilers.subprocess.check_output", side_effect=["", "", "5" * 40]) as git:
+            with self.assertRaisesRegex(ValueError, "Fetched"):
+                self.checkout()
+        self.assertEqual(git.call_count, 3)
+
+    def test_mismatched_checkout_fails(self):
+        with patch("compilers.subprocess.check_output", side_effect=["", "", "1" * 40, "", "5" * 40]):
+            with self.assertRaisesRegex(ValueError, "Checked out"):
+                self.checkout()
+
+    def test_push_ignores_override_fields_even_on_a_branch(self):
+        for ref in ("refs/heads/main", "refs/heads/test"):
+            with self.assertRaises(ValueError):
+                compilers.verify_pin("6" * 40, ref, "push", {"inputs": {"compiler": "test"}}, self.root, self.ask)
+
+    def test_worker_requires_the_exact_latest_release_when_not_waiting(self):
+        self.assertEqual(self.verify("1" * 40), "1" * 40)
+        for pin in ("main", "a" * 39, "b" * 40 + "\n", "A" * 40, SHA["heads/main"], SHA["tags/v0.18.0"]):
+            with self.subTest(pin=pin), self.assertRaises(ValueError):
+                self.verify(pin)
+
+    def test_worker_accepts_main_or_a_proven_ancestor_without_advancing(self):
+        self.waits_for_more_than("0.17.0 needs a newer compiler")
+        self.assertEqual(self.verify("2" * 40), "2" * 40)
+        pin = "4" * 40
+        proof = dict(status="ahead", base_commit={"sha": pin}, merge_base_commit={"sha": pin})
+        self.assertEqual(self.verify(pin, compare=proof), pin)
+        for change in (dict(status="diverged"), dict(status="behind"), dict(base_commit={"sha": "5" * 40}),
+                       dict(merge_base_commit={"sha": "5" * 40})):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.verify(pin, compare={**proof, **change})
+
+    def test_worker_only_permits_overrides_on_a_nonpublishing_manual_branch(self):
+        SHA["test"] = "6" * 40
+        self.addCleanup(SHA.pop, "test")
+        request = dict(compiler="test", stable_editor="false", release_sha="")
+        branch = "refs/heads/test"
+        pin = "6" * 40
+        self.assertEqual(self.verify(pin, request, branch), pin)
+        with self.assertRaises(ValueError):
+            self.verify("7" * 40, request, branch)
+        for invalid in ("test\nsha=other", "test\rsealed", "../test", "test\t"):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                self.verify(pin, dict(request, compiler=invalid), branch)
+            with self.assertRaises(ValueError):
+                self.resolve("gate", invalid)
+        for ref in ("refs/heads/main", "refs/heads/production", "refs/tags/test"):
+            with self.subTest(ref=ref), self.assertRaises(ValueError):
+                self.verify(pin, request, ref)
+        for inputs in (None, {}, dict(request, stable_editor="true"), dict(request, release_sha=pin)):
+            with self.subTest(inputs=inputs), self.assertRaises(ValueError):
+                self.verify(pin, inputs, branch)
+        with self.assertRaises(ValueError):
+            self.verify("test", request, branch)
+
     def test_a_published_library_never_drops_out_by_its_range(self):
         self.package("orm", kscript=">=0.18.0")
         with self.assertRaises(ValueError):
@@ -126,6 +273,7 @@ class Workflows(unittest.TestCase):
         self.assertNotIn("CARRY_ON", (ROOT / ".github/workflows/libraries.yml").read_text())
         self.assertIn("tools/compilers.py gate", job("libraries", "discover"))
         self.assertNotIn("ref: main", job("libraries", "discover"))
+        self.assertIn("github.ref_name == github.event.repository.default_branch", job("libraries", "discover"))
 
 
 if __name__ == "__main__":

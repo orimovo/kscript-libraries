@@ -382,6 +382,37 @@ class Windows(unittest.TestCase):
                                   capture_output=True, timeout=60)
             return done.returncode, (root / "ran").read_text(encoding="utf-8").split()
 
+    def test_prebuilt_windows_overlaps_files_with_mesa_and_waits_for_failure(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            script = (HELPER.parent / "test_windows.sh").read_text()
+            (root / "run").write_text(script.replace("/c/", "./c/"))
+            for path in ("toolchain/target/debug/kscript.exe", "target-artifacts/kscript-desktop-windows-x64.exe",
+                         "c/msys64/ucrt64/bin/mesa.dll", "c/Windows/System32/version.dll"):
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).touch()
+            for name, body in {
+                "python": """echo "$2" >> ran
+if [ "$2" = tests/app_files.py ]; then
+  for i in $(seq 1 100); do
+    if [ -e mesa ]; then exit 7; fi
+    sleep 0.02
+  done
+  exit 8
+fi""",
+                "c/msys64/usr/bin/pacman.exe": "touch mesa",
+                "cygpath": "echo gl",
+            }.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("#!/bin/sh\n" + body + "\n")
+                path.chmod(0o755)
+            env = {"PATH": f"{root}:/usr/bin:/bin", "RUNNER_OS": "Windows"}
+            result = subprocess.run(["bash", "run", "windows-x64", "--prebuilt"], env=env, cwd=root, timeout=10)
+            self.assertEqual(result.returncode, 7)
+            self.assertCountEqual((root / "ran").read_text().split(),
+                                  ["tests/" + name for name in self.TESTS if name != "desktop_editor.py"])
+
     def test_intel_build_then_run_uses_the_same_tests_and_one_compiler_build(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

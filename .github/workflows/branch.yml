@@ -167,127 +167,13 @@ jobs:
           set -euo pipefail
           bash tools/browser_worker.sh run tests/live.py toolchain/target/release/kscript --browser-only
 
-  # Compile once for all six service jobs. Keep the compiler checkout at
-  # the same commit even if its branch moves while this run is in progress.
-  service-build:
+  services:
     needs: start
     if: needs.start.outputs.run == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    outputs:
-      compiler: ${{ steps.compiler.outputs.commit }}
-      attempt: ${{ github.run_attempt }}
-    env:
-      KSCRIPT_CATALOG: ${{ github.workspace }}/target/catalog/kscript-libraries-v1.json
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: orimovo/kscript-lang
-          ref: ${{ needs.start.outputs.compiler }}
-          path: toolchain
-          persist-credentials: false
-      - id: compiler
-        run: echo "commit=$(git -C toolchain rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: libraries-no-lto
-          workspaces: toolchain -> target
-          save-if: false
-      # After rust-cache: a partial cache restore empties target/.
-      - name: Build the catalogue
-        run: |
-          set -euo pipefail
-          for library in $(python3 -B tools/builds.py --list | jq -r '.[]'); do
-            python3 -B tools/builds.py "$library" --output "target/builds/library-$library"
-          done
-          python3 -B tools/catalog.py --editor target/builds/library-ide/kscript-ide.vsix --builds target/builds \
-            --tag "catalog/$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" --output target/catalog \
-            --compiler "$(python3 -c 'import tomllib; print(tomllib.load(open("toolchain/Cargo.toml","rb"))["package"]["version"])')"
-      # Keep the host flags inside the subshell. Services use their own release profile.
-      - name: Build the host and the native service
-        env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/target/native
-        run: |
-          set -euo pipefail
-          (
-            cd toolchain
-            unset CARGO_TARGET_DIR
-            export CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
-            cargo build --locked --release --features host,debug,ide,mcp,fast-build --bins
-          ) & host=$!
-          rustup toolchain install 1.91.1 --profile minimal
-          cargo +1.91.1 build --locked --release --manifest-path services/Cargo.toml
-          wait "$host"
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
-        with:
-          name: service-tests-${{ github.run_attempt }}
-          retention-days: 2
-          path: |
-            target/catalog
-            target/native/release/kscript-services
-            toolchain/target/release/kscript*
-          if-no-files-found: error
-
-  # The tests of the native service, in the parts of tools/test_list.sh.
-  services:
-    needs: service-build
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [1, 2, 3, 4, 5, 6]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    env:
-      KSCRIPT_CATALOG: ${{ github.workspace }}/target/catalog/kscript-libraries-v1.json
-      KSCRIPT_TEST_CARRY_ON: ${{ inputs.carry_on && '1' || '' }}
-    # MariaDB and MySQL for the first part only: without an image no server starts.
-    services:
-      mariadb:
-        image: ${{ matrix.part == 1 && 'mariadb:11.8@sha256:2b25eed044d8a905fc485627cd479a424b44561ae5f5a39b63cc3e89edbb20d8' || '' }}
-        env:
-          MARIADB_ROOT_PASSWORD: disposable
-          MARIADB_DATABASE: app
-          MARIADB_USER: app
-          MARIADB_PASSWORD: disposable
-        ports: ["127.0.0.1:3306:3306"]
-        options: >-
-          --health-cmd "healthcheck.sh --connect --innodb_initialized"
-          --health-interval 2s --health-retries 60
-      mysql:
-        image: ${{ matrix.part == 1 && 'mysql:8.4@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea' || '' }}
-        env:
-          MYSQL_ROOT_PASSWORD: disposable
-          MYSQL_DATABASE: app
-          MYSQL_USER: app
-          MYSQL_PASSWORD: disposable
-        ports: ["127.0.0.1:3307:3306"]
-        options: >-
-          --health-cmd "mysqladmin ping -h 127.0.0.1 -u root -pdisposable"
-          --health-interval 2s --health-retries 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: orimovo/kscript-lang
-          ref: ${{ needs.service-build.outputs.compiler }}
-          path: toolchain
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: service-tests-${{ needs.service-build.outputs.attempt }}
-      # The download loses execute permissions. test_services.sh sets the service's.
-      - run: chmod +x toolchain/target/release/kscript*
-      - name: Test the packaged service and an application with a private PostgreSQL socket
-        env:
-          KSCRIPT_TEST_PART: ${{ matrix.part }}
-          KSCRIPT_TEST_MYSQL: ${{ matrix.part == 1 && 'mysql://app:disposable@127.0.0.1:3306/app' || '' }}
-          KSCRIPT_TEST_MYSQL84: ${{ matrix.part == 1 && 'mysql://app:disposable@127.0.0.1:3307/app' || '' }}
-        run: bash tools/test_services.sh toolchain/target/release/kscript target/native/release/kscript-services
+    uses: ./.github/workflows/branch-services.yml
+    with:
+      compiler: ${{ needs.start.outputs.compiler }}
+      carry_on: ${{ inputs.carry_on || false }}
 
   # The native tools' own tests. This job and `desktop` have the names of the
   # jobs in libraries.yml, because they read their caches.
@@ -329,60 +215,10 @@ jobs:
         env:
           KSCRIPT_TEST_MYSQL: mysql://app:disposable@127.0.0.1:3306/app
 
-  # The window program. Its toolkit needs a newer compiler than the services.
-  # The one job with other systems: a window and a packaged app exist only there.
   desktop:
     needs: start
     if: needs.start.outputs.run == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: ubuntu-24.04, platform: linux-x64 }
-          - { os: macos-15, platform: macos-arm64 }
-          - { os: windows-2022, platform: windows-x64 }
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
-    env:
-      RUSTUP_TOOLCHAIN: 1.95.0
-      PLATFORM: ${{ matrix.platform }}
-      KSCRIPT_TEST_CARRY_ON: ${{ inputs.carry_on && '1' || '' }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - run: rustup toolchain install 1.95.0 --profile minimal --component clippy
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: ${{ matrix.platform }}
-          workspaces: desktop
-          save-if: false
-      - name: Test and build the window program
-        shell: bash
-        run: bash tools/window_program.sh "$PLATFORM"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        if: success() || inputs.carry_on && !cancelled()
-        with:
-          repository: orimovo/kscript-lang
-          ref: ${{ needs.start.outputs.compiler }}
-          path: toolchain
-          persist-credentials: false
-      # The debug compiler has its own Cargo home so saving its dependencies
-      # cannot prune the desktop toolkit from the window program's cache.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        if: success() || inputs.carry_on && !cancelled()
-        env:
-          CARGO_HOME: ${{ runner.temp }}/compiler-cargo
-          CARGO_PROFILE_DEV_DEBUG: '0'
-        with:
-          shared-key: desktop-compiler
-          workspaces: toolchain -> target
-          cache-bin: 'false'
-          save-if: false
-      - name: Open windows, and pack and open an app
-        if: success() || inputs.carry_on && !cancelled()
-        shell: bash
-        env:
-          CARGO_HOME: ${{ runner.temp }}/compiler-cargo
-          CARGO_PROFILE_DEV_DEBUG: '0'
-        run: bash tools/test_windows.sh "$PLATFORM"
+    uses: ./.github/workflows/branch-desktop.yml
+    with:
+      compiler: ${{ needs.start.outputs.compiler }}
+      carry_on: ${{ inputs.carry_on || false }}
