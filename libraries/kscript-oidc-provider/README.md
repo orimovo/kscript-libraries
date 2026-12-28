@@ -30,9 +30,13 @@ In the private settings file of the service. Everything is off without `oidcProv
 | Property | Rule |
 | --- | --- |
 | `issuer` | `https`, or `http` on a loopback address for development. No trailing slash. Every published address comes from it, never from a request |
-| `keyFile` | A P-256 private key in PEM that only the service may read. Every server needs the same files |
+| `keyFile` | A P-256 private key in PEM that only the service may read, a file and not a link. Windows does not check who may read it. Every server needs the same files |
 | `previousKeyFile` | The key before, still published. To rotate, first give every server the new key as `previousKeyFile`, then swap the two, and drop the old one ten minutes later |
 | `clients` | Up to 64. Redirect addresses match exactly. There is no registration over the web |
+
+## A new key
+
+`kscript-services new-key /srv/site/keys/provider.pem` writes a P-256 key that only you can read, and prints its `kid`. It does not print the key.
 
 ## Routes
 

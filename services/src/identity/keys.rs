@@ -108,6 +108,46 @@ impl Private {
     }
 }
 
+/// A P-256 private key that signs for the sign-in provider.
+pub(crate) struct Es256(Private);
+
+/// The key of a PEM private key, when it is P-256.
+pub(crate) fn es256(text: &str) -> Result<Es256, &'static str> {
+    match private_key(text, &ECDSA_P256_SHA256_FIXED_SIGNING)? {
+        key @ Private::Ec(_) => Ok(Es256(key)),
+        Private::Rsa(_) => Err("input"),
+    }
+}
+
+impl Es256 {
+    /// Unpadded base64url, as a JSON web signature carries it.
+    pub(crate) fn sign(&self, message: &[u8]) -> Result<String, &'static str> {
+        Ok(URL_SAFE_NO_PAD.encode(self.0.sign(message)?))
+    }
+
+    /// `x` and `y` of the public point, as a JSON web key holds them.
+    pub(crate) fn point(&self) -> (String, String) {
+        let Public::Ec(point) = self.0.public() else {
+            unreachable!("es256 keeps P-256 keys only")
+        };
+        (base64url(&point[1..33]), base64url(&point[33..]))
+    }
+
+    /// The thumbprint of the public key (RFC 7638).
+    pub(crate) fn id(&self) -> String {
+        base64url(&Sha256::digest(jwk(&self.0.public())))
+    }
+}
+
+pub(crate) fn base64url(bytes: &[u8]) -> String {
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+
+#[cfg(all(test, unix))]
+pub(crate) fn from_base64url(text: &str) -> Option<Vec<u8>> {
+    URL_SAFE_NO_PAD.decode(text).ok()
+}
+
 // DER, as far as keys and certificate requests need it.
 
 struct Der<'a>(&'a [u8]);
