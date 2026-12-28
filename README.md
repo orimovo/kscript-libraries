@@ -141,6 +141,8 @@ Push the branch and read its run:
 
 [Scurry Preflight](.github/workflows/prebuild.yml) builds each same-repository PR head targeting main. A newer push cancels older builds. The queue and ordinary non-main dispatches can reuse executables from a successful Preflight run. Scurry checks the current PR, source tree, hosted image, OS, architecture and artifact digest. Each host key also binds the build profile, compiler revision, Rust and Cargo versions. Native keys include the platform toolchain. Missing, incomplete or invalid bundles fall back to the locked builds in that run. On main pushes only test compilers can be restored, after Scurry checks the complete merged tree, PR head, successful Preflight and producer receipt. Publishable binaries, release requests and custom compiler runs build independently.
 
+The [package workflow](.github/workflows/prebuild-package.yml) groups Preflight jobs by target platform. Expand a group such as `package-windows-x64` to see its host and native builds. The six groups start independently and each runs its builds in parallel. `package-intel` targets Intel macOS on Apple Silicon.
+
 | Preflight build | Checks that still run in CI |
 | --- | --- |
 | Linux, macOS and Windows package hosts | Package commands against the new catalogue, including the Linux browser and service suites |
