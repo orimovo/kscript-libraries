@@ -28,7 +28,7 @@ export const maxPayload: int = 8000
 /// `timeout: 30s` stops an attempt of `kscript worker`, or of a built worker, that takes longer,
 /// and counts it as a failed try. It is shorter than the `lease` of each queue, so no other worker
 /// starts the job meanwhile. A `worker` block and `--jobs now` run without the limit. It needs
-/// the KScript release after 0.18.0: an older one does not stop the job.
+/// the KScript release after 0.19.0: 0.19.0 and older do not stop the job.
 ///
 /// A job may declare `fn failed(item: Name, why: queue.Reason)`. The worker calls it once when the
 /// job has failed for good, after it has settled the job. It needs the same release.
