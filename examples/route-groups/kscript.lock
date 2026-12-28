@@ -64,8 +64,8 @@
       },
       "manifest": {
         "name": "kscript/policy",
-        "sha256": "464e758c6efb97208a54841aee33c8657d6391dc31f6e42fe6fc36a39019f856",
-        "version": "0.3.0-rc.3"
+        "sha256": "da6a6e398bdbb54adac2ba742bbdd3b527bed6cd184b066ed727b85973526c2b",
+        "version": "0.3.0-rc.4"
       },
       "sha256": "18072b9bc44096a75fa9b13e7a045813c40a79d577d366a5f9c586131bfe8402"
     },
@@ -100,8 +100,8 @@
       "manifest": {
         "listenDelegated": true,
         "name": "kscript/routes",
-        "sha256": "847d1ee40b33936256606467e1aeaa369df87557c8d936a763d20341a7127d82",
-        "version": "0.6.0-rc.26"
+        "sha256": "18023e1cf3b6297433e6d9183b609c354f6ed39df02fe7b00ac404d3a0430633",
+        "version": "0.6.0-rc.27"
       },
       "sha256": "a5720d8e35fc04d8da0a99a72183858e8dff4146d73eb1a0e192d8255affe8cb"
     },
