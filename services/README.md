@@ -592,6 +592,7 @@ A frame may start with the field `read` (from 0.1.0-rc.15). The mark asks the pr
 | Marked operation | Check |
 | --- | --- |
 | `sql.query` | One SELECT. PostgreSQL runs it in a `READ ONLY` transaction that is always rolled back. SQLite runs it only if the prepared statement is read-only, with a fixed function list |
+| `sql.on`, a name, `sql.query` | The same, on that [further database](#further-connections). No other operation behind `sql.on` |
 | `http.request` or `http.requestBytes` with `GET` or `HEAD` | The usual origin, header and size checks. A method override header such as `X-HTTP-Method-Override` is `read_only` |
 | Anything else, including a second mark | `read_only`, before any store or connection is used |
 
