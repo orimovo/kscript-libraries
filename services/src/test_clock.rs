@@ -4,6 +4,9 @@
 //! SQLite's `unixepoch` and the service's own reads give that time.
 //! PostgreSQL and Redis keep their own clocks.
 
+#[cfg(all(feature = "test-clock", not(debug_assertions)))]
+compile_error!("the test-clock feature is for a debug build: a release must keep its own time");
+
 use rusqlite::Connection;
 use std::time::SystemTime;
 
