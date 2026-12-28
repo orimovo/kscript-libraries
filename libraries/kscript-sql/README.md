@@ -216,7 +216,13 @@ Run it with `kscript test --service FILE`. Needs KScript 0.17.0 and `kscript-ser
 
 ## Another database
 
-`databases` in [kscript-services.json](../../services/README.md#further-connections) names further ones. The address stays there.
+`databases` in [kscript-services.json](../../services/README.md#further-connections) names further ones. The address stays there, or [in a variable](../../services/README.md#an-address-from-a-variable) such as `DATABASE_URL`.
+
+The application lists each one that its program may reach, beside `kscript/sql` in `kscript.json`. A KScript after 0.18.0 [refuses any other](https://github.com/orimovo/kscript-lang/blob/main/docs/security.md#optional-service-processes):
+
+```json
+{ "dependencies": { "kscript/sql": { "path": "libraries/sql", "service": true, "databases": ["reports"] } } }
+```
 
 ```text
 let reports = sql.on("reports")
@@ -227,7 +233,8 @@ let found = reports->query("SELECT name, total FROM sales WHERE total > $1", par
 | --- | --- |
 | Calls | `->query`, `->execute`, `->executeReturning`, `->transaction([..])`, with written SQL only, like the others |
 | The name | Written in the program. A name from data fails to build with `KS_SQL` |
-| A name that is not in the settings | The reply has code `no_connection` |
+| A name that is not in `"databases"` | `KS_GRANT` |
+| A listed name that is not in the settings | The reply has code `no_connection` |
 | ⚠️ `->atomic()` | Not yet. A call in an atomic function throws `InTransaction`, and nothing is saved |
 | ⚠️ `parallel` | Not yet. The compiler refuses `->query` in an entry |
 | Models and migrations | Not yet: they use the database of `database` |

@@ -72,7 +72,7 @@ The service rejects unknown configuration fields, disabled operations and SQLite
 
 ## Further connections
 
-A program reaches them by name only. Every address stands here, never in a program.
+A program reaches them by name only. Every address stands here, never in a program. A further database also has to be [listed by the application](../libraries/kscript-sql/README.md#another-database).
 
 ```json
 {
