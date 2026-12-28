@@ -102,6 +102,7 @@ jobs:
           preflight: save
           preflight-early: true
           preflight-key: ${{ steps.compiler-key.outputs.key }}
+          preflight-noninputs: progress
           preflight-path: test-host.tar
 
   # Only executables cross the run boundary. CI still runs Clippy, the
@@ -169,4 +170,5 @@ jobs:
           preflight: save
           preflight-early: true
           preflight-key: ${{ steps.native-key.outputs.key }}
+          preflight-noninputs: progress
           preflight-path: native.tar

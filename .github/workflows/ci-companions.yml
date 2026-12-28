@@ -37,7 +37,11 @@ jobs:
       RUSTUP_TOOLCHAIN: 1.91.1
       PLATFORM: ${{ matrix.platform }}
       NATIVE_ROLE: ${{ matrix.task || 'all' }}
-      INTEL_ROLE: ${{ matrix.platform == 'macos-x64' && matrix.task == 'test' && 'test' || '' }}
+      # Never populate a shipping target from a PR, branch or test harness.
+      INTEL_ROLE: >-
+        ${{ matrix.platform == 'macos-x64' && matrix.task == 'test' && 'test' ||
+            matrix.platform == 'macos-x64' && matrix.task == 'build' &&
+            github.event_name == 'push' && github.ref == 'refs/heads/main' && 'build' || '' }}
       INTEL_TARGETS: |
         target/services/release
         target/registry/release
@@ -73,6 +77,7 @@ jobs:
           preflight-merged: ${{ github.ref == 'refs/heads/main' && matrix.task == 'test' }}
           preflight-path: intel-harness.tar
           preflight-key: ${{ steps.native-key.outputs.harness }}
+          preflight-noninputs: progress
       - if: steps.native-key.outputs.harness != '' && steps.harness.outputs.preflight-hit != 'true'
         run: echo miss > intel-harness.miss
       - if: steps.native-key.outputs.harness != ''
@@ -92,6 +97,7 @@ jobs:
           preflight-merged: ${{ github.ref == 'refs/heads/main' && matrix.task == 'test' }}
           preflight-path: native.tar
           preflight-key: ${{ steps.native-key.outputs.key }}
+          preflight-noninputs: progress
       - id: native-install
         if: steps.native.outputs.preflight-hit == 'true' || steps.native-key.outputs.receive == 'true'
         shell: bash
@@ -113,9 +119,13 @@ jobs:
         with:
           path: ${{ env.INTEL_TARGETS }}
           key: ${{ steps.intel-key.outputs.key }}
+      - if: steps.intel.outputs.cache-matched-key != '' && steps.intel.outputs.cache-hit != 'true'
+        shell: bash
+        run: exit 1
       - if: steps.intel.outputs.cache-hit == 'true'
         shell: bash
         env:
+          MATCHED_KEY: ${{ steps.intel.outputs.cache-matched-key }}
           EXACT_KEY: ${{ steps.intel-key.outputs.key }}
         run: python3 -B tools/intel_cache.py prepare
       - if: >-

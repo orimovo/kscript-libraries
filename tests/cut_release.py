@@ -204,8 +204,7 @@ class Workflow(unittest.TestCase):
             # Branch tests always build their own host before the same desktop suite.
             section = section.replace(" ${{ steps.install.outputs.installed == 'true' && '--prebuilt' || '' }}", "")
             # Only a non-Linux hit moves the toolkit checks to the application step.
-            section = section.replace(" ${{ (env.PLATFORM == 'macos-x64' || (runner.os != 'Linux' && "
-                                      "steps.native-install.outputs.mode == 'restored')) && '--build-only' || '' }}", "")
+            section = section.replace(' "${WINDOW_BUILD_MODE:-}"', "")
             section = section.replace('bash tools/window_program.sh "$PLATFORM" --check-only) &', '')
             commands = set(re.findall(r"(?:cargo (?:test|build|clippy)|bash tools/\w+\.sh) .*?(?= - | \(| \w+: | \|\| |$)", section))
             # The Windows shards run on no other system.
@@ -371,6 +370,16 @@ class Workflow(unittest.TestCase):
                 key = intel_cache.identity("test")
                 window = intel_cache.identity("window")
                 self.assertNotEqual(key, window)
+                build = intel_cache.identity("build")
+                self.assertNotEqual(build, key)
+                with patch.dict(os.environ, RUSTFLAGS="-C opt-level=2"):
+                    self.assertNotEqual(build, intel_cache.identity("build"))
+                (root / "tests").mkdir()
+                (root / "tests/service_reads.rs").write_text("updated")
+                commit()
+                self.assertNotEqual(key, intel_cache.identity("test"))
+                self.assertEqual(build, intel_cache.identity("build"))
+                key = intel_cache.identity("test")
                 source = root / "services/Cargo.lock"
                 timestamp = source.stat().st_mtime
                 with self.assertRaises(ValueError):
@@ -390,6 +399,17 @@ class Workflow(unittest.TestCase):
                 companion.write_text("changed")
                 commit()
                 self.assertNotEqual(before, intel_cache.identity("test"))
+                with patch.dict(os.environ, RUNNER_OS="Windows", PLATFORM="windows-arm64"), \
+                        patch("pr_native.key", return_value="sdk-v1") as sdk:
+                    arm = intel_cache.identity("window")
+                    sdk.assert_called_once_with("window", "windows-arm64")
+                    sdk.return_value = "sdk-v2"
+                    self.assertNotEqual(arm, intel_cache.identity("window"))
+                if os.name != "nt":
+                    (root / "services/link").symlink_to(source)
+                    commit()
+                    with self.assertRaises(ValueError):
+                        intel_cache.prepare("build", intel_cache.identity("build"))
                 os.chdir(ROOT)
 
     def test_intel_hits_still_execute_tests_and_builds(self):

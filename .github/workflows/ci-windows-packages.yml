@@ -64,6 +64,7 @@ jobs:
           preflight-early: true
           preflight-merged: true
           preflight-key: ${{ steps.compiler-key.outputs.key }}
+          preflight-noninputs: progress
           preflight-path: test-host.tar
       - id: install
         if: steps.reuse.outcome == 'success' && steps.reuse.outputs.preflight-hit == 'true'
