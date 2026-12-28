@@ -23,6 +23,9 @@ def check(cli, root):
     manifest = json.loads((PACKAGE / "kscript.json").read_text(encoding="utf-8"))
     deps = {manifest["name"]: {"path": PACKAGE.name, "labels": ["dev", "ci"]}}
     shutil.copytree(PACKAGE, root / PACKAGE.name)
+    # The package builds images with `kscript/server`, which the app declares beside it.
+    shutil.copytree(PACKAGE.parent / "kscript-server", root / "kscript-server")
+    deps["kscript/server"] = {"path": "kscript-server"}
     (root / "kscript.json").write_text(json.dumps({"schemaVersion": 1, "dependencies": deps}), encoding="utf-8")
     env = dict(os.environ, KSCRIPT_HOME=str(root / "home"), KSCRIPT_ENV="ci", KUBECONFIG="never-emit")
     entry = root / "main.test.kscript"

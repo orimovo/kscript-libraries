@@ -190,6 +190,54 @@ def fly_beside(run, project):
     plan("fly-size", ["postgres"], own, more=', services: {redis: {memory: "1gb"}}', error="KS_THROW", names="redis")
 
 
+def built(env, run, project):
+    """With `build:`, Fly and Kubernetes start the image that the same plan builds and pushes."""
+    build = ('build: images.Build(repository: "{repository}", base: "docker.io/library/debian@sha256:" + "a"->repeat(64), '
+             'entry: "web.kscript", compiler: {{version: "0.17.0", sha256: "c"->repeat(64)}}), registry: images.Registry()')
+    cases = {
+        "fly": ('app: "acme-shop", region: "lhr", health: "/up"', "registry.fly.io/acme-shop"),
+        "kubernetes": ('context: "test-cluster", namespace: "shop"', "ghcr.io/acme/shop"),
+    }
+    for slug, (settings, repository) in cases.items():
+        def plan(name, more, **expect):
+            folder = project(name, ["kscript/run", "kscript/" + slug, "kscript/server"], (
+                f'import "kscript/run" as environment\nimport "kscript/{slug}" as target\nimport "kscript/server" as images\n'
+                'environment staging {\n    run(as: site, entry: "web.kscript", port: 8080)\n'
+                f'    deploy(to: target({settings}, {more}))\n}}\n'))
+            return folder, run(folder, "deploy", "--env", "staging", "--plan", **expect)
+
+        folder, found = plan(f"{slug}-built", build.format(repository=repository))
+        *steps, last = found["steps"]
+        verbs = [step["args"][2] for step in steps]
+        assert verbs == ["login", "build", "push", "image"] and steps[3]["digest"] == "IMAGE_WORKER", found
+        assert repository + "@${digest:IMAGE_WORKER}" in json.dumps(last) and "0" * 64 not in json.dumps(found), last
+        assert "COPY" in steps[1]["input"] and "web.kscript" in steps[1]["input"], steps[1]
+        # The plan runs: what comes after the push names the digest that the registry gave.
+        digest = "sha256:" + "d" * 64
+        programs = []
+        for program in found["exec"]:
+            mock = folder / "mocks" / program
+            mock.parent.mkdir(exist_ok=True)
+            mock.write_text("#!/usr/bin/python3 -I\nimport sys\n"
+                            f"open({str(folder / 'ran')!r}, 'a').write(' '.join(sys.argv[1:]) + ' ' + sys.stdin.read() + '\\n')\n"
+                            f"if 'inspect' in sys.argv: print({digest!r})\n", encoding="utf-8")
+            mock.chmod(0o700)
+            programs += ["--exec", str(mock)]
+        given = dict.fromkeys(found["passEnv"], "fixture")
+        given.update({key: str(folder) for key in ("DEPLOY_ROOT", "FLY_CONFIG_DIR") if key in given})
+        before = dict(env)
+        env.update(given)
+        run(folder, "deploy", "--lock")
+        run(folder, "deploy", "--env", "staging", *programs, *[word for key in given for word in ("--pass-env", key)])
+        env.clear()
+        env.update(before)
+        ran = (folder / "ran").read_text(encoding="utf-8")
+        assert repository + "@" + digest in ran and "${digest" not in ran, ran
+        plan(f"{slug}-both", 'image: "' + repository + '@sha256:" + "b"->repeat(64), ' + build.format(repository=repository), error="KS_THROW")
+        plan(f"{slug}-neither", "action: target.Action.deploy", error="KS_THROW", names="build:")
+        plan(f"{slug}-back", 'action: "rollback", ' + build.format(repository=repository), error="KS_THROW", names="image:")
+
+
 def beside(run, project):
     """What `provide(..)` starts goes to the server with the application, and its password as a file."""
     build = ('build: target.Build(repository: "ghcr.io/acme/shop", base: "docker.io/library/debian@sha256:" + "a"->repeat(64), '
@@ -488,6 +536,7 @@ def check(cli, root):
     beside(run, project)
     systemd_beside(run, project)
     fly_beside(run, project)
+    built(env, run, project)
     deploying(run, project)
     beside_kubernetes(root, env, run, project)
     print(f"{len(SETTINGS)} destinations matched their registrations and dispatched to mocks.")
