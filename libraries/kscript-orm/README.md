@@ -418,6 +418,7 @@ A condition is made of these. The compiler refuses any other.
 | Text | `->startsWith(x)`, `->endsWith(x)`, `->contains(x)`, each with `ignoreCase` |
 | Join | `and`, `or`, `not`, brackets, or a second `->where(…)` |
 | Two fields | `.sold > .stock`, of the same kind. Not money, hidden, a list or a map. ⚠️ Needs a KScript release later than 0.18.0 |
+| Worked out | On the left: `->lower()` and `->trim()` on a text, `??` for a value that is missing, and `+`, `-`, `*` on numbers, as in `.title->trim()->lower() == "sea"`, `(.price ?? 0.0) < 9.0` or `.sold * 2 > 10`. Not on a hidden field, money, a list or a map. No division and no pattern. ⚠️ Needs a KScript release later than 0.18.0 |
 
 | Rule | |
 | --- | --- |
@@ -428,7 +429,8 @@ A condition is made of these. The compiler refuses any other.
 | Two fields that are null | Are equal. A null has no order, so `.sold > .stock` leaves such a row out and `not (..)` takes it |
 | Nothing named | `where({})` and `findBy({})` throw. They never mean every row |
 | A column that no migration made | Throws on both databases |
-| `ignoreCase` | Folds the letters A to Z only |
+| `ignoreCase` | Folds the letters A to Z only, and so does `->lower()` in a condition |
+| A worked out side that is null | Passes no test, so `not (..)` takes the row |
 | The character `\u0000` | A text may not hold it, on either database |
 | Limits | 64 tests, 8 levels of brackets, 200 values in a list, 256 values together |
 | ⚠️ Text order | `orderBy` sorts text as the database does. SQLite puts capitals first. `<` and `>` in a condition compare by character code on both |

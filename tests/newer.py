@@ -57,6 +57,23 @@ def compares(cli):
     return found
 
 
+WORKED = """import "./library.kscript" as model
+model Book { id: int, title: string }
+echo Book->where(.title->trim() == "a").table
+"""
+
+
+def works(cli):
+    """Whether a condition of this compiler may work a side out."""
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, source in (("library.kscript", LIBRARY), ("main.kscript", WORKED)):
+            (Path(tmp) / name).write_text(source, encoding="utf-8")
+        found = subprocess.run([str(Path(cli).resolve()), "check", "main.kscript"], cwd=tmp, capture_output=True).returncode == 0
+    if not found:
+        print("Skipped: a worked out side of a condition needs the next KScript release")
+    return found
+
+
 CHECKS = """export interface Model { asked: bool }
 export interface FieldType { name: string, nullable: bool, refinement: string?, default: any, fits?: fn(any): bool }
 export fn block(name: string): Model => {asked: false}

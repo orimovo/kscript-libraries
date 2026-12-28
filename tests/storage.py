@@ -210,6 +210,8 @@ if __name__ == "__main__":
         raise SystemExit
     if args.entry == "storage-compared.test.kscript" and not newer.compares(args.kscript.resolve(strict=True)):
         raise SystemExit
+    if args.entry == "storage-worked.test.kscript" and not newer.works(args.kscript.resolve(strict=True)):
+        raise SystemExit
     if args.entry == "storage-checked.test.kscript" and not newer.checks(args.kscript.resolve(strict=True)):
         raise SystemExit
     with tempfile.TemporaryDirectory() as tmp:
