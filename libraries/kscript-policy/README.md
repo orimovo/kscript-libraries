@@ -21,7 +21,7 @@ Run `python3 -B libraries/kscript-routes/tests/plans.py /path/to/kscript` from t
 
 ## Decide before every ability
 
-A method named `before` in a policy block returns `bool?`. `true` allows every ability, `false` refuses, and `null` lets the ability decide. It takes the first parameters of the abilities. It needs the next compiler.
+A method named `before` in a policy block returns `bool?`. `true` allows every ability, `false` refuses, and `null` lets the ability decide. Its parameters are the first ones of every ability, with the same names and types, and a block with `before` has no `allowed`. It needs a compiler newer than 0.18.0. ⚠️ An older one takes `before` for one more ability and never asks it.
 
 ## Name the abilities of a model
 
