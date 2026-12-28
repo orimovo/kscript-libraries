@@ -125,6 +125,9 @@ class App:
         self.env = {name: value for name, value in os.environ.items() if name != "KSCRIPT_ENV" and not name.startswith("KSCRIPT_TEST")}
         self.env["KSCRIPT_HOME"] = str(work / "home")
         self.store = None
+        # Whether a worker of this compiler has `--max-time`, a time limit for a job and the rest of its release.
+        help_ = subprocess.run([cli, "help", "worker"], capture_output=True, text=True).stdout
+        self.newer = "--max-time" in help_
 
     def call(self, *words, code=0, service=None, read=True, env={}):
         args = [str(word) for word in words]
@@ -262,13 +265,15 @@ def jobs(app, workers):
             if WINDOWS:
                 process.kill()
             else:
-                process.send_signal(signal.SIGTERM)
+                # To the whole group, as a terminal does: the service has a group of its own.
+                os.killpg(process.pid, signal.SIGTERM)
                 out, err = process.communicate(timeout=60)
                 native = worker[0] != app.cli
-                # A built program ends at once, as every program does, and the job comes back.
-                assert process.returncode == (-signal.SIGTERM if native else 130), (process.returncode, out, err)
-                assert f"#{seen} ".encode() in out and (native or f"#{slow} ".encode() in out)
-                assert app.counts()["reading"][:3] == ((0, 0, 1) if native else (0, 0, 0))
+                # A built program of an older compiler ends at once, and the job comes back.
+                ended = native and not app.newer
+                assert process.returncode == (-signal.SIGTERM if ended else 0 if native else 130), (process.returncode, out, err)
+                assert f"#{seen} ".encode() in out and (ended or f"#{slow} ".encode() in out)
+                assert app.counts()["reading"][:3] == ((0, 0, 1) if ended else (0, 0, 0))
         finally:
             if process.poll() is None:
                 process.kill()
@@ -477,6 +482,142 @@ def local(app, binary):
     refused("run", "main.kscript", "add")
 
 
+LIMITED = '''import "kscript/job" as job
+import "kscript/queue" as queue
+queue Slow(retries: 2, backoff: 0s, lease: 30s) {}
+job Sleep(queues: [Slow], timeout: 1s) {
+    n: int
+    note: string = "__MARK__"
+    fn handle(item: Sleep): bool {
+        if item.n == 1 { wait(20s) }
+        if item.n == 2 {
+            while true { wait(1ms) }
+        }
+        echo "version one slept {item.n}"
+        return true
+    }
+    fn failed(item: Sleep, why: queue.Reason) {
+        echo "gave up on {item.n}: {why.code}"
+    }
+}
+job Boom(queues: [Slow]) {
+    n: int
+    fn handle(item: Boom): bool { throw Broken "no" }
+    fn failed(item: Boom, why: queue.Reason) {
+        echo "lost {item.n}: {why.error}"
+        if item.n == 1 { throw Broken "the hook too" }
+    }
+}
+fn main(what: string, number: int) {
+    if what == "sleep" { echo Sleep->dispatch(n: number) }
+    if what == "boom" { echo Boom->dispatch(n: number) }
+}
+'''.replace("__MARK__", MARK)
+
+
+def limited(app, built):
+    """A time limit for a job, `failed`, `--max-time`, a changed file and a store that is away."""
+    main = app.app / "main.kscript"
+    main.write_text(LIMITED, encoding="utf-8")
+    app.kscript("build", "worker", "--out", built, service=False, read=False)
+    for worker in ([app.cli, "worker"], [str(built)]):
+        native = worker[0] != app.cli
+        words = ["once", *(["--log", "json"] if native else ["--json"])]
+        for number in (1, 2):
+            app.fresh()
+            slow = int(app.run("sleep", number)[0])
+            out, err = app.call(*worker, *words, code=1)
+            said = out + err
+            done = app.lines("\n".join(line for line in out.split("\n") if line.startswith('{"at":')))
+            assert [(line["id"], line["attempt"], line["result"], line["reason"]) for line in done] == [(slow, 1, "retry", "timeout"), (slow, 2, "failed", "timeout")], said
+            # Neither the payload nor the lease of a timed job reaches a log, and nothing of it is written down.
+            assert MARK not in said and "lease" not in err, said
+            assert app.store.rows("SELECT count(*) FROM jobs WHERE name LIKE 'ks-held%'") == [("0",)]
+            # Once, after the last attempt.
+            assert said.count(f"gave up on {number}: timeout") == 1, said
+            assert [(each["job"], each["code"]) for each in app.queue("failed")["jobs"]] == [("Sleep", "timeout")]
+        for none in ("0", "-1"):
+            app.call(*worker, f"--max-time={none}", code=2)
+        for number in (0, 1):
+            app.fresh()
+            app.run("boom", number)
+            out, err = app.call(*worker, *words, code=1)
+            assert (out + err).count(f"lost {number}: Broken") == 1, (out, err)
+            assert ("failed() threw Broken" in out + err) == (number == 1), (out, err)
+        # A job within its time, and a worker that ends by itself between two jobs.
+        app.fresh()
+        app.run("sleep", 0)
+        begun = time.monotonic()
+        out, err = app.call(*worker, "--max-time", "3")
+        assert "version one slept 0" in out + err and 3 <= time.monotonic() - begun < 30, (out, err)
+        assert app.counts()["slow"] == (0, 0, 0, 0)
+    if WINDOWS:
+        return
+
+    def next_job():
+        app.run("sleep", 0)
+        until(lambda: app.counts()["slow"] == (0, 0, 0, 0))
+
+    # Killed in a timed job: the store has the job and no copy of it.
+    app.fresh()
+    app.run("sleep", 1)
+    process = begin(app, [app.cli, "worker", "--service", app.service, "--read", app.app])
+    try:
+        until(lambda: app.counts()["slow"][2] == 1)
+        process.kill()
+        process.communicate()
+        assert app.store.rows("SELECT count(*) FROM jobs WHERE payload LIKE '%" + MARK + "%'") == [("1",)]
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.communicate()
+
+    # A running worker takes up a changed file, and keeps the old one while it does not load.
+    app.fresh()
+    process = begin(app, [app.cli, "worker", "--service", app.service, "--read", app.app])
+    try:
+        next_job()
+        main.write_text(LIMITED.replace("version one", "version two"), encoding="utf-8")
+        time.sleep(3)
+        next_job()
+        main.write_text(LIMITED.replace("version one", "version three") + "nonsense(", encoding="utf-8")
+        time.sleep(3)
+        # `kscript queue` cannot read the broken file, so wait and then look.
+        app.store.add("slow", 'kjob1:Sleep:{"n":0,"note":"x"}', 1)
+        time.sleep(5)
+        process.send_signal(signal.SIGTERM)
+        out, err = process.communicate(timeout=60)
+        assert out.count(b"version one") == 1 and out.count(b"version two") == 2, (out, err)
+        assert b"do not load" in err, err
+    finally:
+        main.write_text(LIMITED, encoding="utf-8")
+        if process.poll() is None:
+            process.kill()
+            process.communicate()
+    # A built worker goes on when its store is away for a while.
+    app.fresh()
+    process = begin(app, [built, "--service", app.service])
+    hidden = app.config.with_suffix(".away")
+    try:
+        next_job()
+        app.config.rename(hidden)
+        provider = until(lambda: subprocess.run(["pgrep", "-P", str(process.pid)], capture_output=True, text=True).stdout.split())
+        os.kill(int(provider[0]), signal.SIGKILL)
+        time.sleep(3)
+        assert process.poll() is None, process.communicate()
+        hidden.rename(app.config)
+        next_job()
+        process.send_signal(signal.SIGTERM)
+        out, err = process.communicate(timeout=60)
+        assert process.returncode == 0 and b"KS_" in err, (process.returncode, out, err)
+    finally:
+        if hidden.exists():
+            hidden.rename(app.config)
+        if process.poll() is None:
+            process.kill()
+            process.communicate()
+
+
 def documented(app):
     """The first example of the worker's README, and the jobs that ran before."""
     guide = (ROOT / "libraries/kscript-worker/README.md").read_text(encoding="utf-8")
@@ -494,7 +635,8 @@ def documented(app):
 def main():
     cli, provider, *databases = [sys.argv[1], sys.argv[2], *sys.argv[3:]]
     cli, provider = str(Path(cli).resolve()), Path(provider).resolve()
-    if "worker" not in json.loads(subprocess.run([cli, "context"], capture_output=True, check=True).stdout)["result"]["commands"]:
+    # Not the menu of `context`, which lists it only inside a project that has the package.
+    if subprocess.run([cli, "help", "worker"], capture_output=True).returncode != 0:
         print("skipped: this compiler has no kscript worker")
         return
     with tempfile.TemporaryDirectory() as folder:
@@ -523,6 +665,10 @@ def main():
                 documented(app)
                 at_once(app, binary)
                 local(app, binary)
+                if app.newer:
+                    text = (app.app / "main.kscript").read_text(encoding="utf-8")
+                    limited(app, app.app / f"limited{SUFFIX}")
+                    (app.app / "main.kscript").write_text(text, encoding="utf-8")
             for store in stores:
                 store.drop()
             print("tested on", "SQLite" if place is app.work else str(place).split(":")[0])
