@@ -83,3 +83,7 @@ echo url.within("/files-old/a", "/files")         // false
 | `parent(path)`, `segments(path)`, `depth(path)` | The folder, the parts, how many parts |
 
 Give these decoded text. To open files of a computer, use [kscript/io](../kscript-io/README.md), which also checks links.
+
+## The same letter, written two ways
+
+`text->nfc()` puts letters and marks written apart together (Unicode form NFC), so `"e\u{301}"->nfc() == "é"`. There is no NFD, NFKC or NFKD.
