@@ -7,10 +7,11 @@ set -euo pipefail
 source tools/test_list.sh
 cli=$1
 service=$2
-# A MariaDB that one part has beside it. Only the runs at the end use it, so
-# that no other test shares its database.
+# A MariaDB and a MySQL that one part has beside it. Only the runs at the end
+# use them, so that no other test shares their databases.
 mysql=${KSCRIPT_TEST_MYSQL:-}
-unset KSCRIPT_TEST_MYSQL
+mysql84=${KSCRIPT_TEST_MYSQL84:-}
+unset KSCRIPT_TEST_MYSQL KSCRIPT_TEST_MYSQL84
 if [[ -z "${KSCRIPT_SERVICE_LIST:-}" ]]; then
   chmod 700 "$service"
 fi
@@ -190,19 +191,7 @@ python3 -B tests/board.py "$cli" "$service"
 if ! parallel_part queues; then readme_examples; fi
 python3 -B tests/delivery.py "$cli" "$service"
 python3 -B tests/window.py "$cli" "$service"
-# Typed models and migrations on MariaDB, each script on an empty database.
-# `command` leaves them out of the parts, whose plan could move them away from
-# the server.
-if [[ -n "${mysql:-}" ]]; then
-  scripts=(tests/claim_race.py tests/migration.py tests/storage.py)
-  for entry in atomic checked claim compared dates email everyday fake fields hashed hooks many model native queries relations search stamps tables targets where; do
-    scripts+=("tests/storage.py --entry storage-$entry.test.kscript")
-  done
-  for script in "${scripts[@]}"; do
-    MYSQL_PWD=disposable command mysql -h 127.0.0.1 -u root -e 'DROP DATABASE IF EXISTS app; CREATE DATABASE app'
-    read -r file option entry <<< "$script"
-    echo "MariaDB: $script" >&2
-    KSCRIPT_TEST_POSTGRES='' KSCRIPT_TEST_MYSQL="$mysql" command python3 -B "$file" "$cli" "$service" ${option:+"$option" "$entry"}
-  done
+if [[ -n "${mysql:-}${mysql84:-}" ]]; then
+  KSCRIPT_TEST_MYSQL="${mysql:-}" KSCRIPT_TEST_MYSQL84="${mysql84:-}" command bash tools/test_servers.sh "$cli" "$service"
 fi
 exit "$images"

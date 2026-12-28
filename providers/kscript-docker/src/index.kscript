@@ -256,7 +256,22 @@ fn built(worker: map, name: string, recipe: string): map {
     return worker->merge({image: name + ":local", pull_policy: "build", build: {context: '${' + root + ':?required}', dockerfile_inline: recipe->replace("$", "$$")}})
 }
 
-export fn compose(setup: Setup, image: string, host: Host? = null, build: string = ""): string {
+/// Where `develop` puts the project: `server.projectFolder` of kscript/server.
+export const projectFolder: string = "/app/source"
+
+// The project as it is on this machine, which nothing in the container writes.
+fn mounted(worker: map): map {
+    let project = {type: "bind", source: '${' + root + ':?required}', target: projectFolder, read_only: true}
+    let volumes: list = worker->get("volumes", [])
+    // The secret files of the project stay out, also when no service here has any. The folder
+    // has to be there: a mount that nothing writes takes no new one, and Docker then says so.
+    let memory = ["/tmp", projectFolder + "/.secrets"]
+    // A development container is no production, and `--env none` needs that said nowhere.
+    let environment: map = worker.environment
+    return worker->merge({volumes: volumes->push(project), tmpfs: memory, environment: environment->remove("KSCRIPT_ENV")})
+}
+
+export fn compose(setup: Setup, image: string, host: Host? = null, build: string = "", develop: bool = false): string {
     checkPart(setup.name)
     if build == "" { checkImage(image) } else {
         if image != "" => throw Deployment "Give a pinned image or a build, not both"
@@ -276,6 +291,7 @@ export fn compose(setup: Setup, image: string, host: Host? = null, build: string
     let own = setup.required->filter(fn(key) => key in files)
     if own.length > 0 { worker = worker->set("secrets", own) }
     if build != "" { worker = built(worker, setup.name, build) }
+    if develop and build == "" => throw Deployment "develop needs a build"
     if setup.kind == "site" {
         let port = setup.port
         if not (port >= 1 and port <= 65535) => throw Deployment "A site requires a valid port"
@@ -306,7 +322,9 @@ export fn compose(setup: Setup, image: string, host: Host? = null, build: string
         let ready = waits->values()->filter(fn(wait) => wait.condition == "service_healthy").length > 0
         worker = worker->set("depends_on", ready ? waits : names)
     }
-    var document = {name: setup.name, services: services->set("worker", host == null ? worker : hosted(worker, host))}
+    var placed = host == null ? worker : hosted(worker, host)
+    if develop { placed = mounted(placed) }
+    var document = {name: setup.name, services: services->set("worker", placed)}
     if files.length > 0 {
         var secrets = {}
         for name in files { secrets = secrets->set(name, {file: '${' + root + ':?required}/.secrets/' + name}) }
@@ -338,7 +356,7 @@ export fn argv(action: string): list {
     return args->push(action)
 }
 
-export interface Environment { setup: Setup, image: string, host?: Host, build: string = "" }
+export interface Environment { setup: Setup, image: string, host?: Host, build: string = "", develop?: bool }
 
 export fn target(setup: Setup, image: string, host: Host? = null): Environment {
     checkImage(image)
@@ -383,10 +401,14 @@ fn forwarded(target: Environment): list {
 
 export fn deploy(name: string, target: Environment): map {
     if not (name === target.setup.name) => throw Deployment "Selected name does not match the setup"
+    var args = ["compose", "--project-name", name, "--file", "-", "up", "--detach", target.build == "" ? "--no-build" : "--build", "--wait"]
+    // Nothing reloads in a container, so each run of this starts the application again.
+    let develop = target.develop ?? false
+    if develop { args = args->push("--force-recreate") }
     return {
         program: "docker",
-        args: ["compose", "--project-name", name, "--file", "-", "up", "--detach", target.build == "" ? "--no-build" : "--build", "--wait"],
-        input: compose(target.setup, target.image, target.host, target.build),
+        args: args,
+        input: compose(target.setup, target.image, target.host, target.build, develop),
         required: forwarded(target)
     }
 }
@@ -395,5 +417,5 @@ export fn deploy(name: string, target: Environment): map {
 export fn destination(
     setup: Setup, image: string = "",
     networks: list<string>? = null, volumes: map? = null, memory: string? = null, container: string? = null,
-    build: string = ""
-): map => deploy(setup.name, {setup: setup, image: image, host: described(networks, volumes, memory, container), build: build})
+    build: string = "", develop: bool = false
+): map => deploy(setup.name, {setup: setup, image: image, host: described(networks, volumes, memory, container), build: build, develop: develop})

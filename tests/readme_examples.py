@@ -55,7 +55,7 @@ INVENTORY = {
     "desktop": 3,
     "desktop-app": 0,
     "dev": 0,
-    "docker": 3,
+    "docker": 4,
     "docs": 0,
     "docs-site": 1,
     "document": 9,

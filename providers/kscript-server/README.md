@@ -136,7 +136,7 @@ let target = server {
 - A password is refused in the image, as everybody who can pull it can read it. After `?` an address of a database takes `sslmode`, `connect_timeout` and `application_name`, and one of Redis nothing.
 - ⚠️ A rollback starts the release before with the tables of the new one. No migration goes back by itself.
 - ⚠️ No backup is made of the volume. `/data` holds what the application keeps, the accounts of sign-in too, so treat a backup that you make as a secret.
-- `server.recipe(build, port: 8000, folders: ["/data"])` gives the Dockerfile, for [Docker on your own machine](../kscript-docker/README.md#build-on-this-machine).
+- `server.recipe(build, port: 8000, folders: ["/data"])` gives the Dockerfile, for [Docker on your own machine](../kscript-docker/README.md#build-on-this-machine). With `develop: true` it gives the one that [runs your project as it is](../kscript-docker/README.md#develop-in-a-container).
 
 `kscript make deploy --to server` writes such a file for a project.
 
