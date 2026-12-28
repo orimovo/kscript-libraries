@@ -64,7 +64,9 @@ fn checkService(name: string, spec: map, secrets: list<string>) {
         let ends: list<string> = pair->split(":")
         if not (ends.length == 2 and ends->count(fn(end) => end.length > 0 and end.length <= 5 and end->containsOnly("0123456789") and not end->startsWith("0") and end->toInt() <= 65535) == 2) => throw Deployment "Expected host:container ports for {name}"
     }
-    checkMemory(spec->get("memory") ?? "")
+    // A container limit is often written as Docker writes it, such as 64m.
+    let memory: string = spec->get("memory") ?? ""
+    checkMemory(memory->replace("m", "M")->replace("g", "G"))
     for key, value in spec->get("variables") ?? {} {
         if not (key.length > 0 and key.length <= 128 and key->containsOnly("ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789")) => throw Deployment "Invalid variable name for {name}"
         for end in ["_PASSWORD", "_SECRET", "_TOKEN", "_KEY"] {

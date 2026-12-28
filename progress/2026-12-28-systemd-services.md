@@ -2,6 +2,6 @@
 
 `kscript/systemd` 0.4.0 runs what `provide(..)` names beside the application, each as a container unit. See [the README](../providers/kscript-systemd/README.md#services-beside-the-application).
 
-Checked: `providers/kscript-systemd/tests/check.py`, and by hand with Docker: PostgreSQL and Redis from their `provide` settings started with the receiver's arguments, were ready, asked for the password and listened on this machine only. Not run under a real systemd.
+Checked: `providers/kscript-systemd/tests/check.py`, and `tests/destinations.py`, where the plan and the receiver take every service that `provide` knows. A container limit such as `64m` is accepted, as `provide(environment.mailpit)` writes it. By hand with Docker, all eight services started with the receiver's arguments and became ready. Not run under a real systemd, and the application was not connected to them there.
 
 Still open: Fly takes no service, and no password changes by itself.

@@ -120,7 +120,7 @@ def validate_services(policy):
         require(re.fullmatch(r"[a-z0-9][a-z0-9./_:-]{0,199}@sha256:[a-f0-9]{64}", spec["image"]))
         require(re.fullmatch("[1-9][0-9]{0,5}:[1-9][0-9]{0,5}", spec["user"]))
         require(type(spec.get("readOnly", True)) is bool)
-        require(re.fullmatch("([1-9][0-9]{0,5}[MG])?", spec.get("memory", "")))
+        require(re.fullmatch("([1-9][0-9]{0,5}[MGmg])?", spec.get("memory", "")))
         data = spec.get("data", "")
         require(data == "" or re.fullmatch(FOLDERS, data))
         require(all(re.fullmatch(FOLDERS, folder) for folder in words(spec.get("temp", []))))

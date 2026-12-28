@@ -104,8 +104,6 @@ echo rollback.input
              "secretFiles": {"STORE_PASSWORD_FILE": "APP_KEY"}, "variables": {"STORE_USER": "app"}}
     literal = lambda spec: json.dumps({"store": spec})
     entry.write_text(source + f"""
-let beside: map = {literal(store)}->replace("\\u0000", "")->parseJson()
-""" if False else source + f"""
 let beside: map = '{literal(store)}'->parseJson()
 echo environment.deploy("staging", target->set("services", beside)).input
 """)
