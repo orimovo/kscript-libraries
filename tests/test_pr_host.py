@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import pr_host
 import package_rust
+from ci_groups import matrix
 from preflight_groups import CALLER, PACKAGE, groups
 from scurry_packages import bundle, install
 
@@ -38,8 +39,10 @@ class Hosts(unittest.TestCase):
         full = (workflows / "libraries.yml").read_text()
         self.assertLess(prepare.index("tools/package_rust.py"), prepare.index("Swatinem/rust-cache"))
         self.assertLess(full.index("tools/package_rust.py"), full.index("      - &compiler-key"))
-        self.assertEqual(full.count("- *package-rust\n      - *compiler-key"), 3)
-        self.assertIn("unset RUSTUP_TOOLCHAIN", full.split("\n  libraries:")[1].split("\n  mac-package-host:")[0])
+        self.assertEqual(full.count("- *package-rust\n      - *compiler-key"), 2)
+        windows = matrix("libraries")
+        self.assertLess(windows.index("tools/package_rust.py"), windows.index("id: compiler-key"))
+        self.assertIn("unset RUSTUP_TOOLCHAIN", windows)
 
     def test_compiler_and_toolchain_changes_always_miss(self):
         def key(compiler=b"sha", rust=b"rustc", cargo=b"cargo", profile="packages"):
@@ -203,6 +206,7 @@ class Hosts(unittest.TestCase):
                      "run: cargo build --locked --release --features host,"):
             line, = [s.strip() for s in package.splitlines() if step in s]
             self.assertEqual(full.count(line), 1)
+            self.assertEqual(matrix("libraries").count(line), 1)
         self.assertIn("run-name: Scurry PR ${{ github.event.pull_request.number }} at ${{ github.sha }}", CALLER)
         self.assertEqual(full.count("preflight-merged: true"), 1)
         self.assertIn("preflight-merged: true", full.split("      - &reuse-host")[1].split("      - &install-host")[0])
@@ -212,10 +216,15 @@ class Hosts(unittest.TestCase):
         self.assertIn("github.ref != 'refs/heads/main' && inputs.compiler == '' && !inputs.stable_editor", full)
         self.assertNotIn("reuse-host", full.split("\n  tag:\n")[1])
         self.assertIn("steps.reuse.outputs.preflight-hit == 'true'", full)
-        self.assertEqual(full.count("*reuse-host"), 5)
-        self.assertEqual(full.count("*package-build"), 2)
-        self.assertEqual(full.count("SCURRY_HOST_PROFILE: desktop"), 2)
-        self.assertIn("steps.install.outputs.installed == 'true' && '--prebuilt'", full)
+        self.assertEqual(full.count("*reuse-host"), 3)
+        for name in ("libraries", "desktop"):
+            self.assertEqual(matrix(name).count("preflight-merged: true"), 1)
+            self.assertIn("steps.reuse.outputs.preflight-hit == 'true'", matrix(name))
+            self.assertIn("inputs.compiler == '' && !inputs.stable_editor && inputs.release_sha == ''", matrix(name))
+        self.assertEqual(full.count("*package-build"), 1)
+        self.assertEqual(full.count("SCURRY_HOST_PROFILE: desktop"), 1)
+        self.assertIn("SCURRY_HOST_PROFILE: desktop", matrix("desktop"))
+        self.assertIn("steps.install.outputs.installed == 'true' && '--prebuilt'", matrix("desktop"))
         self.assertIn("if: steps.install.outputs.installed != 'true'\n        run: bash tools/test_windows.sh macos-x64 --build-only", full)
         self.assertIn("*install-host\n      - *host-cache\n      - *package-build", full)
 

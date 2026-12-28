@@ -16,6 +16,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import pr_native
+from ci_groups import matrix
 from preflight_groups import PACKAGE, groups
 
 
@@ -23,7 +24,7 @@ class Native(unittest.TestCase):
     def test_companion_producers_and_consumers_pair_every_profile(self):
         prebuild = PACKAGE.split("\n  native:\n")[1]
         workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
-        full = workflow.split("\n  companions:\n")[1].split("\n  host:\n")[0]
+        full = matrix("companions")
         pairs = [(os_name, platform, role)
                  for os_name, platform in (("ubuntu-24.04-arm", "linux-arm64"), ("macos-15", "macos-arm64"),
                                            ("macos-15-intel", "macos-x64"), ("windows-2022", "windows-x64"),
@@ -159,10 +160,11 @@ class Native(unittest.TestCase):
         self.assertEqual(source.count("run: bash tools/intel_target.sh"), 2)
         workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
         self.assertIn("intel-${{ steps.native-key.outputs.test-role }}-${{ github.run_attempt }}", workflow)
-        companions = workflow.split("\n  companions:\n")[1].split("\n  host:\n")[0]
-        self.assertLess(companions.index("&harness-send"), companions.index("*native-reuse"))
+        companions = matrix("companions")
+        send = "name: intel-${{ steps.native-key.outputs.test-role }}-${{ github.run_attempt }}"
+        self.assertLess(companions.index(send), companions.index("preflight-path: native.tar"))
         window = workflow.split("\n  desktop-intel-window:\n")[1].split("\n  desktop-intel-tests:\n")[0]
-        self.assertLess(window.index("*harness-send"), window.index("*window-build"))
+        self.assertLess(window.index(send), window.index("bash tools/window_program.sh"))
         self.assertIn("steps.native-key.outputs.receive == 'true'", workflow)
 
     def test_new_targets_cannot_be_silently_omitted(self):
@@ -254,7 +256,11 @@ class Native(unittest.TestCase):
                       "!inputs.stable_editor", "inputs.release_sha == ''", "inputs.compiler == ''"):
             self.assertIn(guard, key)
         self.assertNotIn("native-reuse", full.split("\n  tag:\n")[1])
-        self.assertEqual(full.count("      - *native-install"), 5)
+        self.assertEqual(full.count("      - *native-install"), 3)
+        for name in ("companions", "desktop"):
+            consumer = matrix(name).split("- id: native-key")[1].split("\n      - ", 1)[0].split("\n      # ", 1)[0]
+            self.assertEqual(key.split("id: native-key")[1].strip(), consumer.strip())
+            self.assertIn("tools/pr_native.py", matrix(name).split("- id: native-install")[1])
         self.assertNotIn(": write", PACKAGE)
 
     @unittest.skipIf(sys.platform == "win32", "POSIX stand-in for Windows test executables")

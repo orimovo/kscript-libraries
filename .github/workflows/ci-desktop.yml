@@ -1,0 +1,152 @@
+name: desktop checks
+on:
+  workflow_call:
+    inputs:
+      compiler_sha:
+        required: true
+        type: string
+      compiler:
+        required: true
+        type: string
+      stable_editor:
+        required: true
+        type: boolean
+      release_sha:
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, platform: linux-x64 }
+          - { os: ubuntu-24.04-arm, platform: linux-arm64 }
+          - { os: macos-15, platform: macos-arm64 }
+          - { os: windows-2022, platform: windows-x64 }
+          - { os: windows-11-arm, platform: windows-arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    env:
+      NATIVE_ROLE: window
+      SCURRY_HOST_PROFILE: desktop
+      RUSTUP_TOOLCHAIN: 1.95.0
+      PLATFORM: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - run: rustup toolchain install 1.95.0 --profile minimal --component clippy
+      - id: native-key
+        if: >-
+          (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/mergify/merge-queue/')) ||
+          (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/') &&
+           github.ref != 'refs/heads/main' && inputs.compiler == '' && !inputs.stable_editor && inputs.release_sha == '')
+        shell: bash
+        run: |
+          if ! ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B tools/pr_native.py ci-key >> "$GITHUB_OUTPUT"; then
+            echo "No native fingerprint. Building locally."
+          fi
+      - id: native
+        if: steps.native-key.outputs.key != ''
+        uses: orimovo/scurry@v0.3.0-beta.5
+        with:
+          role: preflight
+          preflight: restore
+          preflight-early: true
+          preflight-path: native.tar
+          preflight-key: ${{ steps.native-key.outputs.key }}
+      - id: native-install
+        if: steps.native.outputs.preflight-hit == 'true' || steps.native-key.outputs.receive == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ steps.native-key.outputs.receive == 'true' && github.token || '' }}
+        run: |
+          if ${{ runner.os == 'Windows' && 'python' || 'python3' }} -I tools/pr_native.py ${{ steps.native-key.outputs.receive == 'true' && 'receive' || 'install' }}; then
+            echo "mode=restored" >> "$GITHUB_OUTPUT"
+          else
+            echo "Invalid native bundle. Building locally."
+          fi
+      - if: env.PLATFORM != 'macos-x64' || steps.native-install.outputs.mode != 'restored'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ env.PLATFORM }}
+          shared-key: ${{ env.WINDOW_CACHE }}
+          workspaces: ${{ env.WINDOW_WORKSPACES || 'desktop' }}
+          save-if: false  # This job also runs a restored compiler.
+      - name: Test and build the window program
+        shell: bash
+        env:
+          NATIVE_MODE: ${{ steps.native-install.outputs.mode }}
+        run: bash tools/window_program.sh "$PLATFORM" ${{ (env.PLATFORM == 'macos-x64' || (runner.os != 'Linux' && steps.native-install.outputs.mode == 'restored')) && '--build-only' || '' }}
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: native-desktop-${{ env.PLATFORM }}
+          path: target-artifacts
+          if-no-files-found: error
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: orimovo/kscript-lang
+          ref: ${{ inputs.compiler_sha }}
+          path: toolchain
+          persist-credentials: false
+      - id: compiler-key
+        if: >-
+          (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/mergify/merge-queue/'))) ||
+          (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/') &&
+           github.ref != 'refs/heads/main' && inputs.compiler == '' && !inputs.stable_editor && inputs.release_sha == '')
+        shell: bash
+        run: |
+          if ! ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B tools/pr_host.py key >> "$GITHUB_OUTPUT"; then
+            echo "No host fingerprint. Building locally."
+          fi
+      - id: reuse
+        if: steps.compiler-key.outputs.key != ''
+        uses: orimovo/scurry@v0.3.0-beta.6
+        with:
+          role: preflight
+          preflight: restore
+          preflight-early: true
+          preflight-merged: true
+          preflight-key: ${{ steps.compiler-key.outputs.key }}
+          preflight-path: test-host.tar
+      - id: install
+        if: steps.reuse.outcome == 'success' && steps.reuse.outputs.preflight-hit == 'true'
+        shell: bash
+        run: |
+          if ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B tools/pr_host.py install; then
+            echo "installed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Invalid host bundle. Building locally."
+          fi
+      # The debug compiler has its own Cargo home so saving its dependencies
+      # cannot prune the desktop toolkit from the window program's cache.
+      - if: steps.install.outputs.installed != 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        env: &compiler-env
+          CARGO_HOME: ${{ runner.temp }}/compiler-cargo
+          CARGO_PROFILE_DEV_DEBUG: '0'
+        with:
+          shared-key: desktop-compiler
+          workspaces: toolchain -> target
+          cache-bin: 'false'
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - name: Open windows, and pack and open an app
+        shell: bash
+        env: *compiler-env
+        run: |
+          # The window tests have their own compiler home. Check the toolkit
+          # concurrently using its own cache, without competing for focus.
+          if [[ "$RUNNER_OS" != Linux && "${{ steps.native-install.outputs.mode }}" == restored ]]; then
+            (unset CARGO_HOME CARGO_PROFILE_DEV_DEBUG; bash tools/window_program.sh "$PLATFORM" --check-only) &
+            checks=$!
+          fi
+          status=0
+          bash tools/test_windows.sh "$PLATFORM" ${{ steps.install.outputs.installed == 'true' && '--prebuilt' || '' }} || status=$?
+          if [[ -n "${checks:-}" ]]; then wait "$checks" || status=$?; fi
+          exit "$status"

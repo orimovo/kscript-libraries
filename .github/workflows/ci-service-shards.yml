@@ -1,0 +1,71 @@
+name: service-shards checks
+on:
+  workflow_call:
+    inputs:
+      compiler_sha:
+        required: true
+        type: string
+      compiler_version:
+        required: true
+        type: string
+      stable_editor:
+        required: true
+        type: boolean
+permissions:
+  contents: read
+  actions: read
+jobs:
+  worker:
+    env:
+      KSCRIPT_CATALOG: ${{ github.workspace }}/target/catalog/kscript-libraries-v1.json
+      STABLE_EDITOR: ${{ inputs.stable_editor }}
+      COMPILER_VERSION: ${{ inputs.compiler_version }}
+    strategy:
+      fail-fast: false
+      matrix:
+        index: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: orimovo/kscript-lang
+          ref: ${{ inputs.compiler_sha }}
+          path: toolchain
+          persist-credentials: false
+      - uses: ./.github/actions/apt
+        with:
+          package: redis-server
+      - uses: orimovo/scurry/wait-artifacts@v0.3.0-beta.5
+        with:
+          timeout: 1200
+          names: |
+            native-linux-x64
+            host-linux-x64-${{ inputs.compiler_sha }}
+            library-catalog
+          producers: |
+            companion-linux-build
+            host
+            catalog
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: native-linux-x64
+          path: target/native
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: host-linux-x64-${{ inputs.compiler_sha }}
+          path: toolchain/target/release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: library-catalog
+          path: target/catalog
+      - run: chmod +x toolchain/target/release/kscript*
+      - uses: orimovo/scurry@beta
+        with:
+          role: worker
+          group: services
+          config-file: .scurry/services.yml
+          index: ${{ matrix.index }}

@@ -12,6 +12,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 from cut_release import markdown, plan
+from ci_groups import GROUPS, called, jobs as workflow_jobs, matrix
 
 
 class Preview(unittest.TestCase):
@@ -94,6 +95,49 @@ class Workflow(unittest.TestCase):
         self.assertIn("inputs.release_sha == github.sha", tag)
         self.assertIn("github.ref == 'refs/heads/main'", tag)
 
+    def test_matrix_calls_keep_inputs_permissions_and_independent_failures(self):
+        full = workflow_jobs((ROOT / ".github/workflows/libraries.yml").read_text())
+        self.assertEqual({k for k, v in full.items() if "\n    uses: ./.github/workflows/" in "\n" + v}, set(GROUPS))
+        sources = {"packages": "needs.discover.outputs.packages", "compiler_sha": "needs.discover.outputs.compiler",
+                   "compiler_version": "needs.discover.outputs.version", "compiler": "inputs.compiler || ''",
+                   "stable_editor": "inputs.stable_editor || false", "release_sha": "inputs.release_sha || ''"}
+        for name in GROUPS:
+            with self.subTest(name):
+                caller, child, worker = full[name], called(name), matrix(name)
+                expected = set(re.findall(r"inputs[.](\w+)", worker))
+                definitions = child.split("\npermissions:")[0]
+                self.assertEqual(set(re.findall(r"^      (\w+):$", definitions, re.M)), expected)
+                self.assertEqual(dict(re.findall(r"^      (\w+): (.+)$", caller.split("    with:\n")[1], re.M)),
+                                 {k: "${{ " + sources[k] + " }}" for k in expected})
+                self.assertIn("fail-fast: false", worker)
+                self.assertEqual(definitions.count("required: true"), len(expected))
+                self.assertNotIn("persist-credentials: true", worker)
+                self.assertEqual(worker.count("actions/checkout@"), worker.count("persist-credentials: false"))
+                if "compiler_sha" in expected:
+                    self.assertIn("ref: ${{ inputs.compiler_sha }}", worker)
+                self.assertNotRegex(worker, r"(?m)^    (if|needs):")
+                self.assertNotIn("secrets:", caller + child)
+                for forbidden in (": write", "continue-on-error", "!cancelled()", "CARRY_ON", "environment:"):
+                    self.assertNotIn(forbidden, caller + child)
+                if name == "build":
+                    self.assertIn("if: needs.discover.outputs.packages != '[]'", caller)
+                    self.assertIn("library: ${{ fromJSON(inputs.packages) }}", worker)
+                else:
+                    self.assertNotIn("    if:", caller)
+                self.assertEqual("needs: discover" in caller, name != "companions")
+        self.assertCountEqual(re.findall(r"os: ([^,]+), platform: ([^ ]+) }", matrix("desktop")), [
+            ("ubuntu-24.04", "linux-x64"), ("ubuntu-24.04-arm", "linux-arm64"),
+            ("macos-15", "macos-arm64"), ("windows-2022", "windows-x64"), ("windows-11-arm", "windows-arm64")])
+
+    def test_branch_calls_keep_the_compiler_and_failure_policy(self):
+        branch = workflow_jobs((ROOT / ".github/workflows/branch.yml").read_text())
+        for name in ("desktop", "services"):
+            self.assertIn("needs: start", branch[name])
+            self.assertIn("if: needs.start.outputs.run == 'true'", branch[name])
+            self.assertIn("compiler: ${{ needs.start.outputs.compiler }}", branch[name])
+            self.assertIn("carry_on: ${{ inputs.carry_on || false }}", branch[name])
+            self.assertIn("ref: ${{ inputs.compiler }}", called(name, branch=True))
+
     def test_a_branch_run_tests_what_the_required_run_tests_on_linux(self):
         required, branch = ((ROOT / f".github/workflows/{name}.yml").read_text() for name in ("libraries", "branch"))
         jobs = {name: set(re.findall(r"(?m)^  ([\w-]+):$", text.split("\njobs:\n", 1)[1]))
@@ -112,9 +156,9 @@ class Workflow(unittest.TestCase):
         for job in ("libraries", "services", "desktop"):
             # The service tests run the host that `host` builds for them.
             names = [job] + {"services": ["host"], "libraries": ["compiler-tests", "linux-packages"]}.get(job, [])
-            code = re.sub(r"(?m)^ *#.*$", "", required)
-            section = " ".join(" ".join(re.search(rf"(?ms)^  {name}:$(.*?)(?=^  [\w-]+:$|\Z)", code)[1].split()) + " - "
-                               for name in names)
+            bodies = [matrix(name) if name in GROUPS else workflow_jobs(required)[name] for name in names]
+            section = " - ".join(" ".join(re.sub(r"(?m)^ *#.*$", "", body).split()) for body in bodies)
+            branch_checks = called(job, branch=True) if job in ("services", "desktop") else branch
             # Branch tests always build their own host before the same desktop suite.
             section = section.replace(" ${{ steps.install.outputs.installed == 'true' && '--prebuilt' || '' }}", "")
             # Only a non-Linux hit moves the toolkit checks to the application step.
@@ -133,11 +177,11 @@ class Workflow(unittest.TestCase):
                 if command.startswith("bash tools/browser_worker.sh run "):
                     # Branch tests exercise both runtimes in one process.
                     command = command.removesuffix(' --runtime "$RUNTIME"')
-                self.assertTrue(command in " ".join(branch.split()), f"{command}: not in branch.yml")
+                self.assertTrue(command in " ".join(branch_checks.split()), f"{command}: not in branch.yml")
         self.assertIn("bash tools/companions.sh", branch)
         # Without the server the typed models are not run on MariaDB, and
         # nothing says so.
-        self.assertIn("KSCRIPT_TEST_MYSQL: ${{ matrix.part == 1 && 'mysql://", branch)
+        self.assertIn("KSCRIPT_TEST_MYSQL: ${{ matrix.part == 1 && 'mysql://", called("services", branch=True))
 
     def test_linux_companion_tests_gate_merge_and_release(self):
         source = (ROOT / ".github/workflows/libraries.yml").read_text()
@@ -160,18 +204,19 @@ class Workflow(unittest.TestCase):
         for wanted in ("image: mariadb:11.8@sha256:", "image: mysql:8.4@sha256:",
                        "KSCRIPT_TEST_MYSQL: mysql://", "KSCRIPT_TEST_MYSQL84: mysql://"):
             self.assertIn(wanted, servers)
-        shards = job("service-shards")
-        self.assertIn("needs: discover", shards)
-        for anchor in ("service-compiler", "service-native", "service-host"):
-            self.assertIn(f"*{anchor}", shards)
+        shards = matrix("service-shards")
+        self.assertIn("needs: discover", job("service-shards"))
+        for item in ("ref: ${{ inputs.compiler_sha }}", "name: native-linux-x64", "name: host-linux-x64-"):
+            self.assertIn(item, shards)
         self.assertIn("name: native-linux-x64", job("service-relay"))
         self.assertIn("name: library-catalog", shards)
         self.assertIn("fail-fast: false", shards)
         for name, role in (("versions", "producer"), ("service-shards", "worker"), ("services", "verify")):
-            self.assertIn("uses: orimovo/scurry@beta", job(name))
-            self.assertIn(f"role: {role}", job(name))
-            self.assertIn("config-file: .scurry/services.yml", job(name))
-            self.assertNotIn("continue-on-error", job(name))
+            body = shards if name == "service-shards" else job(name)
+            self.assertIn("uses: orimovo/scurry@beta", body)
+            self.assertIn(f"role: {role}", body)
+            self.assertIn("config-file: .scurry/services.yml", body)
+            self.assertNotIn("continue-on-error", body)
 
     def test_released_and_virtual_relay_are_required(self):
         workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
@@ -203,21 +248,24 @@ class Workflow(unittest.TestCase):
     def test_a_host_handed_on_is_of_the_compiler_under_test(self):
         workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
         names = re.findall(r"(?m)^ +name: (host-.+)$", workflow)
-        # Its upload and the two jobs that take it. Never `native-`, which a release collects.
-        self.assertEqual(names, ["host-linux-x64-${{ needs.discover.outputs.compiler }}"] * 3)
+        self.assertEqual(names, ["host-linux-x64-${{ needs.discover.outputs.compiler }}"] * 2)
+        for name in ("service-shards", "linux-packages"):
+            self.assertIn("name: host-linux-x64-${{ inputs.compiler_sha }}", matrix(name))
 
     def test_compiler_and_package_checks_cover_all_three_platforms(self):
         workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
         def job(name):
+            if name in GROUPS:
+                return matrix(name)
             return re.search(rf"(?ms)^  {name}:$(.*?)(?=^  [\w-]+:$|\Z)", workflow)[1]
         self.assertIn("os: [ubuntu-24.04, macos-15, windows-2022]", job("compiler-tests"))
         self.assertIn("cargo test --locked", job("compiler-tests"))
         self.assertIn("os: [windows-2022]", job("libraries"))
         self.assertIn("*package-build", job("mac-package-host"))
-        self.assertIn("*package-compiler", job("mac-package-host"))
-        self.assertIn("*package-compiler", job("mac-package-shards"))
-        self.assertIn("*package-catalog", job("mac-package-shards"))
-        self.assertIn("needs: discover", job("mac-package-shards"))
+        self.assertIn("repository: orimovo/kscript-lang", job("mac-package-host"))
+        self.assertIn("repository: orimovo/kscript-lang", job("mac-package-shards"))
+        self.assertIn("name: library-catalog", job("mac-package-shards"))
+        self.assertIn("needs: discover", workflow_jobs(workflow)["mac-package-shards"])
         for name, role in (("mac-package-host", "producer"), ("mac-package-shards", "worker"),
                            ("mac-packages", "verify")):
             runner = "ubuntu-24.04" if role == "verify" else "macos-15"
@@ -228,7 +276,7 @@ class Workflow(unittest.TestCase):
         config = (ROOT / ".scurry/packages.yml").read_text()
         self.assertEqual(workers, list(range(int(re.search(r"workers: (\d+)", config)[1]))))
         self.assertIn("runs-on: ubuntu-24.04", job("linux-packages"))
-        self.assertIn("needs: discover", job("linux-packages"))
+        self.assertIn("needs: discover", workflow_jobs(workflow)["linux-packages"])
         self.assertIn("name: host-linux-x64-", job("linux-packages"))
         self.assertNotIn("cargo build", job("linux-packages"))
         linux = job("linux-packages")
@@ -242,7 +290,7 @@ class Workflow(unittest.TestCase):
         self.assertIn("tools/kscript_tool.sh windows_packages verify", windows)
         self.assertIn("if: matrix.suite == 'packages'", linux)
         self.assertIn("if: matrix.suite == 'browsers'", linux)
-        branch = (ROOT / ".github/workflows/branch.yml").read_text().split("\n  libraries:\n")[1].split("\n  service-build:\n")[0]
+        branch = (ROOT / ".github/workflows/branch.yml").read_text().split("\n  libraries:\n")[1].split("\n  services:\n")[0]
         for checks in (linux, branch):
             self.assertIn("bash tools/test_packages.sh toolchain/target/release/kscript", checks)
             self.assertIn("tests/live.py toolchain/target/release/kscript --browser-only", checks)
@@ -250,7 +298,7 @@ class Workflow(unittest.TestCase):
         self.assertIn("linux-packages", job("ci-ok").split("needs:")[1].splitlines()[0])
         for name in ("compiler-tests", "libraries", "linux-packages"):
             self.assertIn("name: library-catalog", job(name))
-            self.assertIn("needs.discover.outputs.compiler", job(name))
+            self.assertIn("inputs.compiler_sha", job(name))
         for name in ("libraries", "linux-packages"):
             self.assertIn("bash tools/test_packages.sh", job(name))
 
@@ -291,19 +339,27 @@ class Workflow(unittest.TestCase):
                 commit()
                 self.assertNotEqual(key, intel_cache.identity("test"))
                 self.assertEqual(window, intel_cache.identity("window"))
+                before = intel_cache.identity("test")
+                companion = root / ".github/workflows/ci-companions.yml"
+                companion.parent.mkdir(parents=True)
+                companion.write_text("changed")
+                commit()
+                self.assertNotEqual(before, intel_cache.identity("test"))
                 os.chdir(ROOT)
 
     def test_intel_hits_still_execute_tests_and_builds(self):
         workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
-        self.assertIn("if: steps.intel.outputs.cache-hit == 'true'", workflow)
-        self.assertIn("matrix.platform == 'macos-x64' && matrix.task == 'test'", workflow)
-        self.assertIn('      - name: Native companions\n        shell: bash', workflow)
-        self.assertIn('      - *intel-prepare\n      - *window-build\n      - *intel-save', workflow)
-        self.assertIn("github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'", workflow)
+        self.assertIn("if: steps.intel.outputs.cache-hit == 'true'", matrix("companions"))
+        self.assertIn("matrix.platform == 'macos-x64' && matrix.task == 'test'", matrix("companions"))
+        self.assertIn('      - name: Native companions\n        shell: bash', matrix("companions"))
+        window = workflow_jobs(workflow)["desktop-intel-window"]
+        self.assertLess(window.index("tools/intel_cache.py prepare"), window.index("tools/window_program.sh"))
+        self.assertLess(window.index("tools/window_program.sh"), window.index("actions/cache/save@"))
+        self.assertIn("github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'", matrix("companions"))
 
     def test_intel_companion_build_and_tests_both_gate_packaging(self):
         workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
-        jobs = workflow.split("\n  companions:\n")[1].split("\n  host:\n")[0]
+        jobs = matrix("companions")
         intel = [line.strip() for line in jobs.splitlines() if "platform: macos-x64" in line]
         self.assertEqual(intel, ["- { os: macos-15-intel, platform: macos-x64, task: " + task + " }"
                                  for task in ("build", "test")])
@@ -474,15 +530,16 @@ python3() {
 
     def test_companions_cache_each_cargo_target_separately(self):
         # rust-cache prunes a target to the dependencies of one workspace at a time.
-        for workflow, expected in (("branch", 1), ("libraries", 2)):
+        for workflow, expected in (("branch", 1), ("libraries", 1), ("ci-companions", 1)):
             source = (ROOT / f".github/workflows/{workflow}.yml").read_text()
             pairs = re.findall(r"(?m)^ +services -> (\S+)\n +registry -> (\S+)$", source)
             self.assertEqual(pairs, [("../target/services", "../target/registry")] * expected, workflow)
 
     def test_branch_service_jobs_share_one_build(self):
-        workflow = (ROOT / ".github/workflows/branch.yml").read_text()
-        build, jobs = workflow.split("\n  service-build:\n")[1].split("\n  services:\n")
-        services = jobs.split("\n  companion-linux:\n")[0]
+        workflow = called("services", branch=True)
+        jobs = workflow_jobs(workflow)
+        self.assertEqual(set(jobs), {"service-build", "services"})
+        build, services = jobs["service-build"], jobs["services"]
         self.assertNotIn("matrix:", build)
         self.assertIn("cargo build", build)
         self.assertIn("cargo +1.91.1 build", build)
@@ -497,10 +554,10 @@ python3() {
         planner = (ROOT / "tools/service_parts.kscript").read_text()
         workers = int(re.search(r"let workers = (\d+)", planner)[1])
         parts = [str(i) for i in range(1, workers + 1)]
-        branch = (ROOT / ".github/workflows/branch.yml").read_text()
-        matrix = re.search(r"(?m)^        part: \[(.*)\]$", branch)[1]
-        self.assertCountEqual(matrix.split(", "), parts)
-        full = (ROOT / ".github/workflows/libraries.yml").read_text()
+        branch = called("services", branch=True)
+        workers_in_branch = re.search(r"(?m)^        part: \[(.*)\]$", branch)[1]
+        self.assertCountEqual(workers_in_branch.split(", "), parts)
+        full = matrix("service-shards")
         config = (ROOT / ".scurry/services.yml").read_text()
         indices = re.search(r"(?m)^        index: \[(.*)\]$", full)[1]
         count = int(re.search(r"(?m)^workers: (\d+)$", config)[1])
@@ -576,7 +633,7 @@ class Released(unittest.TestCase):
     def test_debian_build_starts_independently_but_tests_still_wait_for_it(self):
         self.assertEqual(self.needs("companion-linux-build"), set())
         for consumer in ("service-shards", "service-relay", "relay-clock"):
-            self.assertIn("companion-linux-build", self.jobs[consumer])
+            self.assertIn("companion-linux-build", matrix(consumer) if consumer in GROUPS else self.jobs[consumer])
             self.assertIn("discover", self.needs(consumer))
             self.assertIn(consumer, self.needs("services"))
         self.assertIn("companion-linux-build", self.needs("programs"))
@@ -597,7 +654,7 @@ class Released(unittest.TestCase):
         self.assertNotIn("||", run)
         version = re.search(r"playwright@([0-9.]+)", setup)[1]
         self.assertRegex(setup, rf"playwright:v{re.escape(version)}-noble@sha256:[0-9a-f]{{64}}")
-        for workflow in ("libraries", "branch"):
+        for workflow in ("ci-linux-packages", "branch"):
             code = (ROOT / f".github/workflows/{workflow}.yml").read_text()
             self.assertIn("bash tools/browser_worker.sh prepare", code)
             self.assertIn("bash tools/browser_worker.sh run tests/live.py", code)
@@ -613,14 +670,19 @@ class Released(unittest.TestCase):
         jobs = {
             "desktop-intel": ("*desktop-source", [("desktop-host-macos-x64-" + sha, "desktop-intel-host"),
                                                  ("native-desktop-macos-x64", "desktop-intel-window")]),
-            "service-relay": ("&service-compiler", [native, host]),
+            "service-relay": ("repository: orimovo/kscript-lang", [native, host]),
             "service-shards": ("package: redis-server", [native, host, catalog]),
             "linux-packages": ("bash tools/browser_worker.sh prepare", [catalog, host]),
             "compiler-tests": ("shared-key: compiler-tests", [catalog]),
+            "mac-package-shards": ("ref: ${{ inputs.compiler_sha }}", [catalog]),
+            "libraries": ("name: Build the host", [catalog]),
+            "cost": ("Build kscript as it is released", [catalog]),
         }
         for job, (prepare, transfers) in jobs.items():
             with self.subTest(job):
-                code = self.jobs[job]
+                code = matrix(job) if job in GROUPS else self.jobs[job]
+                if job in GROUPS:
+                    transfers = [(n.replace(sha, "${{ inputs.compiler_sha }}"), p) for n, p in transfers]
                 self.assertEqual(self.needs(job), {"discover"})
                 setup, waiting = code.split("uses: orimovo/scurry/wait-artifacts@", 1)
                 self.assertIn(prepare, setup)
@@ -630,20 +692,10 @@ class Released(unittest.TestCase):
                 names, producers = block.split("names: |")[1].split("producers: |")
                 self.assertEqual([line.strip() for line in names.strip().splitlines()], [n for n, _ in transfers])
                 self.assertEqual(producers.split(), [p for _, p in transfers])
-                if job == "service-shards":
-                    self.assertIn("*service-native", consume)
-                    self.assertIn("*service-host", consume)
-                    consume += self.jobs["service-relay"]
                 for name, producer in transfers:
                     self.assertIn("name: " + name, consume)
                     self.assertIn(producer, self.before("tag"))
                     self.assertIn(producer, self.needs("ci-ok"))
-        for job, prepare in (("mac-package-shards", "*package-compiler"),
-                             ("libraries", "*package-build"), ("cost", "Build kscript as it is released")):
-            self.assertEqual(self.needs(job), {"discover"})
-            setup, consume = self.jobs[job].split("*wait-catalog")
-            self.assertIn(prepare, setup)
-            self.assertIn("package-catalog", consume)
         self.assertFalse(self.needs("versions"))
         self.assertIn("tools/compilers.py gate", self.jobs["discover"])
         for script in ("tests/api_check", "tools/api_check", "tests/builds", "tests/catalog",
@@ -655,7 +707,10 @@ class Released(unittest.TestCase):
                          {"host"})
         self.assertNotIn("CARGO_PROFILE_RELEASE_", self.workflow.split("jobs:\n", 1)[0])
         self.assertEqual({name for name, body in self.jobs.items() if "*package-build" in body},
-                         {"libraries", "mac-package-host"})
+                         {"mac-package-host"})
+        self.assertEqual({name for name in GROUPS if "CARGO_PROFILE_RELEASE_LTO" in matrix(name)}, {"libraries"})
+        self.assertIn("CARGO_PROFILE_RELEASE_LTO: 'off'", matrix("libraries"))
+        self.assertIn("CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'", matrix("libraries"))
         step = self.jobs["host"].split("&package-build", 1)[1].split("\n      - ", 1)[0]
         self.assertIn("CARGO_PROFILE_RELEASE_LTO: 'off'", step)
         self.assertIn("CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'", step)
@@ -678,17 +733,17 @@ class Released(unittest.TestCase):
             self.assertIn("runs-on: macos-15-intel", self.jobs[name])
         self.assertIn("runs-on: macos-15\n", self.jobs["desktop-intel-host"])
         for name in ("desktop-intel-window", "desktop-intel-host"):
-            self.assertIn("*cross-intel", self.jobs[name])
+            self.assertRegex(self.jobs[name], r"[&*]cross-intel")
             self.assertIn("PLATFORM: macos-x64", self.jobs[name])
-        for name in ("desktop-intel-window", "companions"):
-            self.assertIn("github.ref != 'refs/heads/main' && !inputs.stable_editor && !inputs.release_sha && 'macos-15'", self.jobs[name])
-        self.assertIn("matrix.task == 'build' && github.ref", self.jobs["companions"])
-        self.assertIn("shared-key: ${{ env.WINDOW_CACHE }}", self.jobs["desktop"])
+        for body in (self.jobs["desktop-intel-window"], matrix("companions")):
+            self.assertIn("github.ref != 'refs/heads/main' && !inputs.stable_editor && !inputs.release_sha && 'macos-15'", body)
+        self.assertIn("matrix.task == 'build' && github.ref", matrix("companions"))
+        self.assertIn("shared-key: ${{ env.WINDOW_CACHE }}", matrix("desktop"))
         self.assertIn("WINDOW_CACHE: macos-x64-window-desktop", self.jobs["desktop-intel-window"])
-        self.assertIn("*window-build", self.jobs["desktop-intel-window"])
-        self.assertIn("*window-upload", self.jobs["desktop-intel-window"])
+        self.assertIn("bash tools/window_program.sh", self.jobs["desktop-intel-window"])
+        self.assertIn("name: native-desktop-${{ env.PLATFORM }}", self.jobs["desktop-intel-window"])
         for name in ("desktop-intel-host", "desktop-intel"):
-            self.assertIn("*desktop-source", self.jobs[name])
+            self.assertRegex(self.jobs[name], r"[&*]desktop-source")
             self.assertIn("name: desktop-host-macos-x64-${{ needs.discover.outputs.compiler }}", self.jobs[name])
         self.assertIn("name: native-desktop-macos-x64", self.jobs["desktop-intel"])
         self.assertIn("bash tools/test_windows.sh macos-x64 --prebuilt", self.jobs["desktop-intel"])
@@ -708,12 +763,16 @@ class Released(unittest.TestCase):
         for name in self.tests | set(self.publishers):
             with self.subTest(name):
                 self.assertNotRegex(self.jobs[name], r"(?:always|cancelled|failure)\(\)")
+                if name in GROUPS:
+                    self.assertNotRegex(matrix(name), r"(?:always|cancelled|failure)\(\)")
 
     def test_no_test_is_left_out_of_the_run_that_publishes(self):
         # A step for one kind of event would not have run on the commit on main.
         for name in self.tests:
             with self.subTest(name):
                 self.assertNotRegex(self.jobs[name], r"(?m)^ *(?:- )?if:.*event_name")
+                if name in GROUPS:
+                    self.assertNotRegex(matrix(name), r"(?m)^ *(?:- )?if:.*event_name")
 
     def test_the_publishers_take_the_commit_that_was_tested(self):
         for name in self.publishers:
