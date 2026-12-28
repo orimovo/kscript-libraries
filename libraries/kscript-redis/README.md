@@ -125,6 +125,18 @@ No message holds the address, the user, the password or words of the server.
 | `{"url": "…", "name": "shop"}` | Puts `shop:` in front of every key |
 | `"privateNetwork": true` beside it, with `"redis": "redis://:PASSWORD@redis:6379"` | A private network without TLS, such as a container network. Every address of the name must be private |
 
+### An address from a variable
+
+A platform that hands the address over in a variable, such as `REDIS_URL`, needs both of these:
+
+```json
+{ "redis": { "variable": "REDIS_URL" }, "passVariables": ["REDIS_URL"] }
+```
+
+`passVariables` lets the variable reach the service, and `variable` uses it in place of `url`. `ca` and `name` work beside it, and the address follows the same rules as a written one. A variable that is missing or empty stops the service from starting.
+
+Needs `kscript-services` 0.1.0-rc.50 and a compiler that [passes variables](https://github.com/orimovo/kscript-lang/blob/main/docs/security.md#variables-that-a-provider-gets), which is newer than KScript 0.18.0. ⚠️ The compiler passes nothing when the service stands in a folder of a project.
+
 TLS always checks the certificate and the name. There is no switch for that. Without TLS a public address is refused.
 
 The [user of the server](../../services/README.md#rights-on-a-redis-server) needs only the commands above. Tests: [redis.py](../../tests/redis.py) and the [rules for addresses and replies](../../services/src/redis/tests.rs).

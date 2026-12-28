@@ -125,6 +125,10 @@ struct Config {
     redis: Option<redis::Settings>,
     #[serde(rename = "redisPasswordFile")]
     redis_password_file: Option<String>,
+    /// The variables that the host passes to this program. It reads the list
+    /// from this file itself: see `redis::Settings::address`.
+    #[serde(rename = "passVariables")]
+    pass_variables: Vec<String>,
     /// Further connections, by the name a program says. See `named`.
     #[serde(deserialize_with = "object")]
     databases: Option<BTreeMap<String, String>>,
@@ -243,6 +247,9 @@ fn config(path: &Path) -> Result<Config, &'static str> {
 
 impl Services {
     fn open(mut c: Config) -> Result<Self, &'static str> {
+        if let Some(redis) = &mut c.redis {
+            redis.address(&c.pass_variables, |name| std::env::var(name).ok())?;
+        }
         // From here on an address has its password, wherever it was written.
         for (setting, url, file) in [
             (
