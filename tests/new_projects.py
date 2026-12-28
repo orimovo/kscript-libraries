@@ -163,7 +163,7 @@ def refusals(install):
         (["--api", "--database", "mysql"], "KS_MAKE"), (["--api", "--database", "mariadb"], "KS_MAKE"),
         (["--api", "--database", "oracle"], "KS_MAKE"), (["--api", "--deploy", "heroku"], "KS_MAKE"),
         (["--api", "--port", "0"], "KS_MAKE"), (["--api", "--port", "65536"], "KS_MAKE"),
-        (["--api", "--port", "+80"], "KS_MAKE"), (["--api", "--auth"], "KS_MAKE"),
+        (["--api", "--port", "+80"], "KS_MAKE"), (["--api", "--auth", "--no-auth"], "KS_MAKE"),
         (["--api", "--web"], "KS_MAKE"), (["--cache"], "KS_MAKE"), (["--web", "--database", "sqlite"], "KS_MAKE"),
         (["--api", "--unknown"], "KS_MAKE"), (["--api", "--cache", "--cache"], "KS_MAKE"), (["other", "--api"], "KS_MAKE"),
     ]:
@@ -293,7 +293,7 @@ def commands(readme):
 
 def one_command(install):
     """A new project, then one command: the notes are saved and still there after a restart."""
-    project = Project(install, "shop", "--fullstack")
+    project = Project(install, "shop", "--fullstack", "--no-auth")
     cli = str(install.cli)
     serve = project.made["next"][-1].split()
     assert serve == ["kscript", "serve", "--service", "local"], serve
@@ -496,7 +496,7 @@ def deployments(install, quick, only=None):
     """`make docker` and `make deploy` for every target, with every database."""
     def one(database):
         cache = database == "sqlite"
-        base = Project(install, f"base-{database}", "--api", "--database", database, *(["--cache"] if cache else []))
+        base = Project(install, f"base-{database}", "--api", "--no-auth", "--database", database, *(["--cache"] if cache else []))
         for target in ["docker", "server", "fly", "kubernetes", "systemd"]:
             root = install.work / f"{target}-{database}"
             shutil.copytree(base.root, root)
@@ -539,7 +539,7 @@ def deployments(install, quick, only=None):
     if only not in (None, "sqlite"):
         return
     # Each file that lets everybody change the data is named, also a route that asks nobody.
-    open_ = Project(install, "open", "--api")
+    open_ = Project(install, "open", "--api", "--no-auth")
     routes = open_.root / "routes/api.kscript"
     named = lambda file: file in " ".join(open_.run("make", "deploy", "--to", "fly", "--add", "--dry-run")["notes"])
     assert not named("policies/note.kscript")
@@ -549,7 +549,7 @@ def deployments(install, quick, only=None):
     routes.write_text(text.replace("fn health()", 'fn clear(): string => "gone"\n\nfn health()'), encoding="utf-8")
     assert named("routes/api.kscript")
     # The choices of a new project are the same files.
-    new = Project(install, "server-sqlite2", "--api", "--cache", "--docker", "--deploy", "server")
+    new = Project(install, "server-sqlite2", "--api", "--no-auth", "--cache", "--docker", "--deploy", "server")
     for target, file in (("docker", "environments/docker.kscript"), ("server", "environments/production.kscript")):
         ours = (new.root / file).read_text(encoding="utf-8").replace("server-sqlite2", "NAME").replace("server_sqlite2", "NAME").replace("serversqlite2", "NAME")
         other = (install.work / f"{target}-sqlite" / file).read_text(encoding="utf-8")
@@ -596,7 +596,7 @@ environment live(extends: production) { run(as: site, entry: "main.kscript") }
 
 def production(install):
     """The local service never starts for production, whoever names it."""
-    project = Project(install, "guarded", "--api")
+    project = Project(install, "guarded", "--api", "--no-auth")
     opened(project.root)
     made = project.root / ".kscript"
     project.run("lib", "add", "kscript/run")
@@ -669,7 +669,7 @@ def database(given, password):
 
 
 def postgres(install, given):
-    project = Project(install, "orders", "--api", "--database", "postgres")
+    project = Project(install, "orders", "--api", "--no-auth", "--database", "postgres")
     opened(project.root)
     values = project.root / ".env"
     line = [str(install.cli), "serve", "--port", "0", "--service", "local"]

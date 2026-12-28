@@ -133,7 +133,7 @@ def new_project(cli, service, root):
 
     root.mkdir()
     install = Install(Path(cli), service, root)
-    made = install.run("make", "app", "shop", "--api", "--database", "postgres", "--docker", "--port", "18750")
+    made = install.run("make", "app", "shop", "--api", "--no-auth", "--database", "postgres", "--docker", "--port", "18750")
     opened(root / "shop")
     [line] = [line for line in made["next"] if line.startswith("kscript serve")]
     volumes = set(docker("volume", "ls", "--quiet").split())
