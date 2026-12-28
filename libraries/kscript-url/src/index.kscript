@@ -193,6 +193,10 @@ fn classOf(classes: list<int>, point: int): int {
     return 0
 }
 
+/// The text in Unicode form NFC, so that two spellings of one letter are equal:
+/// `e` and a combining acute become `é`.
+export fn nfc(self: string): string => composed(self)
+
 // A label in NFC: letters and marks written apart are put together, as a
 // browser does before it reads a name.
 fn composed(label: string): string {
