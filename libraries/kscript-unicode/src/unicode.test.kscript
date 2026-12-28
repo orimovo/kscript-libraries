@@ -1,0 +1,21 @@
+import "./index.kscript" { nfd, nfkd, nfkc }
+
+fn testNfd() {
+    assert("\u{e9}"->nfd() == "e\u{301}")
+    assert("\u{212b}"->nfd() == "A\u{30a}")
+    assert("\u{ac00}"->nfd() == "\u{1100}\u{1161}")
+    assert("q\u{307}\u{323}"->nfd() == "q\u{323}\u{307}")
+    assert(""->nfd() == "" and "plain"->nfd() == "plain")
+}
+
+fn testNfkd() {
+    assert("\u{fb01}x\u{b2}"->nfkd() == "fix2")
+    assert("\u{ff21}\u{e9}"->nfkd() == "Ae\u{301}")
+}
+
+fn testNfkc() {
+    assert("\u{fb01}e\u{301}"->nfkc() == "fi\u{e9}")
+    assert("\u{ff76}\u{ff9e}"->nfkc() == "\u{30ac}")
+    // A pair that is left apart.
+    assert("\u{958}"->nfkc() == "\u{915}\u{93c}")
+}

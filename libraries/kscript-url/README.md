@@ -86,4 +86,4 @@ Give these decoded text. To open files of a computer, use [kscript/io](../kscrip
 
 ## The same letter, written two ways
 
-`text->nfc()` puts letters and marks written apart together (Unicode form NFC), so `"e\u{301}"->nfc() == "é"`. There is no NFD, NFKC or NFKD.
+`text->nfc()` puts letters and marks written apart together (Unicode form NFC), so `"e\u{301}"->nfc() == "é"`. [kscript/unicode](../kscript-unicode/README.md) has NFD, NFKC and NFKD.

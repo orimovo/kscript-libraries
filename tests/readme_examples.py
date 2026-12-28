@@ -129,6 +129,7 @@ INVENTORY = {
     "test": 1,
     "test-app": 2,
     "timezone": 2,
+    "unicode": 1,
     "units": 1,
     "url": 3,
     "valkey": 1,
