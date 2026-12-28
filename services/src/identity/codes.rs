@@ -527,7 +527,7 @@ impl Identity {
             .map_err(|_| "storage")?;
         let (values, messages) = match (purpose, args) {
             ("signIn", life) => {
-                let life = Life::read(life)?;
+                let life = Life::read(life, self.sessions)?;
                 self.guests.spend(&tx, secret)?;
                 let (user, address) = take(&tx, Purpose::SignIn, code, &digest(secret))?;
                 unchanged(&tx, user, &address)?;

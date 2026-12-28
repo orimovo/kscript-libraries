@@ -89,6 +89,9 @@ struct Config {
     visits: Option<String>,
     #[serde(deserialize_with = "object")]
     codes: Option<identity::Lifetimes>,
+    /// How long a sign-in lasts when the program does not say.
+    #[serde(deserialize_with = "object")]
+    sessions: Option<identity::Sessions>,
     #[serde(deserialize_with = "object")]
     tokens: Option<identity::TokenLimits>,
     #[serde(deserialize_with = "object")]
@@ -214,6 +217,9 @@ fn config(path: &Path) -> Result<Config, &'static str> {
     if let Some(minimum) = settings.password_minimum
         && (settings.identity.is_none() || !identity::allows_minimum(minimum))
     {
+        return Err("configuration");
+    }
+    if settings.sessions.is_some() && settings.identity.is_none() {
         return Err("configuration");
     }
     Ok(settings)
@@ -384,6 +390,7 @@ impl Services {
                     .with_recovery_outbox(c.recovery_outbox.as_deref())?
                     .with_accounts(c.accounts, account_mail, c.codes)?
                     .with_passkeys(c.passkeys)?
+                    .with_sessions(c.sessions)?
                     .with_tokens(c.tokens)?
                     .with_password_minimum(c.password_minimum)
             })
