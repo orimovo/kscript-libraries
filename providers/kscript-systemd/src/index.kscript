@@ -1,5 +1,5 @@
 // Only reviewed fields are sent to the fixed, operator-installed SSH receiver.
-export enum Action { deploy, rollback }
+export enum Action { deploy, rollback, rotate }
 export type SitePort with [int] { min: 0, max: 65535 }
 export type Retention with [int] { min: 1, max: 32 }
 export type WaitSeconds with [int] { min: 1, max: 90 }
@@ -122,6 +122,12 @@ fn checked(target: Environment): Environment {
     checkMemory(target.memory)
     if target.action == "rollback" {
         if not (target.release == "" and target.keep >= 2) => throw Deployment "Rollback requires a prior release and no replacement"
+    } else if target.action == "rotate" {
+        if not (target.release == "") => throw Deployment "A password change takes no release"
+        let services: map = target->get("services") ?? {}
+        let databases = ["postgres", "mysql", "mariadb"]->count(fn(name) => services->has(name))
+        if not (databases == 1 and "DATABASE_PASSWORD" in target.secrets) => throw Deployment "rotate changes the password of the one database that provide(..) starts"
+        if target.health == "" => throw Deployment "rotate needs health:, a page that asks the database, so that a password that does not work comes back"
     } else {
         if target.action != "deploy" => throw Deployment "Unknown deployment action"
         checkRelease(target.release)

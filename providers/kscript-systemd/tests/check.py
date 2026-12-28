@@ -99,6 +99,17 @@ echo rollback.input
             if field == "action" and value != "rollback":
                 code = "KS_ENUM"
             cli("run", code=code)
+    # A password change takes no release, one database and a page that tells whether it works.
+    held = ('target->set("action", "rotate")->set("release", "")->set("health", "/health")'
+            '->set("secrets", ["DATABASE_PASSWORD"])')
+    database = ('->set("services", \'{"postgres": {"image": "registry.example.org/db@sha256:' + "a" * 64
+                + '", "user": "70:70"}}\'->parseJson())')
+    entry.write_text(source + f'\necho environment.deploy("staging", {held}{database}).input')
+    assert json.loads(cli("run")["output"].splitlines()[-1])["action"] == "rotate"
+    for wrong in (held, held + database + '->set("health", "")', held + database + '->set("release", "0123456789ab")',
+                  held + database + '->set("secrets", ["APP_KEY"])'):
+        entry.write_text(source + f'\necho environment.deploy("staging", {wrong})')
+        cli("run", code="KS_THROW")
     # What `provide` starts goes into the request, and only with values that are no secret.
     store = {"image": "registry.example.org/store@sha256:" + "a" * 64, "user": "999:999", "ports": ["5432:5432"],
              "secretFiles": {"STORE_PASSWORD_FILE": "APP_KEY"}, "variables": {"STORE_USER": "app"}}
@@ -206,6 +217,107 @@ def beside(receiver, folder, policy):
         refused(receiver.prepare, here, "store")
 
 
+def rotation(receiver, folder, policy):
+    """A password change: the old value stays until the application is healthy with the new one."""
+    app = folder / "rotate"
+    app.mkdir()
+    old, other = "1" * 64, "2" * 64
+    secret, following = app / ".secret", app / ".secret.next"
+    given = f"APP_KEY={'3' * 64}\nDATABASE_PASSWORD={old}\n"
+    secret.write_text(given)
+    base = {"image": "registry.example.org/db@sha256:" + "a" * 64, "user": "999:999",
+            "secretFiles": {"P_FILE": "DATABASE_PASSWORD"},
+            "variables": {"POSTGRES_USER": "app", "POSTGRES_DB": "shop"}}
+    named = dict(policy, folder=str(app), health="/health", wait=1, secrets=["APP_KEY", "DATABASE_PASSWORD"],
+                 services={"postgres": base})
+    receiver.validate(named)
+    assert "# shop.password.service" in receiver.units(named)
+    assert "ExecStart=/usr/local/libexec/kscript-systemd --password" in receiver.units(named).splitlines()
+
+    # The password is in what the client reads, never in its command.
+    command, text = receiver.password_change(named, "postgres", other)
+    assert command[:4] == ["/usr/bin/docker", "exec", "-i", "shop-postgres"] and other not in " ".join(command)
+    assert f"ALTER USER \"app\" WITH PASSWORD '{other}';" in text and "log_min_error_statement TO 'panic'" in text
+    for kind, client in (("mysql", "mysql"), ("mariadb", "mariadb")):
+        spec = dict(base, variables={kind.upper() + "_USER": "app"})
+        command, text = receiver.password_change(dict(named, services={kind: spec}), kind, other)
+        assert f"exec {client} -u root" in command[-1] and other not in " ".join(command)
+        assert text == f"ALTER USER 'app'@'%' IDENTIFIED BY '{other}';\n"
+    for user in ("a'; DROP", "", "A B"):
+        spec = dict(base, variables={"POSTGRES_USER": user, "POSTGRES_DB": "shop"})
+        refused(receiver.password_change, dict(named, services={"postgres": spec}), "postgres", other)
+    refused(receiver.password_change, named, "postgres", "x'; DROP")
+    refused(receiver.database, dict(named, services={}))
+    refused(receiver.database, dict(named, secrets=["APP_KEY"]))
+    following.write_text(f"DATABASE_PASSWORD={other}\n")
+    with patch.object(receiver.subprocess, "run") as run:
+        receiver.change_password(named)
+        assert run.call_args.kwargs["input"].decode().count(other) == 1
+    following.unlink()
+
+    def stored(path):
+        return dict(line.split("=", 1) for line in path.read_text().splitlines())["DATABASE_PASSWORD"]
+
+    def rotate(healthy=True, fail=(), stop=None):
+        """What the database holds after each change, and what the application was started with."""
+        database, started, changes = [stored(secret)], [], []
+
+        def run(args, **options):
+            if args[-1] == "shop.password.service":
+                changes.append(stored(following))
+                if len(changes) in fail:
+                    raise subprocess.CalledProcessError(1, args)
+                database.append(stored(following))
+            elif args[-2:] == ["restart", "shop.service"]:
+                if stop is not None:
+                    raise KeyboardInterrupt
+                started.append(stored(secret))
+            return subprocess.CompletedProcess(args, 0)
+
+        good = (lambda policy: True) if healthy else (lambda policy: stored(secret) == first)
+        first = stored(secret)
+        with patch.object(receiver.subprocess, "run", side_effect=run), patch.object(receiver, "healthy", good):
+            receiver.rotate(app, named)
+        return database, started
+
+    database, started = rotate()
+    new = stored(secret)
+    assert new != old and database == [old, new] and started == [new] and not following.exists()
+    assert secret.read_text().startswith(f"APP_KEY={'3' * 64}\n") and secret.stat().st_mode & 0o777 == 0o600
+
+    # Not healthy with the new one: the old one comes back, in the database too.
+    refused(rotate, healthy=False)
+    assert stored(secret) == new and not following.exists()
+    # The database refuses the change: the application's file was never touched.
+    refused(rotate, fail=(1,))
+    assert stored(secret) == new and not following.exists()
+
+    # Stopped half way, after the application's file has the new value.
+    try:
+        rotate(stop=True)
+    except KeyboardInterrupt:
+        pass
+    half = stored(secret)
+    assert half != new and stored(following) == half
+    # The next run first gives the database what the application reads, then changes it.
+    database, started = rotate()
+    assert database[1] == half and database[-1] == stored(secret) != half and not following.exists()
+    # Stopped before the application's file was written: the database goes back first.
+    kept = stored(secret)
+    following.write_text(f"APP_KEY={'3' * 64}\nDATABASE_PASSWORD={other}\n")
+    database, started = rotate()
+    assert database[1] == kept and started == [stored(secret)] and not following.exists()
+    # Putting back fails as well: the file of the change stays for the next run.
+    refused_change = None
+    try:
+        rotate(healthy=False, fail=(2,))
+    except (subprocess.SubprocessError, ValueError) as error:
+        refused_change = error
+    assert refused_change and following.exists()
+    database, started = rotate()
+    assert database[-1] == stored(secret) and not following.exists()
+
+
 def recovery(folder, request):
     sys.path.insert(0, str(PACKAGE / "remote"))
     import receiver
@@ -243,6 +355,8 @@ def recovery(folder, request):
     beside(receiver, folder, policy)
     shutil.rmtree(folder / "beside")
     shutil.rmtree(folder / "run")
+    rotation(receiver, folder, policy)
+    shutil.rmtree(folder / "rotate")
     history = folder / receiver.HISTORY
     secret = folder / ".secret"
     rollback = dict(request, action="rollback", release="")
@@ -291,6 +405,13 @@ def recovery(folder, request):
         worker.unlink()
         worker.write_text(first)
         worker.chmod(0o755)
+        run.assert_not_called()
+        # No release starts while a password change is half done.
+        (folder / ".secret.next").write_text("DATABASE_PASSWORD=" + "4" * 64 + "\n")
+        refused(deploy)
+        (folder / ".secret.next").unlink()
+        # A change needs a health check and a database.
+        refused(deploy, action="rotate", release="")
         run.assert_not_called()
         ok, failure = subprocess.CompletedProcess([], 0), subprocess.CompletedProcess([], 1)
         run.side_effect = [subprocess.CalledProcessError(1, ["restart"]), ok]

@@ -73,7 +73,19 @@ Add the `services` of the request to the policy as they are, after you have read
 | Containers | No root user, no capabilities, a read-only image unless the service says otherwise. At most 1024 processes and 30 MB of log each |
 | A change of a service | Change the policy, then restart its unit. ⚠️ That restarts your application too. A deployment starts what does not run and restarts no service |
 
-⚠️ No password changes by itself. ⚠️ Whoever may use Docker on the server can do anything there, so give it to no other account.
+⚠️ No password changes by itself, see below. ⚠️ Whoever may use Docker on the server can do anything there, so give it to no other account.
+
+## Change the database password
+
+`action: "rotate"` gives the one PostgreSQL, MySQL or MariaDB beside the application a new `DATABASE_PASSWORD`. A deployment never does. It takes no `release`, and it needs `health:` on a page that asks the database, because that page decides whether the new password stays.
+
+`--print-unit` prints one more unit, `<unit>.password.service`. Install it, and let the deployment account run `sudo -n /usr/bin/systemctl start` for it. It runs as root and changes the password inside the database. The database is not restarted, and your application is, once.
+
+The server keeps the old password until the application is healthy with the new one. When it is not, the old one comes back, in the database too, and the request fails.
+
+⚠️ A change that stops half way, for instance when the server restarts, leaves `.secret.next` in the folder. Until you run `rotate` again, your application may not reach its database, and a deployment or rollback is refused. Running it again puts both on the same password first, then changes it.
+
+The other passwords do not change this way, the root password of MySQL and MariaDB included.
 
 ## Variables with a value of their own
 
