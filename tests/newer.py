@@ -132,6 +132,23 @@ def checks(cli):
     return given
 
 
+def lists(cli):
+    """Whether this compiler takes the application's list of further databases."""
+    with tempfile.TemporaryDirectory() as tmp:
+        (Path(tmp) / "sql").mkdir()
+        spec = {"schemaVersion": 1, "kind": "library", "name": "kscript/sql", "version": "1.0.0", "exports": {".": "index.kscript"}}
+        (Path(tmp) / "sql/kscript.json").write_text(json.dumps(spec), encoding="utf-8")
+        (Path(tmp) / "sql/index.kscript").write_text("export fn one(): int => 1\n", encoding="utf-8")
+        record = {"path": "sql", "service": True, "databases": ["reports"]}
+        manifest = {"schemaVersion": 1, "dependencies": {"kscript/sql": record}}
+        (Path(tmp) / "kscript.json").write_text(json.dumps(manifest), encoding="utf-8")
+        (Path(tmp) / "main.kscript").write_text('import "kscript/sql" as sql\necho sql.one()\n', encoding="utf-8")
+        found = subprocess.run([str(Path(cli).resolve()), "lock", "main.kscript"], cwd=tmp, capture_output=True).returncode == 0
+    if not found:
+        print("Skipped: the list of further databases needs the next KScript release")
+    return found
+
+
 def loosen(folder):
     """Let a copied package run on a branch compiler that still has the old number."""
     path = folder / "kscript.json"

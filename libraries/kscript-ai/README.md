@@ -153,6 +153,22 @@ assert(ai.asked()[1].messages[0].content == "What to drink in the morning?")
 | `ai.calls(OrderStatus, {id: 42})` | The model calls a tool |
 | `ai.fails("overloaded")` | A failure |
 
+When an answer has to be worked out, give it from a function. `ai.answers` is asked before every question of the test:
+
+```kscript
+import "kscript/ai" as ai
+import "kscript/test" as test
+
+fn testEveryQuestion() {
+    ai.fake([])
+    test.replace(ai.answers, fn(asked: ai.Asked): any => "About {asked.messages->last()?.content}")
+    assert(ai.ask("tea").text == "About tea")
+    assert(test.calls(ai.answers).length == 1)
+}
+```
+
+It returns what one place in the list takes, or null to leave the question to the list. After a tool ran it is asked again, with what the tools returned as the messages. It answers for the program of the test only, not for a site or a job beside it. This needs a KScript newer than 0.18.0, a `kscript/test` that has `replace`, and `kscript-services` 0.1.0-rc.55.
+
 `ai.fake` also answers for pages and jobs that use the same provider. It works without `ai` in the settings or with `"default": "fake"`, and throws `real` where a real model is set up.
 
 ## Set it up

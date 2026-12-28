@@ -203,6 +203,14 @@ impl Ai {
                         store::script(db, &answers)?;
                         Ok(vec![])
                     }
+                    "add" => {
+                        let answer: Value = serde_json::from_str(rest).map_err(|_| "input")?;
+                        if !fake::sound(&answer) {
+                            return Err("input");
+                        }
+                        store::one_more(db, &answer)?;
+                        Ok(vec![])
+                    }
                     "asked" => store::asked(db, bound(rest, 0, i64::MAX)?),
                     _ => Err("operation"),
                 }

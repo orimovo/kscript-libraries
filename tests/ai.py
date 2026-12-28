@@ -54,6 +54,30 @@ def scripts(app):
                 app.forget()
 
 
+def answers(app):
+    """A case answers from a function, which only `kscript test` allows."""
+    # Of kscript/test only what the cases call, which the compiler alone decides.
+    (app.folder / "kscript-test").mkdir()
+    library = {"schemaVersion": 1, "name": "kscript/test", "kind": "library", "version": "0.2.1",
+               "exports": {".": "index.kscript"}, "dependencies": {}, "capabilities": []}
+    (app.folder / "kscript-test/kscript.json").write_text(json.dumps(library), encoding="utf-8")
+    (app.folder / "kscript-test/index.kscript").write_text(
+        "export fn replace(target: function, with: function) { hostTestReplace(target, with) }\n"
+        "export fn calls(target: function): list<any> => hostTestCalls(target)\n", encoding="utf-8")
+    deps = dict(app.deps)
+    app.deps["kscript/test"] = {"path": "kscript-test"}
+    app.manifest()
+    name = "ai-answers.test.kscript"
+    (app.folder / name).write_text((TESTS / name).read_text(encoding="utf-8"), encoding="utf-8")
+    env, app.env = app.env, dict(app.env, KSCRIPT_ENV="dev")
+    app.configure({})
+    app.run(app.cli, "lock", name)
+    app.run(app.cli, "test", name, "--service", app.service, "--locked")
+    app.env, app.deps = env, deps
+    app.manifest()
+    app.forget()
+
+
 def examples(app):
     """`kscript test` gives the examples of a library no provider, so they run here."""
     source = (TESTS.parent / "libraries/kscript-ai/src/index.kscript").read_text(encoding="utf-8")
@@ -176,6 +200,7 @@ if __name__ == "__main__":
             running = [pool.submit(scripts, application(cli, provider, root / "scripts")),
                        pool.submit(examples, application(cli, provider, root / "examples")),
                        pool.submit(on_a_page, application(cli, provider, root / "page", SITE)),
+                       pool.submit(answers, application(cli, provider, root / "answers")),
                        pool.submit(servers)]
             for each in running:
                 each.result()
