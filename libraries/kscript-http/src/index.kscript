@@ -106,6 +106,33 @@ fn listed(key: string): list<string> {
     return values
 }
 
+// The browser holds the sign-in cookie as `__Host-kscript`, or under the name
+// that `http.sessionCookie` of kscript.json gives. A program and the libraries
+// of sign-in see the first name in either case.
+fn sessionName(): string {
+    let own = listed("sessionCookie")
+    return own.length == 1 ? "__Host-" + own[0] : usualSession()
+}
+
+fn usualSession(): string => "__Host-kscript"
+
+// The cookies of a request. One sent under the usual name counts for nothing
+// where the application names another.
+fn renamedSession(headers: map, held: string): map {
+    let raw: string = headers->get("cookie", "")
+    if raw == "" { return headers }
+    var kept: list<string> = []
+    for part in raw->split(";") {
+        let entry = part->trim()
+        if entry->startsWith(held + "=") {
+            kept = kept->push(usualSession() + entry->slice(held.length))
+        } else if entry->before("=")->lower() != usualSession()->lower() {
+            kept = kept->push(entry)
+        }
+    }
+    return kept.length == 0 ? headers->remove("cookie") : headers->set("cookie", kept->join("; "))
+}
+
 // The page of `errorPage` in kscript.json, which the compiler reads into one
 // line, or an empty text.
 fn errorPage(): string {
@@ -355,6 +382,11 @@ export fn receive(largest: int = 0): Request {
     if own != null {
         site = siteOf(own, headers)
         if (site ?? "")->startsWith("http://") { kept = localCookies(headers, site ?? "") }
+    }
+    // Only a request with cookies has one to rename, so no other pays for it.
+    if headers->has("cookie") {
+        let held = sessionName()
+        if held != usualSession() { kept = renamedSession(kept, held) }
     }
     // The host adds who asks: `ip`, `scheme` and `visitor`.
     var asked = hostPeer({status: ok, method: method, path: path, query: query, headers: kept, body: ""})
@@ -649,18 +681,19 @@ fn decoded(value: string): string {
     return pending.length == 0 ? out : value
 }
 
-// Builds every Set-Cookie line from typed parts. `__Host-kscript` stays with
+// Builds every Set-Cookie line from typed parts. The sign-in cookie stays with
 // the session cookie form above.
 fn cookieLines(cookies: list<Cookie>): string {
     if cookies.length > 8 => throw HttpResponse "Too many cookies"
     var lines = ""
     var seen = []
+    let signIn = cookies.length == 0 ? "" : sessionName()->lower()
     for cookie in cookies {
         let letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
         let name = cookie.name
         let value = encoded(cookie.value)
         let lower = name->lower()
-        if name == "" or name.length > 64 or not name->containsOnly(letters + "-_.") or lower->startsWith("__host-kscript") => throw HttpResponse "Invalid cookie name"
+        if name == "" or name.length > 64 or not name->containsOnly(letters + "-_.") or lower->startsWith("__host-kscript") or lower == signIn => throw HttpResponse "Invalid cookie name"
         if value.length > 3800 => throw HttpResponse "A cookie value holds at most 3800 characters as it is sent"
         let domain: string = cookie.domain ?? ""
         if domain != "" {
@@ -804,7 +837,7 @@ fn opening(request: Request, status: StatusCode, headers: map, frame: string, se
     var sent = extra
     if setCookie != "" {
         if not validSessionCookie(setCookie) => throw HttpResponse "Invalid session cookie"
-        sent += "Set-Cookie: {sessionLine(setCookie)}\r\n"
+        sent += "Set-Cookie: {sessionName()}{sessionLine(setCookie)->slice(usualSession().length)}\r\n"
     }
     // `hostLocal()` is false in a build, whatever request a program makes up.
     if sent != "" and hostLocal() and (request.site ?? "")->startsWith("http://") { sent = localLines(sent, request.site ?? "") }

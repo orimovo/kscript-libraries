@@ -251,6 +251,9 @@ class Publication(RegistryFixture):
             gh() {
               case "$1:$2" in
                 api:*/git/ref/heads/main) echo "$GITHUB_SHA" ;;
+                api:graphql) echo '{"data":{"repository":{"releases":{"nodes":[{"tagName":"catalog/9.1","isDraft":false}]}}}}' ;;
+                api:*/git/ref/tags/catalog/9.1) echo cccccccccccccccccccccccccccccccccccccccc ;;
+                api:*/compare/cccccccccccccccccccccccccccccccccccccccc...*) echo ahead ;;
                 api:*/releases/latest) echo catalog/11.1 ;;
                 release:download) cp "$TEST_SIGNER" "$RUNNER_TEMP/signer" ;;
                 api:*/git/refs) echo mock-tag ;;
