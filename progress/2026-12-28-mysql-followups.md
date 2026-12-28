@@ -4,4 +4,4 @@ Release note: if you use `->atomic()` on MySQL or MariaDB with `kscript-services
 
 The READMEs of `kscript/sql`, `kscript/orm` and `kscript/migration` now say that a read and then a write outside `->atomic()` can overwrite another change, and what `ignoreCase()` takes as equal.
 
-The CI part that runs the typed models and migrations on MariaDB 11.8 now runs them on MySQL 8.4 too.
+The typed models and migrations run on MariaDB 11.8 and MySQL 8.4 in `branch.yml`, and in a job of `libraries.yml` that merges and releases wait for. Before, no run for main started those servers.
