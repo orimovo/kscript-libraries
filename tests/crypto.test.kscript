@@ -83,4 +83,8 @@ assert(crypto.verifyOldPassword("fixture passphrase only", stored) and not crypt
 assert(not crypto.verifyOldPassword("fixture passphrase onl", stored))
 assert(crypto.needsRehash(stored->replace("t=2", "t=4")) and crypto.needsRehash("$2y$12$anything"))
 assert(not crypto.verifyOldPassword("fixture passphrase only", stored->replace("m=19456", "m=1048576")))
+assert(crypto.sha256Bytes("abc"->toBytes()) == crypto.sha256("abc"))
+assert(crypto.sha256Bytes(""->toBytes()) == crypto.sha256(""))
+assert(crypto.sha256Bytes("/w=="->fromBase64() ?? ""->toBytes()) == "a8100ae6aa1940d0b663bb31cd466142ebbdbd5187131b92d93818987832eb89")
+
 echo "crypto passed"
