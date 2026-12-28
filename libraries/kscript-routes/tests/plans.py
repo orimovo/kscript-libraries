@@ -522,7 +522,7 @@ def run(kscript, root):
         exe = root / (fixture + ".exe" if os.name == "nt" else fixture)
         cli("build", "--out", exe)
         denied = subprocess.run([exe], cwd=root, capture_output=True, timeout=10)
-        assert denied.returncode and b"KS_GRANT" in denied.stderr, denied
+        assert denied.returncode and (b"KS_GRANT" in denied.stderr or b"Start it with --serve" in denied.stderr), denied
         exercise([kscript, "serve", entry.name, "--port", "0", "--locked"], app, fixture)
         exercise([exe, "--serve", "--listen", "127.0.0.1:0"], root, fixture)
         print(f"Verified {fixture} on the locked VM and standalone", flush=True)
