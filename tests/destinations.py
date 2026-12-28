@@ -182,6 +182,9 @@ def fly_beside(run, project):
     assert len(plan("fly-own", ["postgres"], f'{own}\n    {search.replace("USER", "")}')["steps"]) == 3
     plan("fly-user", ["postgres"], f'{own}\n    {search.replace("USER", ", user: " + json.dumps("1000:1000"))}',
          error="KS_THROW", names="search")
+    # Files of the project stay on this machine, and no destination leaves them out without a word.
+    filed = ', files: {"/etc/search.conf": "search.conf"}'
+    plan("fly-files", ["postgres"], f'{own}\n    {search.replace("USER", filed)}', error="KS_THROW", names="files")
     # A password in an address is found also behind a user name that has an `@` of its own.
     address = 'variables: {SEARCH_URL: "http://app@corp:open@search/"}'
     plan("fly-address", ["postgres"], f'{own}\n    {search.replace("USER", ", " + address)}', error="KS_THROW", names="SEARCH_URL")
@@ -288,6 +291,8 @@ def beside(run, project):
     listed = deployed("server-own", own.replace("USER", ', user: "1000:1000"'), ', stores: ["shared"]', ', volumes: {data: "/data"}')
     listed = json.loads(listed["steps"][-1]["input"])
     assert "secretFiles" not in listed["containers"]["worker"] and listed["secretFiles"] == ["SEARCH_KEY"], listed
+    deployed("server-entry", own.replace("USER", ', user: "1000:1000", entrypoint: ["search"]'), ', stores: ["shared"]',
+             ', volumes: {data: "/data"}', error="KS_THROW", names="entrypoint")
     for number, (services, more) in enumerate((
             (', database: "postgresql://app:open@shop-postgres/shop"', ""), (', database: "/data/shop.sqlite"', ""),
             (', database: "postgresql://app@db/shop", stores: ["database"]', ', volumes: {data: "/data"}'),

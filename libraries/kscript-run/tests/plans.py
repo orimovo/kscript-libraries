@@ -84,6 +84,8 @@ assert(custom.services.db == {
     ready: ["probe", "--quiet"], data: "/db/data", memory: "128m", readOnly: true, secretFiles: {DB_KEY_FILE: "DB_KEY"},
     user: "70:70", temp: ["/run/db"]
 })
+let set = site->service("web", image, files: {"/etc/web/web.conf": "conf/web.conf"}, entrypoint: ["web", "-g"])
+assert(set.services.web == {image: image, entrypoint: ["web", "-g"], files: {"/etc/web/web.conf": "conf/web.conf"}})
 let managed = custom->provide([environment.mySql], images: {mysql: image})
 let inherited = environment.block("test-app", managed)
 assert(inherited.services.mysql.variables.MYSQL_DATABASE == "test_app")
@@ -186,6 +188,13 @@ assert(setup.plan("staging", ready) == request)
         'base->provide(environment.postgres, database: "Shop")', 'base->provide(environment.postgres, database: "")',
         'base->provide(environment.postgres, database: "a b")', 'base->provide(environment.postgres, database: "1a")',
         'site->service("db", image, command: [""])',
+        'site->service("db", image, entrypoint: ["-c"])',
+        'site->service("db", image, files: {"web.conf": "web.conf"})',
+        'site->service("db", image, files: {"/run/secrets/x": "web.conf"})',
+        'site->service("db", image, files: {"/etc/a:b": "web.conf"})',
+        'site->service("db", image, files: {"/etc/x": ".env"})', 'site->service("db", image, files: {"/etc/x": "conf/.secrets"})',
+        'site->service("db", image, files: {"/etc/x": "../x"})', 'site->service("db", image, files: {"/etc/x": "/etc/passwd"})',
+        'site->service("db", image, files: {"/etc/x": "a b"})', 'site->service("db", image, files: {"/etc/x": 1})',
         'site->service("db", image, ready: ["--privileged"])',
         'base->steps(before: [" "])', 'base->steps(after: [[]])',
         'base->steps(before: [["tool", 1]])', 'base->steps(after: [1])',

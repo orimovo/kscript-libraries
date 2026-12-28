@@ -245,6 +245,9 @@ fn serviceSteps(setup: Source, app: string, region: string, wait: WaitSeconds, s
     var steps: list<map> = []
     for name, spec in services {
         if setup.runtime != "docker" => throw Deployment "{name} does not run beside the application here. Write run(in: environment.docker), or run it elsewhere and write provide({name}, external: true)"
+        for key in ["files", "entrypoint"] {
+            if spec->has(key) => throw Deployment "{key}: of {name} works only with kscript run on this machine"
+        }
         if name == "rustfs" => throw Deployment "rustfs does not run on Fly, where its image cannot write its volume. Run it elsewhere and write provide(environment.rustFs, external: true)"
         label(name)
         let own = app + "-" + name

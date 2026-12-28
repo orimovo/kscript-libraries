@@ -594,7 +594,7 @@ export fn policy(target: Environment): string {
 }
 
 // The release whose `remote/receiver.py` belongs to this planner.
-fn release(): string => "server/v0.7.2"
+fn release(): string => "server/v0.7.3"
 
 /// The shell lines that install the receiver on a server, with the policy of the target. Read them,
 /// then run them there. Nothing is run here.
@@ -960,6 +960,9 @@ export interface Source {
 fn companions(services: map): map {
     var result = {}
     for name, spec in services {
+        for key in ["files", "entrypoint"] {
+            if spec->has(key) => throw Deployment "{key}: of {name} works only with kscript run on this machine"
+        }
         if not spec->has("user") => throw Deployment "{name} needs user: as UID:GID here, because no container runs as root"
         var volumes = {}
         if spec->has("data") { volumes = volumes->set(name + "-data", spec.data) }

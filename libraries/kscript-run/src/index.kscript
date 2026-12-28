@@ -411,6 +411,15 @@ fn checkArgs(args: list) {
     if not (args[0]->trim() != "" and not args[0]->startsWith("-")) => throw Validation "Expected a nonempty program name without a leading dash"
 }
 
+// The CLI reads the file and refuses links. A hidden name holds .env, .secrets or what kscript keeps.
+fn projectFile(name: any) {
+    if not (name->type() == "string" and name.length > 0 and name.length <= 240) => throw Validation "Name a file inside the project"
+    for part in name->split("/") {
+        if not (part.length > 0 and part->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.")) => throw Validation "Name a file inside the project with letters, digits, -, _ and ."
+        if not (not part->startsWith(".") and not part->endsWith(".")) => throw Validation "A hidden file, such as .env, is never given to a service"
+    }
+}
+
 fn folder(path: string) {
     if not (path.length <= 240 and path->startsWith("/") and path != "/") => throw Validation "Expected an absolute folder of at most 240 characters"
     for part in path->split("/")->skip(1) {
@@ -421,10 +430,13 @@ fn folder(path: string) {
 
 /// Returns a Setup with a custom sidecar container added. `secretFiles: {DB_PASSWORD_FILE: "DATABASE_PASSWORD"}` puts the
 /// value of that setting in a file for the container, and its path in the variable. `temp` names folders in memory.
+/// `files: {"/etc/nginx/nginx.conf": "nginx.conf"}` gives the container a read-only copy of a file of the project, and
+/// `entrypoint` starts another program than the image does. Both work only with `kscript run` on this machine.
 export fn service(
     self: Setup, name: string, image: string, ports: list<string>? = null, variables: map? = null,
     command: list<string>? = null, ready: list<string>? = null, data: string = "", memory: string = "",
-    readOnly: bool = false, secretFiles: map? = null, user: string = "", temp: list<string>? = null
+    readOnly: bool = false, secretFiles: map? = null, user: string = "", temp: list<string>? = null,
+    files: map? = null, entrypoint: list<string>? = null
 ): Setup {
     let givenPorts = ports ?? []
     let givenVariables = variables ?? {}
@@ -432,6 +444,8 @@ export fn service(
     let givenTemp = temp ?? []
     let givenReady = ready ?? []
     let givenCommand = command ?? []
+    let givenFiles = files ?? {}
+    let givenEntry = entrypoint ?? []
     label(name)
     if not (name != "worker" and not self.images->has(name)) => throw Validation "Reserved or managed sidecar name"
     checkImage(image)
@@ -457,6 +471,19 @@ export fn service(
     if givenCommand.length > 0 {
         checkArgs(givenCommand)
         spec = spec->set("command", givenCommand)
+    }
+    if givenEntry.length > 0 {
+        checkArgs(givenEntry)
+        spec = spec->set("entrypoint", givenEntry)
+    }
+    if givenFiles.length > 0 {
+        if givenFiles.length > 16 => throw Validation "Expected at most 16 files"
+        for target, source in givenFiles {
+            folder(target)
+            if target->startsWith("/run/secrets/") => throw Validation "A file of the project goes elsewhere than where the secrets are"
+            projectFile(source)
+        }
+        spec = spec->set("files", givenFiles)
     }
     if givenReady.length > 0 {
         checkArgs(givenReady)
