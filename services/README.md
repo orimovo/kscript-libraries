@@ -587,7 +587,7 @@ Update the provider before `kscript/auth` 0.1.0-rc.10. The new library throws wi
 
 ## Reads marked by the host
 
-A frame may start with the field `read` (from 0.1.0-rc.15). The mark asks the provider to refuse writes. A script can send it too, so it is not trusted and grants nothing.
+A frame may start with the field `read` (from 0.1.0-rc.15). The mark asks the provider to refuse writes. It is not trusted and grants nothing. A KScript after 0.19.0 refuses a program that writes it.
 
 | Marked operation | Check |
 | --- | --- |
