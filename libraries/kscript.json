@@ -27,6 +27,7 @@
     "kscript/policy": { "path": "kscript-policy" },
     "kscript/queue": { "path": "kscript-queue", "service": true },
     "kscript/query": { "path": "kscript-query" },
+    "kscript/retry": { "path": "kscript-retry" },
     "kscript/router": { "path": "kscript-router" },
     "kscript/routes": { "path": "kscript-routes", "listen": true },
     "kscript/service": { "path": "kscript-service" },

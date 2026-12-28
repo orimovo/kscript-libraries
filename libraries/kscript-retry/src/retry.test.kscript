@@ -1,0 +1,30 @@
+import "./index.kscript" { retry }
+import "kscript/test" as test
+
+// Each try prints a line, so the output counts them.
+fn down(kind: string): string {
+    echo "try"
+    if kind == "Network" => throw Network "down"
+    throw Argument "bad"
+}
+
+fn fetch(): string->retry(3, delay: 1ms) => down("Network")
+
+fn picky(kind: string): string->retry(3, delay: 1ms, only: "Network,Busy") => down(kind)
+
+fn fine(): string->retry(3, delay: 1ms) => "ok"
+
+fn tries(run: fn(), failure: string): int => test.output(fn() { test.fails(run, failure) })->trim()->split("\n").length
+
+fn testWorkThatSucceedsRunsOnce() {
+    test.equal(fine(), "ok")
+}
+
+fn testEveryTryIsMadeAndTheLastFailureIsTheCallers() {
+    test.equal(tries(fn() { echo fetch() }, "Network"), 3)
+    test.equal(tries(fn() { echo picky("Network") }, "Network"), 3)
+}
+
+fn testAnotherFailurePassesAtOnce() {
+    test.equal(tries(fn() { echo picky("Argument") }, "Argument"), 1)
+}

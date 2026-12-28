@@ -1,0 +1,17 @@
+/// Runs a function again when it fails, waiting twice as long each time and
+/// never more than a minute. `only` names the failures worth another try,
+/// such as `"Network,Busy"`; any other one passes at once. ⚠️ A try that failed
+/// may still have done its work, so use it where doing it twice is safe. A
+/// request of a site should not wait: retry in a job.
+export modifier retry<T>(tries: int = 3, delay: duration = 500ms, only: string = "") on fn(..): T {
+    var pause = delay
+    for i in 1..tries {
+        try { return next() } catch err {
+            if only != "" and err.type not in only->split(",") => throw
+        }
+        wait(pause)
+        pause = pause * 2
+        if pause > 1m { pause = 1m }
+    }
+    return next()
+}

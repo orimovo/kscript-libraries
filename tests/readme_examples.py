@@ -104,6 +104,7 @@ INVENTORY = {
     "redis-provider": 1,
     "release": 2,
     "report": 2,
+    "retry": 1,
     "router": 1,
     "rooms": 1,
     "routes": 12,
