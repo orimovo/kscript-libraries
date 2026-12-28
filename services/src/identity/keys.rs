@@ -143,12 +143,12 @@ pub(crate) fn base64url(bytes: &[u8]) -> String {
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn from_base64url(text: &str) -> Option<Vec<u8>> {
     URL_SAFE_NO_PAD.decode(text).ok()
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn key_operation(fields: &[String]) -> Reply {
     crypto(fields)
 }

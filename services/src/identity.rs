@@ -31,7 +31,7 @@ mod hashes;
 mod kept;
 mod keys;
 pub(crate) use keys::{Es256, base64url, es256};
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) use keys::{from_base64url, key_operation};
 mod mailer;
 mod outside;
