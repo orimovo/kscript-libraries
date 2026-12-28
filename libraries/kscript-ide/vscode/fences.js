@@ -10,15 +10,6 @@ const languageIds = {
   ts: 'typescript', typescript: 'typescript',
 };
 
-/** Whether every piece is there as often as before and in the same order. */
-function keeps(holes, before, after) {
-  if (!holes.length) return true;
-  const any = new RegExp([...new Set(holes)].sort((a, b) => b.length - a.length)
-    .map(h => h.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g');
-  const list = text => JSON.stringify(text.match(any) || []);
-  return list(before) === list(after);
-}
-
 /** The block's text set back into the indentation and line ends it had. */
 async function formatText(body, format) {
   const tail = /\r?\n[ \t]*$|$/.exec(body)[0];
@@ -94,7 +85,17 @@ function blockFormatter(vscode) {
       } catch {
         continue;
       }
-      if (next === body || next.includes('`'.repeat(fence.length || 3)) || !keeps(fence.holes, body, next)) continue;
+      if (next === body || next.includes('`'.repeat(fence.length || 3))) continue;
+      // The server reads the new text as it read the old one. A piece that is
+      // gone, moved or new leaves the block as typed.
+      let now;
+      try {
+        now = (await server.request('kscript/holes',
+          { textDocument: { uri: doc.uri.toString() }, language: fence.language, text: next }))?.holes;
+      } catch {
+        continue;
+      }
+      if (!Array.isArray(now) || JSON.stringify(now) !== JSON.stringify(fence.holes)) continue;
       text = text.slice(0, fence.start) + next + text.slice(fence.end);
       changed = true;
     }
@@ -104,4 +105,4 @@ function blockFormatter(vscode) {
   };
 }
 
-module.exports = { blockFormatter, formatText, keeps };
+module.exports = { blockFormatter, formatText };
