@@ -1,0 +1,154 @@
+name: companions checks
+on:
+  workflow_call:
+    inputs:
+      compiler:
+        required: true
+        type: string
+      stable_editor:
+        required: true
+        type: boolean
+      release_sha:
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+jobs:
+  companions:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04-arm, platform: linux-arm64, task: build }
+          - { os: ubuntu-24.04-arm, platform: linux-arm64, task: test }
+          # Run tests on Intel. Cross-compile only on non-publishing branches.
+          - { os: macos-15-intel, platform: macos-x64, task: build }
+          - { os: macos-15-intel, platform: macos-x64, task: test }
+          - { os: macos-15, platform: macos-arm64, task: build }
+          - { os: macos-15, platform: macos-arm64, task: test }
+          - { os: windows-2022, platform: windows-x64, task: build }
+          - { os: windows-2022, platform: windows-x64, task: test }
+          - { os: windows-11-arm, platform: windows-arm64, task: build }
+          - { os: windows-11-arm, platform: windows-arm64, task: test }
+    runs-on: ${{ matrix.platform == 'macos-x64' && matrix.task == 'build' && github.ref != 'refs/heads/main' && !inputs.stable_editor && !inputs.release_sha && 'macos-15' || matrix.os }}
+    timeout-minutes: 25
+    env:
+      RUSTUP_TOOLCHAIN: 1.91.1
+      PLATFORM: ${{ matrix.platform }}
+      NATIVE_ROLE: ${{ matrix.task || 'all' }}
+      INTEL_ROLE: ${{ matrix.platform == 'macos-x64' && matrix.task == 'test' && 'test' || '' }}
+      INTEL_TARGETS: |
+        target/services/release
+        target/registry/release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - run: rustup toolchain install 1.91.1 --profile minimal
+      - if: env.PLATFORM == 'macos-x64' && runner.arch == 'ARM64'
+        run: bash tools/intel_target.sh
+      - id: native-key
+        if: >-
+          (github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.task == 'test' &&
+           inputs.compiler == '' && !inputs.stable_editor && inputs.release_sha == '') ||
+          (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/mergify/merge-queue/')) ||
+          (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/') &&
+           github.ref != 'refs/heads/main' && inputs.compiler == '' && !inputs.stable_editor && inputs.release_sha == '')
+        shell: bash
+        run: |
+          if ! ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B tools/pr_native.py ci-key >> "$GITHUB_OUTPUT"; then
+            echo "No native fingerprint. Building locally."
+          fi
+      # The ARM test job relays Intel harnesses on main. No shipping
+      # build consumes a PR bundle there. A miss wakes the native worker.
+      - id: harness
+        if: steps.native-key.outputs.harness != ''
+        uses: orimovo/scurry@v0.3.0-beta.8
+        with:
+          role: preflight
+          preflight: restore
+          preflight-early: true
+          preflight-merged: ${{ github.ref == 'refs/heads/main' && matrix.task == 'test' }}
+          preflight-path: intel-harness.tar
+          preflight-key: ${{ steps.native-key.outputs.harness }}
+      - if: steps.native-key.outputs.harness != '' && steps.harness.outputs.preflight-hit != 'true'
+        run: echo miss > intel-harness.miss
+      - if: steps.native-key.outputs.harness != ''
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: intel-${{ steps.native-key.outputs.test-role }}-${{ github.run_attempt }}
+          path: ${{ steps.harness.outputs.preflight-hit == 'true' && 'intel-harness.tar' || 'intel-harness.miss' }}
+          if-no-files-found: error
+          retention-days: 1
+      - id: native
+        if: steps.native-key.outputs.key != ''
+        uses: orimovo/scurry@v0.3.0-beta.8
+        with:
+          role: preflight
+          preflight: restore
+          preflight-early: true
+          preflight-merged: ${{ github.ref == 'refs/heads/main' && matrix.task == 'test' }}
+          preflight-path: native.tar
+          preflight-key: ${{ steps.native-key.outputs.key }}
+      - id: native-install
+        if: steps.native.outputs.preflight-hit == 'true' || steps.native-key.outputs.receive == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ steps.native-key.outputs.receive == 'true' && github.token || '' }}
+        run: |
+          if ${{ runner.os == 'Windows' && 'python' || 'python3' }} -I tools/pr_native.py ${{ steps.native-key.outputs.receive == 'true' && 'receive' || 'install' }}; then
+            echo "mode=restored" >> "$GITHUB_OUTPUT"
+          else
+            echo "Invalid native bundle. Building locally."
+          fi
+      - id: intel-key
+        if: env.INTEL_ROLE != '' && steps.native-install.outputs.mode != 'restored'
+        shell: bash
+        run: python3 -B tools/intel_cache.py key >> "$GITHUB_OUTPUT"
+      - id: intel
+        if: env.INTEL_ROLE != '' && steps.native-install.outputs.mode != 'restored'
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: ${{ env.INTEL_TARGETS }}
+          key: ${{ steps.intel-key.outputs.key }}
+      - if: steps.intel.outputs.cache-hit == 'true'
+        shell: bash
+        env:
+          EXACT_KEY: ${{ steps.intel-key.outputs.key }}
+        run: python3 -B tools/intel_cache.py prepare
+      - if: >-
+          steps.intel.outputs.cache-hit != 'true' && steps.native-install.outputs.mode != 'restored' &&
+          (matrix.task == 'test' || runner.os != 'Linux')
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.platform }}
+          workspaces: |
+            services -> ../target/services
+            registry -> ../target/registry
+          # Only one main job per platform writes. Linux builds ship Debian
+          # binaries, so the Ubuntu test job owns that dependency cache.
+          save-if: >-
+            ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+                matrix.task == (runner.os == 'Linux' && 'test' || 'build') }}
+      - name: Native companions
+        shell: bash
+        env:
+          NATIVE_MODE: ${{ steps.native-install.outputs.mode }}
+          TASK: ${{ matrix.task || 'all' }}
+        run: bash tools/companions.sh "$TASK"
+      - if: >-
+          env.INTEL_ROLE != '' && steps.native-install.outputs.mode != 'restored' && steps.intel.outputs.cache-hit != 'true' &&
+          ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+           (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'))
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: ${{ env.INTEL_TARGETS }}
+          key: ${{ steps.intel-key.outputs.key }}
+      - if: matrix.task != 'test'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: native-${{ matrix.platform }}
+          path: target-artifacts
+          if-no-files-found: error

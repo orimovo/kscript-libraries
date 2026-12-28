@@ -1,4 +1,6 @@
 // Produce namespaced manifests and separate argument vectors for a trusted kubectl.
+import "kscript/server" as server
+
 export enum Action { deploy, status, rollback }
 export type ServicePort with [int] { min: 1, max: 65535 }
 export type ReplicaCount with [int] { min: 1, max: 100 }
@@ -498,14 +500,23 @@ export fn deploy(name: string, target: Environment): map => planned(name, target
 export interface Source { name: string, kind: string, port: int, required?: list, variables?: map, services?: map, images?: map, runtime?: string }
 
 export fn destination(
-    setup: Source, image: string, context: string, namespace: string = "default",
+    setup: Source, image: string = "", context: string, namespace: string = "default",
     app: string? = null, replicas: ReplicaCount = 2, port: ServicePort? = null,
     host: string = "", ingressClass: string = "", tlsSecret: string = "",
     pullSecret: string = "", secrets: list<string>? = null, health: string = "",
     every: ProbeSeconds = 30, timeout: ProbeSeconds = 5, tries: ProbeTries = 3, memory: string = "",
     cpu: string = "", keep: HistoryLimit = 3, wait: WaitSeconds = 120, services: map? = null,
-    action: Action = Action.deploy, command: list<string>? = null
+    action: Action = Action.deploy, command: list<string>? = null,
+    build: server.Build? = null, registry: server.Registry? = null
 ): map {
+    if (image == "") == (build == null) => throw Deployment "Name an image:, or what to build:"
+    if build != null and action != Action.deploy => throw Deployment "Only a deployment builds. Name the image in image:"
+    if registry != null and build == null => throw Deployment "registry: is for what build: pushes"
+    for name in [registry?.userVar, registry?.tokenVar] {
+        if name == "KUBECONFIG" => throw Deployment "KUBECONFIG goes to kubectl. Name another variable in registry:"
+    }
+    // Stands where the digest goes, which only the push tells.
+    let pinned = build == null ? image : build.repository + "@sha256:" + "0"->repeat(64)
     // What `provide(..)` starts has an image here. A rollback and a status concern the application alone.
     var provided = {}
     for name, spec in setup.services ?? {} {
@@ -522,11 +533,19 @@ export fn destination(
         throw Deployment "The app requires {key}. Put it in the Secret of the app and name it in secrets:"
     }
     let listen: ServicePort = port ?? (setup.kind == "site" ? setup.port : 8080)
-    return planned(setup.name, block(
-        name: setup.name, image: image, context: context, namespace: namespace,
+    let plan = planned(setup.name, block(
+        name: setup.name, image: pinned, context: context, namespace: namespace,
         app: app, replicas: replicas, port: listen, host: host, ingressClass: ingressClass,
         tlsSecret: tlsSecret, pullSecret: pullSecret, secrets: secrets, health: health,
         every: every, timeout: timeout, tries: tries, memory: memory, cpu: cpu,
         keep: keep, wait: wait, services: services, action: action, variables: variables, command: command
     ), provided)
+    if build == null { return plan }
+    let built = server.builtImage(build)
+    let reads = [variables->keys(), secrets ?? []]->flatten()->unique()
+    var steps = server.publishing(build, registry: registry, port: setup.kind == "site" ? listen : 0, reads: reads)
+    for step in plan->get("steps") ?? [plan] {
+        steps = steps->push(step->set("input", step.input->replace(pinned, built))->set("args", step.args->map(fn(arg) => arg == pinned ? built : arg)))
+    }
+    return {steps: steps}
 }
