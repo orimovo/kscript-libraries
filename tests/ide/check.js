@@ -557,7 +557,10 @@ async function exercise() {
   assert.equal(registered.issues[0].code, 'KS_FIELD');
   assert.deepEqual(registered.issues[0].range, fix.range);
   fs.writeFileSync(file, doc.text);
+  // Require the CLI check to republish the diagnostic independently of LSP.
+  registered.issues = [];
   await registered['kscript.checkFile']();
+  assert.equal(registered.issues[0].code, 'KS_FIELD');
   assert.deepEqual(registered.issues[0].range, fix.range);
 
   function change(text) {

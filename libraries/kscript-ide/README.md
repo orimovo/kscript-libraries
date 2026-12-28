@@ -9,7 +9,7 @@ The extension looks for `~/.kscript/bin/kscript` (`kscript.exe` on Windows). For
 - **KScript: New Script** creates a `.kscript` file with a runnable example. **New Project** runs `kscript make app` with the chosen CLI, API, full-stack or web profile in a new directory. Neither command overwrites an existing file or directory.
 - **Run Script** (Ctrl+F5) saves the active file and runs it as a terminal task. Runtime errors stay in the terminal.
 - **Debug Script** or **Start Debugging** (F5) launches the active file with `kscript debug --env dev`. Choose **KScript** if prompted. See [Debug a program](#debug-a-program).
-- **Check File** saves the active file and checks its dependency graph. Errors appear in Problems. A message about a different file includes its path.
+- **Check File** saves the active file and checks its dependency graph. Check File and Check Project show errors in Problems, including when the CLI exits with status 1. A message about a different file includes its path.
 - **Format Document** formats the current buffer through the developer CLI. Review and save the result normally.
 - Text blocks tagged `html`, `css`, `sql`, `json`, `yaml`, `md`, `xml`, `js` or `ts` are formatted by the formatter your editor already has for that language. A block stays as typed without one, or when a filled-in piece such as `{id}` would change. **Format Project** leaves blocks as written.
 - A task of type `kscript` in `tasks.json` runs `check`, `test`, `run` or `serve` with an optional `file`, and its mistakes are listed in Problems. The matchers are `$kscript` and `$kscript-single`. Warnings stay in the terminal, as they name no line.

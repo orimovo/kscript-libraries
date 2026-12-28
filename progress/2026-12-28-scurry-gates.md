@@ -15,3 +15,9 @@ Local checks passed with actionlint and python3 -B on tests/compilers.py,
 tests/cut_release.py, tests/test_pr_host.py, tests/test_pr_native.py,
 tests/test_package_schedule.py, tests/releases.py and examples/relay/test_clock.py.
 Hosted timings and native execution require the integrated run.
+
+Full hosted trials also exposed stale grammar highlighting and the editor's
+handling of CLI check diagnostics. Regenerated the docs grammar and exercised
+IDE diagnostics with both exit 1 and legacy exit 3. Verified tests/ide/check.js
+against 0.18.0 and the source-built CLI. The current docs examples need the
+newer compiler as recorded in needs-newer-kscript.txt.
