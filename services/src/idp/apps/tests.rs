@@ -44,7 +44,10 @@ impl Store {
         let path = root.join("id.sqlite");
         let identity = Identity::open(path.to_str().unwrap(), Default::default()).unwrap();
         let db = testing::raw(path);
-        db.batch(super::super::FILE_TABLES).unwrap();
+        // A store on a server has these tables from the start.
+        if db.file().is_some() {
+            db.batch(super::super::FILE_TABLES).unwrap();
+        }
         Self { root, identity, db }
     }
 
@@ -263,6 +266,10 @@ fn deleting_an_account_keeps_a_notice_and_needs_no_provider() {
     for provider in [false, true] {
         let mut store = Store::new();
         if !provider {
+            // A server has the tables from the start, so only a file is without.
+            if store.db.file().is_none() {
+                continue;
+            }
             store.db.batch("DROP TABLE oidc_notices").unwrap();
         }
         let (secret, proof, user) = store.person("ann@example.test");

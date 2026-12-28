@@ -122,9 +122,11 @@ fn a_deleted_account_is_gone_from_the_file_too() {
         let draft = format!("draft of {id}");
         call(&mut auth, &["auth.values.put", &session.0, "draft", &draft]).unwrap();
         let hash: String = crate::identity::testing::raw(store.file())
-            .query_row("SELECT password_hash FROM users WHERE id=?1", [id.parse::<i64>().unwrap()], |r| {
-                r.get(0)
-            })
+            .query_row(
+                "SELECT password_hash FROM users WHERE id=?1",
+                [id.parse::<i64>().unwrap()],
+                |r| r.get(0),
+            )
             .unwrap();
         if own {
             post(&mut auth, "auth.deleteAccount", &session, &[phrase()]).unwrap();
@@ -232,7 +234,12 @@ fn a_clock_that_jumps_back_locks_nobody_out_and_keeps_nothing_alive() {
         Err("credentials")
     );
     assert_eq!(
-        post(&mut auth, "auth.resetPassword", &visitor, &[&reset, other_phrase()]),
+        post(
+            &mut auth,
+            "auth.resetPassword",
+            &visitor,
+            &[&reset, other_phrase()]
+        ),
         Err("credentials")
     );
     assert_eq!(
@@ -249,7 +256,13 @@ fn a_clock_that_jumps_back_locks_nobody_out_and_keeps_nothing_alive() {
     post(&mut auth, "auth.requestRecovery", &visitor, &[JO]).unwrap();
     let reset = store.code("password-reset-v1");
     let other = guest(&mut auth);
-    post(&mut auth, "auth.resetPassword", &other, &[&reset, other_phrase()]).unwrap();
+    post(
+        &mut auth,
+        "auth.resetPassword",
+        &other,
+        &[&reset, other_phrase()],
+    )
+    .unwrap();
     post(&mut auth, "auth.requestCode", &visitor, &["signIn", JO]).unwrap();
     let args = ["signIn", &store.code("sign-in-v1"), "600", ""];
     assert!(post(&mut auth, "auth.redeemCode", &visitor, &args).is_ok());

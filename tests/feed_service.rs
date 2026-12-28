@@ -64,7 +64,12 @@ fn a_change_after_the_latest_account_was_deleted_is_not_lost() {
     let seen = changes(&store, &mut auth, "0")[1].0.to_string();
     app(&store, &mut auth, "delete", &["2"]).unwrap();
     // The deletion is listed, however late the copy asks.
-    assert_eq!(app(&store, &mut auth, "deleted", &["0", "10"]).unwrap().len(), 3);
+    assert_eq!(
+        app(&store, &mut auth, "deleted", &["0", "10"])
+            .unwrap()
+            .len(),
+        3
+    );
     app(&store, &mut auth, "update", &["1", "name", "Jo"]).unwrap();
     assert_eq!(changes(&store, &mut auth, &seen).len(), 1);
 }
@@ -83,10 +88,17 @@ fn only_picked_fields_come_and_a_position_of_another_store_says_so() {
         "keyDigest": digest(&store.key), "allow": ["read"], "fields": ["name"]
     }))
     .unwrap();
-    let mut auth = store.plain().with_accounts(Some(picked), None, None).unwrap();
+    let mut auth = store
+        .plain()
+        .with_accounts(Some(picked), None, None)
+        .unwrap();
     let found = changes(&store, &mut auth, "0");
     assert_eq!(
-        (found[0].1.as_str(), found[0].2.as_str(), found[0].3.as_str()),
+        (
+            found[0].1.as_str(),
+            found[0].2.as_str(),
+            found[0].3.as_str()
+        ),
         ("", "Jo", "name")
     );
     // Passkeys are a pick of their own.
@@ -95,7 +107,10 @@ fn only_picked_fields_come_and_a_position_of_another_store_says_so() {
         "keyDigest": digest(&store.key), "allow": ["read"], "fields": ["passkeys"]
     }))
     .unwrap();
-    let mut auth = store.plain().with_accounts(Some(picked), None, None).unwrap();
+    let mut auth = store
+        .plain()
+        .with_accounts(Some(picked), None, None)
+        .unwrap();
     let empty = match crate::identity::testing::server() {
         Some(_) => "''::bytea",
         None => "x''",
@@ -103,7 +118,9 @@ fn only_picked_fields_come_and_a_position_of_another_store_says_so() {
     let seen = store
         .plain()
         .connection()
-        .query_row("SELECT max(changed) FROM users", [], |row| row.get::<_, i64>(0))
+        .query_row("SELECT max(changed) FROM users", [], |row| {
+            row.get::<_, i64>(0)
+        })
         .unwrap();
     store.sql(&format!(
         "INSERT INTO passkeys(credential,user_id,key,counter,eligible,backed_up,name,created_at)
