@@ -40,6 +40,14 @@ pub(crate) type Sign<'a> = &'a dyn Fn(&str, &Value) -> Result<String, &'static s
 /// Posts a body of a content type, and gives the status and the answer.
 pub(crate) type Post<'a> = &'a dyn Fn(Url, &str, String) -> Result<(u16, Vec<u8>), &'static str>;
 
+/// Who speaks to an app, and how.
+#[derive(Clone, Copy)]
+pub(crate) struct Wire<'a> {
+    pub issuer: &'a str,
+    pub sign: Sign<'a>,
+    pub post: Post<'a>,
+}
+
 /// An address of the settings that may be called: HTTPS, with nothing but a
 /// host, a port, a path and a query, and never an address of this machine or of
 /// a private network. A name is judged when it is looked up.
@@ -181,13 +189,7 @@ fn claims(issuer: &str, client: &str, subject: &str, now: i64) -> Result<Value, 
 /// Sends one notice that is due. Gives `sent`, `failed` (it is tried again,
 /// later each time), `dropped` (no address for it, or too many tries) or `none`,
 /// and the app.
-pub(crate) fn notify(
-    db: &Db,
-    apps: &[App],
-    issuer: &str,
-    sign: Sign,
-    post: Post,
-) -> Result<Vec<String>, &'static str> {
+pub(crate) fn notify(db: &Db, apps: &[App], wire: Wire) -> Result<Vec<String>, &'static str> {
     let tx = db.write().map_err(|_| "storage")?;
     let at = now(&tx)?;
     let rows = tx
@@ -217,11 +219,11 @@ pub(crate) fn notify(
     let url = uri.map(address).and_then(Result::ok);
     let sent = match url {
         Some(url) => {
-            let mut claims = claims(issuer, &client, &subject, at)?;
+            let mut claims = claims(wire.issuer, &client, &subject, at)?;
             claims["events"] = json!({ PURGED: {} });
-            let token = sign("secevent+jwt", &claims)?;
+            let token = (wire.sign)("secevent+jwt", &claims)?;
             matches!(
-                post(url, "application/secevent+jwt", token),
+                (wire.post)(url, "application/secevent+jwt", token),
                 Ok((200..=299, _))
             )
         }
@@ -257,11 +259,9 @@ pub(crate) fn ask(
     secret: &str,
     proof: &str,
     apps: &[App],
-    issuer: &str,
     client: &str,
     kind: &str,
-    sign: Sign,
-    post: Post,
+    wire: Wire,
 ) -> Result<Vec<String>, &'static str> {
     crate::identity::proof(secret, proof)?;
     let user = accounts::signed_in(db, secret)?;
@@ -281,9 +281,9 @@ pub(crate) fn ask(
         })
         .map_err(|_| "storage")?;
     let at = now(db)?;
-    let mut claims = claims(issuer, client, &subject, at)?;
+    let mut claims = claims(wire.issuer, client, &subject, at)?;
     claims["exp"] = json!(at + 120);
-    let (status, body) = post(url, "application/jwt", sign(typ, &claims)?)?;
+    let (status, body) = (wire.post)(url, "application/jwt", (wire.sign)(typ, &claims)?)?;
     let text = String::from_utf8(body).map_err(|_| "network")?;
     if status != 200 || serde_json::from_str::<Value>(&text).is_err() {
         return Err("network");

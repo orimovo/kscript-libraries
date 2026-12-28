@@ -94,6 +94,14 @@ impl Drop for Store {
     }
 }
 
+fn wire(post: Post<'_>) -> Wire<'_> {
+    Wire {
+        issuer: ISSUER,
+        sign: &sign,
+        post,
+    }
+}
+
 fn sign(typ: &str, claims: &Value) -> Result<String, &'static str> {
     Ok(json!({"typ": typ, "claims": claims}).to_string())
 }
@@ -169,7 +177,7 @@ fn a_notice_waits_outlives_the_account_and_is_tried_a_bounded_number_of_times() 
     tx.commit().unwrap();
     assert_eq!(store.waiting(), 2);
     // The app without an address for notices is dropped, unsent.
-    let found = notify(&store.db, &APPS, ISSUER, &sign, &never).unwrap();
+    let found = notify(&store.db, &APPS, wire(&never)).unwrap();
     assert_eq!(found, ["dropped", "books"]);
     let sent = RefCell::new(Vec::new());
     let refuses = |url: Url, content: &str, body: String| {
@@ -177,10 +185,10 @@ fn a_notice_waits_outlives_the_account_and_is_tried_a_bounded_number_of_times() 
             .push((url.to_string(), content.to_owned(), body));
         Ok((302, Vec::new()))
     };
-    let found = notify(&store.db, &APPS, ISSUER, &sign, &refuses).unwrap();
+    let found = notify(&store.db, &APPS, wire(&refuses)).unwrap();
     assert_eq!(found, ["failed", "shop"]);
     // Not due again at once.
-    let found = notify(&store.db, &APPS, ISSUER, &sign, &never).unwrap();
+    let found = notify(&store.db, &APPS, wire(&never)).unwrap();
     assert_eq!(found, ["none", ""]);
     let (url, content, body) = sent.borrow()[0].clone();
     assert_eq!(url, "https://shop.example.test/notice");
@@ -196,7 +204,7 @@ fn a_notice_waits_outlives_the_account_and_is_tried_a_bounded_number_of_times() 
             .db
             .execute("UPDATE oidc_notices SET due_at=0", [""; 0])
             .unwrap();
-        let found = notify(&store.db, &APPS, ISSUER, &sign, &refuses).unwrap();
+        let found = notify(&store.db, &APPS, wire(&refuses)).unwrap();
         let expected = if turn + 1 < TRIES {
             "failed"
         } else {
@@ -222,20 +230,16 @@ fn only_an_app_that_the_person_let_in_is_asked_about_them() {
     };
     let asked = |who: &str, client: &str, kind: &str, post: Post| {
         let proof = if who == ann { &ann_proof } else { &bob_proof };
-        ask(
-            &store.db, who, proof, &APPS, ISSUER, client, kind, &sign, post,
-        )
+        ask(&store.db, who, proof, &APPS, client, kind, wire(post))
     };
     let forged = ask(
         &store.db,
         &ann,
         &bob_proof,
         &APPS,
-        ISSUER,
         "shop",
         "data_export",
-        &sign,
-        &never,
+        wire(&never),
     );
     assert_eq!(forged, Err("credentials"));
     assert_eq!(

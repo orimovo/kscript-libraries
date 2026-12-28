@@ -166,10 +166,17 @@ fn pairs(raw: &str) -> Option<HashMap<String, String>> {
     if raw.len() > MAX_INPUT {
         return None;
     }
-    let url = Url::parse(&format!("http://form.invalid/?{}", raw.trim_start_matches('?'))).ok()?;
+    let url = Url::parse(&format!(
+        "http://form.invalid/?{}",
+        raw.trim_start_matches('?')
+    ))
+    .ok()?;
     let mut found = HashMap::new();
     for (name, value) in url.query_pairs() {
-        if found.insert(name.into_owned(), value.into_owned()).is_some() {
+        if found
+            .insert(name.into_owned(), value.into_owned())
+            .is_some()
+        {
             return None;
         }
     }
@@ -196,7 +203,11 @@ fn answer(status: &str, body: Value) -> Reply {
 }
 
 fn refused(error: &str) -> Reply {
-    let status = if error == "invalid_client" { "401" } else { "400" };
+    let status = if error == "invalid_client" {
+        "401"
+    } else {
+        "400"
+    };
     answer(status, json!({"error": error}))
 }
 
@@ -214,9 +225,8 @@ fn covers(granted: &str, asked: &[&str]) -> bool {
 impl Settings {
     fn checked(&self) -> bool {
         let text = |s: &str, max: usize| !s.is_empty() && s.len() <= max;
-        let plain = |raw: &str| {
-            address(raw).is_ok_and(|url| url.fragment().is_none()) && raw.len() <= 2048
-        };
+        let plain =
+            |raw: &str| address(raw).is_ok_and(|url| url.fragment().is_none()) && raw.len() <= 2048;
         let mut ids = std::collections::HashSet::new();
         address(&self.issuer).is_ok_and(|url| url.query().is_none() && url.fragment().is_none())
             && !self.issuer.ends_with('/')
@@ -225,11 +235,15 @@ impl Settings {
             && self.clients.len() <= MAX_CLIENTS
             && self.clients.iter().all(|c| {
                 text(&c.id, 255)
-                    && c.id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+                    && c.id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
                     && ids.insert(&c.id)
                     && text(&c.name, 100)
                     && c.secret_hash.len() == 64
-                    && c.secret_hash.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                    && c.secret_hash
+                        .bytes()
+                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
                     && !c.redirect_uris.is_empty()
                     && c.redirect_uris.len() <= 16
                     && c.redirect_uris.iter().all(|u| plain(u))
@@ -265,7 +279,8 @@ pub(crate) fn disconnect(db: &Db, user: i64, client: &str) -> Result<(), &'stati
         "DELETE FROM oidc_issued WHERE user_id=?1 AND client=?2",
         "DELETE FROM oidc_grants WHERE user_id=?1 AND client=?2",
     ] {
-        db.execute(sql, params![user, client]).map_err(|_| "storage")?;
+        db.execute(sql, params![user, client])
+            .map_err(|_| "storage")?;
     }
     Ok(())
 }
@@ -295,7 +310,13 @@ fn mark(db: &Db, user: i64) -> Result<String, &'static str> {
     db.query_row(
         "SELECT password_hash,session_mark FROM users WHERE id=?1",
         [user],
-        |row| Ok(format!("{}\0{}", row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        |row| {
+            Ok(format!(
+                "{}\0{}",
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?
+            ))
+        },
     )
     .optional()
     .map_err(|_| "storage")?
@@ -316,7 +337,11 @@ fn person(db: &Db, secret: &str) -> Result<Option<Person>, &'static str> {
          WHERE digest=?1 AND user_id IS NOT NULL AND expires_at>CAST(?3 AS BIGINT)
            AND (idle_seconds IS NULL OR CAST(?3 AS BIGINT)-seen_at<idle_seconds)
          RETURNING user_id,sid,CAST(auth_at AS BIGINT)",
-        params![digest(secret), i64::from_le_bytes(random) & i64::MAX, now()?],
+        params![
+            digest(secret),
+            i64::from_le_bytes(random) & i64::MAX,
+            now()?
+        ],
         |row| {
             Ok(Person {
                 user: row.get(0)?,
@@ -480,15 +505,21 @@ impl Provider {
             }
             ["idp.apps.ask", session, proof, client, kind] => {
                 let out = apps::Outbound::new()?;
-                apps::ask(db, session, proof, &self.apps(), &self.settings.issuer, client, kind,
-                    &|typ, claims| self.keys.sign(typ, claims),
-                    &|url, content, body| out.post(url, content, body))
+                let wire = apps::Wire {
+                    issuer: &self.settings.issuer,
+                    sign: &|typ, claims| self.keys.sign(typ, claims),
+                    post: &|url, content, body| out.post(url, content, body),
+                };
+                apps::ask(db, session, proof, &self.apps(), client, kind, wire)
             }
             ["idp.apps.notify"] => {
                 let out = apps::Outbound::new()?;
-                apps::notify(db, &self.apps(), &self.settings.issuer,
-                    &|typ, claims| self.keys.sign(typ, claims),
-                    &|url, content, body| out.post(url, content, body))
+                let wire = apps::Wire {
+                    issuer: &self.settings.issuer,
+                    sign: &|typ, claims| self.keys.sign(typ, claims),
+                    post: &|url, content, body| out.post(url, content, body),
+                };
+                apps::notify(db, &self.apps(), wire)
             }
             _ => Err("operation"),
         }
@@ -556,7 +587,11 @@ impl Provider {
         let back = |error: &str| {
             let address = with(
                 redirect,
-                &[("error", error), ("state", state), ("iss", &self.settings.issuer)],
+                &[
+                    ("error", error),
+                    ("state", state),
+                    ("iss", &self.settings.issuer),
+                ],
             )?;
             reply(&["redirect", &address])
         };
@@ -568,7 +603,10 @@ impl Provider {
         if !scopes.contains(&"openid") {
             return back("invalid_scope");
         }
-        let encoded = |s: &str| s.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b));
+        let encoded = |s: &str| {
+            s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+        };
         if value("code_challenge_method") != "S256"
             || challenge.len() != 43
             || !encoded(challenge)
@@ -641,7 +679,14 @@ impl Provider {
         };
         let tx = db.write().map_err(|_| "storage")?;
         if needed {
-            keep(&tx, &secret, "request", &found, state, now + REQUEST_SECONDS)?;
+            keep(
+                &tx,
+                &secret,
+                "request",
+                &found,
+                state,
+                now + REQUEST_SECONDS,
+            )?;
             bound(&tx, "request", found.user, &found.client)?;
             tx.commit().map_err(|_| "storage")?;
             return reply(&["consent", &secret, &client.name, &found.scopes]);
@@ -666,7 +711,11 @@ impl Provider {
         bound(db, "code", found.user, &found.client)?;
         with(
             &found.redirect,
-            &[("code", &code), ("state", state), ("iss", &self.settings.issuer)],
+            &[
+                ("code", &code),
+                ("state", state),
+                ("iss", &self.settings.issuer),
+            ],
         )
     }
 
@@ -682,7 +731,10 @@ impl Provider {
         };
         let tx = db.write().map_err(|_| "storage")?;
         let found = find(&tx, request)?.filter(|f| {
-            f.kind == "request" && f.user == person.user && f.sid == person.sid && f.expires_at > now
+            f.kind == "request"
+                && f.user == person.user
+                && f.sid == person.sid
+                && f.expires_at > now
         });
         let Some(found) = found else {
             return reply(&["error", "expired"]);
@@ -703,7 +755,11 @@ impl Provider {
         } else {
             with(
                 &found.redirect,
-                &[("error", "access_denied"), ("state", &state), ("iss", &self.settings.issuer)],
+                &[
+                    ("error", "access_denied"),
+                    ("state", &state),
+                    ("iss", &self.settings.issuer),
+                ],
             )?
         };
         tx.commit().map_err(|_| "storage")?;
@@ -752,7 +808,8 @@ impl Provider {
         sweep(db, now)?;
         let tx = db.write().map_err(|_| "storage")?;
         // Another application's code or token is left as it is.
-        let Some(found) = find(&tx, secret)?.filter(|f| f.kind == kind && f.client == client) else {
+        let Some(found) = find(&tx, secret)?.filter(|f| f.kind == kind && f.client == client)
+        else {
             return refused("invalid_grant");
         };
         // Used twice: somebody else has a copy, so everything from it ends.
@@ -791,7 +848,14 @@ impl Provider {
             .map_err(|_| "storage")?;
         let found = Issued { scopes, ..found };
         let access = token()?;
-        keep(&tx, &access, "access", &found, "", (now + ACCESS_SECONDS).min(ends))?;
+        keep(
+            &tx,
+            &access,
+            "access",
+            &found,
+            "",
+            (now + ACCESS_SECONDS).min(ends),
+        )?;
         bound(&tx, "access", found.user, &found.client)?;
         let claims = self.claims(&tx, found.user, &found.scopes)?;
         let mut id = claims;
@@ -811,7 +875,14 @@ impl Provider {
         });
         if found.scopes.split(' ').any(|s| s == "offline_access") {
             let refresh = token()?;
-            keep(&tx, &refresh, "refresh", &found, "", (now + UNUSED_SECONDS).min(ends))?;
+            keep(
+                &tx,
+                &refresh,
+                "refresh",
+                &found,
+                "",
+                (now + UNUSED_SECONDS).min(ends),
+            )?;
             bound(&tx, "refresh", found.user, &found.client)?;
             forget(&tx, &found.family)?;
             body["refresh_token"] = json!(refresh);
