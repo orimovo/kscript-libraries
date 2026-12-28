@@ -5,7 +5,7 @@ use super::{
     Identity, NAME, Purpose, Reply, Use, address, checked_name, digest, insert, is_token, mailer,
     seconds, token,
 };
-use crate::identity::{NO_PASSWORD, codes, revoke};
+use crate::identity::{NO_PASSWORD, accounts, codes, revoke};
 use crate::identity::db::{Db, OptionalExtension, params};
 
 /// How long the link works once the wait is over.
@@ -87,13 +87,18 @@ impl Identity {
         let life = wait + OPEN_SECONDS + SPARE_SECONDS;
         let (next, life) = self.guests.begin(&[life.to_string()])?;
         // What the guest kept comes along.
-        self.db
-            .execute(
-                "UPDATE browsers SET digest=?1,expires_at=unixepoch('subsec')+?3
-                 WHERE digest=?2 AND user_id IS NULL",
-                params![digest(&next), digest(secret), life],
-            )
-            .map_err(|_| "storage")?;
+        match self.db.kept() {
+            Some(kept) => kept.move_guest(secret, &next, life)?,
+            None => {
+                self.db
+                    .execute(
+                        "UPDATE browsers SET digest=?1,expires_at=unixepoch('subsec')+?3
+                         WHERE digest=?2 AND user_id IS NULL",
+                        params![digest(&next), digest(secret), life],
+                    )
+                    .map_err(|_| "storage")?;
+            }
+        }
         self.padded(|auth| codes::unseen(auth.start_recovery(secret, &next, &email, wait)))?;
         Ok(vec![next, life.to_string()])
     }
@@ -213,8 +218,7 @@ impl Identity {
                 return Err("owner");
             }
             guests.spend(tx, secret)?;
-            tx.execute("DELETE FROM browsers WHERE digest=?1", [digest(secret)])
-                .map_err(|_| "storage")?;
+            accounts::drop_browser(tx, secret)?;
             insert(tx, user, &new, name, false)?;
             revoke(tx, user, true)
         })

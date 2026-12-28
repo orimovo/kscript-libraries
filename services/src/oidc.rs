@@ -18,7 +18,7 @@ use tokio::runtime::{Builder, Runtime};
 
 type Reply = Result<Vec<String>, &'static str>;
 // Subject, name, email and when the person last authenticated.
-type Identified = (String, String, String, Option<i64>, String);
+type Identified = (String, String, String, Option<i64>, String, bool);
 /// The most bytes of the claims that a session keeps.
 const MAX_CLAIMS: usize = 4096;
 /// Lists and objects inside one another in a claim. `parseJson` stops at 48.
@@ -71,6 +71,9 @@ pub struct Settings {
     /// Further claims of the ID token that the application may read.
     #[serde(default)]
     claims: Vec<String>,
+    /// A sign-in can end in the session of an account of the identity store.
+    #[serde(default)]
+    accounts: bool,
 }
 
 fn default_scopes() -> Vec<String> {
@@ -409,6 +412,9 @@ fn upgrade(db: &Connection) -> Result<(), &'static str> {
         ("max_age", "INTEGER"),
         // Null for a sign-in that an earlier version began.
         ("started", "INTEGER"),
+        // Set for a sign-in that connects the provider to an account.
+        ("connect_user", "INTEGER"),
+        ("connect_session", "TEXT"),
     ] {
         if !columns.iter().any(|c| c == name) {
             upgrade.execute_batch(&format!(
@@ -430,6 +436,27 @@ fn upgrade(db: &Connection) -> Result<(), &'static str> {
     }
     upgrade.commit().map_err(|_| "storage")?;
     Ok(())
+}
+
+/// Who the provider says has signed in, with a token that checked out.
+pub(crate) struct Person {
+    pub return_to: String,
+    /// The account and the session that asked to connect the provider.
+    pub connect: Option<(i64, String)>,
+    pub subject: String,
+    pub name: String,
+    pub email: String,
+    /// The provider says so itself. Silence is not yes.
+    pub verified: bool,
+    auth_time: Option<i64>,
+    claims: String,
+}
+
+/// What a callback came to.
+pub(crate) enum Callback {
+    /// Nobody is signed in by it.
+    Done(Vec<String>),
+    Person(Person),
 }
 
 impl Oidc {
@@ -463,12 +490,14 @@ impl Oidc {
 
     pub fn call(&mut self, fields: &[String], db: &Db) -> Reply {
         match fields {
-            [op, return_to] if op == "oidc.begin" => self.begin(db, return_to, "", "", ["", ""]),
+            [op, return_to] if op == "oidc.begin" => {
+                self.begin(db, return_to, "", "", ["", ""], None)
+            }
             [op, return_to, prompt, max_age] if op == "oidc.begin" => {
-                self.begin(db, return_to, prompt, max_age, ["", ""])
+                self.begin(db, return_to, prompt, max_age, ["", ""], None)
             }
             [op, return_to, prompt, max_age, hint, locales] if op == "oidc.begin" => {
-                self.begin(db, return_to, prompt, max_age, [hint, locales])
+                self.begin(db, return_to, prompt, max_age, [hint, locales], None)
             }
             [op, secret] if op == "oidc.claims" => self.claims(db, secret),
             [op, secret, state, code, error] if op == "oidc.finish" => {
@@ -495,6 +524,11 @@ impl Oidc {
                         params![self.settings.client_id, self.settings.issuer, subject],
                     )
                     .map_err(|_| "storage")?;
+                if self.settings.accounts {
+                    let tx = db.write().map_err(|_| "storage")?;
+                    crate::identity::outside_ended(&tx, &self.settings.issuer, subject, false)?;
+                    tx.commit().map_err(|_| "storage")?;
+                }
                 Ok(vec![count.to_string()])
             }
             _ => Err("operation"),
@@ -682,6 +716,7 @@ impl Oidc {
         prompt: &str,
         max_age: &str,
         [hint, locales]: [&str; 2],
+        connect: Option<(i64, &str)>,
     ) -> Reply {
         // Who is likely to sign in, and the languages for the provider's pages.
         // Only these two can be added: no other parameter is the caller's.
@@ -736,8 +771,9 @@ impl Oidc {
         .map_err(|_| "storage")?;
         tx.execute(
             "INSERT INTO oidc_logins
-             (digest, state, nonce, verifier, return_to, expires_at, prompt, max_age, started)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+             (digest, state, nonce, verifier, return_to, expires_at, prompt, max_age, started,
+              connect_user, connect_session)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
             params![
                 digest(&secret),
                 digest(&state),
@@ -747,7 +783,9 @@ impl Oidc {
                 now + self.settings.sign_in_seconds,
                 prompt,
                 max_age,
-                now
+                now,
+                connect.map(|(user, _)| user),
+                connect.map(|(_, session)| session)
             ],
         )
         .map_err(|_| "storage")?;
@@ -789,26 +827,43 @@ impl Oidc {
         Ok(vec![secret, self.settings.sign_in_seconds.to_string(), url.into()])
     }
 
-    fn finish(
+    /// Spends the pending sign-in that a callback names and checks what the
+    /// provider says about who signed in.
+    pub(crate) fn callback(
         &mut self,
         db: &Db,
         secret: &str,
         state: &str,
         code: &str,
         error: &str,
-    ) -> Reply {
-        let expired = || Ok(vec!["expired".to_owned()]);
+    ) -> Result<Callback, &'static str> {
+        let done = |words: &[&str]| {
+            let words = words.iter().map(|word| (*word).to_owned()).collect();
+            Ok(Callback::Done(words))
+        };
+        let expired = || done(&["expired"]);
         if !is_token(secret) {
             return expired();
         }
         // Only a callback carrying the right state spends the sign-in, so
         // another site cannot cancel it. The first such callback spends it,
         // whatever happens next.
-        type Pending = (String, String, String, i64, String, Option<i64>, Option<i64>);
+        type Pending = (
+            String,
+            String,
+            String,
+            i64,
+            String,
+            Option<i64>,
+            Option<i64>,
+            Option<i64>,
+            Option<String>,
+        );
         let pending: Option<Pending> = db
             .query_row(
                 "DELETE FROM oidc_logins WHERE digest=?1 AND state=?2
-                 RETURNING nonce, verifier, return_to, expires_at, prompt, max_age, started",
+                 RETURNING nonce, verifier, return_to, expires_at, prompt, max_age, started,
+                    connect_user, connect_session",
                 params![digest(secret), digest(state)],
                 |r| {
                     Ok((
@@ -819,12 +874,16 @@ impl Oidc {
                         r.get(4)?,
                         r.get(5)?,
                         r.get(6)?,
+                        r.get(7)?,
+                        r.get(8)?,
                     ))
                 },
             )
             .optional()
             .map_err(|_| "storage")?;
-        let Some((nonce, verifier, return_to, expires, prompt, max_age, started)) = pending else {
+        let Some((nonce, verifier, return_to, expires, prompt, max_age, started, user, session)) =
+            pending
+        else {
             let waiting: bool = db
                 .query_row(
                     "SELECT EXISTS(SELECT 1 FROM oidc_logins WHERE digest=?1 AND expires_at>?2)",
@@ -833,7 +892,7 @@ impl Oidc {
                 )
                 .map_err(|_| "storage")?;
             return if waiting {
-                Ok(vec!["mismatch".to_owned()])
+                done(&["mismatch"])
             } else {
                 expired()
             };
@@ -843,11 +902,9 @@ impl Oidc {
         }
         // Why it failed is one of these fixed words, never text of the provider
         // or of the address.
-        let failed = |why: &str| {
-            Ok(vec!["failed".to_owned(), return_to.clone(), why.to_owned()])
-        };
+        let failed = |why: &str| done(&["failed", &return_to, why]);
         if error == "access_denied" {
-            return Ok(vec!["declined".to_owned(), return_to.clone()]);
+            return done(&["declined", &return_to]);
         }
         if !error.is_empty() {
             return failed("provider");
@@ -861,12 +918,73 @@ impl Oidc {
             // Kept with the sign-in: the setting may have changed since.
             started: started.unwrap_or(expires - LOGIN_SECONDS),
         };
-        let (subject, name, email, auth_time, claims) =
+        let (subject, name, email, auth_time, claims, verified) =
             match self.exchange(code, &verifier, &nonce, &step) {
                 Ok(Some(identified)) => identified,
                 Ok(None) => return failed("token"),
                 Err(_) => return failed("exchange"),
             };
+        Ok(Callback::Person(Person {
+            return_to,
+            connect: user.zip(session),
+            subject,
+            name,
+            email,
+            verified,
+            auth_time,
+            claims,
+        }))
+    }
+
+    /// Whether the provider has said that this account is deleted.
+    pub(crate) fn purged(&self, db: &Db, subject: &str) -> Result<bool, &'static str> {
+        db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM oidc_purged
+             WHERE client=?1 AND rtrim(issuer,'/')=?2 AND subject=?3 AND expires_at>?4)",
+            params![self.settings.client_id, self.settings.issuer, subject, now()?],
+            |r| r.get(0),
+        )
+        .map_err(|_| "storage")
+    }
+
+    pub(crate) fn accounts(&self) -> bool {
+        self.settings.accounts
+    }
+
+    pub(crate) fn issuer(&self) -> &str {
+        &self.settings.issuer
+    }
+
+    /// A sign-in that connects the provider to an account, for the session
+    /// that asked for it.
+    pub(crate) fn begin_connect(
+        &mut self,
+        db: &Db,
+        return_to: &str,
+        connect: (i64, &str),
+    ) -> Reply {
+        self.begin(db, return_to, "", "", ["", ""], Some(connect))
+    }
+
+    fn finish(
+        &mut self,
+        db: &Db,
+        secret: &str,
+        state: &str,
+        code: &str,
+        error: &str,
+    ) -> Reply {
+        let person = match self.callback(db, secret, state, code, error)? {
+            Callback::Done(reply) => return Ok(reply),
+            Callback::Person(person) => person,
+        };
+        let failed = |why: &str| {
+            Ok(vec!["failed".to_owned(), person.return_to.clone(), why.to_owned()])
+        };
+        // One that was begun to connect an account signs nobody in here.
+        if person.connect.is_some() {
+            return failed("callback");
+        }
         let issuer = self.discover()?.issuer.clone();
         let session = token()?;
         let now = now()?;
@@ -884,7 +1002,7 @@ impl Oidc {
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM oidc_purged
                  WHERE client=?1 AND issuer=?2 AND subject=?3 AND expires_at>?4)",
-                params![self.settings.client_id, issuer, subject, now],
+                params![self.settings.client_id, issuer, person.subject, now],
                 |r| r.get(0),
             )
             .map_err(|_| "storage")?;
@@ -899,15 +1017,24 @@ impl Oidc {
                 digest(&session),
                 self.settings.client_id,
                 issuer,
-                subject,
-                name,
-                email,
+                person.subject,
+                person.name,
+                person.email,
                 now + self.settings.session_seconds,
-                claims
+                person.claims
             ],
         )
         .map_err(|_| "storage")?;
         tx.commit().map_err(|_| "storage")?;
+        let Person {
+            return_to,
+            subject,
+            name,
+            email,
+            auth_time,
+            claims,
+            ..
+        } = person;
         let mut reply = vec![
             "signed_in".to_owned(),
             session,
@@ -975,6 +1102,7 @@ impl Oidc {
             },
             auth_time,
             named,
+            claims.get("email_verified") == Some(&Value::Bool(true)),
         )))
     }
 
@@ -1128,6 +1256,9 @@ impl Oidc {
                 params![client, issuer, subject],
             )
             .map_err(|_| "storage")?;
+            if self.settings.accounts {
+                crate::identity::outside_ended(&tx, &self.settings.issuer, subject, true)?;
+            }
             // Outlives any sign-in that had already started.
             tx.execute("DELETE FROM oidc_purged WHERE expires_at<=?1", params![now])
                 .map_err(|_| "storage")?;

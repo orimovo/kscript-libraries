@@ -136,6 +136,10 @@ impl Guests {
     /// Gives a guest the row that its values hang on.
     pub fn hold(&self, db: &Db, secret: &str) -> Result<(), &'static str> {
         self.require(db, secret)?;
+        if let Some(kept) = db.kept() {
+            let end = self.end(secret).ok_or("credentials")?;
+            return kept.hold(secret, end, MAX_HOLDERS);
+        }
         super::sweep_browsers(db)?;
         let held = db
             .execute(

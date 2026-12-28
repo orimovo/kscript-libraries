@@ -72,6 +72,36 @@ Treat `authTime` as the provider's claim, never as input from the request. A pro
 - A sign-in has ten minutes to finish. The operator may allow up to an hour with [`signInSeconds`](../../services/README.md).
 - Needs `kscript-services` 0.1.0-rc.37.
 
+## One sign-in with `kscript/auth`
+
+With `"accounts": true` in the provider's [`oidc` settings](../../services/README.md#sign-in-with-openid-connect), a sign-in here ends in the session of `kscript/auth`: one cookie, `user: auth.User` everywhere and one kind of subject for your records. Start with `oidc.begin` as before and use `oidc.signIn` on the callback.
+
+```kscript fragment
+fn callback(request: http.Request): bool {
+    let back = oidc.signIn(request)
+    return http.respond(request, http.seeOther, location: back.returnTo, setCookie: back.setCookie, cookies: back.cookies)
+}
+```
+
+| `outcome` | What happened |
+| --- | --- |
+| `signedIn` | The person is signed in: the account connected to them, or a new one |
+| `exists` | An account has the address. An address never connects by itself: the person signs in as before and connects on their account page |
+| `refused` | Nobody is connected and the identity provider does not say that the address is verified |
+| `connected`, `taken` | The answer to `oidc.connect` |
+| `declined`, `expired`, `failed` | As for `finish` |
+
+`oidc.connect(request, csrf, password, returnTo)` starts the connecting of a signed-in account, with the proof that a new passkey asks for. `oidc.connections(request)` lists what is connected and `oidc.disconnect(request, csrf, password)` removes it, unless no password and no passkey would be left.
+
+| Case | What happens |
+| --- | --- |
+| The provider says the person was deleted | Their sessions and named tokens end and the connection is removed. The account stays |
+| `oidc.revoke(subject)` | Also ends the sessions and named tokens of the connected account |
+| A mailed link or reset confirms an address for the first time | It removes a connection that was made before, as it removes passkeys |
+| `http.sessionSameSite` or `sameSite: Strict` | The callback does not get the session cookie, so `connect` cannot finish |
+
+⚠️ A connected account can be signed in to for as long as the identity provider allows it, whatever happens to the password. The owner of a confirmed address gets a message when one is connected.
+
 ## Cookies
 
 | Cookie | Policy |

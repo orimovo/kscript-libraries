@@ -100,6 +100,10 @@ let gone = accounts->delete(id)
 assert(gone?.subject == subject and accounts->find(id) == null and accounts->delete(id) == null)
 let went = accounts->deleted()
 assert(went.length == 1 and went[0].subject == subject and accounts->deleted(after: went[0].position)->isEmpty())
+// The feed to copy from: each account once, at its latest change.
+let fed = accounts->changes(limit: 100) ?? []
+assert(fed->map(fn(one) => one.account.id) == fed->map(fn(one) => one.account.id)->unique() and fed.length == accounts->count())
+assert(accounts->changes(after: fed[fed.length - 1].position)?->isEmpty() == true and accounts->changes(after: 1000000) == null)
 assert(accounts->findSubjects([subject, guest?.subject ?? ""])->map(fn(one) => one.name) == ["Sam"])
 assert(not auth.browser(visit(headers->set("cookie", cookie->before(";")))).identity->isSignedIn())
 let again = auth.register(jo, password, "Jo", {plan: "free"})

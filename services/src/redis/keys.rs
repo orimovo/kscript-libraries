@@ -31,6 +31,10 @@ pub struct Settings {
 }
 
 impl Settings {
+    pub fn scripts(&self) -> bool {
+        self.scripts
+    }
+
     /// An address by itself, with no file of its own.
     pub fn at(url: String) -> Self {
         Self {

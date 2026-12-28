@@ -274,7 +274,11 @@ impl Store {
     }
 
     fn count(&self, what: &str) -> i64 {
-        crate::identity::testing::raw(self.root.join("identity.sqlite"))
+        let path = self.root.join("identity.sqlite");
+        if let Some(found) = crate::identity::testing::count(&path, what) {
+            return found;
+        }
+        crate::identity::testing::raw(path)
             .query_row(&format!("SELECT count(*) FROM {what}"), [], |r| r.get(0))
             .unwrap()
     }
@@ -886,6 +890,10 @@ fn a_challenge_works_once_for_one_thing_in_one_browser() {
 
 #[test]
 fn a_person_keeps_several_passkeys_and_never_loses_the_last() {
+    // Changes session rows. `kept_sessions` covers the same in Redis.
+    if crate::identity::testing::sessions() {
+        return;
+    }
     let store = Store::new();
     let auth = &mut store.shop();
     let (mut phone, mut laptop) = (Device::new(), Device::new());

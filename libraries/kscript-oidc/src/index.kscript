@@ -295,3 +295,109 @@ export fn landing(location: string): string {
     let safe = target->replace("&", "&amp;")->replace("'", "&#39;")
     return "<!doctype html><meta charset=\"utf-8\"><meta http-equiv=\"refresh\" content=\"0;url={safe}\"><a href=\"{safe}\">Continue</a>"
 }
+
+// The cookie of kscript/auth. kscript/http accepts it in this one form.
+fn appCookie(): string => "__Host-kscript"
+
+fn appSecret(headers: map): string => headers->has("authorization") ? "" : secret(headers, appCookie())
+
+fn ownForm(request: http.Request, csrf: string): string {
+    let origin = request.site ?? "https://" + request.headers->get("host", "")->lower()
+    let session = appSecret(request.headers)
+    return session != "" and isHex256(csrf) and ownPost(request, origin) ? session : ""
+}
+
+fn arrived(outcome: Arrival, returnTo: string): SignedIn {
+    return {outcome: outcome, returnTo: returnTo, setCookie: "", cookies: [clearLogin()]}
+}
+
+/// The callback of a sign-in that ends in a session of `kscript/auth`, in place
+/// of `finish`. It needs `"accounts": true` in the provider's `oidc` settings.
+/// Answer with `setCookie` and `cookies`, and `auth.browser`, `user: auth.User`
+/// and the rest then know the person as after any other sign-in.
+///
+/// The account is the one that was connected to this person of the identity
+/// provider, never one that only has the same address: that gives `exists`, and
+/// the person signs in as before and connects. A person who is new gets an
+/// account when the identity provider says that the address is verified, and
+/// `refused` otherwise. `ttlSeconds` and `idleSeconds` are those of
+/// `auth.browserLogin`.
+export fn signIn(request: http.Request, sameSite: http.SameSite = http.SameSite.Lax, ttlSeconds: int = 3600, idleSeconds: int? = null): SignedIn {
+    let ignored: SignedIn = {outcome: Arrival.failed, returnTo: "/", setCookie: "", cookies: []}
+    let login = secret(request.headers, loginCookie())
+    if request.method != "GET" or login == "" { return arrived(Arrival.expired, "/") }
+    let decoded = query.decode(request.query, form: true)
+    if decoded.error != null { return ignored }
+    let state = parameter(decoded.pairs, "state")
+    let code = parameter(decoded.pairs, "code")
+    let error = parameter(decoded.pairs, "error")
+    if state == null or code == null or error == null { return ignored }
+    let idle = idleSeconds == null ? "" : "{idleSeconds ?? 0}"
+    let reply = service.call(["oidc.signIn", login, state ?? "", code ?? "", error ?? "", appSecret(request.headers), "{ttlSeconds}", idle])
+    let values = reply.values
+    if not reply.ok {
+        if reply.code == "unavailable" { return arrived(Arrival.failed, "/") }
+        throw OidcService "Sign-in could not finish"
+    }
+    if values.length == 1 and values[0] == "expired" { return arrived(Arrival.expired, "/") }
+    if values.length == 1 and values[0] == "mismatch" { return ignored }
+    if values.length >= 4 and values[0] == "signed_in" and isHex256(values[2]) {
+        let age = values[3]->toInt(0)
+        let line = "{appCookie()}={values[2]}; Path=/; Max-Age={age}; Secure; HttpOnly; SameSite={sameSite}"
+        return {outcome: Arrival.signedIn, returnTo: values[1], setCookie: line, cookies: [clearLogin()]}
+    }
+    if values.length < 2 => throw OidcService "Invalid sign-in result"
+    let outcome = match values[0] {
+        "connected" => Arrival.connected,
+        "declined" => Arrival.declined,
+        "exists" => Arrival.exists,
+        "refused" => Arrival.refused,
+        "taken" => Arrival.taken,
+        _ => Arrival.failed,
+    }
+    return arrived(outcome, values[1])
+}
+
+/// Connect the identity provider to the account that is signed in, after a form
+/// post of yours. `csrf` is `view.csrf` of `auth.browser`. Unless the person
+/// signed in just now with a passkey, or has no password and no passkey and
+/// signed in just now, `password` is theirs, as before a new passkey. Null when
+/// a check fails. Redirect to `location` with 303 and send `cookies`; the
+/// callback is `signIn`, which answers `connected`.
+export fn connect(request: http.Request, csrf: string, password: string = "", returnTo: string = "/"): Signin? {
+    let session = ownForm(request, csrf)
+    if session == "" { return null }
+    let reply = service.call(["oidc.connect", session, csrf, password, returnTo])
+    if not reply.ok and reply.code in ["credentials", "unavailable", "limit", "busy"] { return null }
+    if not reply.ok or reply.values.length != 3 or not isHex256(reply.values[0]) => throw OidcService "Connecting could not start"
+    let age = reply.values[1]->toInt(0)
+    return {location: reply.values[2], cookies: [cookie(loginCookie(), reply.values[0], age, http.SameSite.Lax)]}
+}
+
+/// The identity providers that are connected to the signed-in account.
+export fn connections(request: http.Request): list<Connection> {
+    let session = appSecret(request.headers)
+    if session == "" { return [] }
+    let reply = service.call(["oidc.links", session])
+    if not reply.ok and reply.code == "credentials" { return [] }
+    if not reply.ok => throw OidcService "Connections could not be read"
+    var found: list<Connection> = []
+    var at = 0
+    for value in reply.values {
+        if at % 2 == 0 { found = found->push({issuer: value, connectedAt: reply.values[at + 1]->toInt(0)}) }
+        at += 1
+    }
+    return found
+}
+
+/// Remove the connection after a form post of yours, with the same proof as
+/// `connect`. False when a check fails, and for an account that would have no
+/// password and no passkey left.
+export fn disconnect(request: http.Request, csrf: string, password: string = ""): bool {
+    let session = ownForm(request, csrf)
+    if session == "" { return false }
+    let reply = service.call(["oidc.disconnect", session, csrf, password])
+    if not reply.ok and reply.code in ["credentials", "input"] { return false }
+    if not reply.ok => throw OidcService "The connection could not be removed"
+    return true
+}

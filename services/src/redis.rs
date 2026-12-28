@@ -92,6 +92,15 @@ pub(crate) fn near(address: IpAddr, private: bool) -> bool {
     }
 }
 
+/// Whether two addresses lead to one server, as far as they say.
+pub(crate) fn same(one: &str, other: &str) -> bool {
+    let place = |url: &str| {
+        let url = reqwest::Url::parse(url).ok()?;
+        Some((url.host_str()?.to_ascii_lowercase(), url.port().unwrap_or(6379)))
+    };
+    place(one).is_some_and(|one| Some(one) == place(other))
+}
+
 impl Target {
     fn new(place: Place<'_>) -> Result<Self> {
         // The parser would leave these out without a word.
@@ -456,6 +465,11 @@ impl Redis {
         self.until = since + WHOLE;
     }
 
+    /// For one that may not take as long as the others.
+    pub(crate) fn begin_within(&mut self, most: Duration) {
+        self.until = Instant::now() + most.min(WHOLE);
+    }
+
     /// True while there is time for another step of a long operation.
     pub(crate) fn early(&self) -> bool {
         self.until.saturating_duration_since(Instant::now()) > WHOLE / 2
@@ -713,6 +727,10 @@ impl Tables {
 
     pub(crate) fn begin_at(&mut self, since: Instant) {
         self.redis.begin_at(since);
+    }
+
+    pub(crate) fn begin_within(&mut self, most: Duration) {
+        self.redis.begin_within(most);
     }
 
     pub(crate) fn early(&self) -> bool {

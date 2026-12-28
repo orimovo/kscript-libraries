@@ -74,6 +74,8 @@ pub(super) fn migrate(db: &mut Connection) -> Result<(), &'static str> {
             ("browsers", "method", "TEXT NOT NULL DEFAULT 'password'"),
             ("browsers", "sid", "INTEGER"),
             ("browsers", "passkey_at", "REAL"),
+            // Changed by what ends every session of an account. See `kept`.
+            ("users", "session_mark", "TEXT NOT NULL DEFAULT ''"),
         ] {
             let found: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
@@ -134,8 +136,20 @@ pub(super) fn migrate(db: &mut Connection) -> Result<(), &'static str> {
             ) STRICT;
         ",
         )?;
+        // Which person of a provider is which account. See `outside`.
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS outside_links (
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                issuer TEXT NOT NULL,
+                subject TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                PRIMARY KEY (issuer, subject),
+                UNIQUE (user_id, issuer)
+            ) STRICT;",
+        )?;
         guests::migrate(&tx, &guest_key)?;
         passkeys::migrate(&tx, &passkey_key)?;
+        feed(&tx)?;
         let version: i32 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         if version < VERSION {
             tx.pragma_update(None, "user_version", VERSION)?;
@@ -143,6 +157,48 @@ pub(super) fn migrate(db: &mut Connection) -> Result<(), &'static str> {
         tx.commit()
     };
     run(db).map_err(|_| "storage")
+}
+
+/// Where each account stands in the feed of changes: the number of the last
+/// change of what an application can copy, its passkeys too. A password or a
+/// sign-in is no change. Triggers count, so that an older provider on the same
+/// file does too.
+fn feed(db: &Connection) -> rusqlite::Result<()> {
+    let found: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('users') WHERE name='changed')",
+        [],
+        |row| row.get(0),
+    )?;
+    if found {
+        return Ok(());
+    }
+    db.execute_batch(
+        "ALTER TABLE users ADD COLUMN changed INTEGER NOT NULL DEFAULT 0;
+         CREATE INDEX users_changed ON users(changed);
+         UPDATE users SET changed=id;
+         INSERT INTO settings(name,value)
+             SELECT 'changes',coalesce(max(id),0) FROM users;
+         CREATE TRIGGER account_added AFTER INSERT ON users BEGIN
+             UPDATE settings SET value=CAST(value AS INTEGER)+1 WHERE name='changes';
+             UPDATE users SET changed=(SELECT CAST(value AS INTEGER) FROM settings
+                                       WHERE name='changes') WHERE id=NEW.id; END;
+         CREATE TRIGGER account_changed AFTER UPDATE OF address,name,facts,verified_at ON users BEGIN
+             UPDATE settings SET value=CAST(value AS INTEGER)+1 WHERE name='changes';
+             UPDATE users SET changed=(SELECT CAST(value AS INTEGER) FROM settings
+                                       WHERE name='changes') WHERE id=NEW.id; END;
+         CREATE TRIGGER passkey_added AFTER INSERT ON passkeys BEGIN
+             UPDATE settings SET value=CAST(value AS INTEGER)+1 WHERE name='changes';
+             UPDATE users SET changed=(SELECT CAST(value AS INTEGER) FROM settings
+                                       WHERE name='changes') WHERE id=NEW.user_id; END;
+         CREATE TRIGGER passkey_renamed AFTER UPDATE OF name ON passkeys BEGIN
+             UPDATE settings SET value=CAST(value AS INTEGER)+1 WHERE name='changes';
+             UPDATE users SET changed=(SELECT CAST(value AS INTEGER) FROM settings
+                                       WHERE name='changes') WHERE id=NEW.user_id; END;
+         CREATE TRIGGER passkey_removed AFTER DELETE ON passkeys BEGIN
+             UPDATE settings SET value=CAST(value AS INTEGER)+1 WHERE name='changes';
+             UPDATE users SET changed=(SELECT CAST(value AS INTEGER) FROM settings
+                                       WHERE name='changes') WHERE id=OLD.user_id; END;",
+    )
 }
 
 /// What an application keeps with an account. The provider shows it and never
@@ -157,6 +213,16 @@ impl Default for Profile {
         Self {
             name: String::new(),
             facts: "{}".into(),
+        }
+    }
+}
+
+impl Profile {
+    /// A name from elsewhere, such as a provider's claim, if it is one.
+    pub(super) fn named(name: &str) -> Self {
+        Self {
+            name: checked_name(name).unwrap_or_default(),
+            ..Self::default()
         }
     }
 }
@@ -231,7 +297,7 @@ fn update(db: &Db, user: i64, fields: &[String]) -> Result<(), &'static str> {
     if changed == 0 { Err("missing") } else { Ok(()) }
 }
 
-fn find(db: &Db, user: i64) -> Reply {
+pub(super) fn find(db: &Db, user: i64) -> Reply {
     db.query_row(
         concat!("SELECT ", columns!(), " FROM users u WHERE u.id=?1"),
         [user],
@@ -346,6 +412,15 @@ pub(super) fn open_browser(
     method: &str,
 ) -> Reply {
     let secret = token()?;
+    if let Some(kept) = db.kept() {
+        let passkey = method == PASSKEY;
+        kept.open_browser(db, &secret, guest, user, life.ttl, life.idle, method, passkey)?;
+        let mut values = vec![secret, life.ttl.to_string()];
+        if life.full {
+            values.extend(find(db, user)?);
+        }
+        return Ok(values);
+    }
     sweep_browsers(db)?;
     let key = digest(&secret);
     let guest = guest.map(digest).unwrap_or_default();
@@ -376,7 +451,23 @@ pub(super) fn open_browser(
     Ok(values)
 }
 
+/// Removes what a browser holds, whoever it is.
+pub(super) fn drop_browser(db: &Db, secret: &str) -> Result<(), &'static str> {
+    if db.kept().is_some() {
+        let secret = secret.to_owned();
+        return db.later(move |kept| kept.drop_browser(&secret).map(drop));
+    }
+    db.execute("DELETE FROM browsers WHERE digest=?1", [digest(secret)])
+        .map(|_| ())
+        .map_err(|_| "storage")
+}
+
 pub(super) fn signed_in(db: &Db, secret: &str) -> Result<i64, &'static str> {
+    if let Some(kept) = db.kept() {
+        let session = kept.visit(db, secret)?;
+        let account = session.and_then(|session| session.account);
+        return account.map(|account| account.user).ok_or("credentials");
+    }
     db.query_row(
         concat!(
             "SELECT user_id FROM browsers WHERE digest=?1 AND user_id IS NOT NULL AND ",
@@ -401,6 +492,32 @@ pub(super) struct Standing {
 }
 
 pub(super) fn standing(db: &Db, secret: &str) -> Result<Standing, &'static str> {
+    if let Some(kept) = db.kept() {
+        let session = kept.visit(db, secret)?.ok_or("credentials")?;
+        let user = session.account.as_ref().ok_or("credentials")?.user;
+        let (hash, address, passkey): (String, String, bool) = db
+            .query_row(
+                "SELECT password_hash,address,EXISTS(SELECT 1 FROM passkeys WHERE user_id=?1)
+                 FROM users WHERE id=?1",
+                [user],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()
+            .map_err(|_| "storage")?
+            .ok_or("credentials")?;
+        let proof = if hash == NO_PASSWORD && !passkey {
+            session.auth_ms
+        } else {
+            session.passkey_ms
+        };
+        let recent = proof.is_some_and(|at| at.abs_diff(session.now_ms) < FRESH_SECONDS as u64 * 1000);
+        return Ok(Standing {
+            user,
+            hash,
+            recent,
+            address,
+        });
+    }
     db.query_row(
         concat!(
             "SELECT u.id,u.password_hash,u.address,coalesce(abs(unixepoch('subsec')-CASE WHEN
@@ -594,6 +711,8 @@ enum Field {
     CreatedAt,
     UpdatedAt,
     VerifiedAt,
+    /// The names and times of the passkeys. No part of the record.
+    Passkeys,
 }
 
 /// The fields in the order of `record`, after its number. The subject has none.
@@ -664,7 +783,7 @@ impl Identity {
         let op = op.strip_prefix("auth.accounts.").ok_or("operation")?;
         let power = match op {
             "find" | "findAddress" | "findSubject" | "findSubjects" | "count" | "list"
-            | "deleted" => Power::Read,
+            | "deleted" | "changes" | "passkeys" => Power::Read,
             "login" => Power::SignIn,
             "create" | "update" | "setAddress" | "setPassword" | "markVerified" | "signOut"
             | "delete" | "tokens" | "revokeToken" => Power::Manage,
@@ -676,6 +795,9 @@ impl Identity {
         };
         // Finding a person by the address tells that it has an account.
         if op == "findAddress" && !access.fields.contains(&Field::Email) {
+            return Err("field");
+        }
+        if op == "passkeys" && !access.fields.contains(&Field::Passkeys) {
             return Err("field");
         }
         let mut reply = self.account_call(op, args)?;
@@ -691,6 +813,17 @@ impl Identity {
                 let kept = reply.pop().ok_or("storage")?;
                 reply = access.seen(reply);
                 reply.push(kept);
+            }
+            // Each is a record and then where it stands.
+            "changes" => {
+                reply = reply
+                    .chunks(9)
+                    .flat_map(|change| {
+                        let mut seen = access.seen(change[..8].to_vec());
+                        seen.push(change[8].clone());
+                        seen
+                    })
+                    .collect();
             }
             "list" | "findSubjects" => {
                 reply = reply
@@ -723,6 +856,14 @@ impl Identity {
             ("deleted", [after, limit]) => {
                 self.deleted(bound(after, 0, i64::MAX)?, bound(limit, 1, MAX_PAGE)?)
             }
+            ("changes", [after, limit]) => {
+                self.changes(bound(after, 0, i64::MAX)?, bound(limit, 1, MAX_PAGE)?)
+            }
+            ("passkeys", [id]) => {
+                let id = identifier(id)?;
+                find(&self.db, id)?;
+                self.passkeys_of(id)
+            }
             ("count", []) => self
                 .db
                 .query_row("SELECT count(*) FROM users", [], |row| row.get::<_, i64>(0))
@@ -746,8 +887,7 @@ impl Identity {
                     if guest {
                         guests.spend(tx, secret)?;
                     } else {
-                        tx.execute("DELETE FROM browsers WHERE digest=?1", [digest(secret)])
-                            .map_err(|_| "storage")?;
+                        drop_browser(tx, secret)?;
                     }
                     let opened = open_browser(tx, guest.then_some(secret), id, &life, "app")?;
                     Ok((opened, vec![]))
@@ -858,6 +998,41 @@ impl Identity {
             }
             _ => Err("operation"),
         }
+    }
+
+    /// The accounts that changed after the position `after`, each with where it
+    /// stands now. Deleted ones are in `deleted`.
+    fn changes(&self, after: i64, limit: i64) -> Reply {
+        // A position that the store has not reached comes from another store,
+        // or from before a backup was put back: what it read may be gone.
+        let reached: bool = self
+            .db
+            .query_row(
+                "SELECT CAST(value AS INTEGER)>=?1 FROM settings WHERE name='changes'",
+                [after],
+                |row| row.get(0),
+            )
+            .map_err(|_| "storage")?;
+        if !reached {
+            return Err("resync");
+        }
+        let run = || -> db::Result<Vec<String>> {
+            let rows = self.db.query(
+                concat!(
+                    "SELECT ",
+                    columns!(),
+                    ",u.changed FROM users u WHERE u.changed>?1 ORDER BY u.changed LIMIT ?2"
+                ),
+                [after, limit],
+            )?;
+            let mut values = vec![];
+            for row in &rows {
+                values.extend(record(row, 0)?);
+                values.push(row.get::<_, i64>(8)?.to_string());
+            }
+            Ok(values)
+        };
+        run().map_err(|_| "storage")
     }
 
     /// Who was deleted after the position `after`: position, subject, time.
