@@ -64,7 +64,8 @@ async function invoke(action, file, doc, signal, filter) {
     return JSON.parse(result.stdout).result;
   } catch (error) {
     if (error.code === 1 && action === 'test') return JSON.parse(error.stdout).result;
-    if (error.code === 3 || error.code === 2) return JSON.parse(error.stdout);
+    // `check` exits 1 when it finds mistakes, and older releases 2 or 3.
+    if ([1, 2, 3].includes(error.code) && error.stdout) return JSON.parse(error.stdout);
     throw error;
   }
 }
