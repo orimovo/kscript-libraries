@@ -59,13 +59,12 @@ jobs:
       - if: matrix.os == 'macos-15-intel'
         run: bash tools/intel_target.sh
       - name: Install the native Rust toolchain for the package host
-        if: matrix.profile == 'packages'
+        if: matrix.profile != 'desktop'
         shell: bash
         run: '"$PY" -B tools/package_rust.py'
-      - if: matrix.profile != 'cost'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
-          shared-key: ${{ matrix.profile == 'desktop' && 'desktop-compiler' || 'libraries-no-lto' }}
+          shared-key: ${{ matrix.profile == 'desktop' && 'desktop-compiler' || matrix.profile == 'cost' && 'libraries-cost' || 'libraries-no-lto' }}
           cache-bin: 'false'
           workspaces: toolchain -> target
           save-if: false
@@ -174,7 +173,7 @@ jobs:
             bash tools/companions.sh "$NATIVE_ROLE"
           fi
           ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B tools/pr_native.py pack
-      - uses: orimovo/scurry@v0.3.0-beta.7
+      - uses: orimovo/scurry@latest
         with:
           role: preflight
           preflight: save

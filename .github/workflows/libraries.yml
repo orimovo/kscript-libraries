@@ -1181,9 +1181,17 @@ jobs:
       - uses: ./.github/actions/apt
         with:
           package: valgrind
+      - *package-rust
       - *compiler-key
       - *reuse-host
       - *install-host
+      - if: steps.install.outputs.installed != 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          shared-key: libraries-cost
+          cache-bin: 'false'
+          workspaces: toolchain -> target
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Build kscript as it is released
         if: steps.install.outputs.installed != 'true'
         working-directory: toolchain

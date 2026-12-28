@@ -37,7 +37,7 @@ class Hosts(unittest.TestCase):
         full = (workflows / "libraries.yml").read_text()
         self.assertLess(prepare.index("tools/package_rust.py"), prepare.index("Swatinem/rust-cache"))
         self.assertLess(full.index("tools/package_rust.py"), full.index("      - &compiler-key"))
-        self.assertEqual(full.count("- *package-rust\n      - *compiler-key"), 2)
+        self.assertEqual(full.count("- *package-rust\n      - *compiler-key"), 3)
         self.assertIn("unset RUSTUP_TOOLCHAIN", full.split("\n  libraries:")[1].split("\n  mac-package-host:")[0])
 
     def test_compiler_and_toolchain_changes_always_miss(self):
@@ -99,6 +99,9 @@ class Hosts(unittest.TestCase):
         source = (ROOT / ".github/workflows/prebuild.yml").read_text()
         full = (ROOT / ".github/workflows/libraries.yml").read_text().split("\n  cost:\n")[1].split("\n  versions:")[0]
         self.assertIn("SCURRY_HOST_PROFILE: cost", full)
+        self.assertIn("matrix.profile == 'cost' && 'libraries-cost'", source)
+        self.assertIn("shared-key: libraries-cost", full)
+        self.assertIn("save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}", full)
         self.assertIn("if: steps.install.outputs.installed != 'true'", full)
         for step in ("KSCRIPT_FAST_TARGET: x86_64-unknown-linux-musl", "rustup target add x86_64-unknown-linux-musl",
                      "cargo build --locked --release --features host,mcp,fmt,lsp,debug,ide,fast-build --bins"):
