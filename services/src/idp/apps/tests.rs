@@ -298,3 +298,38 @@ fn deleting_an_account_keeps_a_notice_and_needs_no_provider() {
         }
     }
 }
+
+#[test]
+fn an_active_subscription_or_no_answer_refuses_a_deletion() {
+    let mut store = Store::new();
+    let (ann, _, ann_id) = store.person("ann@example.test");
+    store.grant(ann_id, "shop");
+    let apps = [App {
+        subscriptions: Some("https://shop.example.test/subscriptions"),
+        ..APPS[0]
+    }];
+    let answers = |status: u16, body: &'static str| {
+        move |_: Url, _: &str, _: String| Ok((status, body.as_bytes().to_vec()))
+    };
+    for (status, body, expected) in [
+        (200, r#"{"active":false}"#, Ok(())),
+        (200, r#"{"active":true}"#, Err("subscribed")),
+        (200, r#"{}"#, Err("unavailable")),
+        (500, r#"{"active":false}"#, Err("unavailable")),
+    ] {
+        let post = answers(status, body);
+        assert_eq!(
+            unsubscribed(&store.db, &ann, &apps, wire(&post)),
+            expected,
+            "{status} {body}"
+        );
+    }
+    let silent = |_: Url, _: &str, _: String| Err("network");
+    assert_eq!(
+        unsubscribed(&store.db, &ann, &apps, wire(&silent)),
+        Err("unavailable")
+    );
+    // An app that was disconnected is no longer asked.
+    disconnect(&store.db, ann_id, "shop").unwrap();
+    assert_eq!(unsubscribed(&store.db, &ann, &apps, wire(&silent)), Ok(()));
+}

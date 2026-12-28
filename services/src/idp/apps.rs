@@ -20,11 +20,14 @@ const PURGED: &str = "https://schemas.openid.net/secevent/risc/event-type/accoun
 /// The most that one call of an app may take, and the most that it may answer.
 const WAIT: Duration = Duration::from_millis(1500);
 const ANSWER: usize = 64 * 1024;
-const TRIES: i64 = 12;
+/// A minute, then twice as long each time up to a day: the last try comes more
+/// than seven days after the first.
+const TRIES: i64 = 18;
 /// How long a notice that is being sent is left to its sender.
 const CLAIM: i64 = 60;
 
 /// One app of `oidcProvider.clients`.
+#[derive(Clone, Copy)]
 pub(crate) struct App<'a> {
     pub id: &'a str,
     pub name: &'a str,
@@ -147,7 +150,9 @@ pub(crate) fn disconnect_own(
 ) -> Result<Vec<String>, &'static str> {
     crate::identity::proof(secret, proof)?;
     let user = accounts::signed_in(db, secret)?;
-    disconnect(db, user, client)?;
+    let tx = db.write().map_err(|_| "storage")?;
+    disconnect(&tx, user, client)?;
+    tx.commit().map_err(|_| "storage")?;
     Ok(Vec::new())
 }
 
@@ -289,6 +294,48 @@ pub(crate) fn ask(
         return Err("network");
     }
     Ok(vec![text])
+}
+
+/// Refuses, before an account is deleted, while an app that it has let in and
+/// that has an address for subscriptions says that one is active. Such an app
+/// answers `{"active": false}` when there is none. Any other answer, and no
+/// answer, refuses too: a subscription nobody could ask about may be running.
+pub(crate) fn unsubscribed(
+    db: &Db,
+    secret: &str,
+    apps: &[App],
+    wire: Wire,
+) -> Result<(), &'static str> {
+    let user = accounts::signed_in(db, secret)?;
+    for (client, ..) in grants_of(db, user)? {
+        let Some(uri) = apps
+            .iter()
+            .find(|app| app.id == client)
+            .and_then(|app| app.subscriptions)
+        else {
+            continue;
+        };
+        let subject: String = db
+            .query_row("SELECT subject FROM users WHERE id=?1", [user], |row| {
+                row.get(0)
+            })
+            .map_err(|_| "storage")?;
+        let at = now(db)?;
+        let mut claims = claims(wire.issuer, &client, &subject, at)?;
+        claims["exp"] = json!(at + 120);
+        let token = (wire.sign)("subscriptions-query+jwt", &claims)?;
+        let (status, body) = (wire.post)(address(uri)?, "application/jwt", token)
+            .map_err(|_| "unavailable")?;
+        let active = serde_json::from_slice::<Value>(&body)
+            .ok()
+            .and_then(|answer| answer["active"].as_bool());
+        match (status, active) {
+            (200, Some(false)) => {}
+            (200, Some(true)) => return Err("subscribed"),
+            _ => return Err("unavailable"),
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

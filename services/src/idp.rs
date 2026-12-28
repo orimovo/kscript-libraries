@@ -246,10 +246,11 @@ impl Settings {
                     && c.redirect_uris.len() <= 16
                     && c.redirect_uris.iter().all(|u| plain(u))
                     && c.post_logout_redirect_uris.iter().all(|u| plain(u))
+                    // One that could never be called is a mistake to say now.
                     && [&c.notice_uri, &c.export_uri, &c.subscriptions_uri]
                         .into_iter()
                         .flatten()
-                        .all(|u| plain(u))
+                        .all(|u| u.len() <= 2048 && apps::address(u).is_ok())
             })
     }
 }
@@ -513,6 +514,24 @@ impl Provider {
             }
             _ => Err("operation"),
         }
+    }
+
+    /// Whether the signed-in person may delete their account now: no app that
+    /// they let in reports an active subscription.
+    pub(crate) fn may_delete(
+        &self,
+        db: &Db,
+        secret: &str,
+        proof: &str,
+    ) -> Result<(), &'static str> {
+        crate::identity::proof(secret, proof)?;
+        let out = apps::Outbound::new()?;
+        let wire = apps::Wire {
+            issuer: &self.settings.issuer,
+            sign: &|typ, claims| self.keys.sign(typ, claims),
+            post: &|url, content, body| out.post(url, content, body),
+        };
+        apps::unsubscribed(db, secret, &self.apps(), wire)
     }
 
     fn apps(&self) -> Vec<apps::App<'_>> {

@@ -703,7 +703,16 @@ impl Services {
         }
         match domain {
             "desktop" => self.desktop.as_ref().ok_or("denied")?.call(args),
-            "auth" => self.identity.as_mut().ok_or("denied")?.call(args),
+            "auth" => {
+                // The provider's apps are asked before an account goes.
+                if let (Some(idp), [op, secret, proof, ..]) = (&self.idp, args)
+                    && op == "auth.deleteAccount"
+                {
+                    let identity = self.identity.as_ref().ok_or("denied")?;
+                    idp.may_delete(identity.connection(), secret, proof)?;
+                }
+                self.identity.as_mut().ok_or("denied")?.call(args)
+            }
             // These end in the sessions of the identity store.
             "oidc"
                 if ["oidc.signIn", "oidc.connect", "oidc.links", "oidc.disconnect"]
