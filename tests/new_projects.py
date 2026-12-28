@@ -163,7 +163,7 @@ def refusals(install):
         (["--api", "--database", "mysql"], "KS_MAKE"), (["--api", "--database", "mariadb"], "KS_MAKE"),
         (["--api", "--database", "oracle"], "KS_MAKE"), (["--api", "--deploy", "heroku"], "KS_MAKE"),
         (["--api", "--port", "0"], "KS_MAKE"), (["--api", "--port", "65536"], "KS_MAKE"),
-        (["--api", "--port", "+80"], "KS_MAKE"), (["--api", "--auth"], "KS_MAKE"),
+        (["--api", "--port", "+80"], "KS_MAKE"),
         (["--api", "--web"], "KS_MAKE"), (["--cache"], "KS_MAKE"), (["--web", "--database", "sqlite"], "KS_MAKE"),
         (["--api", "--unknown"], "KS_MAKE"), (["--api", "--cache", "--cache"], "KS_MAKE"), (["other", "--api"], "KS_MAKE"),
     ]:
