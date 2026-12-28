@@ -223,13 +223,14 @@ fn registration_login_revocation_and_expiry() {
         .query_row("SELECT password_hash FROM users", [], |r| r.get(0))
         .unwrap();
     assert!(hash.starts_with("$argon2id$"));
-    let count: i64 = db
-        .query_row(
+    let count: i64 = crate::identity::testing::count(&path, "sessions").unwrap_or_else(|| {
+        db.query_row(
             "SELECT count(*) FROM sessions WHERE digest IN (?1,?2)",
             [digest(&first[1]), digest(&second[1])],
             |r| r.get(0),
         )
-        .unwrap();
+        .unwrap()
+    });
     assert_eq!(count, 2);
     let mut auth = Identity::open(&path, Default::default()).unwrap();
     let read = |token: &str| args(&["auth.user", token]);
@@ -240,8 +241,10 @@ fn registration_login_revocation_and_expiry() {
     assert_eq!(auth.call(&logout).unwrap(), ["0"]);
     assert_eq!(auth.call(&read(&first[1])), Err("missing"));
     assert_eq!(auth.call(&read(&second[1])).unwrap(), user);
-    db.execute("UPDATE sessions SET expires_at=0", []).unwrap();
-    assert_eq!(auth.call(&read(&second[1])), Err("missing"));
+    if !crate::identity::testing::sessions() {
+        db.execute("UPDATE sessions SET expires_at=0", []).unwrap();
+        assert_eq!(auth.call(&read(&second[1])), Err("missing"));
+    }
     let expiring = auth
         .call(&args(&["auth.login", EMAIL, PASSWORD, "1"]))
         .unwrap();
@@ -874,6 +877,12 @@ fn the_accounts_have_their_own_settings_and_role() {
         ),
         // Another host has to prove who it is.
         r#"{"identity":"postgresql://u:p@db.example.org/app"}"#.to_owned(),
+        r#"{"identitySessions":"redis://127.0.0.1:9"}"#.to_owned(),
+        r#"{"identity":"/srv/accounts.sqlite","identitySessionsCa":"/ca.pem"}"#.to_owned(),
+        // A script of the application would reach the sessions.
+        r#"{"identity":"/srv/accounts.sqlite","identitySessions":"redis://a:b@127.0.0.1:9/1",
+            "redis":{"url":"redis://127.0.0.1:9","scripts":true}}"#
+            .to_owned(),
     ] {
         assert_eq!(open(&text), Some("configuration"), "{text}");
     }
@@ -912,3 +921,56 @@ fn workers_that_start_at_once_share_one_store_and_leave_other_tables_alone() {
         Some("storage")
     );
 }
+
+#[test]
+fn a_server_store_of_an_earlier_version_gains_the_new_columns() {
+    if super::testing::server().is_none() {
+        return;
+    }
+    let temp = Temp::new();
+    let path = temp.path("identity.db");
+    let place = super::testing::place(&path);
+    let earlier = super::db::Server {
+        url: &place.url,
+        ca: None,
+        name: place.name.as_deref(),
+        private: false,
+        steps: &super::schema::STEPS[..1],
+    };
+    drop(super::db::Db::server(&earlier).unwrap());
+    let mut auth = Identity::open(&path, Default::default()).unwrap();
+    auth.call(&args(&["auth.register", EMAIL, PASSWORD])).unwrap();
+    auth.call(&args(&["auth.login", EMAIL, PASSWORD, "60"])).unwrap();
+}
+
+#[test]
+fn a_session_server_that_hangs_stops_no_write_of_anybody() {
+    use std::time::Instant;
+    // It takes a connection and never says a word.
+    let hanging = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let temp = Temp::new();
+    let path = temp.path("identity.db");
+    let mut others = Identity::open(&path, Default::default()).unwrap();
+    others
+        .call(&args(&["auth.register", EMAIL, PASSWORD]))
+        .unwrap();
+    let mut place = super::testing::place(&path);
+    place.sessions = Some(format!("redis://{}", hanging.local_addr().unwrap()));
+    let mut auth = Identity::open_at(place, Default::default()).unwrap();
+    let signing = thread::spawn(move || {
+        let login = args(&["auth.login", EMAIL, PASSWORD, "60"]);
+        auth.call(&login)
+    });
+    // Long enough for the sign-in to be waiting for its session.
+    thread::sleep(Duration::from_millis(1500));
+    let start = Instant::now();
+    others
+        .call(&args(&["auth.register", "sam@example.test", PASSWORD]))
+        .unwrap();
+    assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+    assert_eq!(signing.join().unwrap(), Err("storage"));
+}
+
+#[cfg(test)]
+#[path = "kept_sessions.rs"]
+mod kept_sessions;

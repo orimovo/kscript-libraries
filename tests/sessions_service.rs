@@ -191,6 +191,10 @@ fn a_guest_signs_in_once() {
 
 #[test]
 fn a_guest_from_before_the_upgrade_has_the_same_rights() {
+    // Changes session rows. `kept_sessions` covers the same in Redis.
+    if crate::identity::testing::sessions() {
+        return;
+    }
     let store = Store::new();
     let mut auth = store.plain();
     register(&mut auth, JO);
@@ -290,6 +294,10 @@ fn values_stay_with_their_session() {
     post(&mut auth, "auth.browserLogout", &session, &[]).unwrap();
     assert_eq!(store.count("session_values"), 0);
 
+    // What follows changes rows. `kept_sessions` covers the same in Redis.
+    if crate::identity::testing::sessions() {
+        return;
+    }
     // They end with a quiet session, and reading them counts as a visit.
     let session = sign_in(&mut auth, JO, phrase(), "300");
     put(&mut auth, &session.0, "note", "x").unwrap();
@@ -344,6 +352,10 @@ fn looking_changes_nothing_and_needs_a_person() {
     // Three of the person and one of the visitor.
     assert_eq!(store.count("session_values"), 4);
     assert_eq!(get(&mut auth, secret, "status").unwrap(), "saved");
+    // What follows changes rows. `kept_sessions` covers the same in Redis.
+    if crate::identity::testing::sessions() {
+        return;
+    }
     store.sql("UPDATE browsers SET seen_at=seen_at-301");
     for bad in [secret, "", "bad", JO] {
         assert_eq!(look(&mut auth, &[bad]), Err("credentials"));
@@ -392,6 +404,10 @@ fn values_have_limits() {
     assert_eq!(put(&mut auth, &visitor.0, "e", "x"), Err("input"));
     assert_eq!(store.count("session_values"), 4);
 
+    // What follows changes rows. `kept_sessions` covers the same in Redis.
+    if crate::identity::testing::sessions() {
+        return;
+    }
     // A full table refuses the next guest. It keeps what the others have.
     store.sql(
         "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<65535)
@@ -510,6 +526,10 @@ fn a_named_token_lasts_until_somebody_revokes_it() {
 
 #[test]
 fn what_ends_named_tokens() {
+    // Changes session rows. `kept_sessions` covers the same in Redis.
+    if crate::identity::testing::sessions() {
+        return;
+    }
     let store = Store::new();
     let mut auth = store.all();
     register(&mut auth, ALEX);
@@ -604,6 +624,10 @@ fn what_ends_named_tokens() {
 
 #[test]
 fn tokens_have_limits_and_ends() {
+    // Changes session rows. `kept_sessions` covers the same in Redis.
+    if crate::identity::testing::sessions() {
+        return;
+    }
     let store = Store::new();
     let mut auth = store.plain();
     register(&mut auth, JO);

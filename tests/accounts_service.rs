@@ -130,6 +130,9 @@ impl Store {
     }
 
     fn count(&self, table: &str) -> i64 {
+        if let Some(found) = crate::identity::testing::count(self.file(), table) {
+            return found;
+        }
         crate::identity::testing::raw(self.file())
             .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
             .unwrap()
@@ -209,6 +212,10 @@ fn register(auth: &mut Identity, email: &str) -> Vec<String> {
 
 #[test]
 fn a_file_of_the_released_provider_keeps_its_accounts_and_credentials() {
+    // Changes session rows. `kept_sessions` covers the same in Redis.
+    if crate::identity::testing::sessions() {
+        return;
+    }
     // A store on a server starts empty, so there is no older one.
     if crate::identity::testing::server().is_some() {
         return;
@@ -384,6 +391,10 @@ fn an_account_keeps_a_name_and_facts() {
 
 #[test]
 fn a_session_ends_after_a_quiet_time_and_at_its_fixed_end() {
+    // Changes session rows. `kept_sessions` covers the same in Redis.
+    if crate::identity::testing::sessions() {
+        return;
+    }
     let store = Store::new();
     let mut auth = store.plain();
     register(&mut auth, JO);
@@ -989,6 +1000,11 @@ fn the_first_mailed_sign_in_ends_what_a_stranger_prepared() {
     )
     .unwrap();
     let prepared = store.code("change-address-v1");
+    // And connects an account of another service that they hold.
+    store.sql(
+        "INSERT INTO outside_links(user_id,issuer,subject,created_at)
+         SELECT id,'https://elsewhere.example','stranger',0 FROM users",
+    );
     let owner = guest(&mut auth);
     post(&mut auth, "auth.requestCode", &owner, &["signIn", JO]).unwrap();
     let code = store.code("sign-in-v1");
@@ -1002,6 +1018,7 @@ fn the_first_mailed_sign_in_ends_what_a_stranger_prepared() {
     let view = call(&mut auth, &["auth.browser", &opened[0], "v2"]).unwrap();
     assert_eq!(view[1..4], made[..3]);
     assert_ne!(view[8], "");
+    assert_eq!(store.count("outside_links"), 0);
     assert_eq!(
         call(&mut auth, &["auth.browser", &stranger.0]),
         Err("credentials")
@@ -1308,6 +1325,10 @@ fn a_deleted_account_leaves_nothing_behind() {
 
 #[test]
 fn an_account_without_a_password_needs_a_recent_sign_in() {
+    // Changes session rows. `kept_sessions` covers the same in Redis.
+    if crate::identity::testing::sessions() {
+        return;
+    }
     let store = Store::new();
     let mut auth = store.all();
     let made = app(&store, &mut auth, "create", &[JO, "", "Jo", "{}", "1"]).unwrap();
@@ -2548,6 +2569,9 @@ fn an_interrupted_upgrade_is_finished() {
     assert_eq!(version, 1);
 }
 
+#[path = "feed_service.rs"]
+mod feed;
+#[cfg(test)]
 #[path = "sessions_service.rs"]
 mod sessions;
 

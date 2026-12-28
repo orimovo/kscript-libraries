@@ -6,6 +6,7 @@
 //! advisory lock: every write transaction takes it, and a single statement
 //! that writes runs in a transaction of its own. A statement that only reads
 //! starts with `SELECT`.
+use super::kept::Kept;
 use crate::{
     storage::pg::Target,
     tables::{self, Fault},
@@ -261,7 +262,17 @@ struct Postgres {
     translated: HashMap<String, String>,
 }
 
-pub(crate) struct Db(Kind);
+pub(crate) struct Db {
+    kind: Kind,
+    /// Where sessions are, when the settings name a Redis server for them.
+    /// Without it they are rows of the store.
+    kept: Option<Box<Kept>>,
+    /// What waits until the write lock is free: see `later`.
+    later: RefCell<Vec<Job>>,
+    writing: Cell<bool>,
+}
+
+type Job = Box<dyn FnOnce(&Kept) -> std::result::Result<(), &'static str> + Send>;
 
 enum Kind {
     File(Connection),
@@ -278,7 +289,12 @@ enum Kind {
 
 impl From<Connection> for Db {
     fn from(connection: Connection) -> Self {
-        Self(Kind::File(connection))
+        Self {
+            kind: Kind::File(connection),
+            kept: None,
+            later: RefCell::default(),
+            writing: Cell::new(false),
+        }
     }
 }
 
@@ -453,7 +469,11 @@ impl Db {
             Fault::Code(code) => code,
             Fault::Sql(_) => "storage",
         })?;
-        Ok(Self(Kind::Server {
+        Ok(Self {
+            kept: None,
+            later: RefCell::default(),
+            writing: Cell::new(false),
+            kind: Kind::Server {
             state: Box::new(RefCell::new(Postgres {
                 target,
                 client: Some(client),
@@ -462,12 +482,46 @@ impl Db {
             })),
             open: Cell::new(false),
             failed: Cell::new(false),
-        }))
+            },
+        })
+    }
+
+    pub(crate) fn keep_sessions(&mut self, kept: Kept) {
+        self.kept = Some(Box::new(kept));
+    }
+
+    /// Does `job` in Redis, after the write lock is free: a server that hangs
+    /// must not stop the writes of everybody. In a transaction that is when it
+    /// is kept, and never if it is not.
+    pub(crate) fn later(
+        &self,
+        job: impl FnOnce(&Kept) -> std::result::Result<(), &'static str> + Send + 'static,
+    ) -> std::result::Result<(), &'static str> {
+        let Some(kept) = self.kept() else {
+            return Ok(());
+        };
+        if self.writing.get() {
+            self.later.borrow_mut().push(Box::new(job));
+            return Ok(());
+        }
+        job(kept)
+    }
+
+    /// Marks the write lock as held, so that Redis gets little time.
+    fn locked(&self, held: bool) {
+        self.writing.set(held);
+        if let Some(kept) = self.kept() {
+            kept.held(held);
+        }
+    }
+
+    pub(crate) fn kept(&self) -> Option<&Kept> {
+        self.kept.as_deref()
     }
 
     /// The file, for what only SQLite has: its upgrades and its journal.
     pub(crate) fn file(&self) -> Option<&Connection> {
-        match &self.0 {
+        match &self.kind {
             Kind::File(connection) => Some(connection),
             Kind::Server { .. } => None,
         }
@@ -475,21 +529,21 @@ impl Db {
 
     /// A connection to the server hung: the process has to end.
     pub(crate) fn lost(&self) -> bool {
-        match &self.0 {
+        match &self.kind {
             Kind::File(_) => false,
             Kind::Server { state, .. } => state.borrow().target.lost,
         }
     }
 
     pub(crate) fn busy_timeout(&self, wait: Duration) {
-        if let Kind::File(connection) = &self.0 {
+        if let Kind::File(connection) = &self.kind {
             let _ = connection.busy_timeout(wait);
         }
     }
 
     pub(crate) fn execute(&self, sql: &str, params: impl Params) -> Result<usize> {
         let values = params.values();
-        match &self.0 {
+        match &self.kind {
             Kind::File(connection) => connection
                 .prepare_cached(&for_sqlite(sql))
                 .and_then(|mut statement| statement.execute(rusqlite::params_from_iter(&values)))
@@ -503,7 +557,7 @@ impl Db {
 
     pub(crate) fn query(&self, sql: &str, params: impl Params) -> Result<Vec<Row>> {
         let values = params.values();
-        match &self.0 {
+        match &self.kind {
             Kind::File(connection) => {
                 let text = for_sqlite(sql);
                 let mut statement = connection.prepare_cached(&text).map_err(file_error)?;
@@ -553,7 +607,7 @@ impl Db {
     /// Several statements, for a test that prepares a store.
     #[cfg(test)]
     pub(crate) fn batch(&self, sql: &str) -> Result<()> {
-        match &self.0 {
+        match &self.kind {
             Kind::File(connection) => connection
                 .execute_batch(&for_sqlite(sql))
                 .map_err(file_error),
@@ -576,7 +630,7 @@ impl Db {
     }
 
     fn begin(&self, write: bool) -> Result<Tx<'_>> {
-        match &self.0 {
+        match &self.kind {
             Kind::File(connection) => connection
                 .execute_batch(if write { "BEGIN IMMEDIATE" } else { "BEGIN" })
                 .map_err(file_error)?,
@@ -592,6 +646,9 @@ impl Db {
                 open.set(true);
                 failed.set(false);
             }
+        }
+        if write {
+            self.locked(true);
         }
         Ok(Tx {
             db: self,
@@ -613,7 +670,7 @@ impl Db {
             state,
             open,
             failed,
-        } = &self.0
+        } = &self.kind
         else {
             return Err(Error::Failed);
         };
@@ -633,8 +690,22 @@ impl Db {
         Ok(value)
     }
 
+    /// Ends the transaction, and then does what waited for it.
     fn end(&self, keep: bool) -> Result<()> {
-        match &self.0 {
+        let ended = self.close(keep);
+        self.locked(false);
+        let jobs = self.later.take();
+        ended?;
+        if let Some(kept) = self.kept().filter(|_| keep) {
+            for job in jobs {
+                job(kept).map_err(|_| Error::Failed)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn close(&self, keep: bool) -> Result<()> {
+        match &self.kind {
             Kind::File(connection) => {
                 let ended = connection
                     .execute_batch(if keep { "COMMIT" } else { "ROLLBACK" })

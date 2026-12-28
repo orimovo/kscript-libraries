@@ -391,6 +391,11 @@ def exercise(cli, version, ahead, service, root, case, code, first):
         for name in ("git", "sort"):
             grants += ["--exec", f"{name}={Path(shutil.which(name)).resolve()}"]
         grants += ["--read", app]
+    if case == "i18n:5":
+        folder = app / "translations"
+        folder.mkdir()
+        (folder / "messages.json").write_text('{"en": {"hi": "Hello"}}', encoding="utf-8")
+        grants = ["--read", app]
     if case == "report:2":
         (app / "logs").mkdir()
         grants = ["--edit", app / "logs"]

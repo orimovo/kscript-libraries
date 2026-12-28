@@ -54,6 +54,8 @@ struct State {
     discovery: Value,
     keys: Value,
     token: (u16, Value),
+    /// How long the token answer takes.
+    slow: Duration,
     requests: Vec<(String, String)>,
 }
 
@@ -78,6 +80,7 @@ impl Provider {
             }),
             keys: json!({"keys": [signer.jwk()]}),
             token: (200, json!({})),
+            slow: Duration::ZERO,
             requests: vec![],
         }));
         let shared = state.clone();
@@ -110,6 +113,9 @@ impl Provider {
                         }
                     };
                     let path = request.split_whitespace().nth(1).unwrap().to_owned();
+                    if path == "/token" {
+                        std::thread::sleep(shared.lock().unwrap().slow);
+                    }
                     let (status, body) = {
                         let mut state = shared.lock().unwrap();
                         state.requests.push((path.clone(), request.clone()));
@@ -1181,3 +1187,6 @@ fn the_kept_claims_stay_within_the_documented_bytes_as_they_are_written() {
     let kept: Value = serde_json::from_str(&reply[8]).unwrap();
     assert!(!kept.as_object().unwrap().is_empty());
 }
+
+#[path = "outside_service.rs"]
+mod outside;

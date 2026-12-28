@@ -52,7 +52,7 @@ Create `kscript-services.json` alongside that executable. Use a private director
 | `codes` | How long each mailed code works, in seconds |
 | `passwordMinimum` | A [shorter password minimum](#a-shorter-password-minimum), 8 to 15. Requires `identity` |
 | `passkeys` | [Sign-in with a passkey](#passkeys). Requires `identity` |
-| `sessions` | `{"seconds": 86400, "idleSeconds": 7200}`: the longest a sign-in lasts, and the longest it may stay quiet, whatever the program asks for. It only shortens. Requires `identity` |
+| `sessions` | `{"seconds": 86400, "idleSeconds": 7200}`: the longest a sign-in lasts, and the longest it may stay quiet, whatever the program asks for. It only shortens: sessions that are open stay as they are. `idleSeconds` is for browser sessions, not the tokens of `auth.login`. Requires `identity` |
 | `tokens` | The [longest life of a named token](#limit-how-long-tokens-last). Requires `identity` |
 | `accounts` | [Powers over every account](#give-an-application-powers-over-accounts) for one application. Requires `identity` |
 | `oidc` | [Sign-in with an OpenID Connect provider](#sign-in-with-openid-connect). Requires `identity` |
@@ -150,6 +150,7 @@ Starting with `kscript-services` 0.1.0-rc.11, the provider can act as a relying 
 | `signInSeconds` | How long a person has to finish a sign-in at the provider, 60 to 3600, default 600. From 0.1.0-rc.41. Update all workers together before raising it, so that no account deletion is missed |
 | `browserOrigins` | Extra origins allowed for the authorization and logout pages. Token and key requests never leave the issuer's origin |
 | `claims` | Up to 16 further claims of the ID token that the application may read, such as `["picture", "groups"]`. Not `email`. From 0.1.0-rc.37 |
+| `accounts` | `true` lets a sign-in end in [the session of an account](../libraries/kscript-oidc/README.md#one-sign-in-with-kscriptauth): it can then make accounts, for verified addresses. Off by default. From 0.1.0-rc.47. Update all workers first |
 
 - Starting with `kscript-services` 0.1.0-rc.13, `oidc.begin` takes `prompt` (`login` or empty) and `maxAge` (0 to 2592000 or empty). They are stored with the pending sign-in, sent as `prompt` and `max_age`, and make the callback require a sound `auth_time`. `finish` returns it as an eighth value, empty when absent. Pending sign-ins from an older store gain the two columns on open. See the [step-up rules](../libraries/kscript-oidc/README.md#step-up-sign-in). Tests: `cargo test --locked --manifest-path services/Cargo.toml oidc` and `python3 -B tests/oidc.py KSCRIPT SERVICE`.
 - Sessions live in the identity database. Only digests of session and login secrets are stored.
@@ -479,7 +480,7 @@ Put the digest in the provider's configuration. Leave out every power that the a
 | `manage` | Create, change and delete accounts, set passwords, end sessions, list and end named tokens |
 | `import` | Bring in accounts with an Argon2id hash |
 
-`fields` names what the application sees of an account: `email`, `name`, `facts`, `createdAt`, `updatedAt` and `verifiedAt`. The number and the subject are always given. **Left out, it names none.** From 0.1.0-rc.42; before that a key saw every field. Without `email`, `findAddress` is refused.
+`fields` names what the application sees of an account: `email`, `name`, `facts`, `createdAt`, `updatedAt` and `verifiedAt`, and `passkeys` for the names and times of its passkeys (from 0.1.0-rc.47). The number and the subject are always given. **Left out, it names none.** From 0.1.0-rc.42; before that a key saw every field. Without `email`, `findAddress` is refused.
 
 `fields` limits what the key reads. It does not limit what `signIn` or `manage` can do: an application with either can act as a person, and a signed-in person sees their whole account. Give those powers only to an application that may see everything. A key with `manage` or `import` can also learn whether an address has an account, because making a second one answers `duplicate`.
 
@@ -518,6 +519,30 @@ On the first open the provider makes that schema and its tables, and the `citext
 | Guests' stored values of [`kscript/session`](../libraries/kscript-session/README.md) | Stay in `visits`, a file of each server |
 
 Tests: `KSCRIPT_TEST_IDENTITY=postgresql://… cargo test --locked --manifest-path services/Cargo.toml identity` runs the identity tests on a disposable database, and the same with `oidc`.
+
+## Keep sessions in Redis
+
+From 0.1.0-rc.47 browser sessions, the values kept in them and the sessions of `auth.login` can live in Redis or Valkey, while accounts stay in `identity`, a file or PostgreSQL. Named tokens, codes, passkeys and OpenID Connect sessions stay in `identity`.
+
+```json
+{
+  "identity": "postgresql://shop_accounts@db.example.org/shop",
+  "identitySessions": "rediss://shop_sessions@redis.example.org:6380",
+  "identitySessionsPasswordFile": "/srv/shop/secrets/sessions.password"
+}
+```
+
+| Setting | Meaning |
+| --- | --- |
+| `identitySessions` | The [address](../libraries/kscript-redis/README.md#address) of the server, with the [rules](#redis-or-valkey) of a queue there: TLS, version and no eviction of every key |
+| `identitySessionsCa`, `identitySessionsPasswordFile` | Its certificate authority and the [file with the password](#a-password-in-a-file) |
+| `identityName` | Also keeps the sessions of several sites apart on one server. Give each site its own: without one they share the room for 65,536 guests with values |
+
+Each use of a session still reads its account from `identity`. So a new password, a deleted account and [`accounts->signOut`](../libraries/kscript-auth/README.md#reach-every-account) end every session even when Redis cannot be reached then. `browserLogout(..., everywhere: true)` needs the session that asks, so it fails while Redis is down, as every use of a session does. A server that restarts without its data signs everybody out. After a failover a session that was signed out on its own can come back until it ends.
+
+⚠️ Turning it on signs browsers and `auth.login` out: the sessions in the store are deleted. Update every server before you turn it on: an older one that changes a password does not end the sessions in Redis. Everything is below `{kscript_sessions}:`, which `kscript/redis` cannot open. Give it a user of its own, as in [rights on a server](#rights-on-a-redis-server). A script of the application reaches every key of its user, so with `"redis": {"scripts": true}` the provider refuses the same server.
+
+Tests: `KSCRIPT_TEST_SESSIONS=redis python3 -B tests/redis_server.py cargo test --locked --manifest-path services/Cargo.toml identity`.
 
 ## Upgrade an identity file
 

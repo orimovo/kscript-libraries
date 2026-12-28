@@ -195,6 +195,12 @@ pub(super) fn closed(db: &Db, user: i64) -> Result<bool, &'static str> {
 /// have set up under it.
 pub(super) fn drop_unproven(db: &Db, user: i64) -> Result<(), &'static str> {
     db.execute(
+        "DELETE FROM outside_links WHERE user_id=
+         (SELECT id FROM users WHERE id=?1 AND verified_at IS NULL)",
+        [user],
+    )
+    .map_err(|_| "storage")?;
+    db.execute(
         "DELETE FROM passkeys WHERE user_id=
          (SELECT id FROM users WHERE id=?1 AND verified_at IS NULL)",
         [user],
@@ -666,6 +672,18 @@ impl Identity {
         let account = subject(&self.db, owner)?;
         self.spend(Use::Confirm, secret, &account, &answer.challenge()?)?;
         let place = self.passkeys()?.place.clone();
+        if self.db.kept().is_some() {
+            self.change(|tx| {
+                let user = accounts::signed_in(tx, secret)?;
+                present(tx, &place, &answer, Some(user))?;
+                Ok((vec![], recovery::cancel(tx, user)?))
+            })?;
+            // The new secret is made once the write lock is free.
+            let next = token()?;
+            let kept = self.db.kept().ok_or("storage")?;
+            let left = kept.rotate(secret, &next, true)?.ok_or("credentials")?;
+            return Ok(vec![next, left.to_string()]);
+        }
         self.change(|tx| {
             let user = accounts::signed_in(tx, secret)?;
             present(tx, &place, &answer, Some(user))?;
@@ -748,7 +766,7 @@ impl Identity {
 
     /// One change of the passkeys of an account, with a message to its owner.
     /// Only to a confirmed address: anybody can sign up with one of a stranger.
-    fn told(
+    pub(super) fn told(
         &mut self,
         purpose: Purpose,
         user: i64,
@@ -807,7 +825,10 @@ impl Identity {
 
     /// Five fields for each passkey. Never the key or its number.
     fn passkey_list(&self, secret: &str) -> Reply {
-        let user = accounts::signed_in(&self.db, secret)?;
+        self.passkeys_of(accounts::signed_in(&self.db, secret)?)
+    }
+
+    pub(super) fn passkeys_of(&self, user: i64) -> Reply {
         let run = || -> db::Result<Vec<String>> {
             let rows = self.db.query(
                 "SELECT id,name,created_at,last_used_at,backed_up FROM passkeys

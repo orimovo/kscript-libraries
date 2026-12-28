@@ -24,6 +24,9 @@ impl Identity {
         if let ("put" | "flash", [key, value]) = (op, args) {
             return self.put(secret, checked_key(key)?, value, op == "flash");
         }
+        if self.db.kept().is_some() {
+            return self.kept_values(op, secret, args);
+        }
         let (session, shown) = self.visit(secret)?;
         // Reading must not write, so a session without values has no number.
         let session = session.unwrap_or(-1);
@@ -62,12 +65,43 @@ impl Identity {
         }
     }
 
+    /// The same for a session that Redis holds. Each is one run there.
+    fn kept_values(&self, op: &str, secret: &str, args: &[String]) -> Reply {
+        // The visit ends what may not be read, and says who is signed in.
+        let shown = self.visit(secret)?.1;
+        let kept = self.db.kept().ok_or("storage")?;
+        match (op, args) {
+            ("get" | "pull" | "has" | "forget", [key]) => {
+                kept.values(secret, &[op, checked_key(key)?])
+            }
+            ("flush", []) => kept.values(secret, &["flush"]),
+            ("all", []) => kept.values(secret, &["all"]),
+            ("look", _) if shown.len() <= 1 => Err("credentials"),
+            ("look", []) => kept.values(secret, &["look"]),
+            ("look", [key]) => {
+                let key = checked_key(key)?;
+                let all = kept.values(secret, &["look"])?;
+                let found = all.chunks(2).find(|pair| pair[0] == key);
+                found.map(|pair| vec![pair[1].clone()]).ok_or("missing")
+            }
+            _ => Err("operation"),
+        }
+    }
+
     fn put(&mut self, secret: &str, key: &str, value: &str, flash: bool) -> Reply {
         if value.len() > MAX_VALUE {
             return Err("input");
         }
         // A visit too: it ends a session that was quiet for too long.
         self.visit(secret)?;
+        if let Some(kept) = self.db.kept() {
+            if kept.visit(&self.db, secret)?.is_none() {
+                self.guests.hold(&self.db, secret)?;
+            }
+            let (most, bytes) = (MAX_VALUES.to_string(), MAX_BYTES.to_string());
+            let flash = if flash { "1" } else { "0" };
+            return kept.values(secret, &["put", key, value, flash, &most, &bytes]);
+        }
         let tx = self
             .db
             .write()

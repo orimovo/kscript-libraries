@@ -378,8 +378,10 @@ python3() {
             for flags in ("", "--tls "):
                 prefix = f"-B tests/redis_server.py {flags}{command} "
                 expected.extend([prefix + "--exact " + lock, prefix + "redis:: jobs:: shared:: --skip " + lock])
+            # The identity tests again, with their sessions in Redis.
+            expected.append(f"-B tests/redis_server.py {command} identity::")
             self.assertEqual(run(mode), (0, expected))
-            for fail in range(1, 5):
+            for fail in range(1, 6):
                 self.assertEqual(run(mode, fail), (7, expected[:fail]))
             for count in (0, 2):
                 self.assertNotEqual(run(mode, count=count)[0], 0)
