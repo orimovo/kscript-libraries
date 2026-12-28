@@ -299,6 +299,8 @@ This HTTP listener sends no Strict-Transport-Security header by itself. Add it t
 
 For browser authentication, pass the session helper's entire cookie value as `setCookie:`. The adapter accepts only the host-only `__Host-kscript` cookie, with a lowercase 64-character hexadecimal ID, path `/`, a lifetime of 1 to 2,592,000 seconds, `Secure`, `HttpOnly` and `SameSite=Lax` or `Strict`. With `"http": {"sessionSameSite": ["Strict"]}` in the root manifest, the adapter sends `Strict` for this cookie and for `__Host-oidc-session`. Deletion requires an empty ID and zero lifetime. `setCookie:` accepts no extra attributes. Use `cookies:` for other cookies. Serve the public endpoint over HTTPS.
 
+`"http": {"sessionCookie": ["shop"]}` in the root manifest has the browser hold the sign-in cookie as `__Host-shop`. The adapter renames it as it arrives and leaves, so a program and `kscript/auth` still see `__Host-kscript`, and a cookie that a browser sends under that name counts for nothing. `cookies:` cannot set either name. ⚠️ A new name signs everybody out. It needs a compiler that [takes the key](https://github.com/orimovo/kscript-lang/blob/main/docs/security.md#serving-http).
+
 ## Your own 500 page, and file versions
 
 | Do | How |

@@ -36,10 +36,10 @@
           "status.kscript": "09e4717632283a2e2f97f2fbc7f0084c3bdb376261d394c4592e02844121a837",
           "types.kscript": "f1e9454ae77995cb0b83141c6bad4a7722c62a4c85a602d6a3adb490b0c4bb10"
         },
-        "sha256": "8f15ae49e2624c4983758402a7339ad0ae83efc9f1ea50974fda69d1cdccf19e",
-        "version": "0.3.0-rc.17"
+        "sha256": "5b0a987e451893a0380e33dfbf0f8e473bad724a019c8a542a8cd67cce6dbda1",
+        "version": "0.3.0-rc.18"
       },
-      "sha256": "1515dccb288502c9fce460adc749b4a359bc4ba9bb24f12050c3f60a03ca5af4"
+      "sha256": "8947a63becdb7d5e9e9a946b18799e4f5e5c9f4c2c85c713fdd2f96e602d75a7"
     },
     "kscript-middleware/src/index.kscript": {
       "imports": {

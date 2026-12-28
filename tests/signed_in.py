@@ -423,6 +423,13 @@ def main(cli, provider, root):
     shop.save()
     shop.tool("check", "main.kscript", "--locked", code="KS_LOCK_DRIFT")
 
+    # A compiler from before `http.sessionCookie` refuses the key.
+    if b"http.sessionCookie needs" in Path(cli).read_bytes():
+        named = Project(cli, root / "named", {"http": {"origin": SITE, "sessionCookie": ["shop"]}, "environments": environments})
+        named.lock()
+        for command in (named.vm(), named.built()):
+            serve(command, named, lambda address, _: under_another_name(address, command))
+
     plain = Project(cli, root / "plain", {"environments": environments})
     plain.lock()
     for env in ("local", "dev"):
@@ -433,6 +440,21 @@ def main(cli, provider, root):
     # Never in a build, and in no other environment.
     for command in (plain.vm(), plain.vm("ci"), plain.vm("prod"), plain.built(), plain.built("local"), plain.built("dev")):
         serve(command, plain, without_a_site)
+
+
+def under_another_name(address, command):
+    """`http.sessionCookie` names the cookie that signs in, and only that one counts."""
+    kim = Client(address, SITE).sign_in(f"kim{len(str(command[0]))}@example.test")
+    assert set(kim.jar) == {"__Host-shop"}, kim.jar
+    assert kim.send("/me") == "Hello Jo"
+    value = kim.jar["__Host-shop"]
+    other = Client(address, SITE)
+    for name in (SESSION, "__Host-Shop", "shop"):
+        other.jar = {name: value}
+        other.send("/me", 401)
+    # A second cookie under the usual name is one more of no meaning.
+    kim.jar[SESSION] = "0" * 64
+    assert kim.send("/me") == "Hello Jo"
 
 
 def by_mail(cli, provider, root, project):
