@@ -14,7 +14,6 @@ use ring::{
     rand::SystemRandom,
     signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair},
 };
-use rusqlite::Connection;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::{fs, path::PathBuf};
@@ -270,14 +269,12 @@ impl Store {
     }
 
     fn sql(&self, sql: &str) {
-        let db = Connection::open(self.root.join("identity.sqlite")).unwrap();
-        db.busy_timeout(std::time::Duration::from_secs(3)).unwrap();
-        db.execute_batch(sql).unwrap();
+        let db = crate::identity::testing::raw(self.root.join("identity.sqlite"));
+        db.batch(sql).unwrap();
     }
 
     fn count(&self, what: &str) -> i64 {
-        Connection::open(self.root.join("identity.sqlite"))
-            .unwrap()
+        crate::identity::testing::raw(self.root.join("identity.sqlite"))
             .query_row(&format!("SELECT count(*) FROM {what}"), [], |r| r.get(0))
             .unwrap()
     }
@@ -999,7 +996,7 @@ fn a_person_keeps_several_passkeys_and_never_loses_the_last() {
     store.sql(
         "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<18)
          INSERT INTO passkeys(credential,user_id,key,counter,eligible,backed_up,name,created_at)
-         SELECT 'x'||i,1,x'00',0,0,0,'x',1 FROM n",
+         SELECT 'x'||i,1,(SELECT key FROM passkeys LIMIT 1),0,FALSE,FALSE,'x',1 FROM n",
     );
     let answer = page.make(auth, &mut laptop, &["add"]);
     page.passkey(auth, "add", &[&answer, "", ""]).unwrap();

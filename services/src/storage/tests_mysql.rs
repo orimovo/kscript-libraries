@@ -355,3 +355,21 @@ fn migrations_are_saved_version_by_version() {
     assert_eq!(call(&mut db, &plan("sql.migrate")).unwrap(), ["2"]);
     prepare(&url, &clean);
 }
+
+#[test]
+#[ignore = "requires KSCRIPT_TEST_MYSQL pointing at a disposable database"]
+fn a_session_that_is_lost_is_replaced() {
+    let url = std::env::var("KSCRIPT_TEST_MYSQL").unwrap();
+    let mut db = Storage::open(&url).unwrap();
+    let own = ["sql.query", "SELECT CONNECTION_ID() AS id", "0"];
+    let one = ["sql.query", "SELECT 1 AS n", "0"];
+    let id = call(&mut db, &own).unwrap()[2][1..].to_owned();
+    // Ended by the server: an idle limit and a restart look the same.
+    prepare(&url, &[&format!("KILL CONNECTION {id}")]);
+    assert!(call(&mut db, &one).is_err());
+    assert_eq!(call(&mut db, &one).unwrap(), ["1", "n", "i1"]);
+    // A row over the 4 MiB that a packet may have.
+    let large = ["sql.query", "SELECT REPEAT('x', 5000000) AS x", "0"];
+    assert!(call(&mut db, &large).is_err());
+    assert_eq!(call(&mut db, &one).unwrap(), ["1", "n", "i1"]);
+}

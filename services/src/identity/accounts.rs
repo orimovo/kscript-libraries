@@ -5,7 +5,8 @@ use super::{
     guests, hash_password, is_token, mailer, other_profile, own_profile, passkeys,
     replace_password, revoke, sweep_browsers, token, tokens, validate_new_password, with_tokens,
 };
-use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
+use super::db::{self, Db, OptionalExtension, Row, params};
+use rusqlite::{Connection, TransactionBehavior};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use std::time::Duration;
@@ -36,8 +37,8 @@ macro_rules! columns {
 }
 pub(super) use {columns, now};
 
-pub(super) fn record(row: &Row<'_>, at: usize) -> rusqlite::Result<Vec<String>> {
-    let time = |n: usize| -> rusqlite::Result<String> {
+pub(super) fn record(row: &Row, at: usize) -> db::Result<Vec<String>> {
+    let time = |n: usize| -> db::Result<String> {
         Ok(row
             .get::<_, Option<i64>>(at + n)?
             .map_or(String::new(), |t| t.to_string()))
@@ -215,7 +216,7 @@ fn changes(fields: &[String]) -> Result<(Option<String>, Option<String>), &'stat
     Ok((name, facts))
 }
 
-fn update(db: &Connection, user: i64, fields: &[String]) -> Result<(), &'static str> {
+fn update(db: &Db, user: i64, fields: &[String]) -> Result<(), &'static str> {
     let (name, facts) = changes(fields)?;
     let changed = db
         .execute(
@@ -230,7 +231,7 @@ fn update(db: &Connection, user: i64, fields: &[String]) -> Result<(), &'static 
     if changed == 0 { Err("missing") } else { Ok(()) }
 }
 
-fn find(db: &Connection, user: i64) -> Reply {
+fn find(db: &Db, user: i64) -> Reply {
     db.query_row(
         concat!("SELECT ", columns!(), " FROM users u WHERE u.id=?1"),
         [user],
@@ -243,7 +244,7 @@ fn find(db: &Connection, user: i64) -> Reply {
 
 /// Gives nothing when the address is taken.
 pub(super) fn insert(
-    db: &Connection,
+    db: &Db,
     address: &str,
     hash: &str,
     profile: &Profile,
@@ -257,7 +258,7 @@ pub(super) fn insert(
 
 /// `insert` with a subject that nobody has had, from the provider's own key.
 pub(super) fn insert_as(
-    db: &Connection,
+    db: &Db,
     address: &str,
     hash: &str,
     profile: &Profile,
@@ -267,7 +268,7 @@ pub(super) fn insert_as(
         .query_row(
             concat!(
                 "INSERT INTO users(id,address,password_hash,subject,name,facts,created_at,updated_at)
-                 VALUES(1+max(coalesce((SELECT max(id) FROM users),0),
+                 VALUES(1+greatest(coalesce((SELECT max(id) FROM users),0),
                               coalesce((SELECT CAST(value AS INTEGER) FROM settings
                                         WHERE name='last_deleted_user'),0)),
                         ?1,?2,?3,?4,?5,",
@@ -284,7 +285,7 @@ pub(super) fn insert_as(
     user.map(|user| find(db, user)).transpose()
 }
 
-pub(super) fn mark_verified(db: &Connection, user: i64) -> Result<(), &'static str> {
+pub(super) fn mark_verified(db: &Db, user: i64) -> Result<(), &'static str> {
     let changed = db
         .execute(
             concat!(
@@ -302,7 +303,7 @@ pub(super) fn mark_verified(db: &Connection, user: i64) -> Result<(), &'static s
 
 /// A code or a link goes to an address, so a new address ends the open ones.
 pub(super) fn set_address(
-    db: &Connection,
+    db: &Db,
     user: i64,
     address: &str,
     verified: bool,
@@ -338,7 +339,7 @@ pub(super) fn set_address(
 /// Opens a browser session with a secret that no request has carried before.
 /// It takes the values of a guest that the caller has just spent.
 pub(super) fn open_browser(
-    db: &Connection,
+    db: &Db,
     guest: Option<&str>,
     user: i64,
     life: &Life,
@@ -348,7 +349,7 @@ pub(super) fn open_browser(
     sweep_browsers(db)?;
     let key = digest(&secret);
     let guest = guest.map(digest).unwrap_or_default();
-    let run = || -> rusqlite::Result<usize> {
+    let run = || -> db::Result<usize> {
         // A guest with values has a row. It becomes the session, so they come along.
         let taken = db.execute(
             "UPDATE browsers SET digest=?1 WHERE digest=?2 AND user_id IS NULL",
@@ -362,8 +363,8 @@ pub(super) fn open_browser(
         }
         db.execute(
             "UPDATE browsers SET user_id=?2,expires_at=unixepoch('subsec')+?3,idle_seconds=?4,
-                seen_at=iif(?4 IS NULL,NULL,unixepoch('subsec')),auth_at=unixepoch('subsec'),
-                method=?5,passkey_at=iif(?5=?6,unixepoch('subsec'),NULL) WHERE digest=?1",
+                seen_at=CASE WHEN CAST(?4 AS BIGINT) IS NULL THEN NULL ELSE unixepoch('subsec') END,auth_at=unixepoch('subsec'),
+                method=?5,passkey_at=CASE WHEN ?5=?6 THEN unixepoch('subsec') END WHERE digest=?1",
             params![key, user, life.ttl, life.idle, method, PASSKEY],
         )
     };
@@ -375,7 +376,7 @@ pub(super) fn open_browser(
     Ok(values)
 }
 
-pub(super) fn signed_in(db: &Connection, secret: &str) -> Result<i64, &'static str> {
+pub(super) fn signed_in(db: &Db, secret: &str) -> Result<i64, &'static str> {
     db.query_row(
         concat!(
             "SELECT user_id FROM browsers WHERE digest=?1 AND user_id IS NOT NULL AND ",
@@ -399,12 +400,12 @@ pub(super) struct Standing {
     address: String,
 }
 
-pub(super) fn standing(db: &Connection, secret: &str) -> Result<Standing, &'static str> {
+pub(super) fn standing(db: &Db, secret: &str) -> Result<Standing, &'static str> {
     db.query_row(
         concat!(
-            "SELECT u.id,u.password_hash,u.address,coalesce(abs(unixepoch('subsec')-iif(
-                u.password_hash=?3 AND NOT EXISTS(SELECT 1 FROM passkeys WHERE user_id=u.id),
-                auth_at,passkey_at))<?2,0)
+            "SELECT u.id,u.password_hash,u.address,coalesce(abs(unixepoch('subsec')-CASE WHEN
+                u.password_hash=?3 AND NOT EXISTS(SELECT 1 FROM passkeys WHERE user_id=u.id)
+                THEN auth_at ELSE passkey_at END)<?2,FALSE)
              FROM users u JOIN browsers b ON b.user_id=u.id WHERE b.digest=?1 AND ",
             live!()
         ),
@@ -435,7 +436,7 @@ pub(super) struct Confirmed {
 impl Confirmed {
     /// Call it under the write lock: another worker may have ended the session
     /// or changed the password while this one was hashing.
-    pub fn check(&self, db: &Connection, secret: &str) -> Result<(), &'static str> {
+    pub fn check(&self, db: &Db, secret: &str) -> Result<(), &'static str> {
         let unchanged: bool = db
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM users WHERE id=?1 AND password_hash=?2)",
@@ -461,7 +462,7 @@ impl Confirmed {
 type Removed = (Vec<String>, Vec<(Purpose, String)>);
 
 /// Removes everything the store has of an account. Gives its last record.
-fn remove(db: &Connection, user: i64) -> Result<Removed, &'static str> {
+fn remove(db: &Db, user: i64) -> Result<Removed, &'static str> {
     let account = find(db, user)?;
     let mut messages = revoke(db, user, true)?;
     let notice = mailer::notice_key(&account[2]);
@@ -488,7 +489,7 @@ fn remove(db: &Connection, user: i64) -> Result<Removed, &'static str> {
             db.execute(
                 "INSERT INTO settings(name,value) VALUES('last_deleted_user',?1)
                  ON CONFLICT(name) DO UPDATE
-                 SET value=max(CAST(value AS INTEGER),CAST(excluded.value AS INTEGER))",
+                 SET value=greatest(CAST(settings.value AS INTEGER),CAST(excluded.value AS INTEGER))",
                 [user.to_string()],
             )
         })
@@ -547,20 +548,22 @@ impl Identity {
 
     /// The journal still shows what a deletion removed. If another worker is
     /// busy with it, a later write overwrites it.
+    /// A server has a journal of its own, which only its operator clears.
     fn empty_journal(&self) {
-        let _ = self.db.busy_timeout(Duration::from_millis(200));
-        let _ = self.db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)");
-        let _ = self.db.busy_timeout(super::BUSY);
+        let Some(file) = self.db.file() else { return };
+        self.db.busy_timeout(Duration::from_millis(200));
+        let _ = file.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)");
+        self.db.busy_timeout(super::BUSY);
     }
 
     /// One transaction, then the messages that it made useless.
     pub(super) fn change(
         &mut self,
-        work: impl FnOnce(&Connection) -> Result<Removed, &'static str>,
+        work: impl FnOnce(&Db) -> Result<Removed, &'static str>,
     ) -> Reply {
         let tx = self
             .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .write()
             .map_err(|_| "storage")?;
         let (values, messages) = work(&tx)?;
         tx.commit().map_err(|_| "storage")?;
@@ -646,7 +649,7 @@ fn identifier(text: &str) -> Result<i64, &'static str> {
 }
 
 /// A time in the past, in milliseconds. Empty means unknown.
-fn past(db: &Connection, text: &str) -> Result<Option<i64>, &'static str> {
+fn past(db: &Db, text: &str) -> Result<Option<i64>, &'static str> {
     if text.is_empty() {
         return Ok(None);
     }
@@ -859,14 +862,14 @@ impl Identity {
 
     /// Who was deleted after the position `after`: position, subject, time.
     fn deleted(&self, after: i64, limit: i64) -> Reply {
-        let run = || -> rusqlite::Result<Vec<String>> {
-            let mut statement = self.db.prepare(
+        let run = || -> db::Result<Vec<String>> {
+            let rows = self.db.query(
                 "SELECT position,subject,deleted_at FROM deleted_accounts
                  WHERE position>?1 ORDER BY position LIMIT ?2",
+                [after, limit],
             )?;
-            let mut rows = statement.query([after, limit])?;
             let mut values = vec![];
-            while let Some(row) = rows.next()? {
+            for row in &rows {
                 values.push(row.get::<_, i64>(0)?.to_string());
                 values.push(row.get(1)?);
                 values.push(row.get::<_, i64>(2)?.to_string());
@@ -889,15 +892,17 @@ impl Identity {
     }
 
     fn page(&self, after: i64, limit: i64) -> Reply {
-        let run = || -> rusqlite::Result<Vec<String>> {
-            let mut statement = self.db.prepare(concat!(
-                "SELECT ",
-                columns!(),
-                " FROM users u WHERE u.id>?1 ORDER BY u.id LIMIT ?2"
-            ))?;
-            let mut rows = statement.query([after, limit])?;
+        let run = || -> db::Result<Vec<String>> {
+            let rows = self.db.query(
+                concat!(
+                    "SELECT ",
+                    columns!(),
+                    " FROM users u WHERE u.id>?1 ORDER BY u.id LIMIT ?2"
+                ),
+                [after, limit],
+            )?;
             let mut values = vec![];
-            while let Some(row) = rows.next()? {
+            for row in &rows {
                 values.extend(record(row, 0)?);
             }
             Ok(values)
@@ -911,7 +916,7 @@ impl Identity {
         email: &str,
         hash: &str,
         profile: &Profile,
-        then: impl FnOnce(&Connection, i64) -> Result<(), &'static str>,
+        then: impl FnOnce(&Db, i64) -> Result<(), &'static str>,
     ) -> Reply {
         let email = address(email)?;
         self.change(|tx| {

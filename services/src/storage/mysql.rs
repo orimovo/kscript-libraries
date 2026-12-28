@@ -14,6 +14,7 @@ use mysql_async::{
     prelude::Queryable,
 };
 use std::{
+    cell::Cell as Flag,
     future::Future,
     net::{IpAddr, ToSocketAddrs},
     sync::Arc,
@@ -41,6 +42,8 @@ const SESSION: &[&str] = &[
 pub(super) struct Mysql {
     /// None after a session was ended, until the next request connects again.
     conn: Option<Conn>,
+    /// Where `conn` went, when a name led there: see `end`.
+    address: Option<IpAddr>,
     target: Target,
     runtime: Runtime,
 }
@@ -127,28 +130,53 @@ fn nearest(addresses: &[IpAddr]) -> Result<Vec<IpAddr>> {
     Ok(addresses.iter().take(8).copied().collect())
 }
 
-async fn connect(opts: Opts, near: Option<(String, u16)>) -> Result<Conn> {
-    let opts = match near {
-        None => opts,
-        Some(place) => {
-            let found = tokio::task::spawn_blocking(move || {
-                let found = (place.0.as_str(), place.1).to_socket_addrs();
-                found.map_or(vec![], |all| all.map(|one| one.ip()).collect())
-            });
-            let addresses = nearest(&found.await.map_err(|_| UNAVAILABLE)?)?;
-            OptsBuilder::from_opts(opts)
-                .resolved_ips(Some(addresses))
-                .into()
-        }
-    };
-    Conn::new(opts).await.map_err(|e| {
+/// Also gives the address that answered, when the server has a name.
+async fn connect(opts: Opts, near: Option<(String, u16)>) -> Result<(Conn, Option<IpAddr>)> {
+    let name = opts.ip_or_hostname().trim_matches(['[', ']']).to_owned();
+    let said = |e: Error| {
         super::said::keep(&e.to_string());
         UNAVAILABLE
-    })
+    };
+    if near.is_none() && name.parse::<IpAddr>().is_ok() {
+        return Conn::new(opts).await.map(|c| (c, None)).map_err(said);
+    }
+    let port = opts.tcp_port();
+    let found = tokio::task::spawn_blocking(move || {
+        let found = (name.as_str(), port).to_socket_addrs();
+        found.map_or(vec![], |all| all.map(|one| one.ip()).collect::<Vec<_>>())
+    });
+    let mut addresses = found.await.map_err(|_| UNAVAILABLE)?;
+    if near.is_some() {
+        addresses = nearest(&addresses)?;
+    }
+    // One at a time, to know which one it was. TLS still checks the name.
+    for address in addresses.into_iter().take(8) {
+        let one = OptsBuilder::from_opts(opts.clone()).resolved_ips(Some(vec![address]));
+        match Conn::new(one).await {
+            Ok(conn) => return Ok((conn, Some(address))),
+            Err(e) => {
+                said(e);
+            }
+        }
+    }
+    Err(UNAVAILABLE)
+}
+
+thread_local! {
+    /// The session of this worker can take no more requests.
+    static BROKEN: Flag<bool> = const { Flag::new(false) };
+    /// A `COMMIT` was sent and not yet answered.
+    static COMMITTING: Flag<bool> = const { Flag::new(false) };
 }
 
 fn error(e: Error) -> &'static str {
     super::said::keep(&e.to_string());
+    // Whatever the server did not say about a statement leaves the session in
+    // doubt, and so does what it says when it ends one.
+    match &e {
+        Error::Server(e) if !matches!(e.code, 1053 | 1927 | 4031) => (),
+        _ => BROKEN.set(true),
+    }
     match e {
         Error::Server(e) => match e.code {
             1048 | 1062 | 1364 | 1451 | 1452 | 3819 | 4025 => "sql_constraint",
@@ -180,7 +208,15 @@ async fn watched<T>(
 
 /// Closing the socket is not enough: the server notices it only when it next
 /// writes, and holds its locks until then.
-async fn end(opts: Opts, id: u32) {
+async fn end(opts: Opts, address: Option<IpAddr>, id: u32) {
+    // The same number is another session on another server, so it goes to the
+    // address that the session went to, and no name is looked up again.
+    let opts = match address {
+        Some(address) => OptsBuilder::from_opts(opts)
+            .resolved_ips(Some(vec![address]))
+            .into(),
+        None => opts,
+    };
     let _ = timeout(GOODBYE, async {
         let mut other = Conn::new(opts).await?;
         other.query_drop(format!("KILL CONNECTION {id}")).await?;
@@ -198,6 +234,7 @@ impl Mysql {
             .map_err(|_| UNAVAILABLE)?;
         let mut mysql = Self {
             conn: None,
+            address: None,
             target,
             runtime,
         };
@@ -212,33 +249,22 @@ impl Mysql {
     fn connect(&mut self) -> Result<()> {
         if self.conn.is_none() {
             let (opts, near) = (self.target.opts.clone(), self.target.near.clone());
-            self.conn = Some(self.runtime.block_on(async move {
+            let (conn, address) = self.runtime.block_on(async move {
                 timeout(STARTUP, connect(opts, near))
                     .await
                     .unwrap_or(Err(UNAVAILABLE))
-            })?);
+            })?;
+            (self.conn, self.address) = (Some(conn), address);
         }
         Ok(())
     }
 
     /// Ends the session, and with it all that it had not saved.
     fn drop_session(&mut self, conn: Conn) {
-        let (mut opts, id) = (self.target.opts.clone(), conn.id());
-        if let Some(near) = self.target.near.clone() {
-            let found = (near.0.as_str(), near.1).to_socket_addrs();
-            let found = found.map_or(vec![], |all| all.map(|one| one.ip()).collect::<Vec<_>>());
-            match nearest(&found) {
-                Ok(addresses) => {
-                    opts = OptsBuilder::from_opts(opts)
-                        .resolved_ips(Some(addresses))
-                        .into();
-                }
-                Err(_) => return,
-            }
-        }
+        let (opts, address, id) = (self.target.opts.clone(), self.address, conn.id());
         self.runtime.block_on(async move {
             drop(conn);
-            end(opts, id).await;
+            end(opts, address, id).await;
         });
     }
 
@@ -290,6 +316,8 @@ impl Mysql {
             until = until.min(Instant::now() + flight.left());
         }
         let mut conn = self.conn.take().ok_or(UNAVAILABLE)?;
+        BROKEN.set(false);
+        COMMITTING.set(false);
         let stop = Arc::new(Notify::new());
         let runtime = &self.runtime;
         let work = || {
@@ -314,13 +342,18 @@ impl Mysql {
         };
         match done {
             Ok(result) => {
-                // A read that was cancelled after its answer keeps the session.
-                self.conn = Some(conn);
+                // The next request connects again after a session that broke.
+                if BROKEN.get() {
+                    self.drop_session(conn);
+                } else {
+                    self.conn = Some(conn);
+                }
                 result
             }
             Err(code) => {
                 self.drop_session(conn);
-                Err(code)
+                // Nobody knows whether it was saved.
+                Err(if COMMITTING.get() { UNKNOWN } else { code })
             }
         }
     }
@@ -340,6 +373,7 @@ impl Mysql {
             limit: STARTUP + GOODBYE,
             lost: false,
         };
+        BROKEN.set(false);
         let held = session.query(LOCK, &[]).map(|rows| rows.cells() == ["i1"]);
         session.limit = limit;
         let reply = match held {
@@ -351,7 +385,7 @@ impl Mysql {
             Ok(false) => Err("sql_busy"),
             Err(code) => Err(code),
         };
-        if session.lost {
+        if session.lost || BROKEN.get() {
             let conn = session.conn;
             self.drop_session(conn);
         } else {
@@ -537,7 +571,13 @@ async fn dispatch(conn: &mut Conn, request: Request<'_>, inside: bool) -> Result
     let end = if result.is_err() { undo } else { keep };
     let ended = match end {
         "" => Ok(()),
-        _ => conn.query_drop(end).await.map_err(|e| {
+        _ => {
+            COMMITTING.set(end == "COMMIT");
+            let ended = conn.query_drop(end).await;
+            COMMITTING.set(false);
+            ended
+        }
+        .map_err(|e| {
             let code = error(e);
             // Nobody knows whether it was saved.
             if end == "COMMIT" && code == UNAVAILABLE {
@@ -752,7 +792,10 @@ impl Levels for Mysql {
         // Session locks survive it and could block others.
         let _ = self.control("DO RELEASE_ALL_LOCKS()");
         let _ = self.control("SET SESSION wait_timeout = 28800");
-        result.map_err(|code| if code == UNAVAILABLE { UNKNOWN } else { code })
+        result.map_err(|code| match code {
+            UNAVAILABLE | LIMIT => UNKNOWN,
+            code => code,
+        })
     }
 
     fn abandon(&mut self) {

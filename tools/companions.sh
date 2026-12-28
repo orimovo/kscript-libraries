@@ -102,7 +102,7 @@ if [[ "$PLATFORM" == linux-x64 && ${NATIVE_MODE:-} != save ]]; then
   chmod 600 "$pg/ca.pem" "$pg/server.key"
   echo disposable > "$pg/password"
   "$pgbin/initdb" -U kscript --pwfile="$pg/password" --auth-local=trust --auth-host=scram-sha-256 -D "$pg/data"
-  "$pgbin/pg_ctl" -D "$pg/data" -l "$pg/log" -w start -o "-k $pg -p 54329 -c listen_addresses=localhost -c ssl=on -c ssl_cert_file=$pg/server.pem -c ssl_key_file=$pg/server.key"
+  "$pgbin/pg_ctl" -D "$pg/data" -l "$pg/log" -w start -o "-k $pg -p 54329 -c max_connections=300 -c listen_addresses=localhost -c ssl=on -c ssl_cert_file=$pg/server.pem -c ssl_key_file=$pg/server.key"
   trap '"$pgbin/pg_ctl" -D "$pg/data" -m fast -w stop' EXIT
   KSCRIPT_TEST_POSTGRES_TLS="postgresql://kscript:disposable@localhost:54329/postgres?sslmode=require" \
     KSCRIPT_TEST_POSTGRES_CA="$pg/ca.pem" \
@@ -146,11 +146,16 @@ if [[ "$PLATFORM" == linux-x64 && ${NATIVE_MODE:-} != save ]]; then
   KSCRIPT_TEST_POSTGRES="postgresql://kscript:disposable@localhost:54329/jobs?sslmode=require" \
     KSCRIPT_TEST_POSTGRES_CA="$pg/ca.pem" \
     "${stores[@]}" jobs:: shared::
+  # Accounts and sessions, each store of a test in a schema of its own.
+  "$pgbin/createdb" -h "$pg" -p 54329 -U kscript identity
+  KSCRIPT_TEST_IDENTITY="postgresql://kscript:disposable@127.0.0.1:54329/identity" \
+    "${stores[@]}" identity:: oidc:: | tee target/pg-identity-test.log
+  grep -F "test result: ok." target/pg-identity-test.log
   # The workflow runs a throwaway MariaDB beside the job. One test at a time,
   # as they share its database.
   if [[ -n "${KSCRIPT_TEST_MYSQL:-}" ]]; then
     "${stores[@]}" --ignored --test-threads 1 storage::mysql:: | tee target/mysql-test.log
-    grep -F "test result: ok. 4 passed" target/mysql-test.log
+    grep -F "test result: ok. 5 passed" target/mysql-test.log
   fi
   # Ubuntu's own package. The tests start a server of their own beside it.
   command -v redis-server || { sudo apt-get update -q; sudo apt-get install -y --no-install-recommends redis-server; }

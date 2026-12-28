@@ -50,7 +50,7 @@ Without `down()`, the plan reverses `create`, `table` additions, and renames in 
 
 ## MySQL and MariaDB
 
-`plan(list, "mysql")` renders for both, and `kscript db` uses it for a `mysql://` or `mariadb://` database. Needs `kscript-services` 0.1.0-rc.44. What differs:
+`plan(list, "mysql")` renders for both, and `kscript db` uses it for a `mysql://` or `mariadb://` database. Needs `kscript-services` 0.1.0-rc.46. What differs:
 
 - `text` is `MEDIUMTEXT`. While a key, an index, a unique rule, a default or a reference reads the column, it is `VARCHAR(255)`, and a step that shortens it fails when a row is longer.
 - Text is compared letter by letter, as elsewhere. Spaces at the end do not count. `ignoreCase()` works, and `lower:` of an index does not.

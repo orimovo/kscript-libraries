@@ -1,6 +1,6 @@
 # MySQL and MariaDB: statements and migrations
 
-`kscript-services` 0.1.0-rc.44 takes a `mysql://` or `mariadb://` database for `sql.query`, `sql.execute`, `sql.executeReturning`, `sql.transaction`, `atomic` and the migration operations. `kscript/migration` renders for `mysql`, `sql.dialect` and the table listings know it, and `kscript db` works. Typed models follow.
+`kscript-services` 0.1.0-rc.46 takes a `mysql://` or `mariadb://` database for `sql.query`, `sql.execute`, `sql.executeReturning`, `sql.transaction`, `atomic` and the migration operations. `kscript/migration` renders for `mysql`, `sql.dialect` and the table listings know it, and `kscript db` works. Typed models follow.
 
 These servers commit each schema statement by itself. A plan is therefore applied version by version, each recorded when all its statements ran. A dry run runs no migration statement, and a refused loss stops before the statement. SQLite and PostgreSQL are unchanged.
 

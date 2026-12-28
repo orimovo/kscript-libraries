@@ -9,7 +9,8 @@ use base64::{
 };
 use reqwest::Url;
 use ring::signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey};
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use crate::identity::db::{Db, OptionalExtension, params};
+use rusqlite::{Connection, Transaction, TransactionBehavior};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -365,8 +366,74 @@ fn key(value: &Value) -> Option<Key> {
     })
 }
 
+/// The tables of a file, and what one of an earlier version lacks.
+fn upgrade(db: &Connection) -> Result<(), &'static str> {
+    db.execute_batch(
+        "
+        CREATE TABLE IF NOT EXISTS oidc_logins (
+            digest TEXT PRIMARY KEY, state TEXT NOT NULL, nonce TEXT NOT NULL,
+            verifier TEXT NOT NULL, return_to TEXT NOT NULL, expires_at INTEGER NOT NULL
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS oidc_login_expiry ON oidc_logins(expires_at);
+        CREATE TABLE IF NOT EXISTS oidc_sessions (
+            digest TEXT PRIMARY KEY, client TEXT NOT NULL, issuer TEXT NOT NULL,
+            subject TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL,
+            expires_at INTEGER NOT NULL
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS oidc_purged (
+            client TEXT NOT NULL, issuer TEXT NOT NULL, subject TEXT NOT NULL,
+            expires_at INTEGER NOT NULL, PRIMARY KEY (client, issuer, subject)
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS oidc_session_subject ON oidc_sessions(issuer, subject);
+        CREATE INDEX IF NOT EXISTS oidc_session_expiry ON oidc_sessions(expires_at);
+        CREATE TABLE IF NOT EXISTS oidc_tokens (
+            digest TEXT PRIMARY KEY, expires_at INTEGER NOT NULL
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS oidc_token_expiry ON oidc_tokens(expires_at);
+    ",
+    )
+    .map_err(|_| "storage")?;
+    // Another worker may be opening the same file, so the columns are read
+    // and added in one transaction that writes.
+    let upgrade = Transaction::new_unchecked(db, TransactionBehavior::Immediate)
+        .map_err(|_| "storage")?;
+    // Sign-ins pending from an earlier version gain the defaults: no step-up.
+    // Each column is checked on its own, so a store that stopped between the
+    // two additions is repaired too.
+    let columns: Vec<String> = upgrade
+        .prepare("SELECT name FROM pragma_table_info('oidc_logins')")
+        .and_then(|mut q| q.query_map([], |r| r.get(0))?.collect())
+        .map_err(|_| "storage")?;
+    for (name, definition) in [
+        ("prompt", "TEXT NOT NULL DEFAULT ''"),
+        ("max_age", "INTEGER"),
+        // Null for a sign-in that an earlier version began.
+        ("started", "INTEGER"),
+    ] {
+        if !columns.iter().any(|c| c == name) {
+            upgrade.execute_batch(&format!(
+                "ALTER TABLE oidc_logins ADD COLUMN {name} {definition}"
+            ))
+            .map_err(|_| "storage")?;
+        }
+    }
+    let kept: bool = upgrade
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('oidc_sessions') WHERE name='claims')",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|_| "storage")?;
+    if !kept {
+        upgrade.execute_batch("ALTER TABLE oidc_sessions ADD COLUMN claims TEXT NOT NULL DEFAULT '{}'")
+            .map_err(|_| "storage")?;
+    }
+    upgrade.commit().map_err(|_| "storage")?;
+    Ok(())
+}
+
 impl Oidc {
-    pub fn open(settings: Settings, db: &Connection) -> Result<Self, &'static str> {
+    pub fn open(settings: Settings, db: &Db) -> Result<Self, &'static str> {
         let bad = |_| "configuration";
         let issuer = address(&settings.issuer).map_err(bad)?;
         address(&settings.redirect_uri).map_err(bad)?;
@@ -379,67 +446,10 @@ impl Oidc {
         if settings.issuer.ends_with('/') || issuer.query().is_some() || !settings.bounded() {
             return Err("configuration");
         }
-        db.execute_batch(
-            "
-            CREATE TABLE IF NOT EXISTS oidc_logins (
-                digest TEXT PRIMARY KEY, state TEXT NOT NULL, nonce TEXT NOT NULL,
-                verifier TEXT NOT NULL, return_to TEXT NOT NULL, expires_at INTEGER NOT NULL
-            ) STRICT;
-            CREATE INDEX IF NOT EXISTS oidc_login_expiry ON oidc_logins(expires_at);
-            CREATE TABLE IF NOT EXISTS oidc_sessions (
-                digest TEXT PRIMARY KEY, client TEXT NOT NULL, issuer TEXT NOT NULL,
-                subject TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL,
-                expires_at INTEGER NOT NULL
-            ) STRICT;
-            CREATE TABLE IF NOT EXISTS oidc_purged (
-                client TEXT NOT NULL, issuer TEXT NOT NULL, subject TEXT NOT NULL,
-                expires_at INTEGER NOT NULL, PRIMARY KEY (client, issuer, subject)
-            ) STRICT;
-            CREATE INDEX IF NOT EXISTS oidc_session_subject ON oidc_sessions(issuer, subject);
-            CREATE INDEX IF NOT EXISTS oidc_session_expiry ON oidc_sessions(expires_at);
-            CREATE TABLE IF NOT EXISTS oidc_tokens (
-                digest TEXT PRIMARY KEY, expires_at INTEGER NOT NULL
-            ) STRICT;
-            CREATE INDEX IF NOT EXISTS oidc_token_expiry ON oidc_tokens(expires_at);
-        ",
-        )
-        .map_err(|_| "storage")?;
-        // Another worker may be opening the same file, so the columns are read
-        // and added in one transaction that writes.
-        let upgrade = Transaction::new_unchecked(db, TransactionBehavior::Immediate)
-            .map_err(|_| "storage")?;
-        // Sign-ins pending from an earlier version gain the defaults: no step-up.
-        // Each column is checked on its own, so a store that stopped between the
-        // two additions is repaired too.
-        let columns: Vec<String> = upgrade
-            .prepare("SELECT name FROM pragma_table_info('oidc_logins')")
-            .and_then(|mut q| q.query_map([], |r| r.get(0))?.collect())
-            .map_err(|_| "storage")?;
-        for (name, definition) in [
-            ("prompt", "TEXT NOT NULL DEFAULT ''"),
-            ("max_age", "INTEGER"),
-            // Null for a sign-in that an earlier version began.
-            ("started", "INTEGER"),
-        ] {
-            if !columns.iter().any(|c| c == name) {
-                upgrade.execute_batch(&format!(
-                    "ALTER TABLE oidc_logins ADD COLUMN {name} {definition}"
-                ))
-                .map_err(|_| "storage")?;
-            }
+        // A store on a server has these tables from the start.
+        if let Some(file) = db.file() {
+            upgrade(file)?;
         }
-        let kept: bool = upgrade
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('oidc_sessions') WHERE name='claims')",
-                [],
-                |r| r.get(0),
-            )
-            .map_err(|_| "storage")?;
-        if !kept {
-            upgrade.execute_batch("ALTER TABLE oidc_sessions ADD COLUMN claims TEXT NOT NULL DEFAULT '{}'")
-                .map_err(|_| "storage")?;
-        }
-        upgrade.commit().map_err(|_| "storage")?;
         Ok(Self {
             issuer_origin: issuer.origin().ascii_serialization(),
             settings,
@@ -451,7 +461,7 @@ impl Oidc {
         })
     }
 
-    pub fn call(&mut self, fields: &[String], db: &mut Connection) -> Reply {
+    pub fn call(&mut self, fields: &[String], db: &Db) -> Reply {
         match fields {
             [op, return_to] if op == "oidc.begin" => self.begin(db, return_to, "", "", ["", ""]),
             [op, return_to, prompt, max_age] if op == "oidc.begin" => {
@@ -667,7 +677,7 @@ impl Oidc {
 
     fn begin(
         &mut self,
-        db: &mut Connection,
+        db: &Db,
         return_to: &str,
         prompt: &str,
         max_age: &str,
@@ -706,7 +716,7 @@ impl Oidc {
         let _ = self.load_keys(None);
         let (secret, state, nonce, verifier) = (token()?, token()?, token()?, token()?);
         let tx = db
-            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .write()
             .map_err(|_| "storage")?;
         let now = now()?;
         tx.execute(
@@ -720,7 +730,7 @@ impl Oidc {
         tx.execute(
             "DELETE FROM oidc_logins WHERE digest IN
              (SELECT digest FROM oidc_logins ORDER BY expires_at, rowid
-              LIMIT max(0, (SELECT count(*) FROM oidc_logins) - ?1 + 1))",
+              LIMIT greatest(0, (SELECT count(*) FROM oidc_logins) - ?1 + 1))",
             params![MAX_LOGINS],
         )
         .map_err(|_| "storage")?;
@@ -781,7 +791,7 @@ impl Oidc {
 
     fn finish(
         &mut self,
-        db: &mut Connection,
+        db: &Db,
         secret: &str,
         state: &str,
         code: &str,
@@ -861,7 +871,7 @@ impl Oidc {
         let session = token()?;
         let now = now()?;
         let tx = db
-            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .write()
             .map_err(|_| "storage")?;
         tx.execute(
             "DELETE FROM oidc_sessions WHERE digest IN
@@ -988,7 +998,7 @@ impl Oidc {
         Value::Object(kept).to_string()
     }
 
-    fn claims(&self, db: &Connection, secret: &str) -> Reply {
+    fn claims(&self, db: &Db, secret: &str) -> Reply {
         if !is_token(secret) {
             return Err("credentials");
         }
@@ -1010,7 +1020,7 @@ impl Oidc {
         Ok(vec![claims])
     }
 
-    fn session(&self, db: &Connection, secret: &str) -> Reply {
+    fn session(&self, db: &Db, secret: &str) -> Reply {
         if !is_token(secret) {
             return Err("credentials");
         }
@@ -1032,7 +1042,7 @@ impl Oidc {
         Ok(vec![csrf(secret), subject, name, email])
     }
 
-    fn logout(&mut self, db: &mut Connection, secret: &str, proof: &str) -> Reply {
+    fn logout(&mut self, db: &Db, secret: &str, proof: &str) -> Reply {
         if !is_token(secret) || !is_token(proof) || !same(&csrf(secret), proof) {
             return Err("credentials");
         }
@@ -1085,7 +1095,7 @@ impl Oidc {
         Ok((jws, kind, issuer))
     }
 
-    fn notice(&mut self, db: &mut Connection, raw: &str) -> Reply {
+    fn notice(&mut self, db: &Db, raw: &str) -> Reply {
         let (jws, _, issuer) = self.message(raw.trim(), &["secevent+jwt"])?;
         let claims = &jws.claims;
         let now = now()?;
@@ -1107,7 +1117,7 @@ impl Oidc {
             _ => return Err("invalid_request"),
         };
         let tx = db
-            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .write()
             .map_err(|_| "storage")?;
         // Remember the ID for as long as the message would still be accepted.
         use_once(&tx, claims, &issuer, iat + NOTICE_AGE + SKEW, now)?;
@@ -1122,7 +1132,8 @@ impl Oidc {
             tx.execute("DELETE FROM oidc_purged WHERE expires_at<=?1", params![now])
                 .map_err(|_| "storage")?;
             tx.execute(
-                "INSERT OR REPLACE INTO oidc_purged VALUES (?1,?2,?3,?4)",
+                "INSERT INTO oidc_purged VALUES (?1,?2,?3,?4)
+                 ON CONFLICT(client,issuer,subject) DO UPDATE SET expires_at=excluded.expires_at",
                 params![client, issuer, subject, now + MAX_LOGIN_SECONDS + SKEW],
             )
             .map_err(|_| "storage")?;
@@ -1134,7 +1145,7 @@ impl Oidc {
         })
     }
 
-    fn question(&mut self, db: &mut Connection, raw: &str) -> Reply {
+    fn question(&mut self, db: &Db, raw: &str) -> Reply {
         let (jws, kind, issuer) = self.message(
             raw.trim(),
             &["data-export-query+jwt", "subscriptions-query+jwt"],
@@ -1152,7 +1163,7 @@ impl Oidc {
         }
         let subject = named_subject(claims, &issuer)?;
         let tx = db
-            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .write()
             .map_err(|_| "storage")?;
         let until = (exp + SKEW).min(iat + QUESTION_AGE) + 1;
         use_once(&tx, claims, &issuer, until, now)?;
@@ -1181,7 +1192,7 @@ fn named_subject<'a>(
 
 // A `jti` is required and accepted once.
 fn use_once(
-    db: &Connection,
+    db: &Db,
     claims: &Map<String, Value>,
     issuer: &str,
     until: i64,
@@ -1198,7 +1209,7 @@ fn use_once(
     .map_err(|_| "storage")?;
     let added = db
         .execute(
-            "INSERT OR IGNORE INTO oidc_tokens VALUES (?1,?2)",
+            "INSERT INTO oidc_tokens VALUES (?1,?2) ON CONFLICT(digest) DO NOTHING",
             params![digest(&format!("{issuer}\0{id}")), until],
         )
         .map_err(|_| "storage")?;

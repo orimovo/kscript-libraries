@@ -5,7 +5,8 @@
 //! both. A forged one would give no more than any visitor gets.
 use super::{MAX_SESSION, digest, is_token, keyed_mac, token};
 use hmac::Mac;
-use rusqlite::{Connection, params};
+use super::db::{Db, params};
+use rusqlite::Connection;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const SECONDS: i64 = 900;
@@ -30,7 +31,7 @@ pub(super) struct Guests {
 }
 
 impl Guests {
-    pub fn open(db: &Connection) -> Result<Self, &'static str> {
+    pub fn open(db: &Db) -> Result<Self, &'static str> {
         let key: String = db
             .query_row(
                 "SELECT value FROM settings WHERE name='guest_key'",
@@ -90,9 +91,9 @@ impl Guests {
     }
 
     /// A guest from before 0.1.0-rc.18 has a row instead, until it ends.
-    pub fn live(&self, db: &Connection, secret: &str) -> Result<bool, &'static str> {
+    pub fn live(&self, db: &Db, secret: &str) -> Result<bool, &'static str> {
         db.query_row(
-            "SELECT CASE WHEN ?2 IS NULL
+            "SELECT CASE WHEN CAST(?2 AS BIGINT) IS NULL
                 THEN EXISTS(SELECT 1 FROM browsers WHERE digest=?1 AND user_id IS NULL
                             AND expires_at>unixepoch('subsec'))
                 ELSE ?2>unixepoch('subsec')
@@ -103,7 +104,7 @@ impl Guests {
         .map_err(|_| "storage")
     }
 
-    pub fn require(&self, db: &Connection, secret: &str) -> Result<(), &'static str> {
+    pub fn require(&self, db: &Db, secret: &str) -> Result<(), &'static str> {
         if self.live(db, secret)? {
             Ok(())
         } else {
@@ -113,7 +114,7 @@ impl Guests {
 
     /// Nobody can use the secret after this. A row with values stays for the
     /// session that takes it over.
-    pub fn spend(&self, db: &Connection, secret: &str) -> Result<(), &'static str> {
+    pub fn spend(&self, db: &Db, secret: &str) -> Result<(), &'static str> {
         self.require(db, secret)?;
         if let Some(end) = self.end(secret) {
             db.execute(
@@ -133,13 +134,13 @@ impl Guests {
     }
 
     /// Gives a guest the row that its values hang on.
-    pub fn hold(&self, db: &Connection, secret: &str) -> Result<(), &'static str> {
+    pub fn hold(&self, db: &Db, secret: &str) -> Result<(), &'static str> {
         self.require(db, secret)?;
         super::sweep_browsers(db)?;
         let held = db
             .execute(
                 "INSERT INTO browsers(digest,expires_at)
-                 SELECT ?1,?2 WHERE (SELECT count(*) FROM browsers WHERE user_id IS NULL)<?3",
+                 SELECT ?1,CAST(?2 AS BIGINT) WHERE (SELECT count(*) FROM browsers WHERE user_id IS NULL)<?3",
                 params![digest(secret), self.end(secret), MAX_HOLDERS],
             )
             .map_err(|_| "storage")?;

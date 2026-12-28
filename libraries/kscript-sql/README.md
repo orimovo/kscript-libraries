@@ -47,7 +47,7 @@ Review all code granted service access. This is a trusted SQL interface with the
 
 ## MySQL and MariaDB
 
-From `kscript-services` 0.1.0-rc.44, `database` can be a `mysql://` or `mariadb://` address with a user and a database name:
+From `kscript-services` 0.1.0-rc.46, `database` can be a `mysql://` or `mariadb://` address with a user and a database name:
 
 ```json
 { "database": "mysql://app:PASSWORD@127.0.0.1:3306/shop" }
@@ -62,6 +62,9 @@ From `kscript-services` 0.1.0-rc.44, `database` can be a `mysql://` or `mariadb:
 - A statement has 5 seconds. One that takes longer ends its session on the server.
 - `BOOLEAN` columns read as booleans. Cast `DECIMAL`, dates and `JSON` to text or a number. The sum of whole numbers is a `DECIMAL`, so cast it too.
 - Without TLS a password reaches this machine only, or with `privateNetwork` a name or address of a private network. `databaseCa` means TLS that trusts that authority and no other, and checks the host name. The address takes no settings after `?`.
+- ⚠️ With `privateNetwork` and no TLS, somebody on that network can take the password itself, not only read what is sent.
+- ⚠️ Compare text with text. MySQL compares a text column with a number or `false` as numbers, so `name = 0` matches most rows. Check the type of a value before you bind it.
+- ⚠️ A column compares as its collation says, which by default ignores letter case, accents and spaces at the end. Give a column of tokens and codes a binary collation, such as `utf8mb4_bin`. `kscript/migration` does.
 
 MySQL and MariaDB save each statement that changes tables at once, so a migration is not one change there:
 

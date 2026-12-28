@@ -65,6 +65,15 @@ struct Config {
     #[serde(skip)]
     database_log: String,
     identity: Option<String>,
+    /// For an `identity` on a PostgreSQL server: the file with the password
+    /// that its address leaves out, the authority of its certificate, and a
+    /// name that keeps the stores of several sites apart.
+    #[serde(rename = "identityPasswordFile")]
+    identity_password_file: Option<String>,
+    #[serde(rename = "identityCa")]
+    identity_ca: Option<String>,
+    #[serde(rename = "identityName")]
+    identity_name: Option<String>,
     /// The shortest new password, 8 to 15. Only this file sets it.
     #[serde(rename = "passwordMinimum")]
     password_minimum: Option<usize>,
@@ -240,6 +249,11 @@ impl Services {
                 c.jobs_password_file.take(),
             ),
             (
+                "identityPasswordFile",
+                c.identity.as_mut(),
+                c.identity_password_file.take(),
+            ),
+            (
                 "redisPasswordFile",
                 c.redis.as_mut().map(|redis| &mut redis.url),
                 c.redis_password_file.take(),
@@ -261,6 +275,9 @@ impl Services {
         if accounts && c.identity.is_none() {
             return Err("configuration");
         }
+        if (c.identity_ca.is_some() || c.identity_name.is_some()) && c.identity.is_none() {
+            return Err("configuration");
+        }
         if c.database_ca.is_some() && c.database.is_none() {
             return Err("configuration");
         }
@@ -277,7 +294,11 @@ impl Services {
         // provider keeps for itself.
         let shared = c.shared.as_ref();
         for database in c.database.iter().chain(databases.values()) {
-            if [c.jobs.as_ref(), shared.and_then(|s| s.url.as_ref())]
+            if [
+                c.identity.as_ref(),
+                c.jobs.as_ref(),
+                shared.and_then(|s| s.url.as_ref()),
+            ]
                 .into_iter()
                 .flatten()
                 .chain(jobs_named.values())
@@ -384,9 +405,14 @@ impl Services {
         };
         let identity = c
             .identity
-            .as_deref()
-            .map(|path| {
-                identity::Identity::open(path, c.auth_throttle.unwrap_or_default())?
+            .map(|url| {
+                let place = identity::Place {
+                    url,
+                    ca: c.identity_ca,
+                    name: c.identity_name,
+                    private: c.private_network,
+                };
+                identity::Identity::open_at(place, c.auth_throttle.unwrap_or_default())?
                     .with_recovery_outbox(c.recovery_outbox.as_deref())?
                     .with_accounts(c.accounts, account_mail, c.codes)?
                     .with_passkeys(c.passkeys)?
@@ -556,7 +582,7 @@ impl Services {
             "auth" => self.identity.as_mut().ok_or("denied")?.call(args),
             "oidc" => self.oidc.as_mut().ok_or("denied")?.call(
                 args,
-                self.identity.as_mut().ok_or("denied")?.connection_mut(),
+                self.identity.as_ref().ok_or("denied")?.connection(),
             ),
             "crypto" if self.crypto => identity::crypto(args),
             "queue" if matches!(args, [op] if op == "queue.held" || op == "queue.holding") => {
@@ -654,6 +680,7 @@ fn serve(
         };
         wire::write(&mut output, job?.run(services))?;
         if services.database.as_ref().is_some_and(|db| db.lost())
+            || services.identity.as_ref().is_some_and(|store| store.lost())
             || services.jobs.as_ref().is_some_and(|jobs| jobs.lost())
             || services.shared.as_ref().is_some_and(|state| state.lost())
             || services.databases.values().any(|db| db.lost())
