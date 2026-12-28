@@ -52,7 +52,9 @@ window="target-artifacts/kscript-desktop-$1$ext"
 chmod +x "$window"
 # Which files of a project an app takes. No window opens, so it needs no OpenGL.
 files_pid=""
-if [[ "$RUNNER_OS" == macOS && "${2:-}" == --prebuilt ]]; then
+msys=/c/msys64
+if [[ "${2:-}" == --prebuilt && ( "$RUNNER_OS" == macOS ||
+      ( "$RUNNER_OS" == Windows && -x "$msys/usr/bin/pacman.exe" ) ) ]]; then
   # This suite has a private KSCRIPT_HOME and opens no windows. Keep the
   # actual windows in sequence so they never compete for focus.
   "${runner[@]}" -B tests/app_files.py "$cli" "$window" toolchain &
@@ -69,7 +71,6 @@ if [[ "$RUNNER_OS" == Windows ]]; then
     *-arm64) place=clangarm64; package=mingw-w64-clang-aarch64-mesa ;;
     *) place=ucrt64; package=mingw-w64-ucrt-x86_64-mesa ;;
   esac
-  msys=/c/msys64
   if [[ ! -x "$msys/usr/bin/pacman.exe" ]]; then
     echo "::warning::No window was opened: this computer has no OpenGL 2 and no MSYS2 to get it from"
     exit "$failed"
