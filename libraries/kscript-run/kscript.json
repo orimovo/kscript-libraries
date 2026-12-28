@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "name": "kscript/run",
   "kind": "library",
-  "version": "0.11.5",
+  "version": "0.11.6",
   "exports": { ".": "src/index.kscript" },
   "parts": ["src/images.kscript"],
   "commands": {"deploy": {"file": "environments.kscript", "export": "environment", "option": "--env", "handler": "plan"}},

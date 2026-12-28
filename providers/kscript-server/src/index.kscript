@@ -191,6 +191,13 @@ fn checkMemory(memory: string) {
     if not memory->slice(0, -1)->containsOnly("0123456789") => throw Deployment "Expected digits before memory unit"
 }
 
+// A build puts a folder and a release in its arguments, so no login goes there.
+fn keptApart(registry: Registry, build: Build) {
+    for name in [registry.userVar, registry.tokenVar] {
+        if name in [build.rootVar, build.releaseVar] => throw Deployment "{name} names the folder or the release of the build. Name another variable in registry:"
+    }
+}
+
 fn checkBuild(build: Build) {
     repository(build.repository)
     checkImage(build.base)
@@ -335,6 +342,10 @@ fn checkedStack(target: Environment, stack: Stack): Environment {
     let registry = stack.registry
     if registry != null {
         if named(registry.userVar) == named(registry.tokenVar) => throw Deployment "Use a different variable for the registry user and token"
+        for _, spec in stack.containers {
+            let build = spec.build
+            if build != null => keptApart(registry, build)
+        }
     }
     for name, task in stack.tasks {
         label(name)
@@ -583,7 +594,7 @@ export fn policy(target: Environment): string {
 }
 
 // The release whose `remote/receiver.py` belongs to this planner.
-fn release(): string => "server/v0.7.1"
+fn release(): string => "server/v0.7.2"
 
 /// The shell lines that install the receiver on a server, with the policy of the target. Read them,
 /// then run them there. Nothing is run here.
@@ -833,6 +844,7 @@ export fn publishing(build: Build, registry: Registry? = null, port: SitePort = 
     var steps = []
     if registry != null {
         if named(registry.userVar) == named(registry.tokenVar) => throw Deployment "Use a different variable for the registry user and token"
+        keptApart(registry, build)
         steps = steps->push(login(registry, build.repository->split("/")[0]))
     }
     return [steps, imageSteps("worker", Container(build: build, port: port, volumes: volumes), build, texts(reads))]->flatten()

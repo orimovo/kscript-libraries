@@ -539,12 +539,12 @@ fn appendSteps(previous: list, extra: list): list {
 }
 
 /// Returns a Setup with lifecycle commands appended to run before and after the process. Each step is a command string or argument list; at most 64 in total.
-/// `deploy` names programs that `kscript deploy` runs before anything is deployed, at most 16, each granted with `--step-exec`.
+/// `deploy` names programs that `kscript deploy` runs before anything is deployed, each granted with `--step-exec`. The CLI
+/// takes at most 16 and says so at `deploy --lock`.
 export fn steps(self: Setup, before: list? = null, after: list? = null, deploy: list? = null): Setup {
     let next = self->merge({before: appendSteps(self.before, before ?? []), after: appendSteps(self.after, after ?? [])})
     if deploy == null { return next }
     let deploying = appendSteps(self->get("deploying") ?? [], deploy ?? [])
-    if deploying.length > 16 => throw Validation "At most 16 programs run before a deployment"
     return next->set("deploying", deploying)
 }
 

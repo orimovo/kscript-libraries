@@ -240,6 +240,9 @@ def built(env, run, project):
         for number, login in enumerate((f'tokenVar: "{forwarded}"', 'tokenVar: "lower"', 'tokenVar: "GHCR_USER"')):
             wrong = build.format(repository=repository).replace("images.Registry()", f"images.Registry({login})")
             plan(f"{slug}-login-{number}", wrong, error="KS_THROW")
+        for number, login in enumerate(('userVar: "DEPLOY_ROOT"', 'tokenVar: "DEPLOY_RELEASE"')):
+            wrong = build.format(repository=repository).replace("images.Registry()", f"images.Registry({login})")
+            plan(f"{slug}-folder-{number}", wrong, error="KS_THROW", names="build")
         plan(f"{slug}-back", 'action: "rollback", ' + build.format(repository=repository), error="KS_THROW", names="image:")
 
 
