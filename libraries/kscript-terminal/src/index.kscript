@@ -12,7 +12,9 @@ export enum Colour { black, red, green, yellow, blue, magenta, cyan, white, grey
 // Every control character but the tab and the new line. A terminal reads the
 // second line of them as commands too.
 fn controls(): string => "\u{0} \u{1} \u{2} \u{3} \u{4} \u{5} \u{6} \u{7} \u{8} \u{b} \u{c} \u{d} \u{e} \u{f} \u{10} \u{11} \u{12} \u{13} \u{14} \u{15} \u{16} \u{17} \u{18} \u{19} \u{1a} \u{1b} \u{1c} \u{1d} \u{1e} \u{1f} \u{7f}" +
-    " \u{80} \u{81} \u{82} \u{83} \u{84} \u{85} \u{86} \u{87} \u{88} \u{89} \u{8a} \u{8b} \u{8c} \u{8d} \u{8e} \u{8f} \u{90} \u{91} \u{92} \u{93} \u{94} \u{95} \u{96} \u{97} \u{98} \u{99} \u{9a} \u{9b} \u{9c} \u{9d} \u{9e} \u{9f}"
+    " \u{80} \u{81} \u{82} \u{83} \u{84} \u{85} \u{86} \u{87} \u{88} \u{89} \u{8a} \u{8b} \u{8c} \u{8d} \u{8e} \u{8f} \u{90} \u{91} \u{92} \u{93} \u{94} \u{95} \u{96} \u{97} \u{98} \u{99} \u{9a} \u{9b} \u{9c} \u{9d} \u{9e} \u{9f}" +
+    // Marks that turn the direction of text, so that it reads as something else.
+    " \u{202a} \u{202b} \u{202c} \u{202d} \u{202e} \u{2066} \u{2067} \u{2068} \u{2069}"
 
 fn clean(value: string): string {
     var kept = value
