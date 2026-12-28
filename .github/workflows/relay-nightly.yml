@@ -1,0 +1,46 @@
+name: Nightly relay wall clock
+on:
+  schedule:
+    - cron: '23 3 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  relay-real-time:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: compiler
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B tools/compilers.py gate >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: orimovo/kscript-lang
+          ref: ${{ steps.compiler.outputs.sha }}
+          path: toolchain
+          persist-credentials: false
+      - name: Build the Debian service
+        env:
+          PLATFORM: linux-x64
+          RUSTUP_TOOLCHAIN: 1.91.1
+        run: |
+          rustup toolchain install 1.91.1 --profile minimal
+          bash tools/debian12.sh --pull
+          bash tools/companions.sh build
+      - run: python3 -B tools/package_rust.py
+      - name: Build the ordinary package host
+        working-directory: toolchain
+        env:
+          CARGO_PROFILE_RELEASE_LTO: 'off'
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+        run: cargo build --locked --release --features host,debug,ide,mcp,fast-build --bins
+      - name: Check the unchanged relay over five real minutes
+        run: |
+          chmod 700 target-artifacts/kscript-services-linux-x64
+          python3 -B examples/relay/check.py toolchain/target/release/kscript target-artifacts/kscript-services-linux-x64 --real-time
