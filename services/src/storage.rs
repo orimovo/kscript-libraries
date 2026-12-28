@@ -4,6 +4,7 @@
 mod adopt;
 mod log;
 mod migrations;
+mod mysql;
 mod open;
 pub(crate) mod pg;
 mod sqlite;
@@ -76,6 +77,7 @@ enum Backend {
     Closed(String),
     Sqlite(sqlite::Sqlite),
     Postgres(Box<pg::Postgres>),
+    Mysql(Box<mysql::Mysql>),
 }
 
 impl Storage {
@@ -120,6 +122,8 @@ impl Storage {
     fn backend(url: &str, ca: Option<&str>, private: bool) -> Result<Backend> {
         let backend = if url.starts_with("postgres://") || url.starts_with("postgresql://") {
             Backend::Postgres(Box::new(pg::Postgres::open(url, ca, private)?))
+        } else if url.starts_with("mysql://") || url.starts_with("mariadb://") {
+            Backend::Mysql(Box::new(mysql::Mysql::open(url, ca, private)?))
         } else if ca.is_none() && Path::new(url).is_absolute() {
             match sqlite::Sqlite::open(url) {
                 Ok(db) => Backend::Sqlite(db),
@@ -159,6 +163,7 @@ impl Storage {
                 Backend::Closed(_) => (),
                 Backend::Sqlite(db) => open.end(db, open::EXPIRED),
                 Backend::Postgres(db) => open.end(&mut **db, open::EXPIRED),
+                Backend::Mysql(db) => open.end(&mut **db, open::EXPIRED),
             }
         }
     }
@@ -211,6 +216,7 @@ impl Storage {
                     Backend::Closed(_) => Err(adopt::FOREIGN),
                     Backend::Sqlite(db) => Open::control(&mut self.open, db, step),
                     Backend::Postgres(db) => Open::control(&mut self.open, &mut **db, step),
+                    Backend::Mysql(db) => Open::control(&mut self.open, &mut **db, step),
                 };
             }
             Request::Adopt(_) => return Err("adopted"),
@@ -239,6 +245,11 @@ impl Storage {
                     let result = db.run(request, flight.map(Arc::as_ref), Some(open.until));
                     open.settle(&mut **db, result)
                 }
+                Backend::Mysql(db) => {
+                    open.check(&mut **db)?;
+                    let result = db.run(request, flight.map(Arc::as_ref), Some(open.until));
+                    open.settle(&mut **db, result)
+                }
             };
         }
         match &mut self.backend {
@@ -248,6 +259,7 @@ impl Storage {
                 None => db.run(request),
             },
             Backend::Postgres(db) => db.run(request, flight.map(Arc::as_ref), None),
+            Backend::Mysql(db) => db.run(request, flight.map(Arc::as_ref), None),
         }
     }
 
@@ -259,6 +271,7 @@ impl Storage {
             Backend::Postgres(db) => {
                 ["postgres", if db.target.local { "local" } else { "remote" }]
             }
+            Backend::Mysql(db) => ["mysql", if db.local() { "local" } else { "remote" }],
         };
         let Some(op) = fields.first() else {
             return reply;

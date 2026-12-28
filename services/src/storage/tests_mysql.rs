@@ -1,0 +1,244 @@
+//! `KSCRIPT_TEST_MYSQL=mysql://user:password@127.0.0.1:3306/disposable`,
+//! for MySQL and MariaDB, then `cargo test mysql -- --ignored`.
+use super::*;
+use crate::storage::Storage;
+
+fn call(db: &mut Storage, fields: &[&str]) -> Result<Vec<String>> {
+    db.call(&fields.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+}
+
+#[test]
+fn a_password_leaves_this_machine_without_tls_only_on_a_private_network() {
+    let new = |url: &str, private: bool| Target::new(url, None, private);
+    for url in [
+        "mysql://app:x@database/shop",
+        "mariadb://app:x@10.1.2.3:3307/shop",
+        "mysql://app:x@localhost/shop",
+    ] {
+        assert!(new(url, false).is_err(), "{url}");
+        let target = new(url, true).unwrap_or_else(|code| panic!("{url} {code}"));
+        assert!(target.near.is_some() && !target.local);
+    }
+    for url in [
+        "mysql://app:x@8.8.8.8/shop",
+        // A setting in the address could turn a check off.
+        "mysql://app:x@127.0.0.1/shop?verify_ca=false",
+        "mysql://app:x@127.0.0.1/shop?socket=/tmp/x",
+        "mysql://app:x@127.0.0.1/shop#x",
+        "mysql://app:x@127.0.0.1",
+        "mysql://127.0.0.1/shop",
+        "mysql://app:x@/shop",
+        "postgresql://app:x@127.0.0.1/shop",
+    ] {
+        assert!(new(url, true).is_err(), "{url}");
+    }
+    assert!(new("mysql://app:x@[::1]/shop", false).is_ok_and(|t| t.local));
+    assert!(Target::new("mysql://app:x@database/shop", Some("/no/such/ca.pem"), true).is_err());
+
+    let looked = |addresses: &[&str]| {
+        let all: Vec<IpAddr> = addresses.iter().map(|a| a.parse().unwrap()).collect();
+        nearest(&all).map(|found| found.len())
+    };
+    assert_eq!(looked(&["172.18.0.2", "fd00::2"]), Ok(2));
+    for bad in [&[][..], &["8.8.8.8"], &["172.18.0.2", "8.8.8.8"]] {
+        assert_eq!(looked(bad), Err(UNAVAILABLE), "{bad:?}");
+    }
+}
+
+/// Statements that the provider refuses, to make the tables of a test.
+fn prepare(url: &str, statements: &[&str]) {
+    let mut mysql = Mysql::open(url, None, false).unwrap();
+    let conn = mysql.conn.as_mut().unwrap();
+    mysql.runtime.block_on(async {
+        for text in statements {
+            conn.query_drop(*text).await.unwrap();
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires KSCRIPT_TEST_MYSQL pointing at a disposable database"]
+fn statements_and_transactions_on_a_server() {
+    let url = std::env::var("KSCRIPT_TEST_MYSQL").unwrap();
+    prepare(
+        &url,
+        &[
+            "DROP TABLE IF EXISTS ksql_things",
+            "CREATE TABLE ksql_things (id BIGINT AUTO_INCREMENT PRIMARY KEY, \
+             name VARCHAR(40) NOT NULL UNIQUE, price DOUBLE, live BOOLEAN, \
+             raw VARBINARY(8), amount DECIMAL(8,2)) ENGINE=InnoDB",
+        ],
+    );
+    let mut db = Storage::open(&url).unwrap();
+    let insert = "INSERT INTO ksql_things (name, price, live) VALUES (?, ?, ?)";
+    assert_eq!(
+        call(&mut db, &["sql.execute", insert, "3", "tone", "f1.5", "b1"]).unwrap(),
+        ["1"]
+    );
+    let all = "SELECT id, name, price, live, raw FROM \"ksql_things\" ORDER BY id";
+    assert_eq!(
+        call(&mut db, &["sql.query", all, "0"]).unwrap(),
+        [
+            "5", "id", "name", "price", "live", "raw", "i1", "tone", "f1.5", "b1", "n"
+        ]
+    );
+    // Rows that matched count, also when nothing changed in them.
+    let update = "UPDATE ksql_things SET price = ? WHERE name = ?";
+    assert_eq!(
+        call(&mut db, &["sql.execute", update, "2", "f1.5", "tone"]).unwrap(),
+        ["1"]
+    );
+
+    for (fields, code) in [
+        (
+            &["sql.execute", insert, "3", "tone", "n", "n"][..],
+            "sql_constraint",
+        ),
+        (
+            &["sql.execute", insert, "3", "n", "n", "n"],
+            "sql_constraint",
+        ),
+        (&["sql.execute", insert, "1", "tx"], "sql_bind"),
+        (
+            &["sql.query", "SELECT x FROM ksql_things", "0"],
+            "sql_no_column",
+        ),
+        (
+            &["sql.query", "SELECT 1 FROM ksql_none", "0"],
+            "sql_no_table",
+        ),
+        (&["sql.query", "SELECT FROM WHERE", "0"], "sql_syntax"),
+        (
+            &[
+                "sql.query",
+                "SELECT CAST(1.5 AS DECIMAL(8,2)) AS amount",
+                "0",
+            ],
+            "sql_type",
+        ),
+        (&["sql.query", "SELECT 1; SELECT 2", "0"], "invalid_sql"),
+        (&["sql.query", "SELECT 1 INTO @x", "0"], "invalid_sql"),
+        (
+            &["sql.execute", "DROP TABLE ksql_things", "0"],
+            "invalid_sql",
+        ),
+    ] {
+        assert_eq!(call(&mut db, fields).unwrap_err(), code, "{fields:?}");
+    }
+
+    // All of a batch or nothing.
+    let add = "INSERT INTO ksql_things (name) VALUES ('two')";
+    assert_eq!(
+        call(&mut db, &["sql.transaction", add, "0", add, "0"]).unwrap_err(),
+        "sql_constraint"
+    );
+    let counted = &["sql.query", "SELECT COUNT(*) AS n FROM ksql_things", "0"];
+    assert_eq!(call(&mut db, counted).unwrap(), ["1", "n", "i1"]);
+
+    // Levels of one open transaction.
+    assert_eq!(call(&mut db, &["sql.begin", "10000"]).unwrap(), ["1"]);
+    call(&mut db, &["sql.execute", add, "0"]).unwrap();
+    assert_eq!(call(&mut db, &["sql.begin", "10000"]).unwrap(), ["2"]);
+    let three = "INSERT INTO ksql_things (name) VALUES ('three')";
+    call(&mut db, &["sql.execute", three, "0"]).unwrap();
+    // A statement that fails is undone alone, the batch with it.
+    let four = "INSERT INTO ksql_things (name) VALUES ('four')";
+    assert_eq!(
+        call(&mut db, &["sql.transaction", four, "0", add, "0"]).unwrap_err(),
+        "sql_constraint"
+    );
+    assert_eq!(call(&mut db, counted).unwrap(), ["1", "n", "i3"]);
+    call(&mut db, &["sql.undo", "2"]).unwrap();
+    assert_eq!(call(&mut db, &["sql.commit", "1"]).unwrap(), ["0"]);
+    assert_eq!(call(&mut db, counted).unwrap(), ["1", "n", "i2"]);
+    assert_eq!(
+        call(&mut db, &["sql.status"]).unwrap_err(),
+        "sql_unsupported"
+    );
+
+    // A deadline ends the transaction.
+    call(&mut db, &["sql.begin", "200"]).unwrap();
+    call(&mut db, &["sql.execute", three, "0"]).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(call(&mut db, counted).unwrap_err(), "transaction_expired");
+    call(&mut db, &["sql.undo", "1"]).unwrap();
+    assert_eq!(call(&mut db, counted).unwrap(), ["1", "n", "i2"]);
+
+    // Too long: the session ends, and the next request has a new one.
+    let before = Instant::now();
+    assert_eq!(
+        call(&mut db, &["sql.query", "SELECT SLEEP(20) AS x", "0"]).unwrap_err(),
+        "sql_limit"
+    );
+    assert!(before.elapsed() < Duration::from_secs(9));
+    assert_eq!(call(&mut db, counted).unwrap(), ["1", "n", "i2"]);
+
+    // A writer that waits for another one gives up, and keeps nothing.
+    let mut other = Storage::open(&url).unwrap();
+    call(&mut db, &["sql.begin", "10000"]).unwrap();
+    let price = "UPDATE ksql_things SET price = 3 WHERE name = 'one'";
+    call(&mut db, &["sql.execute", price, "0"]).unwrap();
+    assert_eq!(
+        call(&mut other, &["sql.execute", price, "0"]).unwrap_err(),
+        "sql_busy"
+    );
+    call(&mut db, &["sql.undo", "1"]).unwrap();
+    assert_eq!(
+        call(&mut other, &["sql.execute", price, "0"]).unwrap(),
+        ["1"]
+    );
+
+    // A session lock does not outlive the read that took it.
+    let lock = "SELECT GET_LOCK('ksql', 0) AS got";
+    assert_eq!(
+        call(&mut db, &["sql.query", lock, "0"]).unwrap(),
+        ["1", "got", "i1"]
+    );
+    assert_eq!(
+        call(&mut other, &["sql.query", lock, "0"]).unwrap(),
+        ["1", "got", "i1"]
+    );
+    prepare(&url, &["DROP TABLE ksql_things"]);
+}
+
+/// A reader who is gone ends the statement, on the server too.
+#[test]
+#[ignore = "requires KSCRIPT_TEST_MYSQL pointing at a disposable database"]
+fn a_cancelled_read_stops_on_the_server() {
+    let url = std::env::var("KSCRIPT_TEST_MYSQL").unwrap();
+    let mut db = Storage::open(&url).unwrap();
+    let flight = crate::flight::Flight::new(1, Duration::from_secs(5));
+    let gone = Arc::clone(&flight);
+    let cancel = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(gone.cancel());
+    });
+    let fields = ["sql.query", "SELECT SLEEP(4) AS ksql_cancel", "0"].map(str::to_owned);
+    let before = Instant::now();
+    assert_eq!(db.run(&fields, Some(&flight)).unwrap_err(), "cancelled");
+    assert!(before.elapsed() < Duration::from_secs(3));
+    cancel.join().unwrap();
+    let running = "SELECT COUNT(*) AS n FROM information_schema.processlist \
+        WHERE info LIKE 'SELECT SLEEP(4) AS ksql\\_cancel%'";
+    assert_eq!(
+        call(&mut db, &["sql.query", running, "0"]).unwrap(),
+        ["1", "n", "i0"]
+    );
+}
+
+/// `KSCRIPT_TEST_MYSQL_CA`: the authority of the certificate of that server.
+#[test]
+#[ignore = "requires KSCRIPT_TEST_MYSQL and KSCRIPT_TEST_MYSQL_CA"]
+fn a_configured_authority_means_tls() {
+    let url = std::env::var("KSCRIPT_TEST_MYSQL").unwrap();
+    let Ok(ca) = std::env::var("KSCRIPT_TEST_MYSQL_CA") else {
+        return;
+    };
+    let mut mysql = Mysql::open(&url, Some(&ca), false).unwrap();
+    let conn = mysql.conn.as_mut().unwrap();
+    let cipher: Option<(String, String)> = mysql
+        .runtime
+        .block_on(conn.query_first("SHOW SESSION STATUS LIKE 'Ssl_cipher'"))
+        .unwrap();
+    assert!(cipher.is_some_and(|(_, cipher)| !cipher.is_empty()));
+}

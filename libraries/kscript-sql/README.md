@@ -45,6 +45,25 @@ kscript build main.kscript --out app --locked
 
 Review all code granted service access. This is a trusted SQL interface with the authority of the configured database role. Never forward an HTTP field as SQL, an identifier or a migration.
 
+## MySQL and MariaDB
+
+From `kscript-services` 0.1.0-rc.44, `database` can be a `mysql://` or `mariadb://` address with a user and a database name:
+
+```json
+{ "database": "mysql://app:PASSWORD@127.0.0.1:3306/shop" }
+```
+
+`query`, `execute`, `executeReturning`, `transaction` and `atomic` work. Migrations, `describe`, `sql.status`, `kscript/orm` and `databasePasswordFile` do not yet.
+
+- Bind with `?`, not `$1`.
+- A session uses `ANSI` mode, so `"name"` quotes a name and `||` joins text. Values that do not fit are refused, and times are UTC.
+- `executeReturning` needs MariaDB. MySQL has no `RETURNING`.
+- A statement has 5 seconds. One that takes longer ends its session on the server.
+- `BOOLEAN` columns read as booleans. Cast `DECIMAL`, dates and `JSON` to text or a number. The sum of whole numbers is a `DECIMAL`, so cast it too.
+- Without TLS a password reaches this machine only, or with `privateNetwork` a name or address of a private network. `databaseCa` means TLS that trusts that authority and no other, and checks the host name. The address takes no settings after `?`.
+
+Use a user with rights to this database only. Such a user cannot read or write files of the server.
+
 ## Writes that return rows
 
 `executeReturning` accepts one INSERT, UPDATE or DELETE with RETURNING, or a statement starting with WITH, and returns rows like `query`. It needs `kscript-services` 0.1.0-rc.8 or later. The statement runs in its own transaction, so a reported constraint, size limit or column type error rolls the write back. A timeout or lost connection can leave the outcome unknown, so use a unique operation identifier before retrying. A statement that returns no columns is rejected before it runs. SQLite rejects recursive WITH.
