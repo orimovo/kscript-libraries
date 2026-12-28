@@ -84,3 +84,13 @@ The built-in `assert(condition)` is available only in `.test.kscript` files. The
 A `hidden` or `private` value is shown as `<hidden>`. ⚠️ Any other text is shown, also a secret that you read from the environment as plain text. Give it the type `hidden string`.
 
 To ask your app for a page in a test, use [kscript/test-app](../kscript-test-app/README.md).
+
+## Mock, fake and serve
+
+| Call | Does |
+| --- | --- |
+| `test.replace(target, with)`, `test.calls(target)` | Run `with` in place of a function of your application for one case, and read its arguments |
+| `test.listen`, `test.mailServer`, `test.heard`, `test.server` | A listener, a mail server and your served site on the `--listen` address of the run |
+| `test.build`, `test.exec`, `test.cli` | Build a script, run the program, run a command of KScript |
+
+[The testing guide](https://github.com/orimovo/kscript-lang/blob/main/docs/testing.md) has the rules. These need a compiler release newer than 0.18.0.
