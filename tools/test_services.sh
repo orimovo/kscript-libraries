@@ -193,9 +193,9 @@ python3 -B tests/window.py "$cli" "$service"
 # Typed models and migrations on MariaDB, each script on an empty database.
 # `command` leaves them out of the parts, whose plan could move them away from
 # the server.
-if [[ -n "$mysql" ]]; then
+if [[ -n "${mysql:-}" ]]; then
   scripts=(tests/claim_race.py tests/migration.py tests/storage.py)
-  for entry in atomic checked claim compared dates email everyday fake fields hooks many model native queries relations search stamps tables targets where; do
+  for entry in atomic checked claim compared dates email everyday fake fields hashed hooks many model native queries relations search stamps tables targets where; do
     scripts+=("tests/storage.py --entry storage-$entry.test.kscript")
   done
   for script in "${scripts[@]}"; do
