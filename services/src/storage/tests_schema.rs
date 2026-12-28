@@ -394,3 +394,52 @@ fn a_comparison_takes_every_function_of_a_table() {
     let fields = [&base[..], &list].concat();
     assert_eq!(call(&mut db, &fields).unwrap(), ["done", "1"]);
 }
+
+#[test]
+fn only_a_function_that_is_replaced_and_a_trigger_have_bodies() {
+    let body = "CREATE OR REPLACE FUNCTION f() RETURNS int LANGUAGE sql AS $$ SELECT 1; $$";
+    for text in [body, TRIGGER, &body.to_ascii_lowercase()] {
+        assert!(super::super::step(text, &["CREATE"]).is_ok(), "{text}");
+    }
+    for text in [
+        "CREATE FUNCTION f() RETURNS int LANGUAGE sql AS $$ SELECT 1; $$",
+        "CREATE OR REPLACE VIEW v AS SELECT 1; DROP TABLE books",
+        "CREATE TABLE a (b int); DROP TABLE books",
+    ] {
+        assert_eq!(super::super::step(text, &["CREATE"]), Err(INVALID), "{text}");
+    }
+}
+
+#[test]
+#[ignore = "requires KSCRIPT_TEST_POSTGRES pointing at a disposable empty PostgreSQL database"]
+fn postgres_takes_a_function_body_from_the_operator_only() {
+    let url = std::env::var("KSCRIPT_TEST_POSTGRES").unwrap();
+    let up = [
+        "CREATE TABLE step_books (id int PRIMARY KEY, title text NOT NULL, seen int NOT NULL DEFAULT 0)",
+        "CREATE OR REPLACE FUNCTION step_seen() RETURNS trigger LANGUAGE plpgsql AS $$ \
+            BEGIN NEW.seen := 1; RETURN NEW; END; $$",
+        "CREATE TRIGGER step_added BEFORE INSERT ON step_books \
+            FOR EACH ROW EXECUTE FUNCTION step_seen()",
+    ];
+    let down = [
+        "DROP TRIGGER step_added ON step_books",
+        "DROP FUNCTION step_seen()",
+        "DROP TABLE step_books",
+    ];
+    // A second statement after the body is refused by the server.
+    let two = ["CREATE OR REPLACE FUNCTION step_one() RETURNS int LANGUAGE sql AS \
+        $$ SELECT 1; $$; CREATE TABLE step_more (a int)"];
+    let mut db = Storage::open(&url).unwrap();
+    assert!(db.call(&plan("sql.migrate", &up, &down)).is_err());
+    db.by_operator();
+    assert!(db.call(&plan("sql.migrate", &two, &["SELECT"])).is_err());
+    assert!(db.call(&plan("sql.migrate", &two, &["DROP TABLE step_more"])).is_err());
+    assert_eq!(db.call(&plan("sql.migrate", &up, &down)).unwrap(), ["1"]);
+    let add = "INSERT INTO step_books (id, title) VALUES (1, 'a')";
+    assert_eq!(call(&mut db, &["sql.execute", add, "0"]).unwrap(), ["1"]);
+    assert_eq!(
+        rows(&mut db, "SELECT seen FROM step_books"),
+        ["1", "seen", "i1"]
+    );
+    assert_eq!(db.call(&plan("sql.rollback", &up, &down)).unwrap(), ["0"]);
+}
