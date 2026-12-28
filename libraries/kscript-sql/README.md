@@ -58,7 +58,7 @@ From `kscript-services` 0.1.0-rc.46, `database` can be a `mysql://` or `mariadb:
 - Bind with `$1`, `$2` as on the others. `?` works too.
 - A backslash in quoted text is a backslash.
 - A session uses `ANSI` mode, so `"name"` quotes a name and `||` joins text. Values that do not fit are refused, and times are UTC.
-- `executeReturning` needs MariaDB. MySQL has no `RETURNING`.
+- `executeReturning` needs MariaDB, for `INSERT` and `DELETE`. MariaDB has no `UPDATE ... RETURNING`, and MySQL has no `RETURNING` at all.
 - A statement has 5 seconds. One that takes longer ends its session on the server.
 - `BOOLEAN` columns read as booleans. Cast `DECIMAL`, dates and `JSON` to text or a number. The sum of whole numbers is a `DECIMAL`, so cast it too.
 - Without TLS a password reaches this machine only, or with `privateNetwork` a name or address of a private network. `databaseCa` means TLS that trusts that authority and no other, and checks the host name. The address takes no settings after `?`.

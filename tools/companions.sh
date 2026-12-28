@@ -155,7 +155,7 @@ if [[ "$PLATFORM" == linux-x64 && ${NATIVE_MODE:-} != save ]]; then
   # as they share its database.
   if [[ -n "${KSCRIPT_TEST_MYSQL:-}" ]]; then
     "${stores[@]}" --ignored --test-threads 1 storage::mysql:: | tee target/mysql-test.log
-    grep -F "test result: ok. 5 passed" target/mysql-test.log
+    grep -F "test result: ok. 6 passed" target/mysql-test.log
   fi
   # Ubuntu's own package. The tests start a server of their own beside it.
   command -v redis-server || { sudo apt-get update -q; sudo apt-get install -y --no-install-recommends redis-server; }

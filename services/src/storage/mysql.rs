@@ -481,7 +481,7 @@ impl Driver for Session<'_> {
     }
 
     fn returning(&mut self, text: &str, args: &[Value<'_>]) -> Result<Rows> {
-        self.query(text, args)
+        timed!(self, conn, returning(conn, text, args))
     }
 
     fn schema(&mut self) -> Result<Rows> {
@@ -602,7 +602,7 @@ async fn answer(conn: &mut Conn, request: Request<'_>) -> Result<Vec<String>> {
     let affected = match request {
         Request::Query(s) => return Ok(query(conn, s.text, &s.args).await?.fields),
         Request::Returning(s) => {
-            let rows = query(conn, s.text, &s.args).await?;
+            let rows = returning(conn, s.text, &s.args).await?;
             rows.fits_script()?;
             return Ok(rows.fields);
         }
@@ -706,23 +706,42 @@ async fn execute(conn: &mut Conn, text: &str, args: &[Value<'_>]) -> Result<u64>
     Ok(conn.affected_rows())
 }
 
+/// A read. A statement without columns is refused before it runs.
 async fn query(conn: &mut Conn, text: &str, args: &[Value<'_>]) -> Result<Rows> {
+    fetch(conn, text, args, true).await
+}
+
+/// A write that yields rows. MariaDB names their columns only once it has run,
+/// so a statement without any is refused after it, and the caller takes it
+/// back.
+async fn returning(conn: &mut Conn, text: &str, args: &[Value<'_>]) -> Result<Rows> {
+    fetch(conn, text, args, false).await
+}
+
+async fn fetch(conn: &mut Conn, text: &str, args: &[Value<'_>], read: bool) -> Result<Rows> {
+    fn named(columns: &[Column]) -> Result<Rows> {
+        let names: Vec<String> = columns.iter().map(|c| c.name_str().into_owned()).collect();
+        Rows::new(names.iter().map(String::as_str))
+    }
     let (text, args) = marked(text, args)?;
     let statement = conn.prep(text.as_str()).await.map_err(error)?;
-    let columns: Vec<Column> = statement.columns().to_vec();
-    let names: Vec<String> = columns.iter().map(|c| c.name_str().into_owned()).collect();
-    // A statement without columns is refused before it runs.
-    let mut out = Rows::new(names.iter().map(String::as_str))?;
+    if read {
+        named(&statement.columns())?;
+    }
     let params = bind(statement.num_params(), &args)?;
     let mut rows = conn.exec_iter(&statement, params).await.map_err(error)?;
-    let mut failed = None;
+    let columns: Vec<Column> = rows.columns_ref().to_vec();
+    let mut out = named(&columns);
+    // The answer is read to its end whatever is wrong with it.
     while let Some(row) = rows.next().await.map_err(error)? {
-        if failed.is_none() {
-            failed = push(&mut out, &columns, row).err();
+        if let Ok(taken) = &mut out
+            && let Err(code) = push(taken, &columns, row)
+        {
+            out = Err(code);
         }
     }
     drop(rows);
-    failed.map_or(Ok(out), Err)
+    out
 }
 
 fn push(out: &mut Rows, columns: &[Column], row: Row) -> Result<()> {

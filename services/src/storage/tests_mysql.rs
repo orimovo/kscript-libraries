@@ -373,3 +373,45 @@ fn a_session_that_is_lost_is_replaced() {
     assert!(call(&mut db, &large).is_err());
     assert_eq!(call(&mut db, &one).unwrap(), ["1", "n", "i1"]);
 }
+
+#[test]
+#[ignore = "requires KSCRIPT_TEST_MYSQL pointing at a disposable database"]
+fn writes_that_return_rows_need_mariadb() {
+    let url = std::env::var("KSCRIPT_TEST_MYSQL").unwrap();
+    prepare(
+        &url,
+        &[
+            "DROP TABLE IF EXISTS ksql_back",
+            "CREATE TABLE ksql_back (id BIGINT AUTO_INCREMENT PRIMARY KEY, n VARCHAR(8) UNIQUE)",
+        ],
+    );
+    let mut db = Storage::open(&url).unwrap();
+    let insert = [
+        "sql.executeReturning",
+        "INSERT INTO ksql_back (n) VALUES ($1) RETURNING id, n",
+        "1",
+        "ta",
+    ];
+    let maria = call(
+        &mut db,
+        &["sql.query", "SELECT VERSION() LIKE '%MariaDB%' AS m", "0"],
+    )
+    .unwrap()[2]
+        .ends_with('1');
+    if maria {
+        assert_eq!(
+            call(&mut db, &insert).unwrap(),
+            ["2", "id", "n", "i1", "ta"]
+        );
+        assert_eq!(call(&mut db, &insert).unwrap_err(), "sql_constraint");
+        // Without a row to give back the write is taken back.
+        let plain = ["sql.executeReturning", "UPDATE ksql_back SET n = 'b'", "0"];
+        assert_eq!(call(&mut db, &plain).unwrap_err(), "invalid_sql");
+    } else {
+        assert_eq!(call(&mut db, &insert).unwrap_err(), "sql_syntax");
+    }
+    let held = call(&mut db, &["sql.query", "SELECT n FROM ksql_back", "0"]).unwrap();
+    assert_eq!(held.len(), if maria { 3 } else { 2 });
+    assert!(!maria || held[2] == "ta");
+    prepare(&url, &["DROP TABLE ksql_back"]);
+}
