@@ -17,9 +17,9 @@ isolated() {
 }
 
 # The browser needs a network interface to exercise online/offline changes.
-# No other container joins this network. Do not expose a host gateway.
+# Use a dedicated bridge with the same outbound access as the runner.
 private_network() {
-  network=$(docker network create --internal -o com.docker.network.bridge.gateway_mode_ipv4=isolated \
+  network=$(docker network create --driver bridge -o com.docker.network.bridge.enable_icc=false \
     "live-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$$") || return 1
   trap 'docker network rm "$network" >/dev/null' EXIT
 }

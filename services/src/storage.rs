@@ -88,7 +88,7 @@ impl Storage {
 
     /// As the host marks the provider of `kscript db`.
     #[cfg(test)]
-    fn by_operator(&mut self) {
+    pub(super) fn by_operator(&mut self) {
         match &mut self.backend {
             Backend::Sqlite(db) => db.operator = true,
             Backend::Postgres(db) => db.operator = true,
