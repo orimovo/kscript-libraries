@@ -32,7 +32,6 @@ PACKAGES = {p.name: p for tree in ("libraries", "providers") for p in (ROOT / tr
 # Make a disappeared fence or a new example that needs a fixture visible in CI.
 INVENTORY = {
     "ai": 5,
-    "alert": 0,
     "api-app": 0,
     "auth": 11,
     "backups": 1,

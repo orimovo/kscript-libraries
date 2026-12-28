@@ -1,9 +1,0 @@
-{
-  "schemaVersion": 1,
-  "name": "kscript/alert",
-  "kind": "library",
-  "version": "0.1.0",
-  "exports": { ".": "src/index.kscript" },
-  "dependencies": {"kscript/client": {"shared": true}},
-  "capabilities": []
-}

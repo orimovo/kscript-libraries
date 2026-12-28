@@ -66,7 +66,6 @@ The [notebook walkthrough](examples/notebook/README.md) builds an API with a pri
 | Live parts of a page: a component keeps its own values, runs actions, searches while you type and takes files, with no JavaScript to write | [component](libraries/kscript-component/README.md) |
 | Routing, forms, validation and server-rendered actions | [text routes](libraries/kscript-routes/README.md), [http](libraries/kscript-http/README.md), [web](libraries/kscript-web/README.md), [middleware and guards](libraries/kscript-middleware/README.md) |
 | Outbound HTTP and HTTPS | [client](libraries/kscript-client/README.md) |
-| Errors and log lines to Sentry or a webhook | [alert](libraries/kscript-alert/README.md) |
 | Deployment health checks and rollback | [release](libraries/kscript-release/README.md) |
 | Windows with menus, and apps to open with a double click | [desktop](libraries/kscript-desktop/README.md), [samples](examples/desktop/README.md) |
 
