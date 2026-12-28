@@ -245,6 +245,44 @@ fn config(path: &Path) -> Result<Config, &'static str> {
     Ok(settings)
 }
 
+/// The two mistakes of a first setup, which the program is told. A provider
+/// that only ends leaves it with no reason at all.
+fn unready(path: &Path) -> Option<&'static str> {
+    match path.symlink_metadata() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Some("settings_missing"),
+        Err(_) => None,
+        Ok(meta) => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                if meta.is_file() && meta.mode() & 0o077 != 0 {
+                    return Some("settings_open");
+                }
+            }
+            #[cfg(not(unix))]
+            let _ = meta;
+            None
+        }
+    }
+}
+
+/// Nothing is read or opened. Every request is told `why`, and nothing else.
+fn refuse(
+    mut input: impl Read,
+    mut output: impl Write,
+    why: &'static str,
+) -> Result<(), &'static str> {
+    let mut intake = flight::Intake::saying(Vec::new());
+    while let Some((fields, data)) = wire::read(&mut input)? {
+        let reply = match intake.accept(fields, data) {
+            flight::Job::Answer(reply) | flight::Job::Stop(reply) => reply,
+            _ => Err(why),
+        };
+        wire::write(&mut output, reply.map(|values| (values, None)))?;
+    }
+    Ok(())
+}
+
 impl Services {
     fn open(mut c: Config) -> Result<Self, &'static str> {
         if let Some(redis) = &mut c.redis {
@@ -815,6 +853,9 @@ fn run() -> Result<(), &'static str> {
     let path = std::env::current_exe()
         .map_err(|_| "configuration")?
         .with_file_name("kscript-services.json");
+    if !checks && let Some(why) = unready(&path) {
+        return refuse(io::stdin(), io::stdout().lock(), why);
+    }
     let mut settings = config(&path)?;
     let beside = |name| path.with_file_name(name).display().to_string();
     let state = &mut settings.state;

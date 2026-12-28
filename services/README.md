@@ -25,7 +25,7 @@ The process has no public listener. It adds a pipe round trip and a process per 
 
 Choose the matching `kscript-services-{linux,macos,windows}-{x64,arm64}` asset from the [catalogue release](https://github.com/orimovo/kscript-libraries/releases). Windows executables end in `.exe`. Verify the file against the release checksum and use the [pinned verifier](../registry/README.md) for signed catalogues. Store it in a private, administrator-controlled directory. On Unix grant the owner execute permission. Keep configuration, executable and databases outside script write grants. On Windows restrict their ACLs to the service account and administrators.
 
-Create `kscript-services.json` alongside that executable. Use a private directory, mode 0700 on Unix, and a regular file, mode 0600. Keep the database files private and separate. Start with an empty JSON object and add only what this app needs. A notebook configuration might contain these paths.
+Create `kscript-services.json` alongside that executable. Use a private directory, mode 0700 on Unix, and a regular file, mode 0600. Keep the database files private and separate. Start with an empty JSON object and add only what this app needs. From 0.1.0-rc.53 a program is told `settings_missing` when the file is not there, and on Unix `settings_open` when others can open it. `kscript-services check` says `configuration` or `permissions` for the same. A notebook configuration might contain these paths.
 
 ```json
 {
