@@ -94,3 +94,17 @@ To ask your app for a page in a test, use [kscript/test-app](../kscript-test-app
 | `test.build`, `test.exec`, `test.cli` | Build a script, run the program, run a command of KScript |
 
 [The testing guide](https://github.com/orimovo/kscript-lang/blob/main/docs/testing.md) has the rules. These need a compiler release newer than 0.18.0.
+
+## Sockets
+
+`test.socket` talks to a socket route of the site that `test.server` started. It takes a path, never an address.
+
+```kscript fragment
+let at = test.server("site.kscript")
+let chat = test.socket("/chat")
+test.send(chat, "hello")
+test.equal(test.receive(chat)?.text, "hello back")
+test.close(chat)
+```
+
+A refused socket has no `id`, and `status` says what the site answered. `receive` gives null when nothing came within `within`, 5 s unless you say.
