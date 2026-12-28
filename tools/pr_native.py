@@ -4,10 +4,13 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
+import zipfile
 
 
 def read(*args):
@@ -32,6 +35,78 @@ def key(role, platform):
     else:
         inputs.append(read("cc", "--version"))
     return "native-" + hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
+
+
+# On non-publishing CI runs only, the Apple Silicon producers can look up
+# two Preflight keys with the exact same image, SDK and cross-target.
+TEST_ROLES = {"build": "test", "window": "window-tests"}
+
+
+def ci_keys(role, platform):
+    if platform == "macos-x64" and role in TEST_ROLES.values():
+        return {"receive": "true"}
+    result = {"key": key(role, platform)}
+    if (platform == "macos-x64" and role in TEST_ROLES
+            and os.environ.get("CARGO_BUILD_TARGET") == "x86_64-apple-darwin"):
+        result["test-role"] = TEST_ROLES[role]
+        result["harness"] = key(TEST_ROLES[role], platform)
+    return result
+
+
+def receive(role, platform):
+    if platform != "macos-x64" or role not in TEST_ROLES.values() or os.environ["RUNNER_ARCH"] != "X64":
+        raise ValueError("Expected an Intel test worker")
+    token = os.environ.pop("GH_TOKEN")
+    run = int(os.environ["GITHUB_RUN_ID"])
+    name = f"intel-{role}-{int(os.environ['GITHUB_RUN_ATTEMPT'])}"
+    base = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions"
+    gh = ["gh", "api", "--hostname", "github.com", "--allow-escape-sequences"]
+    api_env = dict(os.environ, GH_TOKEN=token)
+    # A partial retry can be missing its producer. Never wait for the whole matrix.
+    deadline = time.monotonic() + 45
+    while time.monotonic() < deadline:
+        page = json.loads(subprocess.check_output(
+            gh + [f"{base}/runs/{run}/artifacts?name={name}"], timeout=10, env=api_env))
+        if page["total_count"]:
+            break
+        time.sleep(4)
+    else:
+        return False
+    item, = page["artifacts"]
+    origin = item["workflow_run"]
+    limit = 400 * 1024 * 1024
+    if (page["total_count"] != 1 or item["name"] != name or item["expired"] or origin["id"] != run
+            or origin["head_sha"] != os.environ["GITHUB_SHA"]
+            or origin["repository_id"] != origin["head_repository_id"]
+            or origin["repository_id"] != int(os.environ["GITHUB_REPOSITORY_ID"])
+            or not 0 < item["size_in_bytes"] <= limit):
+        return False
+    with tempfile.TemporaryDirectory(dir=".") as tmp:
+        root = Path(tmp)
+        path = root / "download.zip"
+        with path.open("xb") as output:
+            subprocess.run(gh + [f"{base}/artifacts/{int(item['id'])}/zip"], env=api_env,
+                           stdout=output, timeout=30, check=True)
+        with path.open("rb") as source:
+            if (path.stat().st_size != item["size_in_bytes"]
+                    or item["digest"] != "sha256:" + hashlib.file_digest(source, "sha256").hexdigest()):
+                return False
+        archive = root / "intel-harness.tar"
+        with zipfile.ZipFile(path) as bundle:
+            entry, = bundle.infolist()
+            if (entry.orig_filename != archive.name or not 0 < entry.file_size <= limit
+                    or stat.S_IFMT(entry.external_attr >> 16) not in (0, stat.S_IFREG)):
+                return False
+            with bundle.open(entry) as source, archive.open("xb") as output:
+                shutil.copyfileobj(source, output)
+        tests = files(role, platform)
+        staged = root / "tests"
+        install(archive, tests, staged)
+        if any(read("lipo", "-archs", str(staged / test)) != "x86_64" for test in tests):
+            return False
+        staged.rename("prebuilt-native")
+        print(f"Installed {name} from this workflow attempt.")
+        return True
 
 
 # Cargo runs doctests separately. Only the three libtest harnesses transfer.
@@ -144,21 +219,35 @@ if __name__ == "__main__":
     role, platform = os.environ["NATIVE_ROLE"], os.environ["PLATFORM"]
     if command == "key":
         print("key=" + key(role, platform))
+    elif command == "ci-key":
+        for name, value in ci_keys(role, platform).items():
+            print(f"{name}={value}")
+    elif command == "receive":
+        if not receive(role, platform):
+            raise SystemExit("No compatible Intel harness from this attempt")
     elif command == "compile-desktop":
         compile_desktop()
     elif command == "check-desktop":
         manifest = ["--manifest-path", "desktop/Cargo.toml"]
-        subprocess.run(["cargo", "clippy", "--locked", "--all-targets", *manifest, "--", "-D", "warnings"],
-                       check=True)
+        lint = ["cargo", "clippy", "--locked", "--all-targets", *manifest, "--", "-D", "warnings"]
         tests = ["cargo", "test", "--locked", "--no-fail-fast", *manifest]
         if os.environ.get("NATIVE_MODE") == "restored":
-            # Match Cargo's package cwd and --no-fail-fast, including doctests.
-            results = [subprocess.run([str(Path("prebuilt-native", name).resolve())], cwd="desktop").returncode
-                       for name in DESKTOP_TESTS.values()]
-            results.append(subprocess.run(tests + ["--doc"]).returncode)
+            # The prebuilt harnesses never touch Cargo's target directory.
+            # Keep them sequential for window focus while Cargo checks the source.
+            from concurrent.futures import ThreadPoolExecutor
+
+            def check_source():
+                return [subprocess.run(command).returncode for command in (lint, tests + ["--doc"])]
+
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                checked = pool.submit(check_source)
+                results = [subprocess.run([str(Path("prebuilt-native", name).resolve())], cwd="desktop").returncode
+                           for name in DESKTOP_TESTS.values()]
+                results.extend(checked.result())
             if any(results):
                 raise SystemExit("Intel desktop tests failed")
         else:
+            subprocess.run(lint, check=True)
             subprocess.run(tests, check=True)
     elif command == "compile-tests":
         compile_tests(sys.argv[2], ".exe" if platform.startswith("windows-") else "")

@@ -16,7 +16,7 @@ fi
 build=(cargo build --locked --release --manifest-path "$manifest" --target-dir target/window)
 ext=""
 if [[ "$RUNNER_OS" == Windows ]]; then ext=.exe; fi
-binary="target/window/release/kscript-desktop$ext"
+binary="target/window/${CARGO_BUILD_TARGET:+$CARGO_BUILD_TARGET/}release/kscript-desktop$ext"
 if [[ ${NATIVE_MODE:-} == restored ]]; then
   binary="prebuilt-native/kscript-desktop-$platform$ext"
   if [[ ${2:-} != --build-only ]]; then check_window; fi

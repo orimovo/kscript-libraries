@@ -23,6 +23,10 @@ build_host() {
 }
 if [[ "${2:-}" == --build-only ]]; then
   build_host
+  if [[ ${CARGO_BUILD_TARGET:-} == x86_64-apple-darwin ]]; then
+    mkdir -p toolchain/target/debug
+    cp "toolchain/target/$CARGO_BUILD_TARGET/debug/kscript" toolchain/target/debug/
+  fi
   exit 0
 fi
 case "$RUNNER_OS" in

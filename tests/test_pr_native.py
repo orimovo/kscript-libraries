@@ -1,5 +1,7 @@
 """Preflight transfers executables while native assertions stay in the gate."""
+import hashlib
 import io
+import zipfile
 import json
 import os
 from pathlib import Path
@@ -25,6 +27,117 @@ class Native(unittest.TestCase):
                 self.assertNotEqual(key, pr_native.key("test", "macos-x64"))
             read.side_effect = lambda *args: "other SDK" if args[0] == "xcrun" else "version"
             self.assertNotEqual(key, pr_native.key("test", "macos-x64"))
+
+    @unittest.skipIf(sys.platform == "win32", "Apple Silicon stand-in")
+    def test_cross_producers_stage_only_x64_outputs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            env = dict(os.environ, PLATFORM="macos-x64", RUNNER_ARCH="ARM64", RUNNER_OS="macOS",
+                       GITHUB_ENV=str(root / "env"), PATH=f"{root}:/usr/bin:/bin")
+            rustup = root / "rustup"
+            rustup.write_text('#!/bin/sh\n[ "$*" = "target add x86_64-apple-darwin" ]\n')
+            rustup.chmod(0o755)
+            def run(tool, *args):
+                subprocess.run(["bash", ROOT / "tools" / tool, *args], env=env, cwd=root, check=True, timeout=10)
+            run("intel_target.sh")
+            self.assertEqual((root / "env").read_text(), "CARGO_BUILD_TARGET=x86_64-apple-darwin\n")
+            env["CARGO_BUILD_TARGET"] = "x86_64-apple-darwin"
+            cargo = root / "cargo"
+            cargo.write_text('#!/bin/sh\n[ "$1" = build ] && [ "$CARGO_BUILD_TARGET" = x86_64-apple-darwin ]\n')
+            cargo.chmod(0o755)
+            for tool in ("services", "registry", "window", "toolchain"):
+                base = root / ("toolchain/target" if tool == "toolchain" else f"target/{tool}")
+                profile = "debug" if tool == "toolchain" else "release"
+                name = {"window": "kscript-desktop", "toolchain": "kscript"}.get(tool, "kscript-" + tool)
+                for target, content in [("", "arm"), ("x86_64-apple-darwin", "intel")]:
+                    path = base / target / profile / name
+                    path.parent.mkdir(parents=True)
+                    path.write_text(content)
+            run("companions.sh", "build")
+            run("window_program.sh", "macos-x64", "--build-only")
+            run("test_windows.sh", "macos-x64", "--build-only")
+            for tool in ("services", "registry", "desktop"):
+                self.assertEqual((root / f"target-artifacts/kscript-{tool}-macos-x64").read_text(), "intel")
+            self.assertEqual((root / "toolchain/target/debug/kscript").read_text(), "intel")
+
+    def test_cross_harness_keys_bind_owner_and_target(self):
+        with patch.object(pr_native, "read", return_value="version"), patch.dict(os.environ, clear=True):
+            native = pr_native.ci_keys("build", "macos-x64")
+            self.assertEqual(set(native), {"key"})
+            os.environ["CARGO_BUILD_TARGET"] = "x86_64-apple-darwin"
+            for owner, test in (("build", "test"), ("window", "window-tests")):
+                keys = pr_native.ci_keys(owner, "macos-x64")
+                self.assertEqual(keys["test-role"], test)
+                self.assertEqual(keys["harness"], pr_native.key(test, "macos-x64"))
+                self.assertNotEqual(keys["harness"], keys["key"])
+                self.assertNotEqual(keys["key"], native["key"])
+                self.assertEqual(pr_native.ci_keys(test, "macos-x64"), {"receive": "true"})
+            self.assertEqual(set(pr_native.ci_keys("test", "linux-x64")), {"key"})
+
+    def test_intel_handoff_is_attempt_scoped_complete_and_x64_only(self):
+        env = dict(GITHUB_RUN_ID="70", GITHUB_RUN_ATTEMPT="3", GITHUB_REPOSITORY="example/repo", RUNNER_ARCH="X64",
+                   GITHUB_SHA="head", GITHUB_REPOSITORY_ID="5", GH_TOKEN="fixture")
+        for role in ("test", "window-tests"):
+            tests = pr_native.files(role, "macos-x64")
+            def metadata(command, **kwargs):
+                self.assertEqual(command[-1], f"repos/example/repo/actions/runs/70/artifacts?name=intel-{role}-3")
+                self.assertEqual(kwargs["env"]["GH_TOKEN"], "fixture")
+                origin = dict(id=69 if case == "run" else 70, head_sha="head", repository_id=5, head_repository_id=5)
+                digest = "sha256:" + hashlib.sha256(data).hexdigest()
+                item = dict(id=9, name=f"intel-{role}-2" if case == "attempt" else f"intel-{role}-3",
+                            digest="other" if case == "digest" else digest, expired=False, workflow_run=origin,
+                            size_in_bytes=len(data) + int(case == "size"))
+                return json.dumps(dict(total_count=1, artifacts=[item]))
+            def download(command, **kwargs):
+                self.assertEqual(command[-1], "repos/example/repo/actions/artifacts/9/zip")
+                self.assertEqual(kwargs["env"]["GH_TOKEN"], "fixture")
+                kwargs["stdout"].write(data)
+            def arch(*args):
+                self.assertNotIn("GH_TOKEN", os.environ)
+                return "arm64" if case == "wrong arch" else "x86_64"
+            for case in ("ok", "run", "attempt", "digest", "size", "miss", "partial", "wrong arch"):
+                tar, outer = io.BytesIO(), io.BytesIO()
+                with tarfile.open(fileobj=tar, mode="w") as archive:
+                    for test in tests[:-1] if case == "partial" else tests:
+                        item = tarfile.TarInfo(test)
+                        item.size = 1
+                        archive.addfile(item, io.BytesIO(b"x"))
+                with zipfile.ZipFile(outer, "w") as bundle:
+                    bundle.writestr("intel-harness.miss" if case == "miss" else "intel-harness.tar", tar.getvalue())
+                data = outer.getvalue()
+                with self.subTest(role=role, case=case), tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, env), \
+                        patch.object(pr_native.subprocess, "check_output", side_effect=metadata), \
+                        patch.object(pr_native.subprocess, "run", side_effect=download), \
+                        patch.object(pr_native, "read", side_effect=arch):
+                    cwd = Path.cwd()
+                    os.chdir(tmp)
+                    try:
+                        if case == "partial":
+                            with self.assertRaises(ValueError):
+                                pr_native.receive(role, "macos-x64")
+                        else:
+                            self.assertEqual(pr_native.receive(role, "macos-x64"), case == "ok")
+                        dest = Path("prebuilt-native")
+                        self.assertEqual(dest.exists(), case == "ok")
+                        if case == "ok":
+                            self.assertCountEqual([f.name for f in dest.iterdir()], tests)
+                    finally:
+                        os.chdir(cwd)
+        with patch.dict(os.environ, env), patch.object(pr_native.time, "monotonic", side_effect=[0, 46]):
+            self.assertFalse(pr_native.receive("test", "macos-x64"))
+        with self.assertRaises(ValueError):
+            pr_native.receive("build", "macos-x64")
+
+    def test_cross_harnesses_are_sent_before_optional_program_builds(self):
+        source = (ROOT / ".github/workflows/prebuild.yml").read_text()
+        self.assertIn("matrix.platform == 'macos-x64' && 'macos-15' || matrix.os", source)
+        workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
+        self.assertIn("intel-${{ steps.native-key.outputs.test-role }}-${{ github.run_attempt }}", workflow)
+        companions = workflow.split("\n  companions:\n")[1].split("\n  host:\n")[0]
+        self.assertLess(companions.index("&harness-send"), companions.index("*native-reuse"))
+        window = workflow.split("\n  desktop-intel-window:\n")[1].split("\n  desktop-intel-tests:\n")[0]
+        self.assertLess(window.index("*harness-send"), window.index("*window-build"))
+        self.assertIn("steps.native-key.outputs.receive == 'true'", workflow)
 
     def test_new_targets_cannot_be_silently_omitted(self):
         target = dict(name="kscript-services", kind=["bin"])
@@ -76,14 +189,16 @@ class Native(unittest.TestCase):
                                         cwd=root, env=env, capture_output=True, timeout=10)
                 self.assertEqual(result.returncode == 0, fail in ("", "local"))
                 ran = (root / "ran").read_text().splitlines()
-                self.assertIn("clippy --locked --all-targets", ran[0])
+                cargo_runs = [line for line in ran if line not in tools]
+                self.assertEqual(len(cargo_runs), 2)
+                self.assertIn("clippy --locked --all-targets", cargo_runs[0])
                 if fail == "local":
                     self.assertEqual(len(ran), 2)
                     self.assertIn("test --locked --no-fail-fast", ran[1])
                     self.assertNotIn("--doc", ran[1])
-                elif fail != "clippy":
-                    self.assertEqual(ran[1:-1], tools)
-                    self.assertIn("--doc", ran[-1])
+                else:
+                    self.assertEqual([line for line in ran if line in tools], tools)
+                    self.assertIn("--doc", cargo_runs[1])
                 (root / "ran").unlink()
 
     def test_install_is_complete_or_absent(self):

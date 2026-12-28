@@ -39,6 +39,16 @@ class Hosts(unittest.TestCase):
         with patch.dict(os.environ, RUSTFLAGS="-C target-cpu=native"):
             self.assertNotEqual(key(), before)
 
+    def test_intel_desktop_key_distinguishes_apple_silicon_builds_and_sdk(self):
+        def key(sdk):
+            with patch.object(pr_host.subprocess, "check_output", side_effect=[b"sha", b"rustc", b"cargo", b"xcode", sdk]):
+                return pr_host.compiler_key("desktop")
+        with patch.dict(os.environ, clear=True):
+            native = key(b"1")
+            os.environ["CARGO_BUILD_TARGET"] = "x86_64-apple-darwin"
+            self.assertNotEqual(native, key(b"1"))
+            self.assertNotEqual(key(b"1"), key(b"2"))
+
     def test_every_profile_requires_exactly_its_executables(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -139,6 +149,10 @@ class Hosts(unittest.TestCase):
                      "run: cargo build --locked --release --features host,"):
             line, = [s.strip() for s in package.splitlines() if step in s]
             self.assertEqual(full.count(line), 1)
+        self.assertIn("run-name: Scurry PR ${{ github.event.pull_request.number }} at ${{ github.sha }}", source)
+        self.assertEqual(full.count("preflight-merged: true"), 1)
+        self.assertIn("preflight-merged: true", full.split("      - &reuse-host")[1].split("      - &install-host")[0])
+        self.assertNotIn("preflight-merged:", full.split("  host:\n")[0])
         self.assertIn("preflight: save", source)
         self.assertIn("preflight: restore", full)
         self.assertIn("github.ref != 'refs/heads/main' && inputs.compiler == '' && !inputs.stable_editor", full)
