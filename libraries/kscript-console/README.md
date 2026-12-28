@@ -27,6 +27,7 @@ terminal.print(console.table(products, columns: ["name", "stock", "price"], titl
 | `titles: {name: "Product"}` | Other headings. For rows that are lists, a list: `titles: ["x", "y"]` |
 | `align: {stock: "center"}` | `left`, `center` or `right`. Numbers and money stand to the right without it. A row that is a list has the columns `"0"`, `"1"` |
 | `borders: false` | Two spaces between columns, no lines |
+| `width: terminal.width()` | The widest columns are cut, with `…`, until the table fits |
 
 - A field that a record keeps `hidden` has no column.
 - A line end in a cell is a space, and no cell can move the cursor or change a colour.
