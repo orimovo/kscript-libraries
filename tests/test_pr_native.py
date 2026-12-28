@@ -42,6 +42,11 @@ class Native(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         intel_cache.prepare("window", "key")
                     change.assert_not_called()
+                with patch.object(Path, "lstat", return_value=SimpleNamespace(st_mode=stat.S_IFREG, st_nlink=2)), \
+                        patch.object(os, "utime") as change:
+                    with self.assertRaises(ValueError):
+                        intel_cache.prepare("window", "key")
+                    change.assert_not_called()
 
     def test_companion_producers_and_consumers_pair_every_profile(self):
         prebuild = PACKAGE.split("\n  native:\n")[1]
