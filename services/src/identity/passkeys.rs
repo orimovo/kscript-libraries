@@ -672,14 +672,22 @@ impl Identity {
         let account = subject(&self.db, owner)?;
         self.spend(Use::Confirm, secret, &account, &answer.challenge()?)?;
         let place = self.passkeys()?.place.clone();
+        if self.db.kept().is_some() {
+            self.change(|tx| {
+                let user = accounts::signed_in(tx, secret)?;
+                present(tx, &place, &answer, Some(user))?;
+                Ok((vec![], recovery::cancel(tx, user)?))
+            })?;
+            // The new secret is made once the write lock is free.
+            let next = token()?;
+            let kept = self.db.kept().ok_or("storage")?;
+            let left = kept.rotate(secret, &next, true)?.ok_or("credentials")?;
+            return Ok(vec![next, left.to_string()]);
+        }
         self.change(|tx| {
             let user = accounts::signed_in(tx, secret)?;
             present(tx, &place, &answer, Some(user))?;
             let next = token()?;
-            if let Some(kept) = tx.kept() {
-                let left = kept.rotate(secret, &next, true)?.ok_or("credentials")?;
-                return Ok((vec![next, left.to_string()], recovery::cancel(tx, user)?));
-            }
             let left: i64 = tx
                 .query_row(
                     "UPDATE browsers SET digest=?1,passkey_at=unixepoch('subsec') WHERE digest=?2

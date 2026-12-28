@@ -767,6 +767,11 @@ impl Identity {
                 private: place.private,
             };
             db.keep_sessions(kept::Kept::open(server, place.name.as_deref())?);
+            // Sessions that are rows of the store end here: they would count
+            // again, unchanged, if the setting were taken away.
+            for sql in ["DELETE FROM sessions", "DELETE FROM browsers"] {
+                db.execute(sql, []).map_err(|_| "storage")?;
+            }
         }
         Ok(Self {
             guests: guests::Guests::open(&db)?,
@@ -910,7 +915,19 @@ impl Identity {
         Ok(self)
     }
 
+    /// Before each request. A form post also reads its session here, so that
+    /// Redis need not be asked again under the write lock.
+    fn fresh(&self, browser: Option<&str>) {
+        if let Some(kept) = self.db.kept() {
+            kept.fresh();
+            if let Some(secret) = browser {
+                let _ = kept.visit(&self.db, secret);
+            }
+        }
+    }
+
     pub fn call(&mut self, fields: &[String]) -> Reply {
+        self.fresh(None);
         match fields {
             [op, email, password, profile @ ..] if op == "auth.register" => {
                 let created = self.register(email, password, accounts::profile(profile)?, None)?;
@@ -959,6 +976,7 @@ impl Identity {
                 ) =>
             {
                 proof(secret, submitted)?;
+                self.fresh(Some(secret));
                 match (op.as_str(), args) {
                     ("auth.browserPost", version) => {
                         let full = full(version)?;
@@ -1731,10 +1749,18 @@ fn revoke(
         params![user, token()?],
     )
     .map_err(|_| "storage")?;
-    if let Some(kept) = db.kept() {
+    if db.kept().is_some() {
+        let subject: String = db
+            .query_row("SELECT subject FROM users WHERE id=?1", [user], |row| {
+                row.get(0)
+            })
+            .map_err(|_| "storage")?;
         // Only to free what they hold, so a server that is away ends nothing
         // later than now.
-        let _ = kept.forget_user(user);
+        db.later(move |kept| {
+            let _ = kept.forget_user(&subject);
+            Ok(())
+        })?;
     }
     codes::drop_all(db, user)
 }

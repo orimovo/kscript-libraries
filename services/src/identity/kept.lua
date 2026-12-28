@@ -15,16 +15,16 @@ local function whole(number) return string.format('%.0f', number) end
 local function field(name) return call('HGET', key, name) end
 
 -- The keys that one account has, by their end, so that they can go with it.
-local function list(user, name, ends)
-  local set = base .. 'u:' .. user
+local function list(subject, name, ends)
+  local set = base .. 'u:' .. subject
   call('ZREMRANGEBYSCORE', set, '-inf', whole(now))
   call('ZADD', set, whole(ends), name)
   local last = call('ZRANGE', set, -1, -1, 'WITHSCORES')
   call('PEXPIREAT', set, last[2])
 end
 
-local function unlist(user, name)
-  if user then call('ZREM', base .. 'u:' .. user, name) end
+local function unlist(subject, name)
+  if subject then call('ZREM', base .. 'u:' .. subject, name) end
 end
 
 local function name(full) return string.sub(full, #base + 1) end
@@ -56,7 +56,7 @@ if op == 'bearer' then
   local at = now + tonumber(ARGV[5]) * 1000
   call('HSET', key, 'user', ARGV[2], 'subject', ARGV[3], 'mark', ARGV[4], 'expires', whole(at))
   call('PEXPIREAT', key, whole(at))
-  list(ARGV[2], name(key), at)
+  list(ARGV[3], name(key), at)
   return { '', whole(at) }
 end
 
@@ -71,7 +71,7 @@ if op == 'visit' then
     call('HSET', key, 'seen', whole(now))
     local at = ends(expires, idle)
     call('PEXPIREAT', key, whole(at))
-    list(found[1], name(key), expires)
+    list(found[2], name(key), expires)
   end
   return { '', found[1] or '', found[2] or '', found[3] or '', found[4],
     found[7] or '', found[8] or '', found[9] or '', whole(now) }
@@ -92,7 +92,7 @@ if op == 'open' then
   if idle > 0 then call('HSET', key, 'seen', whole(now)) end
   if ARGV[8] == '1' then call('HSET', key, 'passkey', whole(now)) end
   call('PEXPIREAT', key, whole(ends(expires, idle)))
-  list(ARGV[2], name(key), expires)
+  list(ARGV[3], name(key), expires)
   return { '' }
 end
 
@@ -100,11 +100,11 @@ if op == 'rotate' then
   -- KEYS: meta, the old session, the new one
   -- passkey or 0
   if not signed() then return { '', '0' } end
-  local user, expires = field('user'), tonumber(field('expires'))
+  local subject, expires = field('subject'), tonumber(field('expires'))
   call('RENAME', key, KEYS[3])
   if ARGV[2] == '1' then call('HSET', KEYS[3], 'passkey', whole(now)) end
-  unlist(user, name(key))
-  list(user, name(KEYS[3]), expires)
+  unlist(subject, name(key))
+  list(subject, name(KEYS[3]), expires)
   return { '', whole(math.max(1, math.floor((expires - now) / 1000))) }
 end
 
@@ -123,9 +123,9 @@ end
 
 if op == 'drop' then
   -- KEYS: meta, the session, the guests
-  local user = field('user')
+  local subject = field('subject')
   local gone = call('DEL', key)
-  unlist(user, name(key))
+  unlist(subject, name(key))
   call('ZREM', KEYS[3], name(key))
   return { '', whole(gone) }
 end

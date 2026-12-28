@@ -943,6 +943,34 @@ fn a_server_store_of_an_earlier_version_gains_the_new_columns() {
     auth.call(&args(&["auth.login", EMAIL, PASSWORD, "60"])).unwrap();
 }
 
+#[test]
+fn a_session_server_that_hangs_stops_no_write_of_anybody() {
+    use std::time::Instant;
+    // It takes a connection and never says a word.
+    let hanging = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let temp = Temp::new();
+    let path = temp.path("identity.db");
+    let mut others = Identity::open(&path, Default::default()).unwrap();
+    others
+        .call(&args(&["auth.register", EMAIL, PASSWORD]))
+        .unwrap();
+    let mut place = super::testing::place(&path);
+    place.sessions = Some(format!("redis://{}", hanging.local_addr().unwrap()));
+    let mut auth = Identity::open_at(place, Default::default()).unwrap();
+    let signing = thread::spawn(move || {
+        let login = args(&["auth.login", EMAIL, PASSWORD, "60"]);
+        auth.call(&login)
+    });
+    // Long enough for the sign-in to be waiting for its session.
+    thread::sleep(Duration::from_millis(1500));
+    let start = Instant::now();
+    others
+        .call(&args(&["auth.register", "sam@example.test", PASSWORD]))
+        .unwrap();
+    assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+    assert_eq!(signing.join().unwrap(), Err("storage"));
+}
+
 #[cfg(test)]
 #[path = "kept_sessions.rs"]
 mod kept_sessions;

@@ -267,7 +267,12 @@ pub(crate) struct Db {
     /// Where sessions are, when the settings name a Redis server for them.
     /// Without it they are rows of the store.
     kept: Option<Box<Kept>>,
+    /// What waits until the write lock is free: see `later`.
+    later: RefCell<Vec<Job>>,
+    writing: Cell<bool>,
 }
+
+type Job = Box<dyn FnOnce(&Kept) -> std::result::Result<(), &'static str> + Send>;
 
 enum Kind {
     File(Connection),
@@ -287,6 +292,8 @@ impl From<Connection> for Db {
         Self {
             kind: Kind::File(connection),
             kept: None,
+            later: RefCell::default(),
+            writing: Cell::new(false),
         }
     }
 }
@@ -464,6 +471,8 @@ impl Db {
         })?;
         Ok(Self {
             kept: None,
+            later: RefCell::default(),
+            writing: Cell::new(false),
             kind: Kind::Server {
             state: Box::new(RefCell::new(Postgres {
                 target,
@@ -479,6 +488,31 @@ impl Db {
 
     pub(crate) fn keep_sessions(&mut self, kept: Kept) {
         self.kept = Some(Box::new(kept));
+    }
+
+    /// Does `job` in Redis, after the write lock is free: a server that hangs
+    /// must not stop the writes of everybody. In a transaction that is when it
+    /// is kept, and never if it is not.
+    pub(crate) fn later(
+        &self,
+        job: impl FnOnce(&Kept) -> std::result::Result<(), &'static str> + Send + 'static,
+    ) -> std::result::Result<(), &'static str> {
+        let Some(kept) = self.kept() else {
+            return Ok(());
+        };
+        if self.writing.get() {
+            self.later.borrow_mut().push(Box::new(job));
+            return Ok(());
+        }
+        job(kept)
+    }
+
+    /// Marks the write lock as held, so that Redis gets little time.
+    fn locked(&self, held: bool) {
+        self.writing.set(held);
+        if let Some(kept) = self.kept() {
+            kept.held(held);
+        }
     }
 
     pub(crate) fn kept(&self) -> Option<&Kept> {
@@ -613,6 +647,9 @@ impl Db {
                 failed.set(false);
             }
         }
+        if write {
+            self.locked(true);
+        }
         Ok(Tx {
             db: self,
             done: false,
@@ -653,7 +690,21 @@ impl Db {
         Ok(value)
     }
 
+    /// Ends the transaction, and then does what waited for it.
     fn end(&self, keep: bool) -> Result<()> {
+        let ended = self.close(keep);
+        self.locked(false);
+        let jobs = self.later.take();
+        ended?;
+        if let Some(kept) = self.kept().filter(|_| keep) {
+            for job in jobs {
+                job(kept).map_err(|_| Error::Failed)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn close(&self, keep: bool) -> Result<()> {
         match &self.kind {
             Kind::File(connection) => {
                 let ended = connection

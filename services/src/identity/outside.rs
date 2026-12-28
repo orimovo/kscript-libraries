@@ -67,6 +67,11 @@ impl Identity {
         if !oidc.accounts() {
             return Err("denied");
         }
+        self.fresh(match fields {
+            [op, _, _, _, _, browser, ..] if op == "oidc.signIn" => Some(browser),
+            [_, browser, ..] => Some(browser),
+            _ => None,
+        });
         match fields {
             [op, login, state, code, error, browser, ttl, idle] if op == "oidc.signIn" => {
                 let life = [ttl.clone(), idle.clone(), "v2".to_owned()];

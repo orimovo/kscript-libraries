@@ -453,9 +453,9 @@ pub(super) fn open_browser(
 
 /// Removes what a browser holds, whoever it is.
 pub(super) fn drop_browser(db: &Db, secret: &str) -> Result<(), &'static str> {
-    if let Some(kept) = db.kept() {
-        kept.drop_browser(secret)?;
-        return Ok(());
+    if db.kept().is_some() {
+        let secret = secret.to_owned();
+        return db.later(move |kept| kept.drop_browser(&secret).map(drop));
     }
     db.execute("DELETE FROM browsers WHERE digest=?1", [digest(secret)])
         .map(|_| ())

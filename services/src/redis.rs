@@ -465,6 +465,11 @@ impl Redis {
         self.until = since + WHOLE;
     }
 
+    /// For one that may not take as long as the others.
+    pub(crate) fn begin_within(&mut self, most: Duration) {
+        self.until = Instant::now() + most.min(WHOLE);
+    }
+
     /// True while there is time for another step of a long operation.
     pub(crate) fn early(&self) -> bool {
         self.until.saturating_duration_since(Instant::now()) > WHOLE / 2
@@ -722,6 +727,10 @@ impl Tables {
 
     pub(crate) fn begin_at(&mut self, since: Instant) {
         self.redis.begin_at(since);
+    }
+
+    pub(crate) fn begin_within(&mut self, most: Duration) {
+        self.redis.begin_within(most);
     }
 
     pub(crate) fn early(&self) -> bool {
