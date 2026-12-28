@@ -627,6 +627,12 @@ export fn files(request: http.Request, rest: string): Files {
     return {prefix: rest == "" ? request.path + "/" : sent->slice(0, sent.length - rest->split("/").length)->join("/") + "/"}
 }
 
+/// The page of a folder below `--public` that this path names, with `[id].html`
+/// for any value: `get("/:path*", page)` with
+/// `fn page(request: http.Request): routes.Files => routes.pages(request)`.
+/// See `http.servePage`.
+export fn pages(request: http.Request, folder: string = ""): Files => {prefix: "pages:" + folder}
+
 /// A handler returning `Files` sends the file itself, with the headers that
 /// `after:` adds.
 @internal
@@ -664,6 +670,9 @@ export fn send(self: Scope, answer: web.Response): bool {
         // While files need no route, only `finish` names one. A handler or an
         // `after:` that does would guard a file with an open second address.
         if autoFiles() and (self.selected or not (asset in ["/", "/static/"])) => throw RouteContract "Answer with routes.files to send a file of the --public folder"
+        if asset->startsWith("pages:") {
+            return http.servePage(request, asset->slice(6), headers: headers, cookies: cookies) or http.respond(request, http.notFound, headers: headers)
+        }
         // The adapter sends its own 404, and nothing for a path outside the prefix.
         return http.serveFile(request, asset, headers: headers, cookies: cookies) or http.respond(request, http.notFound, headers: headers)
     }

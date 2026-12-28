@@ -306,3 +306,6 @@ For browser authentication, pass the session helper's entire cookie value as `se
 | Show your page when something fails | `"http": {"errorPage": "errors/500.html"}` in kscript.json. It is read when the program is compiled, up to 64KB. It may load styles and pictures of the site, and runs no script |
 | Let browsers keep a public file for a year | `http.assetUrl("site.css")` gives `/static/site.css?v=…` |
 | Cache an answer for one person | `->withHeader("Cache-Control", "private, max-age=60")` needs no declaring |
+
+`http.servePage(request, "site/")` serves a folder of pages below `--public`: `/about` is `site/about.html` and `/people/7` is `site/people/[id].html`. In routes, return `routes.pages(request, "site/")` from a `get("/:path*", …)`.
+

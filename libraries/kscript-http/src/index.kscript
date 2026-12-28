@@ -1182,6 +1182,41 @@ export fn serveFile(request: Request, prefix: string = "/static/", headers?: map
     return true
 }
 
+// The files that can answer a path, the plainest first: the page of this name,
+// the index of this folder, then the same with one part taken by `[id]`.
+fn pageNames(path: string): list<string> {
+    let rest = path->slice(1)
+    if rest == "" { return ["index.html"] }
+    let parts = rest->split("/")
+    if parts.length > 8 or "" in parts or "." in parts or ".." in parts { return [] }
+    var names = [rest + ".html", rest + "/index.html"]
+    for back in 0..parts.length {
+        let at = parts.length - 1 - back
+        var other: list<string> = []
+        for i in 0..parts.length { other = other->push(i == at ? "[id]" : parts[i]) }
+        let name = other->join("/")
+        names = names->push(name + ".html")->push(name + "/index.html")
+    }
+    return names
+}
+
+/// Serves GET and HEAD from a folder of pages below the `--public` grant:
+/// `/about` is `about.html`, `/people` is `people/index.html`, and `/people/7`
+/// is `people/[id].html` when there is no `people/7.html`. A page reads the
+/// value from its own address. `folder` is empty or ends with a slash. Returns
+/// false, sending nothing, when no page answers.
+export fn servePage(request: Request, folder: string = "", headers?: map, cookies?: list<Cookie>): bool {
+    if folder != "" and not folder->endsWith("/") => throw HttpRoute "A folder of pages ends with a slash"
+    if request.status != ok or not (request.method in [Method.GET, Method.HEAD]) => return false
+    for name in pageNames(request.path) {
+        if hostFileInfo(folder + name) != null {
+            let found: Request = request->set("path", "/" + folder + name)
+            return serveFile(found, "/", headers: headers, cookies: cookies)
+        }
+    }
+    return false
+}
+
 // Existing one-shot HTML pages can keep their original call.
 export fn send(status: int, html: string = ""): bool {
     return respond(rejected(ok, Method.GET), status, status == ok ? html : "", "text/html", "GET")
