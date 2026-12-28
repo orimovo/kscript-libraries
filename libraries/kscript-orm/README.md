@@ -666,6 +666,8 @@ It is stored in the columns `target_type` and `target_id`. ⚠️ One column can
 | `page(20)`, `orm.relatedRows` | `rows(20)`. Gone: a relation has no such limit |
 | `orm.model("books", {…})->find(7)` | An `orm Book { … }` block. `orm.model` only has `schema` |
 
+MySQL and MariaDB are not supported: `kscript-services` has no driver for them.
+
 Tested on SQLite and PostgreSQL 17 with `python3 -B tests/storage.py KSCRIPT SERVICES --entry storage-NAME.test.kscript` for `everyday`, `where`, `relations`, `many`, `targets`, `tables`, `model`, `plans`, `queries`, `fields`, `search` and `fake`. `python3 -B tests/orm_queries.py KSCRIPT SERVICES` counts the queries.
 
 ## MySQL and MariaDB
