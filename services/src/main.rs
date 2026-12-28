@@ -8,6 +8,7 @@ mod client;
 mod desktop;
 mod flight;
 mod identity;
+mod idp;
 mod jobs;
 #[cfg(test)]
 mod lab;
