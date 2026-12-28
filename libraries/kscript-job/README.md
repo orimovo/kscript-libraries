@@ -158,6 +158,19 @@ for turn in 0..2 { let outcome = worker(queue: Media, jobs: [Resize, Publish], m
 | `job.current()` | `id`, `attempt`, `attempts` and `queue`, or null outside a worker. Needs `kscript-services` 0.1.0-rc.34. A test that calls `->handle` of such a job runs with `--service local`, else `KS_GRANT` |
 | `return job.giveUp("card declined")` | The job fails for good at once, with [this text](../kscript-queue/README.md#give-up-at-once). Needs `kscript-services` 0.1.0-rc.34 to keep its ID and key |
 
+## A time limit, and what to do when a job fails for good
+
+```kscript fragment
+job Fetch(queues: [Reading], timeout: 30s) {
+    address: string
+
+    fn handle(item: Fetch): bool => item.address != ""
+    fn failed(item: Fetch, why: queue.Reason) { echo "gave up on {item.address}: {why.code}" }
+}
+```
+
+`kscript worker` and a built worker stop an attempt that takes longer than `timeout`. It counts as a failed try with the reason `timeout`. The time is shorter than the `lease` of each queue of the job. `failed` runs once when the job has failed for good, after the worker has settled it. It has no time limit of its own. Both need the KScript release after 0.18.0, and an older one does neither, without an error. A `worker` block and `--jobs now` do neither.
+
 ## See what the code queued
 
 Let the code return prepared jobs and send them in one place. A test then reads them and nothing runs.

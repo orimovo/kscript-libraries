@@ -119,12 +119,17 @@ fn sent(prompt: string, system: string, messages: list<Message>?, using: string,
     if timeout < 1s or timeout > 15m => fault("input", "Expected a timeout from 1s to 15m")
     if retries < 0 or retries > 5 => fault("input", "Expected 0 to 5 retries")
     let said = (messages ?? [])->map(fn(message) => {role: "{message.role}", content: message.content})
+    let all = said->push({role: "user", content: prompt})
     let request = {
-        system: system, messages: said->push({role: "user", content: prompt}), maxTokens: maxTokens, model: model,
+        system: system, messages: all, maxTokens: maxTokens, model: model,
         tools: (tools ?? [])->map(formed), shape: shape == null ? null : formed(shape)
     }
     let text = request->toJson()
     if service.byteLength(text) > 900000 => fault("input", reason("input"))
+    offered({
+        entry: using, model: model, system: system, messages: all,
+        tools: (tools ?? [])->map(fn(tool) => tool.name), shape: shape?.name
+    })
     return called(["ai.start", using, "{(timeout / 1ms)->floor()}", "{retries}", text])[1]
 }
 
@@ -164,14 +169,17 @@ fn stepped(task: Task, tools: list<Spec>, maxSteps: int, millis: int): Answer? {
         fault("steps", reason("steps"), partial: step.text)
     }
     var fields: list<string> = ["ai.continue", task]
+    var returned: list<Said> = []
     for call in step.calls {
         let done = performed(call, tools)
         fields = fields->push(call.id)->push(done.text)->push(done.failed ? "true" : "false")
+        returned = returned->push({role: "tool", content: done.text})
     }
     if fields->map(fn(text) => service.byteLength(text))->sum() > 900000 {
         cancel(task)
         fault("input", "The tools returned more than 900,000 bytes")
     }
+    offered({entry: "", model: "", system: "", messages: returned, tools: tools->map(fn(tool) => tool.name), shape: null})
     let next = called(fields)
     return null
 }
@@ -422,14 +430,32 @@ fn planned(): string => "kscript/ai"
     assert(ai.asked()[0].messages[0].content->contains("drink"))
 }
 export fn fake(answers: list) {
-    let script = answers->map(fn(answer) {
-        if answer->type() == "string" { return {text: answer} }
-        if answer->type() != "map" { fault("input", "Expected text, fields, or one of says, gives, calls and fails") }
-        return answer->has(planned()) ? answer[planned()] : {shape: answer}
-    })
+    let script = answers->map(entry)
     let text = script->toJson()
     if service.byteLength(text) > 900000 => fault("input", "Expected answers of up to 900,000 bytes")
     let done = called(["ai.fake", "script", text])
+}
+
+// One answer of `fake` as the provider reads it.
+fn entry(answer: any): map {
+    if answer->type() == "string" { return {text: answer} }
+    if answer->type() != "map" { fault("input", "Expected text, fields, or one of says, gives, calls and fails") }
+    return answer->has(planned()) ? answer[planned()] : {shape: answer}
+}
+
+/// For a test that works an answer out. Replace it, and every question asks it first:
+/// `test.replace(ai.answers, fn(asked: ai.Asked): any => "Tea")`. It returns what one place in the
+/// list of `fake` takes, or null to leave the question to that list. After a tool ran, it is asked
+/// again, with what the tools returned as the messages. `test.calls(ai.answers)` keeps what it was
+/// given. It answers for the program of the test only, and needs a KScript newer than 0.18.0.
+export fn answers(asked: Asked): any => null
+
+fn offered(asked: Asked) {
+    let answer: any = answers(asked)
+    if answer == null => return
+    let text = entry(answer)->toJson()
+    if service.byteLength(text) > 900000 => fault("input", "Expected answers of up to 900,000 bytes")
+    let done = called(["ai.fake", "add", text])
 }
 
 fn plan(answer: map, when: string): map {

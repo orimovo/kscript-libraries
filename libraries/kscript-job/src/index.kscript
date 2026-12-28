@@ -10,7 +10,7 @@ export interface FieldType { name: string, nullable: bool, refinement: string?, 
 export interface Topic { name: string, fields: map }
 /// A declared job: its name, the queues it may run on, plus the declared field names.
 /// `topic` is the event that it listens to.
-export interface Spec { name: string, queues: list<store.Queue>, fields: map, topic: Topic? }
+export interface Spec { name: string, queues: list<store.Queue>, fields: map, topic: Topic?, timeout: duration? }
 /// A job recorded by `fake()` instead of reaching a queue.
 export interface Dispatched { name: string, queue: slug, payload: string, delaySeconds: int }
 export interface Fake { dispatched: list }
@@ -24,14 +24,24 @@ export const maxPayload: int = 8000
 /// declares the job, the record type `SendDigest` and the queues it may run on. The list holds
 /// one to sixteen distinct queue blocks. The first is the default for `dispatch`. `on:` makes
 /// the job a listener of an event of `kscript/event`.
-export fn block(name: string, queues: list<store.Queue>, on: Topic? = null): Spec {
+///
+/// `timeout: 30s` stops an attempt of `kscript worker`, or of a built worker, that takes longer,
+/// and counts it as a failed try. It is shorter than the `lease` of each queue, so no other worker
+/// starts the job meanwhile. A `worker` block and `--jobs now` run without the limit. It needs
+/// the KScript release after 0.18.0: an older one does not stop the job.
+///
+/// A job may declare `fn failed(item: Name, why: queue.Reason)`. The worker calls it once when the
+/// job has failed for good, after it has settled the job. It needs the same release.
+export fn block(name: string, queues: list<store.Queue>, on: Topic? = null, timeout: duration? = null): Spec {
     if queues.length == 0 or queues.length > 16 => throw JobError "A job lists one to sixteen queues"
     var seen = []
     for each in queues {
         if seen->contains(each.name) => throw JobError "A job lists each queue once"
+        if timeout != null and timeout >= each.lease => throw JobError "The timeout of a job is shorter than the lease of its queues"
         seen = seen->push(each.name)
     }
-    return {name: name, queues: queues, fields: {}, topic: on}
+    if timeout != null and timeout <= 0s => throw JobError "The timeout of a job is more than no time"
+    return {name: name, queues: queues, fields: {}, topic: on, timeout: timeout}
 }
 
 /// How one run of a job's handler ended. `code` is empty on success, else `rejected` (the
@@ -61,12 +71,16 @@ export fn perform(self: Spec, data: map): Attempt {
 /// and returns `true` to acknowledge or `false` to retry. A worker calls it, nothing else does.
 export fn requiredHandle(self: Spec, item: Self): bool => true
 
+/// `failed(item: Name, why: queue.Reason)` runs when the job has failed for good. `why` has the
+/// job's name, the code and the type and message of the error.
+export fn optionalFailed(self: Spec, item: Self, why: store.Reason) {}
+
 /// Every field is part of the payload and checked again when a worker decodes it.
 /// The stored kind is the field's base type, with `?` when it can be null.
 export fn field(self: Spec, name: string, type: FieldType): Spec {
     if self.fields->has(name) or self.fields->keys().length >= 32 => throw JobError "Duplicate or too many job fields"
     let kind = type.nullable ? type.name + "?" : type.name
-    return {name: self.name, queues: self.queues, fields: self.fields->set(name, kind), topic: self.topic}
+    return {name: self.name, queues: self.queues, fields: self.fields->set(name, kind), topic: self.topic, timeout: self.timeout}
 }
 
 fn encoded(value: any, depth: int): string {

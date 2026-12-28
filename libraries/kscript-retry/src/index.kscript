@@ -5,6 +5,7 @@
 /// request of a site should not wait: retry in a job.
 export modifier retry<T>(tries: int = 3, delay: duration = 500ms, only: string = "") on fn(..): T {
     var pause = delay
+    if pause > 1m { pause = 1m }
     for i in 1..tries {
         try { return next() } catch err {
             if only != "" and err.type not in only->split(",") => throw
