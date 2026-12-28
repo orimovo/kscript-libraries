@@ -102,6 +102,16 @@ export fn interactive(): bool {
     return to.input and (to.output or to.error)
 }
 
+/// Waits for a key, after the question, and gives what it typed: a character,
+/// or `enter`, `tab`, `escape`, `backspace`, `up`, `down`, `left` or `right`.
+/// "" for a key with neither. Null when standard input is no terminal: what
+/// comes through a pipe is not read. It is a question as `ask` is: a package
+/// needs the same right for it.
+export fn key(question: string = ""): string? {
+    let pressed: string? = hostAskKey(clean(question))
+    return pressed
+}
+
 /// How many characters fit on a line. 80 when that is not known.
 export fn width(): int => screen().width ?? 80
 
