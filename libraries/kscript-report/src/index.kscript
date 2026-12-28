@@ -92,6 +92,7 @@ export struct Target {
     /// it could not be sent. Nobody learns what the other server said, and a
     /// script that ends right after may not send it: use `send` there.
     fn start(entry: Entry): bool {
+        if this.by == "mail" => return handed(entry)
         if this.by != "" => return sendAll(this, [entry], 3.5s).ok
         try {
             // Nobody reads the answer, so little of it is kept: what waits
@@ -140,7 +141,7 @@ fn sendAll(target: Target, entries: list<Entry>, timeout: duration): Delivery {
     if entries.length > mostEntries() => throw ReportError "At most 100 entries go at once" {code: "limit"}
     var sent = 0
     var status: int? = null
-    if target.by != "" => return local(target.by, entries)
+    if target.by != "" => return local(target.by, entries, timeout)
     let size = target.sentry ? 1 : entries.length->max(1)
     for group in entries->chunk(size) {
         try {
@@ -158,24 +159,48 @@ fn sendAll(target: Target, entries: list<Entry>, timeout: duration): Delivery {
 }
 
 // Mail and the log: no address of the program's own, one entry at a time.
-fn local(by: string, entries: list<Entry>): Delivery {
+// All the entries share the caller's time.
+fn local(by: string, entries: list<Entry>, timeout: duration): Delivery {
+    let until = hostClock() + (timeout / 1ms)->floor()
     var sent = 0
+    var waiting = ""
     for entry in entries {
-        let code = by == "mail" ? mailed(entry) : written(entry)
-        if code != "" => return {ok: false, code: code, status: null, sent: sent}
+        if by == "mail" and sent > 0 and hostClock() >= until => return {ok: false, code: "timeout", status: null, sent: sent}
+        let code = by == "mail" ? mailed(entry, until) : written(entry)
+        if code == "pending" { waiting = code }
+        else if code != "" => return {ok: false, code: code, status: null, sent: sent}
         sent += 1
     }
-    return {ok: true, code: "", status: null, sent: sent}
+    return {ok: true, code: waiting, status: null, sent: sent}
+}
+
+fn left(until: int): int => (until - hostClock())->max(0)->min(4000)
+
+// The first answer of the provider, after `wait` milliseconds at the most.
+fn reportedToMail(entry: Entry, wait: int): service.Reply {
+    let kind = entry.type == "" ? entry.level : entry.type
+    let request = ["mail.report", kind, entry.code, entry.where, entry.message]
+    let reply = service.call([request, ["{wait}"]]->flatten())
+    // An older provider takes no wait, and answers within 4 s.
+    if not reply.ok and reply.code == "operation" => return service.call(request)
+    return reply
+}
+
+// Handed over without waiting for the mail server.
+fn handed(entry: Entry): bool {
+    let reply = reportedToMail(entry, 0)
+    return reply.ok and reply.values[0] != "off"
 }
 
 // The provider groups them and decides who gets them: `mail.errors`.
-fn mailed(entry: Entry): string {
-    let kind = entry.type == "" ? entry.level : entry.type
-    var reply = service.call(["mail.report", kind, entry.code, entry.where, entry.message])
-    while reply.ok and reply.values.length == 2 and reply.values[0] == "running" {
-        reply = service.call(["task.wait", reply.values[1], "4000"])
+fn mailed(entry: Entry, until: int): string {
+    var reply = reportedToMail(entry, left(until))
+    while reply.ok and reply.values.length == 2 and reply.values[0] == "running" and left(until) > 0 {
+        reply = service.call(["task.wait", reply.values[1], "{left(until)}"])
     }
     if not reply.ok => return reply.code
+    // The provider has the failure and goes on sending it.
+    if reply.values[0] == "running" => return "pending"
     if reply.values[0] == "off" => return "off"
     if reply.values[0] == "logged" {
         log.warn("No mail is sent: the configuration only logs it", {to: reply.values[1], subject: reply.values[2]})
