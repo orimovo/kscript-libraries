@@ -234,3 +234,19 @@ fn consent_takes_a_proof_from_the_same_session_and_only_once() {
     assert_eq!(setup.call(&decide)[0], "redirect");
     assert_eq!(setup.call(&decide)[0], "error");
 }
+
+#[test]
+fn a_trusted_application_is_recorded_and_can_be_disconnected() {
+    let mut setup = Setup::new();
+    setup.provider.settings.clients[0].trusted = true;
+    let body = setup.signed_in();
+    let db = setup.identity.connection();
+    let grants = grants_of(db, 1).unwrap();
+    assert_eq!(grants[0].0, "shop");
+    let wider = Setup::query("shop", CALLBACK).replace("openid%20", "openid%20profile%20");
+    assert_eq!(setup.call(&["idp.authorize", &wider, SESSION])[0], "redirect");
+    let grants = grants_of(setup.identity.connection(), 1).unwrap();
+    assert!(grants[0].1.contains("profile"), "{grants:?}");
+    disconnect(setup.identity.connection(), 1, "shop").unwrap();
+    assert_eq!(setup.userinfo(&body["access_token"]), "401");
+}

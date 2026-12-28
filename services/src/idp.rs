@@ -610,7 +610,9 @@ impl Provider {
             tx.commit().map_err(|_| "storage")?;
             return reply(&["consent", &secret, &client.name, &found.scopes]);
         }
-        if granted.is_none() {
+        // A trusted application is recorded without being asked, also for a
+        // scope it asks for later.
+        if !granted.as_deref().is_some_and(|g| covers(g, &scopes)) {
             grant(&tx, &found, now)?;
         }
         let address = self.code(&tx, found, state, now)?;
