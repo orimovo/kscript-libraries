@@ -148,6 +148,25 @@ export fn fromRoutes(rows: list, title: string, version: string): string {
     return document(operations, title, version)
 }
 
+fn escaped(text: string): string => text->replace("&", "&amp;")->replace("<", "&lt;")->replace(">", "&gt;")->replace("\"", "&quot;")
+
+/// A page to read the API, from the rows of `routes.table()`:
+/// `return routes.html(openapi.page(routes.table(), "Shop"))`. It holds no
+/// script and no style. `meta.hidden` leaves a row out.
+export fn page(rows: list, title: string): string {
+    var out = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>{escaped(title)}</title><h1>{escaped(title)}</h1>"
+    for row in rows {
+        if row.method in ["HEAD", "OPTIONS"] or row.meta->get("hidden", false) == true { continue }
+        let summary: string = row.meta->get("summary", "")
+        out += "<details><summary><b>{row.method}</b> <code>{escaped(row.path)}</code> {escaped(summary)}</summary>"
+        for p in row.params { out += "<p>{escaped(p.name)} in {p.in}{p.required ? ", required" : ""}: <code>{escaped(p.schema->toJson())}</code></p>" }
+        if row->has("body") { out += "<p>Body: <code>{escaped(row.body->toJson())}</code></p>" }
+        if row->has("response") { out += "<p>Answer: {escaped(row.response.type)} <code>{escaped(row.response.schema->toJson())}</code></p>" }
+        out += "</details>"
+    }
+    return out
+}
+
 /// A client must address the same operation with exactly the supplied
 /// parameters, even when a literal route could shadow a parameter value.
 export fn request(operations: list, name: string, params: map, body: string = ""): Request {

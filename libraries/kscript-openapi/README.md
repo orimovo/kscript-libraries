@@ -56,3 +56,6 @@ The [loopback client](../../tests/openapi-client.test.kscript) and [server](../.
 ## From the routes
 
 `openapi.fromRoutes(routes.table(), "Shop", "1.0")` writes the document from the routes blocks, with the types of each handler. Serve it from a route. `->meta({summary: "One book"})` names an operation and `->meta({hidden: true})` leaves one out.
+
+`openapi.page(routes.table(), "Shop")` is a page to read the same: `get("/_api") { return routes.html(openapi.page(routes.table(), "Shop")) }`. Guard it, or leave it out of a public site.
+
