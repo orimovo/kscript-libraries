@@ -248,7 +248,7 @@ fn once<T>(
 
 /// Under one lock for the schema, so that a second program that starts at the
 /// same moment waits and finds everything done.
-fn install(
+pub(crate) fn install(
     tx: &mut Transaction<'_>,
     schema: &str,
     steps: &'static [&'static str],

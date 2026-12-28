@@ -9,7 +9,8 @@ use crate::client;
 use base64::Engine;
 use check::{Assertion, Known, New, Place, Registration, url};
 use hmac::Mac;
-use rusqlite::{Connection, OptionalExtension, params};
+use super::db::{self, Db, OptionalExtension, params};
+use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -167,7 +168,7 @@ fn checked_name(name: &str) -> Result<&str, &'static str> {
 }
 
 /// Whether a passkey is the only way into an account.
-fn only(db: &Connection, user: i64) -> Result<bool, &'static str> {
+fn only(db: &Db, user: i64) -> Result<bool, &'static str> {
     db.query_row(
         "SELECT EXISTS(SELECT 1 FROM users u JOIN passkeys p ON p.user_id=u.id
                        WHERE u.id=?1 AND u.password_hash=?2)",
@@ -180,7 +181,7 @@ fn only(db: &Connection, user: i64) -> Result<bool, &'static str> {
 /// Whether mailed links leave an account closed: only a passkey opens it, and
 /// its address is confirmed. Before that the passkey may be of somebody who
 /// took the address, so a link gives the account to whoever reads the mail.
-pub(super) fn closed(db: &Connection, user: i64) -> Result<bool, &'static str> {
+pub(super) fn closed(db: &Db, user: i64) -> Result<bool, &'static str> {
     db.query_row(
         "SELECT EXISTS(SELECT 1 FROM users u JOIN passkeys p ON p.user_id=u.id
                        WHERE u.id=?1 AND u.password_hash=?2 AND u.verified_at IS NOT NULL)",
@@ -192,7 +193,7 @@ pub(super) fn closed(db: &Connection, user: i64) -> Result<bool, &'static str> {
 
 /// Whoever proves an address for the first time ends what somebody else may
 /// have set up under it.
-pub(super) fn drop_unproven(db: &Connection, user: i64) -> Result<(), &'static str> {
+pub(super) fn drop_unproven(db: &Db, user: i64) -> Result<(), &'static str> {
     db.execute(
         "DELETE FROM passkeys WHERE user_id=
          (SELECT id FROM users WHERE id=?1 AND verified_at IS NULL)",
@@ -204,7 +205,7 @@ pub(super) fn drop_unproven(db: &Connection, user: i64) -> Result<(), &'static s
 
 /// `limited` is false only where a person has no other way back.
 fn insert(
-    db: &Connection,
+    db: &Db,
     user: i64,
     new: &New,
     name: &str,
@@ -234,7 +235,7 @@ fn insert(
     if made == 0 { Err("registered") } else { Ok(()) }
 }
 
-fn subject(db: &Connection, user: i64) -> Result<String, &'static str> {
+fn subject(db: &Db, user: i64) -> Result<String, &'static str> {
     db.query_row("SELECT subject FROM users WHERE id=?1", [user], |row| {
         row.get(0)
     })
@@ -246,7 +247,7 @@ fn subject(db: &Connection, user: i64) -> Result<String, &'static str> {
 /// Checks an answer against the store and writes down that it was used. Gives
 /// the account. `owner` is the signed-in one, or nobody at a sign-in.
 fn present(
-    db: &Connection,
+    db: &Db,
     place: &Place,
     answer: &Assertion,
     owner: Option<i64>,
@@ -289,13 +290,15 @@ fn present(
     Ok(user)
 }
 
-fn descriptors(db: &Connection, user: i64) -> Result<Vec<Value>, &'static str> {
-    let run = || -> rusqlite::Result<Vec<Value>> {
-        db.prepare("SELECT credential FROM passkeys WHERE user_id=?1 ORDER BY id")?
-            .query_map([user], |row| {
-                Ok(json!({"type": "public-key", "id": row.get::<_, String>(0)?}))
-            })?
-            .collect()
+fn descriptors(db: &Db, user: i64) -> Result<Vec<Value>, &'static str> {
+    let run = || -> db::Result<Vec<Value>> {
+        db.query(
+            "SELECT credential FROM passkeys WHERE user_id=?1 ORDER BY id",
+            [user],
+        )?
+        .iter()
+        .map(|row| Ok(json!({"type": "public-key", "id": row.get::<_, String>(0)?})))
+        .collect()
     };
     run().map_err(|_| "storage")
 }
@@ -581,7 +584,7 @@ impl Identity {
         if end <= now || end > now + CHALLENGE_SECONDS {
             return Err("expired");
         }
-        let run = || -> rusqlite::Result<usize> {
+        let run = || -> db::Result<usize> {
             self.db.execute(
                 "DELETE FROM spent_challenges WHERE rowid IN
                  (SELECT rowid FROM spent_challenges WHERE expires_at<=?1 LIMIT 128)",
@@ -670,7 +673,7 @@ impl Identity {
             let left: i64 = tx
                 .query_row(
                     "UPDATE browsers SET digest=?1,passkey_at=unixepoch('subsec') WHERE digest=?2
-                     RETURNING max(1,CAST(expires_at-unixepoch('subsec') AS INTEGER))",
+                     RETURNING greatest(1,CAST(expires_at-unixepoch('subsec') AS INTEGER))",
                     params![digest(&next), digest(secret)],
                     |row| row.get(0),
                 )
@@ -749,7 +752,7 @@ impl Identity {
         &mut self,
         purpose: Purpose,
         user: i64,
-        work: impl FnOnce(&Connection) -> Result<Vec<(Purpose, String)>, &'static str>,
+        work: impl FnOnce(&Db) -> Result<Vec<(Purpose, String)>, &'static str>,
     ) -> Reply {
         let notice = match (&self.mail, &self.outbox) {
             (Some(mail), Some(dir)) => self
@@ -805,14 +808,14 @@ impl Identity {
     /// Five fields for each passkey. Never the key or its number.
     fn passkey_list(&self, secret: &str) -> Reply {
         let user = accounts::signed_in(&self.db, secret)?;
-        let run = || -> rusqlite::Result<Vec<String>> {
-            let mut statement = self.db.prepare(
+        let run = || -> db::Result<Vec<String>> {
+            let rows = self.db.query(
                 "SELECT id,name,created_at,last_used_at,backed_up FROM passkeys
                  WHERE user_id=?1 ORDER BY id",
+                [user],
             )?;
-            let mut rows = statement.query([user])?;
             let mut values = vec![];
-            while let Some(row) = rows.next()? {
+            for row in &rows {
                 values.extend([
                     row.get::<_, i64>(0)?.to_string(),
                     row.get(1)?,

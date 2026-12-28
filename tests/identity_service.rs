@@ -5,7 +5,6 @@ use super::{
 };
 use base64::Engine;
 use crate::jobs::Jobs;
-use rusqlite::Connection;
 use std::{fs, path::PathBuf, thread, time::Duration};
 
 struct Temp(PathBuf);
@@ -77,7 +76,7 @@ fn default_throttle_survives_restart_and_preserves_existing_sessions() {
         Err("credentials")
     );
     assert_eq!(auth.call(&args(&["auth.user", &session[1]])).unwrap(), user);
-    let db = Connection::open(&path).unwrap();
+    let db = crate::identity::testing::raw(&path);
     let attempts: i64 = db
         .query_row(
             "SELECT count(*) FROM auth_attempts WHERE expires_at > unixepoch() + 30",
@@ -219,7 +218,7 @@ fn registration_login_revocation_and_expiry() {
     assert!(first[1].bytes().all(|b| b.is_ascii_hexdigit()));
     drop(auth);
 
-    let db = Connection::open(&path).unwrap();
+    let db = crate::identity::testing::raw(&path);
     let hash: String = db
         .query_row("SELECT password_hash FROM users", [], |r| r.get(0))
         .unwrap();
@@ -333,6 +332,10 @@ fn reject_untrusted_fields_before_mutation() {
 
 #[test]
 fn private_databases_cannot_alias() {
+    // What keeps a file private.
+    if crate::identity::testing::server().is_some() {
+        return;
+    }
     let temp = Temp::new();
     let path = temp.path("identity.db");
     assert!(Identity::open("relative", Default::default()).is_err());
@@ -491,7 +494,7 @@ fn scheduled_jobs_do_not_overlap_and_retries_cannot_steal_a_lease() {
     let stale = args(&["queue.ack", id, &first[3]]);
     // Move only the schedule deadline. Even when due, the task must wait
     // through an active lease, terminal failure and operator requeue.
-    let db = Connection::open(&path).unwrap();
+    let db = rusqlite::Connection::open(&path).unwrap();
     db.execute("UPDATE schedules SET next_at=0", []).unwrap();
     assert_eq!(jobs.call(&args(&tick)), Err("skipped"));
     assert_eq!(jobs.call(&args(&retry)).unwrap(), ["0"]);
@@ -853,5 +856,59 @@ fn ed25519_fresh_key_pair_signs_and_verifies() {
     assert_eq!(
         crypto(&args(&["crypto.verifyEd25519", &pair[0], "hellO", &signature[0]])).unwrap(),
         ["0"]
+    );
+}
+
+#[test]
+fn the_accounts_have_their_own_settings_and_role() {
+    let open = |text: &str| crate::Services::open(serde_json::from_str(text).unwrap()).err();
+    let accounts = "postgresql://u:one@127.0.0.1:9/app";
+    for text in [
+        r#"{"identityCa":"/ca.pem"}"#.to_owned(),
+        r#"{"identityName":"shop"}"#.to_owned(),
+        r#"{"identity":"/srv/accounts.sqlite","identityName":"shop"}"#.to_owned(),
+        r#"{"identity":"/srv/accounts.sqlite","identityCa":"/ca.pem"}"#.to_owned(),
+        // The same role in the same database, written in another way.
+        format!(
+            r#"{{"identity":"{accounts}","database":"postgres://u:two@127.0.0.1:9/app?sslmode=disable"}}"#
+        ),
+        // Another host has to prove who it is.
+        r#"{"identity":"postgresql://u:p@db.example.org/app"}"#.to_owned(),
+    ] {
+        assert_eq!(open(&text), Some("configuration"), "{text}");
+    }
+    let alone = format!(r#"{{"identity":"{accounts}"}}"#);
+    assert_eq!(open(&alone), Some("unavailable"));
+}
+
+#[test]
+fn workers_that_start_at_once_share_one_store_and_leave_other_tables_alone() {
+    let Some(url) = super::testing::server() else {
+        return;
+    };
+    let temp = Temp::new();
+    let path = temp.path("identity.db");
+    thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| drop(Identity::open(&path, Default::default()).unwrap()));
+        }
+    });
+    // A schema with tables of somebody else is refused, not built over.
+    let name = &token().unwrap()[..24];
+    let (mut client, driver) = (
+        postgres::Client::connect(&url, postgres::NoTls).unwrap(),
+        format!("kscript_identity_{name}"),
+    );
+    client
+        .batch_execute(&format!("CREATE SCHEMA {driver}; CREATE TABLE {driver}.users (id int)"))
+        .unwrap();
+    let place = super::Place {
+        url,
+        name: Some(name.to_owned()),
+        ..Default::default()
+    };
+    assert_eq!(
+        Identity::open_at(place, Default::default()).err(),
+        Some("storage")
     );
 }

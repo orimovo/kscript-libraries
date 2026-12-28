@@ -6,7 +6,7 @@ use super::{
     seconds, token,
 };
 use crate::identity::{NO_PASSWORD, codes, revoke};
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use crate::identity::db::{Db, OptionalExtension, params};
 
 /// How long the link works once the wait is over.
 const OPEN_SECONDS: i64 = 86_400;
@@ -26,7 +26,7 @@ macro_rules! waiting {
 }
 
 /// Ends a question that waits. Gives its mail, which may not be sent yet.
-pub(super) fn cancel(db: &Connection, user: i64) -> Result<Vec<(Purpose, String)>, &'static str> {
+pub(super) fn cancel(db: &Db, user: i64) -> Result<Vec<(Purpose, String)>, &'static str> {
     codes::removed(
         db,
         &[
@@ -39,13 +39,13 @@ pub(super) fn cancel(db: &Connection, user: i64) -> Result<Vec<(Purpose, String)
 
 /// The account of a link and the seconds until it works, in the browser that
 /// asked and for an account that is still the same.
-fn find(db: &Connection, secret: &str, code: &str) -> Result<(i64, i64), &'static str> {
+fn find(db: &Db, secret: &str, code: &str) -> Result<(i64, i64), &'static str> {
     if !is_token(code) {
         return Err("missing");
     }
     db.query_row(
         concat!(
-            "SELECT r.user_id,max(0,r.opens_at-unixepoch()) FROM passkey_recoveries r
+            "SELECT r.user_id,greatest(0,r.opens_at-unixepoch()) FROM passkey_recoveries r
              JOIN users u ON u.id=r.user_id
              WHERE r.digest=?1 AND r.bound=?2 AND u.password_hash=?3 AND u.verified_at IS NOT NULL
              AND r.",
@@ -60,7 +60,7 @@ fn find(db: &Connection, secret: &str, code: &str) -> Result<(i64, i64), &'stati
 }
 
 /// The account of a link that works now.
-pub(super) fn open(db: &Connection, secret: &str, code: &str) -> Result<i64, &'static str> {
+pub(super) fn open(db: &Db, secret: &str, code: &str) -> Result<i64, &'static str> {
     match find(db, secret, code) {
         Ok((user, 0)) => Ok(user),
         Ok(_) | Err("missing") => Err("credentials"),
@@ -103,7 +103,7 @@ impl Identity {
         let dir = self.outbox.clone().ok_or("denied")?;
         let tx = self
             .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .write()
             .map_err(|_| "storage")?;
         let found: Option<(i64, String, bool, bool, bool)> = tx
             .query_row(
