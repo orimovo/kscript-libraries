@@ -117,9 +117,11 @@ fn secret(name: string): string => "/run/secrets/" + name
 
 // Redis and Meilisearch read a password from their own settings file. It is
 // written in memory of the container, with the two marks that end a text escaped.
+// An empty password would leave the server open to all, so it does not start.
 fn withSettings(line: string, name: string, file: string, program: string): list<string> {
     let quoted = "sed 's/[\\\\\"]/\\\\&/g;s/.*/" + line + "/;q' "
-    return ["sh", "-c", quoted + secret(name) + " > " + file + " && exec " + program + " " + file]
+    let given = "head -n 1 " + secret(name) + " | grep -q . && "
+    return ["sh", "-c", given + quoted + secret(name) + " > " + file + " && exec " + program + " " + file]
 }
 
 // `user`, `temp` and `readOnly` are what a server asks for, so this machine runs the same.
