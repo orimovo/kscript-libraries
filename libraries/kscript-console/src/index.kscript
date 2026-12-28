@@ -102,8 +102,34 @@ fn gathered(chunks: list<terminal.Text>, held: list<terminal.Text>): terminal.Te
     return terminal.lines(all)
 }
 
+// A cell cut to `size`, with "…" where the rest was. A cut cell loses its colour.
+fn cut(given: Cell, size: int): Cell {
+    if given.width <= size => return given
+    var kept = ""
+    var used = 1
+    for c in given.text.plain->slice(0, size * 2)->chars() {
+        used += marks(c) ? 0 : wide(c) ? 2 : 1
+        if used > size => break
+        kept += c
+    }
+    return cell(terminal.text(kept + "…"))
+}
+
+// The widest a column may be so that all of them fit in `room`.
+fn widest(sizes: list<int>, room: int): int {
+    var low = 1
+    var high = room->max(1)
+    while low < high {
+        let middle = (low + high + 1)->divFloor(2)
+        var total = 0
+        for size in sizes { total += size->min(middle) }
+        if total <= room { low = middle } else { high = middle - 1 }
+    }
+    return low
+}
+
 // The lines of a table with its cells. `head` is empty for a table without one.
-fn drawTable(head: list<Cell>, rows: list<Row>, sides: list<string>, borders: bool): terminal.Text {
+fn drawTable(head: list<Cell>, rows: list<Row>, sides: list<string>, borders: bool, within: int = 0): terminal.Text {
     var sizes: list<int> = []
     for at in 0..sides.length {
         var size = head.length == 0 ? 0 : head[at].width
@@ -112,14 +138,26 @@ fn drawTable(head: list<Cell>, rows: list<Row>, sides: list<string>, borders: bo
         }
         sizes->push(size)
     }
+    var shownHead = head
+    var shownRows = rows
+    let count = sides.length
+    let room = within - (borders ? 3 * count + 1 : 2 * (count - 1))
+    var total = 0
+    for size in sizes { total += size }
+    if within > 0 and total > room {
+        let most = widest(sizes, room)
+        sizes = sizes->map(fn(size) => size->min(most))
+        shownHead = head->map(fn(one) => cut(one, most))
+        shownRows = rows->map(fn(row) => Row(cells: row.cells->map(fn(one) => cut(one, most))))
+    }
     var chunks: list<terminal.Text> = []
     var held: list<terminal.Text> = []
     if borders { held->push(ruleLine(sizes, "┌", "┬", "┐")) }
-    if head.length > 0 {
-        held->push(line(head, sizes, sides, borders))
+    if shownHead.length > 0 {
+        held->push(line(shownHead, sizes, sides, borders))
         if borders { held->push(ruleLine(sizes, "├", "┼", "┤")) }
     }
-    for row in rows {
+    for row in shownRows {
         held->push(line(row.cells, sizes, sides, borders))
         if held.length >= 1000 {
             chunks->push(terminal.lines(held))
@@ -143,7 +181,8 @@ fn names(row: any): list<string> {
 /// `titles` for records is a map such as `{price: "Price"}`. `align` sets
 /// `left`, `center` or `right` for a column. Without it, a column of numbers or
 /// money stands to the right. `borders: false` leaves two spaces between columns.
-export fn table(rows: list<any>, columns?: list<string>, titles?: any, align?: map, borders: bool = true): terminal.Text {
+/// `width: terminal.width()` cuts the widest columns so that the table fits.
+export fn table(rows: list<any>, columns?: list<string>, titles?: any, align?: map, borders: bool = true, width: int = 0): terminal.Text {
     if rows.length > mostRows() => throw ConsoleError "A table holds at most 5,000 rows"
     let lists = rows.length > 0 and rows[0]->type() == "list"
     var chosen: list<string> = columns ?? []
@@ -201,7 +240,7 @@ export fn table(rows: list<any>, columns?: list<string>, titles?: any, align?: m
         if not (side in ["left", "center", "right"]) => throw ConsoleError "A column stands left, center or right"
         sides->push(side)
     }
-    return drawTable(head, cells, sides, borders)
+    return drawTable(head, cells, sides, borders, width)
 }
 
 // ---- Markdown ----

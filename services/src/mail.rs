@@ -320,15 +320,24 @@ impl Mail {
                     let note = errors.letter(&office.senders, &[report.alone()])?;
                     return Ok(shown(&note));
                 }
-                reports::add(self.db()?, &report)?;
+                let every = errors.every_seconds();
+                let groups = reports::add_and_claim(self.db()?, &report, every)?;
+                // Counted, and goes with the next letter. No task for nothing:
+                // a burst would take every slot that other mail needs.
+                if groups.is_empty() {
+                    return Ok(vec!["reported".into()]);
+                }
                 // Long enough for a program that ends with this failure, and
                 // short enough for a page that shows it.
                 let started = tasks.start_waiting(Duration::from_secs(30), first, move |stop| {
-                    reports::pass(&office, stop).map(|()| vec!["reported".into()])
+                    reports::deliver(&office, &groups, stop).map(|()| vec!["reported".into()])
                 });
                 match started {
                     // The failure is stored, and a later pass sends it.
-                    Err("busy") => Ok(vec!["kept".into()]),
+                    Err("busy") => {
+                        reports::release(self.db()?)?;
+                        Ok(vec!["kept".into()])
+                    }
                     other => other,
                 }
             }
