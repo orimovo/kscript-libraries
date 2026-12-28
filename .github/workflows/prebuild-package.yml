@@ -96,7 +96,7 @@ jobs:
         run: |
           "$PY" -B tools/pr_host.py key >> "$GITHUB_OUTPUT"
           "$PY" -B tools/pr_host.py bundle
-      - uses: orimovo/scurry@v0.3.0-beta.7
+      - uses: orimovo/scurry@latest
         with:
           role: preflight
           preflight: save
