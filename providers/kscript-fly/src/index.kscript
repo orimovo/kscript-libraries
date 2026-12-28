@@ -200,7 +200,7 @@ fn serviceConfig(app: string, name: string, spec: map, region: string, memory: s
         variableName(key)
         let authority = text->after("://")->before("/")->before("?")->before("#")
         let user = authority->split("@")
-        if (user.length > 1 and authority->before("@")->contains(":")) or text->lower()->contains("password=") => throw Deployment "{key} would show a password in the plan. Name it in secretFiles:"
+        if (user.length > 1 and user->slice(0, -1)->join("@")->contains(":")) or text->lower()->contains("password=") => throw Deployment "{key} would show a password in the plan. Name it in secretFiles:"
         // The private network of Fly is IPv6.
         variables = variables->set(key, text->replace("0.0.0.0:", "[::]:"))
     }

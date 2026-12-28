@@ -182,6 +182,9 @@ def fly_beside(run, project):
     assert len(plan("fly-own", ["postgres"], f'{own}\n    {search.replace("USER", "")}')["steps"]) == 3
     plan("fly-user", ["postgres"], f'{own}\n    {search.replace("USER", ", user: " + json.dumps("1000:1000"))}',
          error="KS_THROW", names="search")
+    # A password in an address is found also behind a user name that has an `@` of its own.
+    address = 'variables: {SEARCH_URL: "http://app@corp:open@search/"}'
+    plan("fly-address", ["postgres"], f'{own}\n    {search.replace("USER", ", " + address)}', error="KS_THROW", names="SEARCH_URL")
     rust = pin.replace('secrets: [', 'secrets: ["RUSTFS_ACCESS_KEY", "RUSTFS_SECRET_KEY", ')
     plan("fly-rustfs", ["rustFs"], pinned=rust, error="KS_THROW", names="rustfs")
     plan("fly-size", ["postgres"], own, more=', services: {redis: {memory: "1gb"}}', error="KS_THROW", names="redis")
