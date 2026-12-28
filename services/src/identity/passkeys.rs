@@ -480,10 +480,12 @@ impl Identity {
                     &address(email)?,
                     answer,
                     &profile,
-                    &Life::read(life)?,
+                    &Life::read(life, self.sessions)?,
                 )
             }
-            ("login", [answer, life @ ..]) => self.sign_in(secret, answer, &Life::read(life)?),
+            ("login", [answer, life @ ..]) => {
+                self.sign_in(secret, answer, &Life::read(life, self.sessions)?)
+            }
             ("confirm", [answer]) => self.confirm_passkey(secret, answer),
             ("add", [answer, name, password]) => self.add_passkey(secret, answer, name, password),
             ("rename", [id, name, password]) => self.rename_passkey(secret, id, name, password),

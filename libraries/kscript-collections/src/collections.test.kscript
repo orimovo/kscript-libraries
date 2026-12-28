@@ -113,6 +113,14 @@ fn testLazy() {
     assert(collections.lazy([1, 2])->take(9) == [1, 2])
 }
 
+fn testGraphemes() {
+    assert("ae\u{301}b"->graphemes() == ["a", "e\u{301}", "b"])
+    assert("\u{1f44d}\u{1f3fd}!"->graphemes() == ["\u{1f44d}\u{1f3fd}", "!"])
+    assert("\u{1f1ec}\u{1f1e7}\u{1f1eb}\u{1f1f7}"->graphemes() == ["\u{1f1ec}\u{1f1e7}", "\u{1f1eb}\u{1f1f7}"])
+    assert("\u{1f468}\u{200d}\u{1f469}x"->graphemes() == ["\u{1f468}\u{200d}\u{1f469}", "x"])
+    assert(""->graphemes() == [])
+}
+
 fn refused(call: function): bool {
     try {
         call()

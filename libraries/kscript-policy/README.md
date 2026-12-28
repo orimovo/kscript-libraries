@@ -19,6 +19,10 @@ Outside a route, import `kscript/policy` and call `rule->allowed(request)` for a
 
 Run `python3 -B libraries/kscript-routes/tests/plans.py /path/to/kscript` from the repository root to exercise the locked VM and standalone server.
 
+## Decide before every ability
+
+A method named `before` in a policy block returns `bool?`. `true` allows every ability, `false` refuses, and `null` lets the ability decide. It takes the first parameters of the abilities. It needs the next compiler.
+
 ## Name the abilities of a model
 
 `policy Book { fn update(book: Book): bool … }` declares the abilities of one model ([F16 B](https://github.com/orimovo/kscript-lang/blob/main/docs/elegant-blocks.md#f16-b--policy-blocks)). The block binds no name. Each `fn` becomes `Book.update`, and the library sees only the member names.

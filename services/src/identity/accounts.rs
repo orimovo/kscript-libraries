@@ -730,7 +730,7 @@ impl Identity {
             }
             ("login", [secret, id, life @ ..]) => {
                 let id = identifier(id)?;
-                let life = Life::read(life)?;
+                let life = Life::read(life, self.sessions)?;
                 if !secret.is_empty() && !is_token(secret) {
                     return Err("input");
                 }
