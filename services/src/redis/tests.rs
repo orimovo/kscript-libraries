@@ -976,3 +976,35 @@ fn redis_certificate_validation() {
         assert_eq!(result, Err("tls"), "{case}");
     }
 }
+
+#[test]
+fn an_address_comes_from_a_variable_that_is_passed() {
+    let of = |url: &str, variable: Option<&str>, passed: &[&str], value: Option<&str>| {
+        let mut found: Settings = serde_json::from_value(match variable {
+            Some(name) => serde_json::json!({"url": url, "variable": name}),
+            None => serde_json::json!({"url": url}),
+        })
+        .unwrap();
+        let passed: Vec<String> = passed.iter().map(|name| name.to_string()).collect();
+        found
+            .address(&passed, |name| {
+                value.filter(|_| name == "REDIS_URL").map(str::to_owned)
+            })
+            .map(|()| found.url)
+    };
+    let server = "redis://127.0.0.1:6379";
+    let from = Some("REDIS_URL");
+    assert_eq!(of("", from, &["REDIS_URL"], Some(server)).unwrap(), server);
+    assert_eq!(of(server, None, &[], None).unwrap(), server);
+    // Not passed, not there, empty, both, and neither.
+    for refused in [
+        of("", from, &[], Some(server)),
+        of("", from, &["OTHER_URL"], Some(server)),
+        of("", from, &["REDIS_URL"], None),
+        of("", from, &["REDIS_URL"], Some("")),
+        of(server, from, &["REDIS_URL"], Some(server)),
+        of("", None, &[], None),
+    ] {
+        assert_eq!(refused, Err("configuration"));
+    }
+}
