@@ -222,6 +222,25 @@ fn a_signed_in_person_connects_the_provider_with_a_proof() {
 }
 
 #[test]
+fn a_sign_out_while_the_provider_answers_ends_the_connecting() {
+    let mut site = Site::new();
+    site.register(ADA);
+    let session = site.password(ADA);
+    let begun = site.connect(&session);
+    site.provider.state.lock().unwrap().slow = Duration::from_millis(800);
+    let mut other = Identity::open(&site.path, Default::default()).unwrap();
+    let (secret, proof) = session.clone();
+    let leaving = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        other.call(&texts(&["auth.browserLogout", &secret, &proof]))
+    });
+    let failed = ["failed", "/account", "callback"];
+    assert_eq!(site.come_back(&begun, &session.0, None), failed);
+    leaving.join().unwrap().unwrap();
+    assert_eq!(site.count("outside_links"), 0);
+}
+
+#[test]
 fn a_connect_return_signs_nobody_into_a_session_of_the_provider() {
     let mut site = Site::new();
     site.register(ADA);
