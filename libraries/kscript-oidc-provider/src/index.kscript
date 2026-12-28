@@ -1,0 +1,152 @@
+// Sign people of this application in to other applications (OpenID Connect).
+// The service keeps the grants, codes, tokens and keys and decides everything.
+// This package reads requests and words the answers.
+import "kscript/service" as service
+import "kscript/http" as http
+import "kscript/query" as query
+
+/// What an authorization request comes to. `error` is a page of your own: send
+/// the person nowhere. `redirect` sends them back to the application. `login`
+/// means sign them in and then return to the same request. `consent` asks.
+export enum Kind { error, redirect, login, consent }
+
+/// The next step. `location` is where to redirect, or your sign-in page. `request`,
+/// `application` and `scopes` belong to a consent page, and `reason` to an error.
+export struct Step { kind: Kind, location: string, request: string, application: string, scopes: list<string>, reason: string }
+
+/// An answer of the token, userinfo or revocation endpoint: send `body` as
+/// `application/json` with `status`, and `Cache-Control: no-store`.
+export struct Answer { status: http.StatusCode, body: string }
+
+fn step(kind: Kind, location: string = "", request: string = "", application: string = "", scopes: list<string> = [], reason: string = ""): Step {
+    return {kind: kind, location: location, request: request, application: application, scopes: scopes, reason: reason}
+}
+
+// The session cookie of kscript/auth. Empty when absent, repeated or malformed.
+fn session(request: http.Request): string {
+    let raw: string = request.headers->get("cookie", "")
+    if raw.length > 8192 { return "" }
+    var found = ""
+    var count = 0
+    for part in raw->split(";") {
+        let entry = part->trim()
+        if entry->startsWith("__Host-kscript=") {
+            found = entry->after("=")
+            count += 1
+        }
+    }
+    return count == 1 and found.length == 64 and found->containsOnly("0123456789abcdef") ? found : ""
+}
+
+fn asked(values: list<string>): list<string> {
+    let reply = service.call(values)
+    if not reply.ok => throw OidcProvider "The sign-in provider could not answer"
+    return reply.values
+}
+
+fn read(values: list<string>): Step {
+    return match values[0] {
+        "redirect" => step(Kind.redirect, location: values[1]),
+        "login" => step(Kind.login, location: values[1]),
+        "consent" => step(Kind.consent, request: values[1], application: values[2], scopes: values[3]->split(" ")),
+        _ => step(Kind.error, reason: values[1]),
+    }
+}
+
+/// The body of `GET /.well-known/openid-configuration`.
+export fn discovery(): string => asked(["idp.discovery"])[0]
+
+/// The body of `GET /oidc/jwks`: the public keys.
+export fn keys(): string => asked(["idp.jwks"])[0]
+
+/// `GET /oidc/authorize`. For `login`, sign the person in with `kscript/auth`
+/// and send them to this address again, with the same query.
+export fn authorize(request: http.Request): Step {
+    if request.method != "GET" { return step(Kind.error, reason: "invalid_request") }
+    return read(asked(["idp.authorize", request.query, session(request)]))
+}
+
+/// The answer of the consent form. `origin` is the public origin of this
+/// application, and `csrf` the token of `kscript/auth` that the page carried.
+export fn decide(request: http.Request, origin: string): Step {
+    let refused = step(Kind.error, reason: "refused")
+    let headers = request.headers
+    let site: string = headers->get("sec-fetch-site", "")
+    let sent: string = headers->get("origin", "")
+    if request.method != "POST" or request.body.length > 4096 { return refused }
+    if not origin->startsWith("https://") or not (sent === origin or (sent === "null" and site === "same-origin")) { return refused }
+    if site != "" and site != "same-origin" { return refused }
+    let form = query.decode(request.body, form: true)
+    if form.error != null { return refused }
+    var fields: map = {}
+    for pair in form.pairs {
+        if fields->has(pair[0]) { return refused }
+        fields[pair[0]] = pair[1]
+    }
+    let id: string = fields->get("request", "")
+    let proof: string = fields->get("csrf", "")
+    let allow: string = fields->get("allow", "")
+    let reply = service.call(["idp.decide", id, session(request), proof, allow])
+    if not reply.ok { return refused }
+    return read(reply.values)
+}
+
+fn answered(values: list<string>): Answer => {status: values[0]->toInt(500), body: values[1]}
+
+fn header(request: http.Request): string => request.headers->get("authorization", "")
+
+fn isForm(request: http.Request): bool {
+    let kind: string = request.headers->get("content-type", "")
+    return request.method == "POST" and request.body.length <= 4096 and (kind + ";")->before(";")->trim()->lower() == "application/x-www-form-urlencoded"
+}
+
+fn invalid(): Answer => {status: http.badRequest, body: '\{"error":"invalid_request"}'}
+
+/// `POST /oidc/token`. It takes no cookie and no CSRF token: the application
+/// proves itself with its secret.
+export fn token(request: http.Request): Answer {
+    if not isForm(request) { return invalid() }
+    return answered(asked(["idp.token", header(request), request.body]))
+}
+
+/// `GET` or `POST /oidc/userinfo`, with a Bearer access token.
+export fn userinfo(request: http.Request): Answer => answered(asked(["idp.userinfo", header(request)]))
+
+/// `POST /oidc/revoke`.
+export fn revoke(request: http.Request): Answer {
+    if not isForm(request) { return invalid() }
+    return answered(asked(["idp.revoke", header(request), request.body]))
+}
+
+/// `GET /oidc/logout`. Ask the person, sign them out with `kscript/auth` on a
+/// checked form post, then go here. Empty when the address is not registered.
+export fn afterSignOut(request: http.Request): string => asked(["idp.endSession", request.query])[0]
+
+fn escaped(value: string): string {
+    return value->replace("&", "&amp;")->replace("<", "&lt;")->replace(">", "&gt;")->replace('"', "&quot;")->replace("'", "&#39;")
+}
+
+fn meaning(scope: string): string {
+    return match scope {
+        "openid" => "Sign you in",
+        "profile" => "See your name",
+        "email" => "See your email address",
+        "offline_access" => "Stay connected while you are away",
+        _ => scope,
+    }
+}
+
+/// The headers a consent page needs, so that no other site can frame it.
+export fn pageHeaders(): map => {
+    "x-frame-options": "DENY",
+    "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
+    "cache-control": "no-store",
+    "referrer-policy": "no-referrer",
+}
+
+/// A plain consent page that posts to `action`. Write your own with the same
+/// three fields, `request`, `csrf` and `allow`, and `pageHeaders()`.
+export fn consentPage(step: Step, csrf: string, action: string = "/oidc/authorize"): string {
+    let wanted = step.scopes->map(fn(scope) => "<li>" + escaped(meaning(scope)) + "</li>")->join("")
+    return "<!doctype html><meta charset=\"utf-8\"><title>Allow access</title><h1>" + escaped(step.application) + " asks to</h1><ul>" + wanted + "</ul><form method=\"post\" action=\"" + escaped(action) + "\"><input type=\"hidden\" name=\"request\" value=\"" + escaped(step.request) + "\"><input type=\"hidden\" name=\"csrf\" value=\"" + escaped(csrf) + "\"><button name=\"allow\" value=\"allow\">Allow</button> <button name=\"allow\" value=\"deny\">Deny</button></form>"
+}
