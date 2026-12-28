@@ -9,46 +9,80 @@ concurrency:
   group: prebuild-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 jobs:
+  # A moving compiler main must not split one Preflight across revisions.
+  discover:
+    if: &same-repo github.event.pull_request.head.repo.id == github.event.repository.id
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    outputs:
+      compiler_pin: ${{ steps.pin.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - id: compiler
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B tools/compilers.py gate >> "$GITHUB_OUTPUT"
+      - id: pin
+        uses: ./.github/actions/share-compiler
+        with:
+          sha: ${{ steps.compiler.outputs.sha }}
+
   package-linux-x64:
     permissions:
       contents: read
       actions: read
-    if: &same-repo github.event.pull_request.head.repo.id == github.event.repository.id
+    if: *same-repo
+    needs: discover
     uses: ./.github/workflows/prebuild-package.yml
     with:
+      compiler_pin: ${{ needs.discover.outputs.compiler_pin }}
       platform: linux-x64
       os: ubuntu-24.04
       hosts: '["packages", "cost", "desktop"]'
   package-linux-arm64:
     if: *same-repo
+    needs: discover
     uses: ./.github/workflows/prebuild-package.yml
     with:
+      compiler_pin: ${{ needs.discover.outputs.compiler_pin }}
       platform: linux-arm64
       os: ubuntu-24.04-arm
   package-macos-arm64:
     if: *same-repo
+    needs: discover
     uses: ./.github/workflows/prebuild-package.yml
     with:
+      compiler_pin: ${{ needs.discover.outputs.compiler_pin }}
       platform: macos-arm64
       os: macos-15
       hosts: '["packages", "desktop"]'
   package-intel:
     if: *same-repo
+    needs: discover
     uses: ./.github/workflows/prebuild-package.yml
     with:
+      compiler_pin: ${{ needs.discover.outputs.compiler_pin }}
       platform: macos-x64
       os: macos-15-intel
       native: '["build", "test", "window", "window-tests"]'
   package-windows-x64:
     if: *same-repo
+    needs: discover
     uses: ./.github/workflows/prebuild-package.yml
     with:
+      compiler_pin: ${{ needs.discover.outputs.compiler_pin }}
       platform: windows-x64
       os: windows-2022
       hosts: '["packages", "desktop"]'
   package-windows-arm64:
     if: *same-repo
+    needs: discover
     uses: ./.github/workflows/prebuild-package.yml
     with:
+      compiler_pin: ${{ needs.discover.outputs.compiler_pin }}
       platform: windows-arm64
       os: windows-11-arm
