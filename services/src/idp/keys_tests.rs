@@ -39,7 +39,9 @@ fn a_token_verifies_under_the_published_key_of_its_kid() {
     let previous = Held::new("previous", &old[1], 0o400);
     let keys = Keys::open(current.path(), Some(previous.path())).unwrap();
 
-    let token = keys.sign("JWT", &json!({"iss": "https://id.example.com"})).unwrap();
+    let token = keys
+        .sign("JWT", &json!({"iss": "https://id.example.com"}))
+        .unwrap();
     let parts: Vec<&str> = token.split('.').collect();
     let (header, published) = (part(parts[0]), keys.jwks());
     assert_eq!(header["alg"], "ES256");
@@ -79,9 +81,22 @@ fn a_file_that_others_read_and_other_text_are_refused() {
     let public = Held::new("public", &pair[0], 0o600);
     let text = Held::new("text", "not a key", 0o600);
     let good = Held::new("good", &pair[1], 0o600);
-    for path in [open.path(), public.path(), text.path(), "relative.pem", "/no/such/key.pem"] {
-        assert_eq!(Keys::open(path, None).err(), Some("configuration"), "{path}");
-        assert_eq!(Keys::open(good.path(), Some(path)).err(), Some("configuration"));
+    for path in [
+        open.path(),
+        public.path(),
+        text.path(),
+        "relative.pem",
+        "/no/such/key.pem",
+    ] {
+        assert_eq!(
+            Keys::open(path, None).err(),
+            Some("configuration"),
+            "{path}"
+        );
+        assert_eq!(
+            Keys::open(good.path(), Some(path)).err(),
+            Some("configuration")
+        );
     }
     let keys = Keys::open(good.path(), None).unwrap();
     assert_eq!(keys.sign("", &json!({})), Err("input"));
