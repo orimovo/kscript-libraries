@@ -169,7 +169,8 @@ export migration shoutTitles {
 
 | | |
 | --- | --- |
-| A body with `;` | Only after `CREATE OR REPLACE FUNCTION`, and only from the commands that run the views above. One statement, as everywhere |
+| Who makes them | Only the commands that run the views above. From `kscript-services` 0.1.0-rc.52 `database.migrate()` and a test make no function and no procedure |
+| A body with `;` | Only after `CREATE OR REPLACE FUNCTION`. One statement, as everywhere |
 | What it may do | All that the database user of the migrations may do, also for whoever calls a `SECURITY DEFINER` function |
 | ⚠️ `kscript db fresh` | Drops tables, their triggers and views, and no function. `OR REPLACE` makes it again. One whose result type a later migration changed has to be dropped by hand first |
 

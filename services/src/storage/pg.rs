@@ -653,8 +653,12 @@ fn encode(row: &Row, index: usize, ty: &Type) -> Result<String> {
 
 impl<C: GenericClient> Driver for Session<'_, C> {
     fn execute(&mut self, text: &str, args: &[Value<'_>]) -> Result<u64> {
+        // A function or a procedure comes from the operator, whatever it holds.
+        if !self.operator && super::creates_routine(text) {
+            return Err(INVALID);
+        }
         // A text of several statements is refused by the protocol too: only one
-        // is prepared. A function body has `;` and comes from the operator.
+        // is prepared. Only the body of a function has `;`.
         if text.contains(';') && !(self.operator && super::makes_function(text)) {
             return Err(INVALID);
         }
