@@ -181,6 +181,7 @@ jobs:
           preflight-early: true
           preflight-path: native.tar
           preflight-key: ${{ steps.native-key.outputs.key }}
+          preflight-noninputs: progress
       - &native-install
         id: native-install
         if: steps.native.outputs.preflight-hit == 'true' || steps.native-key.outputs.receive == 'true'
@@ -300,6 +301,7 @@ jobs:
           preflight-early: true
           preflight-merged: true
           preflight-key: ${{ steps.compiler-key.outputs.key }}
+          preflight-noninputs: progress
           preflight-path: test-host.tar
       - &install-host
         id: install
@@ -383,6 +385,7 @@ jobs:
           preflight-early: true
           preflight-path: intel-harness.tar
           preflight-key: ${{ steps.native-key.outputs.harness }}
+          preflight-noninputs: progress
       - if: steps.native-key.outputs.harness != '' && steps.harness.outputs.preflight-hit != 'true'
         run: echo miss > intel-harness.miss
       - if: steps.native-key.outputs.harness != ''
@@ -411,9 +414,13 @@ jobs:
         with:
           path: ${{ env.INTEL_TARGETS }}
           key: ${{ steps.intel-key.outputs.key }}
+      - if: steps.intel.outputs.cache-matched-key != '' && steps.intel.outputs.cache-hit != 'true'
+        shell: bash
+        run: exit 1
       - if: steps.intel.outputs.cache-hit == 'true'
         shell: bash
         env:
+          MATCHED_KEY: ${{ steps.intel.outputs.cache-matched-key }}
           EXACT_KEY: ${{ steps.intel-key.outputs.key }}
         run: python3 -B tools/intel_cache.py prepare
       - name: Test and build the window program

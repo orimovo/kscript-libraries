@@ -1,0 +1,35 @@
+import "kscript/sql" as sql
+import "kscript/orm" as orm
+import "kscript/migration" as migration
+import "kscript/database" as database
+
+// A condition whose left side is worked out from the row.
+orm Book { id: orm.Id, title: string, note: string? = null, pages: int, price: float? = null }
+
+let plan = [database.tables([Book])]
+assert(database.migrate(plan) == 1)
+Book->create(title: "Sea", note: "  Calm \t", pages: 10, price: 2.5)
+Book->create(title: "\u{a0}Sky\u{2000}", pages: 20)
+Book->create(title: "ÀB", note: "", pages: 30, price: 9.0)
+
+fn ids(books: list<Book>): list => books->map(fn(book) => book.id)->sortBy(fn(id) => id)
+assert(ids(Book->where(.title->lower() == "sea")->rows(10)) == [1])
+assert(ids(Book->where(.title->trim() == "Sky")->rows(10)) == [2])
+assert(ids(Book->where(.note->trim()->lower() == "calm")->rows(10)) == [1])
+assert(ids(Book->where(.note->trim()->contains("al"))->rows(10)) == [1])
+assert(ids(Book->where(.note->lower()->startsWith("  c"))->rows(10)) == [1])
+// Only A to Z are folded, as ignoreCase does.
+assert(ids(Book->where(.title->lower() == "Àb")->rows(10)) == [3])
+// A side that is null passes no test, and so it does pass its opposite.
+assert(ids(Book->where(.note->trim() != "Calm")->rows(10)) == [2, 3])
+assert(ids(Book->where(not (.note->lower() == ""))->rows(10)) == [1, 2])
+assert(ids(Book->where((.note ?? "none") == "none")->rows(10)) == [2])
+assert(ids(Book->where((.price ?? 0.0) < 3.0)->rows(10)) == [1, 2])
+assert(ids(Book->where((.price ?? 1.0) in [1.0, 9.0])->rows(10)) == [2, 3])
+assert(ids(Book->where(.pages * 2 + 1 > 41)->rows(10)) == [3])
+assert(ids(Book->where(.pages - .id >= 18)->rows(10)) == [2, 3])
+assert(ids(Book->where((.title->trim()->lower() ?? "") == "sky" or .pages + .pages == 60)->rows(10)) == [2, 3])
+assert(Book->where(.pages * 2 == 20)->updateAll(pages: 11) == 1)
+assert(Book->where((.note ?? "x") == "x")->count() == 1)
+assert(sql.rollback(migration.plan(plan, sql.dialect())).ok)
+echo "storage passed"

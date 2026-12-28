@@ -71,13 +71,26 @@ def receive(role, platform):
     base = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions"
     gh = ["gh", "api", "--hostname", "github.com", "--allow-escape-sequences"]
     api_env = dict(os.environ, GH_TOKEN=token)
-    # A partial retry can be missing its producer. Never wait for the whole matrix.
-    deadline = time.monotonic() + 45
-    while time.monotonic() < deadline:
+    # A queued Apple Silicon relay can start after its Intel worker. Extend
+    # the wait once on main only if the first attempt still has a producer.
+    start = time.monotonic()
+    extended = False
+    while (elapsed := time.monotonic() - start) < 90:
+        if elapsed >= 45 and not extended:
+            if (role != "test" or os.environ["GITHUB_RUN_ATTEMPT"] != "1"
+                    or os.environ.get("GITHUB_REF") != "refs/heads/main"):
+                return False
         page = json.loads(subprocess.check_output(
             gh + [f"{base}/runs/{run}/artifacts?name={name}"], timeout=10, env=api_env))
         if page["total_count"]:
             break
+        if elapsed >= 45 and not extended:
+            jobs = json.loads(subprocess.check_output(
+                gh + [f"{base}/runs/{run}/attempts/1/jobs?per_page=100"], timeout=10, env=api_env))
+            relay = "companions / companions (macos-15, macos-arm64, test)"
+            if not any(j["name"] == relay and j["status"] == "in_progress" for j in jobs["jobs"]):
+                return False
+            extended = True
         time.sleep(4)
     else:
         return False

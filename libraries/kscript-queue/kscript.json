@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "name": "kscript/queue",
   "kind": "library",
-  "version": "0.2.0-rc.13",
+  "version": "0.2.0-rc.14",
   "kscript": ">0.18.0-rc.1",
   "menu": {"worker": {"summary": "Work on queued jobs", "group": "Development"}},
   "exports": { ".": "src/index.kscript" },

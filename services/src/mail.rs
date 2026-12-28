@@ -301,8 +301,17 @@ impl Mail {
                 let after = bound(after, 0, i64::MAX)?;
                 store::next(self.db()?, which, address, after)
             }
-            // type, code, place, message
-            ("mail.report", [kind, code, place, message]) => {
+            // type, code, place, message, and how long the first answer may
+            // take in milliseconds
+            ("mail.report", [kind, code, place, message, rest @ ..]) if rest.len() <= 1 => {
+                let longest = crate::tasks::LONGEST_WAIT;
+                let first = match rest.first() {
+                    Some(millis) => {
+                        let millis = bound(millis, 0, longest.as_millis() as i64)?;
+                        Duration::from_millis(millis as u64)
+                    }
+                    None => longest,
+                };
                 let Some(errors) = &office.errors else {
                     return Ok(vec!["off".into()]);
                 };
@@ -314,7 +323,7 @@ impl Mail {
                 reports::add(self.db()?, &report)?;
                 // Long enough for a program that ends with this failure, and
                 // short enough for a page that shows it.
-                tasks.start(Duration::from_secs(30), move |stop| {
+                tasks.start_waiting(Duration::from_secs(30), first, move |stop| {
                     reports::pass(&office, stop).map(|()| vec!["reported".into()])
                 })
             }

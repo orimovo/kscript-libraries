@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import sys
 import sqlite3
@@ -18,7 +19,7 @@ import time
 from static_files import fetch, listening
 
 LIBRARIES = Path(__file__).resolve().parents[1] / "libraries"
-SLUGS = ("report", "calendar", "client", "http", "random", "service")
+SLUGS = ("report", "calendar", "client", "http", "log", "random", "service")
 MAIN = r"""import "kscript/report" as report
 
 error Payment { code: string, card: hidden string }
@@ -70,6 +71,33 @@ var entries: list<report.Entry> = []
 for index in 0..30 { entries->push(report.entry("\\u{1}"->repeat(8000))) }
 echo report.webhook("HOOK")->sendAll(entries).code
 """
+
+# The operator says whether a mail target mails, and whom. A provider that only
+# logs mail answers with the letter's subject.
+MAILED = """import "kscript/report" as report
+let sent = report.to("mail")->send(report.entry("Card 4111 refused", where: "checkout"))
+echo "{sent.ok} {sent.code} {sent.sent}"
+"""
+LOGGED = {"default": "log", "from": {"email": "shop@books.test"}, "errors": {"to": ["ops@books.test"]}}
+
+# A mail server that takes the connection and never speaks: each call keeps its
+# own time limit and not the 30 s of the provider. Each runs with a fresh state,
+# so that its mail is one the provider tries to send at once.
+SILENT = """import "kscript/report" as report { watched }
+
+error Payment { code: string }
+
+fn fails(): int->watched("mail", "checkout") { throw Payment "No money" { code: "declined" } }
+
+let mail = report.to("mail")
+CALL
+"""
+WAITS = [
+    ('let one = mail->send(report.entry("one"), timeout: 1s)\necho "{one.ok} {one.code} {one.sent}"', "true pending 1"),
+    ('echo mail->start(report.entry("two"))', "true"),
+    ('try { let n = fails() } catch Payment as err { echo err.code }', "declined"),
+    ('let many = mail->sendAll([report.entry("a"), report.entry("b")], timeout: 1s)\necho "{many.ok} {many.code} {many.sent}"', "false timeout 1"),
+]
 
 # What nobody outside kscript/report reads.
 PEEK = """import "kscript/report" as report
@@ -168,8 +196,8 @@ def main():
     threading.Thread(target=server.serve_forever, daemon=True).start()
     base = f"127.0.0.1:{server.server_address[1]}"
     expected = ["true 200 1", "true", "2", "2", "false http 500 0", "network", "denied 0", "false", "true", "true", "true", "true",
-                "{environment: production, headers: <hidden>, release: 1.4.2, sentry: true, url: <hidden>}",
-                "{environment: , headers: <hidden>, release: , sentry: false, url: <hidden>}"]
+                "{by: , environment: production, headers: <hidden>, release: 1.4.2, sentry: true, url: <hidden>}",
+                "{by: , environment: , headers: <hidden>, release: , sentry: false, url: <hidden>}"]
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp).resolve()
         (root / "private").mkdir()
@@ -223,6 +251,35 @@ def main():
             (app / "peek.kscript").write_text(PEEK.replace("URL", field), encoding="utf-8")
             refused = call(app, kscript, "lock", "peek.kscript")
             assert refused.returncode != 0 and json.loads(refused.stdout)["diagnostics"][0]["code"] == "KS_PRIVATE", refused.stdout
+        (app / "mailed.kscript").write_text(MAILED, encoding="utf-8")
+        locked = call(app, kscript, "lock", "mailed.kscript")
+        assert locked.returncode == 0, locked.stdout
+        config.write_text(json.dumps({"mail": LOGGED}))
+        done = call(app, kscript, "run", "mailed.kscript", "--service", service, "--locked")
+        assert done.returncode == 0 and "true  1" in done.stdout, (done.stdout, done.stderr)
+        told = done.stdout + done.stderr
+        assert "No mail is sent" in told and "ops@books.test" in told and "4111" not in told, told
+        config.write_text(json.dumps({"mail": {key: value for key, value in LOGGED.items() if key != "errors"}}))
+        done = call(app, kscript, "run", "mailed.kscript", "--service", service, "--locked")
+        assert done.returncode == 0 and "false off 0" in done.stdout, (done.stdout, done.stderr)
+        silent = socket.create_server(("127.0.0.1", 0))
+        mailer = {"transport": "smtp", "host": "127.0.0.1", "port": silent.getsockname()[1], "encryption": "none"}
+        config.write_text(json.dumps({"mail": dict(LOGGED, default="shop", mailers={"shop": mailer})}))
+        for number, (written, answer) in enumerate(WAITS):
+            program = app / f"silent{number}.kscript"
+            program.write_text(SILENT.replace("CALL", written), encoding="utf-8")
+            locked = call(app, kscript, "lock", program.name)
+            assert locked.returncode == 0, locked.stdout
+            state.unlink(missing_ok=True)
+            began = time.monotonic()
+            done = call(app, kscript, "run", program.name, "--service", service, "--locked")
+            # The longest limit here is 2 s, and the provider would wait 30 s.
+            assert time.monotonic() - began < 15, (written, time.monotonic() - began)
+            assert done.returncode == 0, (done.stdout, done.stderr)
+            output = json.loads(done.stdout)["result"]["output"] if done.stdout.startswith("{") else done.stdout
+            assert output.strip() == answer, (written, output, done.stderr)
+        silent.close()
+        config.write_text(json.dumps({"origins": [f"http://{base}", "http://127.0.0.1:9"]}))
         site = project(root, "site", ROUTES)
         (site / "main.kscript").write_text(SITE.replace("HOOK", f"http://{base}/in"), encoding="utf-8")
         locked = call(site, kscript, "lock", "main.kscript")

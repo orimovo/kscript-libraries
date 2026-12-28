@@ -23,6 +23,18 @@ def executables(profile, windows=os.name == "nt"):
     return {name + (".exe" if windows else "") for name in names}
 
 
+def compiler_inputs():
+    """Inputs to cargo build --bins / --bin kscript in the external checkout."""
+    listing = subprocess.check_output(["git", "ls-tree", "-rz", "HEAD"], cwd="toolchain")
+    # The workflow and host build scripts are in Libraries, outside this checkout.
+    # Keep embedded guides, examples, Cargo settings and any new paths by default.
+    ignored = (b".github/", b"tools/", b"tests/", b"site/", b"progress/")
+    if any(entry.startswith((b"120000 ", b"160000 ")) for entry in listing.split(b"\0")):
+        return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd="toolchain")
+    return b"\0".join(entry for entry in listing.split(b"\0")
+                       if entry and not entry.partition(b"\t")[2].startswith(ignored))
+
+
 def compiler_key(profile="packages"):
     # The two workflow files are part of the tree. Include the effective
     # overrides even when they apply only to the Cargo step in one workflow.
@@ -37,7 +49,8 @@ def compiler_key(profile="packages"):
         env.setdefault("CARGO_PROFILE_RELEASE_LTO", "off")
         env.setdefault("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "16")
     key = hashlib.sha256(json.dumps(env, sort_keys=True).encode())
-    commands = [["git", "rev-parse", "HEAD"], ["rustc", "-vV"], ["cargo", "-Vv"]]
+    key.update(hashlib.sha256(compiler_inputs()).digest())
+    commands = [["rustc", "-vV"], ["cargo", "-Vv"]]
     if env.get("CARGO_BUILD_TARGET") == "x86_64-apple-darwin":
         commands.extend([["xcodebuild", "-version"], ["xcrun", "--show-sdk-version"]])
     for command in commands:

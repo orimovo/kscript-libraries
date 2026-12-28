@@ -47,6 +47,22 @@ class Hosts(unittest.TestCase):
         self.assertLess(windows.index("tools/package_rust.py"), windows.index("id: compiler-key"))
         self.assertIn("unset RUSTUP_TOOLCHAIN", windows)
 
+    def test_external_compiler_inputs_are_for_binaries_only(self):
+        def key(*paths):
+            listing = b"100644 blob aa\tsrc/main.rs\0" + b"".join(
+                b"100644 blob bb\t" + path + b"\0" for path in paths)
+            with patch.object(pr_host.subprocess, "check_output", return_value=listing):
+                return pr_host.compiler_inputs()
+        self.assertEqual(key(), key(b"tests/it.rs", b".github/workflows/ci.yml",
+                                    b"tools/test.py", b"progress/day.md", b"site/index.html"))
+        for path in (b"build.rs", b"src/lib.rs", b"Cargo.lock", b".cargo/config.toml",
+                     b"docs/language.md", b"examples/main.kscript", b"tools.rs", b"new/file"):
+            self.assertNotEqual(key(), key(path), path)
+        for mode in (b"120000", b"160000"):
+            with patch.object(pr_host.subprocess, "check_output",
+                              side_effect=[mode + b" blob cc\tsrc/link\0", b"full-commit"]):
+                self.assertEqual(pr_host.compiler_inputs(), b"full-commit")
+
     def test_compiler_and_toolchain_changes_always_miss(self):
         def key(compiler=b"sha", rust=b"rustc", cargo=b"cargo", profile="packages"):
             with patch.object(pr_host.subprocess, "check_output", side_effect=[compiler, rust, cargo]) as run:

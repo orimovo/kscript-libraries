@@ -204,8 +204,7 @@ class Workflow(unittest.TestCase):
             # Branch tests always build their own host before the same desktop suite.
             section = section.replace(" ${{ steps.install.outputs.installed == 'true' && '--prebuilt' || '' }}", "")
             # Only a non-Linux hit moves the toolkit checks to the application step.
-            section = section.replace(" ${{ (env.PLATFORM == 'macos-x64' || (runner.os != 'Linux' && "
-                                      "steps.native-install.outputs.mode == 'restored')) && '--build-only' || '' }}", "")
+            section = section.replace(' "${WINDOW_BUILD_MODE:-}"', "")
             section = section.replace('bash tools/window_program.sh "$PLATFORM" --check-only) &', '')
             commands = set(re.findall(r"(?:cargo (?:test|build|clippy)|bash tools/\w+\.sh) .*?(?= - | \(| \w+: | \|\| |$)", section))
             # The Windows shards run on no other system.
@@ -371,6 +370,16 @@ class Workflow(unittest.TestCase):
                 key = intel_cache.identity("test")
                 window = intel_cache.identity("window")
                 self.assertNotEqual(key, window)
+                build = intel_cache.identity("build")
+                self.assertNotEqual(build, key)
+                with patch.dict(os.environ, RUSTFLAGS="-C opt-level=2"):
+                    self.assertNotEqual(build, intel_cache.identity("build"))
+                (root / "tests").mkdir()
+                (root / "tests/service_reads.rs").write_text("updated")
+                commit()
+                self.assertNotEqual(key, intel_cache.identity("test"))
+                self.assertEqual(build, intel_cache.identity("build"))
+                key = intel_cache.identity("test")
                 source = root / "services/Cargo.lock"
                 timestamp = source.stat().st_mtime
                 with self.assertRaises(ValueError):
@@ -390,6 +399,24 @@ class Workflow(unittest.TestCase):
                 companion.write_text("changed")
                 commit()
                 self.assertNotEqual(before, intel_cache.identity("test"))
+                with patch.dict(os.environ, RUNNER_OS="Windows", PLATFORM="windows-arm64"), \
+                        patch("pr_native.key", return_value="sdk-v1") as sdk:
+                    arm = intel_cache.identity("window")
+                    sdk.assert_called_once_with("window", "windows-arm64")
+                    # Older Windows Python rejects follow_symlinks=False.
+                    real_utime = os.utime
+                    def windows_utime(path, times):
+                        real_utime(path, times)
+                    with patch.object(os, "utime", windows_utime), patch.object(os, "supports_follow_symlinks", set()):
+                        intel_cache.prepare("window", arm)
+                    self.assertEqual((root / "desktop/Cargo.lock").stat().st_mtime, 946684800)
+                    sdk.return_value = "sdk-v2"
+                    self.assertNotEqual(arm, intel_cache.identity("window"))
+                if os.name != "nt":
+                    (root / "services/link").symlink_to(source)
+                    commit()
+                    with self.assertRaises(ValueError):
+                        intel_cache.prepare("build", intel_cache.identity("build"))
                 os.chdir(ROOT)
 
     def test_intel_hits_still_execute_tests_and_builds(self):
@@ -491,7 +518,7 @@ fi
                 for port in ("3306", "3307"):
                     log = root / port
                     calls = log.read_text().splitlines()
-                    expected = 1 if fail == port else 24
+                    expected = 1 if fail == port else 29
                     self.assertEqual(calls[::2], ["reset"] * expected)
                     self.assertEqual(len(set(calls[1::2])), expected)
                     self.assertEqual(calls[1], "-B tests/claim_race.py cli service")
