@@ -139,3 +139,16 @@ fn testTheLogTakesEntries() {
     let unfit = report.to("log")->send(report.entry("x", fields: {file: "tea"->toBytes()}))
     assert(not unfit.ok and unfit.code == "input" and log.entries().length == 2)
 }
+
+fn testALineOfTheLogBecomesAnEntry() {
+    let line = '{"time":"2026-12-24T09:12:03.120Z","level":"error","message":"request failed","logger":"http","method":"GET","status":500,"error":"KS_INDEX","route":"/books/:id"}'
+    let entry = report.fromLog(line)
+    assert(entry != null)
+    assert([entry.level, entry.message, entry.where, entry.type, entry->time()] == ["error", "request failed", "/books/:id", "KS_INDEX", "2026-12-24T09:12:03Z"])
+    assert(entry.fields == {logger: "http", method: "GET", status: 500, error: "KS_INDEX", route: "/books/:id"})
+    let low = '{"time":"2026-12-24T09:12:03.120Z","level":"warn","message":"slow"}'
+    assert(report.fromLog(low) == null and report.fromLog(low, least: "warn") != null)
+    for text in ["", "09:12:03Z ERROR not saved", '{"level":"error","mess', "[1]", '{"level":"loud","message":"x"}', '{"level":"error"}'] {
+        assert(report.fromLog(text, least: "debug") == null)
+    }
+}

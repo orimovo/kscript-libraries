@@ -271,3 +271,35 @@ fn chosen(target: string, environment: string = "", release: string = ""): Targe
 fn inside(by: string): Target {
     return Target(sentry: false, by: by, url: "", headers: [], environment: "", release: "")
 }
+
+/// The entry of one line of a log file that `--log-file` wrote, so that a
+/// program of yours can send it on: also the line of a request that failed and
+/// that no `catch` saw. Null for a line below `least` or that is no log line.
+/// The other fields of the line are the fields of the entry.
+export fn fromLog(line: string, least: Level = "error"): Entry? {
+    var found: map? = null
+    // The last line of a file may be half written.
+    try {
+        let value: any = line->parseJson()
+        if value->type() == "map" { found = value }
+    } catch failure {
+        return null
+    }
+    if found == null => return null
+    let level = rank("{found->get("level", "")}")
+    if level < rank(least) or not found->has("message") => return null
+    var rest: map = {}
+    for name, value in found {
+        if not (name in ["time", "level", "message"]) { rest = rest->set(name, value) }
+    }
+    let where = "{found->get("route", found->get("logger", ""))}"
+    let written = "{found->get("time", "")}"
+    let seconds = calendar.toUnix(calendar.parseDateTime(written->slice(0, 19) + "Z"))
+    return Entry(level: levels()[level], message: "{found.message}"->slice(0, mostText()), where: where->slice(0, 200),
+        type: "{found->get("error", "")}"->slice(0, 100), code: "", fields: rest,
+        at: seconds == null ? hostClock() : seconds * 1000)
+}
+
+fn levels(): list<Level> => ["debug", "info", "warn", "error"]
+
+fn rank(level: string): int => ["debug", "info", "warn", "error"]->indexOf(level)

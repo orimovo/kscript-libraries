@@ -33,15 +33,16 @@ try {
 | `target->send(entry)` | Waits for the answer. `ok`, `code`, `status`, `sent` |
 | `target->sendAll(entries)` | At most 100. One request to a web address, one for each entry elsewhere |
 | `target->start(entry)` | Does not wait, so a page answers at once. It is given up after 3.5 s. False when it was not sent |
+| `report.fromLog(line, least:)` | The entry of a JSON line of `--log-file`, or null below `least`, `error` when left out |
 | `entry->line()` | The entry as one line of JSON, with its time |
 
 ## One setting
 
 ```kscript
 import "kscript/report" as report
-const ERRORS_TO = "mail"
+const errorsTo = "mail"
 
-let errors = report.to(ERRORS_TO)
+let errors = report.to(errorsTo)
 let sent = errors->send(report.entry("Stock is low", level: "warn"))
 ```
 
@@ -53,6 +54,31 @@ let sent = errors->send(report.entry("Stock is low", level: "warn"))
 | `log` or "" | A line of [`kscript/log`](../kscript-log/README.md): standard error, or the file of `--log-file` | `--log-file` for a file |
 
 Another text is `ReportError` with `code` `target`. The text is not in the error.
+
+## Log lines and failures that nothing caught
+
+The server writes a line for each request that fails, also for a wrong index or a time-out that no `catch` sees, and for each call of `kscript/log`. Start it with `--log-file app.log`. A program of its own sends those lines on:
+
+```kscript
+import "kscript/report" as report
+import "kscript/io" as io
+
+let errors = report.to("mail")
+var seen = io.readTextOrNull("sent.txt")?->toInt() ?? 0
+var at = 0
+for line in io.lines("app.log") {
+    at += 1
+    if at <= seen { continue }
+    let entry = report.fromLog(line, least: "error")
+    if entry != null {
+        if not errors->send(entry).ok { break }
+    }
+    seen = at
+}
+io.replaceText("sent.txt", "{seen}")
+```
+
+Run it with `--edit` for the folder of both files, from a timer of the system or a [schedule](../kscript-schedule/README.md). A line it could not send is tried again next time. After you move the log file away, delete `sent.txt`. A line of a request has the route, the type of the failure and the place, and never the message of the error.
 
 ## A file for each day
 
