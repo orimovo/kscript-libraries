@@ -432,7 +432,11 @@ def questions(cli, provider, work):
                     break
                 seen += part
                 # Each question ends with a colon and a space.
-                if seen.endswith(b": ") and sent < len(lines):
+                # A newer compiler also asks for flags after the name. None is chosen.
+                if seen.endswith(b"Flags (Enter for none): "):
+                    os.write(ours, b"\n")
+                    seen = b""
+                elif seen.endswith(b": ") and sent < len(lines):
                     os.write(ours, lines[sent].encode() + b"\n")
                     sent += 1
                     seen = b""
@@ -440,10 +444,10 @@ def questions(cli, provider, work):
             assert child.wait(timeout=60) == 0, seen
         assert sent == len(lines), (sent, seen)
 
-    talk(["model"], ["Book", "", "title:string", "pages", "pages:int = 3", ""])
+    talk(["model"], ["Book", "title:string", "pages", "pages:int = 3", ""])
     text = project.read("models/book.kscript")
     assert "    title: string\n    pages: int = 3\n}" in text, text
-    talk(["type", "Card"], ["", "name:string", ""])
+    talk(["type", "Card"], ["name:string", ""])
     assert "    name: string\n}" in project.read("types/card.kscript")
     # Fields that were typed already are not asked again.
     talk(["type", "Quick", "a:int"], [])

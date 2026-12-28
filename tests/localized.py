@@ -48,9 +48,10 @@ def check(kscript, root):
         proc = subprocess.run([kscript, *action, "--locked"], cwd=app, capture_output=True, timeout=120)
         assert proc.returncode == 0, proc
     vm = [kscript, "run", "main.kscript"]
-    for command, cwd, flags in ((vm, app, ["--locked"]), ([exe], root, [])):
-        denied = subprocess.run([*command, *flags], cwd=cwd, capture_output=True, timeout=10)
-        assert denied.returncode and b"KS_GRANT" in denied.stdout + denied.stderr, denied
+    # A built site started with no right says how to start it, and does not start.
+    for command, cwd, said in (([*vm, "--locked"], app, (b"KS_GRANT",)), ([exe], root, (b"Start it with --serve", b"KS_GRANT"))):
+        denied = subprocess.run(command, cwd=cwd, capture_output=True, timeout=10)
+        assert denied.returncode and any(words in denied.stdout + denied.stderr for words in said), denied
     exercise([kscript, "serve", "--port", "0", "--locked"], app)
     exercise([exe, "--serve", "--listen", "127.0.0.1:0"], root)
     print("Localized pages, escaping, routing errors and listener grants passed on locked VM and standalone")
