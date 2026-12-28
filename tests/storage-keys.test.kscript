@@ -38,5 +38,13 @@ try { Numbered->count() } catch ModelError { refused += 1 }
 try { Absent->count() } catch ModelError { refused += 1 }
 try { Stock->where(shop: "b")->claim(1, count: 0) } catch ModelError { refused += 1 }
 assert(refused == 5)
+// A model written past its header is held to the same key.
+for keys in [["shop"], ["item", "shop"], ["shop", "shop"]] {
+    let by: orm.Model = {table: "stock", key: "shop", keys: keys, fields: {shop: orm.Field.text, item: orm.Field.integer}, nullable: []}
+    try { by->count() } catch ModelError { refused += 1 }
+}
+assert(refused == 8)
+// orderBy and search keep the whole key last.
+assert(Stock->orderBy(.count)->rows(10).length == 2)
 assert(sql.rollback(migration.plan(plan, sql.dialect())).ok)
 echo "storage passed"

@@ -56,6 +56,9 @@ fn oneKey(item: Model, what: string) {
 
 fn checkKeys(item: Model) {
     if not compound(item) { return }
+    let names = keysOf(item)
+    // A model can be written by hand, past its header.
+    if names.length < 2 or names.length > 4 or names->unique() != names or names[0] != item.key => throw ModelError "A key of several columns names 2 to 4 fields, each once, and the first of them is the key"
     for name in keysOf(item) {
         if not item.fields->has(name) => throw ModelError "key: names a field that the model does not have"
         if name in item.nullable or name in (item.hidden ?? []) => throw ModelError "A column of the key is neither nullable nor hidden"
@@ -238,7 +241,7 @@ export const modelSql: string = 'FROM {table}'
 /// compiler, the record type `Book`. Without `table:` the compiler names the
 /// table (`books`) and refuses two models that would share one. A route handler
 /// may return a `Book` only when the header says `exposed`.
-export fn block(name: string, table: string? = null, key: string|list<string> = "id", exposed: bool = false, unique: list? = null, index: list? = null, creating: any = null, saving: any = null, created: any = null, saved: any = null, deleting: any = null, deleted: any = null): Model {
+export fn block(name: string, table: string? = null, key: string|list<string> = "id", exposed: bool = false, unique: list? = null, index: list? = null, creating: any = null, saving: any = null, created: any = null, saved: any = null, deleting: any = null, deleted: any = null, shared: any = null): Model {
     if table == null => throw ModelError "This compiler does not name tables. Write table:"
     var item: Model = {table: table, key: "id", fields: {}, nullable: [], unique: []}
     if key->type() == "list" {
@@ -250,13 +253,34 @@ export fn block(name: string, table: string? = null, key: string|list<string> = 
         let one: string = key
         item = item->set("key", one)
     }
-    if unique != null { item = item->set("sets", unique->map(fn(entry) => fieldSet(entry))) }
-    if index != null { item = item->set("indexes", index->map(fn(entry) => fieldSet(entry))) }
+    var common: list<Shared> = []
+    if shared != null {
+        if shared->type() == "list" {
+            common = shared
+        } else {
+            let one: Shared = shared
+            common = [one]
+        }
+    }
+    var sets: list = unique ?? []
+    var indexes: list = index ?? []
     var hooks = {}
-    for moment, run in {creating: creating, saving: saving, created: created, saved: saved, deleting: deleting, deleted: deleted} {
-        if run == null { continue }
-        if run->type() != "function" => throw ModelError "A hook is a function: {moment}"
-        hooks = hooks->set(moment, run)
+    var given = [{creating: creating, saving: saving, created: created, saved: saved, deleting: deleting, deleted: deleted}]
+    for base in common {
+        sets = [sets, base.unique ?? []]->flatten()
+        indexes = [indexes, base.index ?? []]->flatten()
+        given = given->push({creating: base.creating, saving: base.saving, created: base.created, saved: base.saved, deleting: base.deleting, deleted: base.deleted})
+    }
+    if not sets->isEmpty() { item = item->set("sets", sets->map(fn(entry) => fieldSet(entry))) }
+    if not indexes->isEmpty() { item = item->set("indexes", indexes->map(fn(entry) => fieldSet(entry))) }
+    for found in given {
+        for moment, run in found {
+            if run == null { continue }
+            if run->type() != "function" => throw ModelError "A hook is a function: {moment}"
+            // One of them would be left out without a word.
+            if hooks->has(moment) => throw ModelError "The hook {moment} is given twice, in the header or in shared:"
+            hooks = hooks->set(moment, run)
+        }
     }
     // Hidden, so that a model with hooks still writes as JSON.
     return hooks->isEmpty() ? item : item->set("hooks", hooks->hide())
@@ -368,6 +392,7 @@ export fn field(self: Model, name: string, type: FieldType): Model {
     // A relation is no column. It names the model on the other side.
     if type.relation != null {
         let relation = type.relation
+        if relation.model != null and relation.model.keys != null => throw ModelError "No relation leads to a model with a key of several columns"
         // Rows are matched by primary key, and the other model holds the `Id`.
         if relation.key != null and relation.key != self.key => throw ModelError "A model with a relation needs its Id as the primary key"
         if relation.model != null and relation.toKey != null and relation.toKey != relation.model.key => throw ModelError "The other model needs its Id as the primary key"
@@ -2728,8 +2753,9 @@ fn sorts(terms: list<Term>): list<string> => terms->map(fn(term) => term.column 
 fn ranked(item: Model, rank: string): string {
     let sorted = sorts(terms(item))
     if rank == "" { return " ORDER BY " + sorted->join(", ") }
-    let named = (item.order ?? [])->count(fn(pair) => pair[0] == item.key) > 0
-    let before = named ? sorted.length : sorted.length - 1
+    // The key columns that no orderBy named stand last, after the rank.
+    let added = keysOf(item)->count(fn(key) => (item.order ?? [])->count(fn(pair) => pair[0] == key) == 0)
+    let before = sorted.length - added
     return " ORDER BY " + [sorted->slice(0, before), [rank + " DESC"], sorted->slice(before, sorted.length)]->flatten()->join(", ")
 }
 

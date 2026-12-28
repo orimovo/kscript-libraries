@@ -83,6 +83,7 @@
 0 tests/storage.py --entry storage-model.test.kscript
 2 tests/storage.py --entry storage-native.test.kscript
 1 tests/storage.py --entry storage-plans.test.kscript
+1 tests/storage.py --entry storage-shared.test.kscript
 9 tests/storage.py --entry storage-queries.test.kscript
 2 tests/storage.py --entry storage-relations.test.kscript
 1 tests/storage.py --entry storage-search.test.kscript

@@ -180,6 +180,19 @@ It prints `[early]` and `unique`.
 
 `database.tables` and `kscript db make` write both. ⚠️ Taking one out of the model leaves it in the database.
 
+Models that share fields through an interface can share their rules too, as an `orm.Shared`:
+
+```text
+interface Slugged { slug: string, section: string = "a" }
+
+fn slugged(): orm.Shared => orm.Shared(unique: ["slug"], index: ["section"], saving: shout)
+
+orm Book(shared: slugged()) with [Slugged] { id: orm.Id, title: string }
+orm Film(shared: slugged()) with [Slugged] { id: orm.Id }
+```
+
+`orm.Shared` takes `unique:`, `index:` and the hooks of a header. `shared:` takes one or a list, and adds to what the header says. A hook that is given twice is refused. A step on the rows of every model is a function with `self: orm.Model`.
+
 ## Owned rows
 
 ```kscript

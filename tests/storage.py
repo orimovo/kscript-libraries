@@ -69,6 +69,15 @@ echo said
 """
 
 
+LINKED = """import "kscript/orm" as orm
+
+orm Shop { id: orm.Id, rows: orm.HasMany<Line> }
+orm Line(key: ["shop_id", "item"]) { shop_id: Shop.Id, item: int }
+
+echo Shop->count()
+"""
+
+
 def check(cli, provider, work, name="storage.test.kscript", nested=False):
     deps = {}
     for slug in ("service", "sql", "orm", "migration", "database"):
@@ -168,6 +177,15 @@ def check(cli, provider, work, name="storage.test.kscript", nested=False):
         entry.write_text(source, encoding="utf-8")
         command("lock")
         print("A missing settings file was named")
+
+    if entry.name == "storage-keys.test.kscript":
+        # A relation to such a model is refused where it is declared.
+        entry.write_text(LINKED, encoding="utf-8")
+        command("lock")
+        command("run", *grant, error="KS_THROW")
+        entry.write_text(source, encoding="utf-8")
+        command("lock")
+        print("A relation to a key of several columns was refused")
 
     if hashes:
         # Without the grant nothing is written, neither as text nor as anything else.
