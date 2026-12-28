@@ -2,7 +2,7 @@
 
 Sends errors and log lines to Sentry or a web address, over [kscript/client](../kscript-client/README.md).
 
-```kscript
+```text
 import "kscript/alert" as alert
 import "kscript/client" as client
 
