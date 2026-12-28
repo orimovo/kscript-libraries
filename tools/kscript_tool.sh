@@ -40,7 +40,13 @@ if [[ "$(digest "$work/kscript.zip")" != "$sum" ]]; then
   echo "The KScript archive is not the pinned one: $system $tag" >&2
   exit 1
 fi
-unzip -q "$work/kscript.zip" -d "$work/bin"
+mkdir "$work/bin"
+if command -v unzip > /dev/null; then
+  unzip -q "$work/kscript.zip" -d "$work/bin"
+else
+  # Some Windows shells have no unzip. The tar of Windows reads a ZIP.
+  (cd "$work/bin" && "${SYSTEMROOT:-C:/Windows}/System32/tar.exe" -xf ../kscript.zip)
+fi
 cli="$work/bin/kscript"
 if [[ -f "$cli.exe" ]]; then cli="$cli.exe"; fi
 chmod +x "$cli"

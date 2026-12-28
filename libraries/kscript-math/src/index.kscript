@@ -462,7 +462,16 @@ export fn round<T: int|float>(x: T, places: int = 0): T {
     if places < 0 => throw MathError "A number has 0 decimal places or more" { argument: "places" }
     // A float from 2^53 up is whole, and its digits may not fit in an int.
     if x->type() == "int" or x->abs() >= 9007199254740992.0 => return x
-    let digits = x->abs()->toString()
+    // All the digits, as JSON writes them: a newer KScript prints only 15 of a
+    // float. JSON writes a tiny number with an exponent, which is spelled out
+    // here. A huge one does not come this far.
+    let exact = x->abs()->toJson()
+    var digits = exact
+    if "e-" in exact {
+        let parts = exact->split("e-")
+        let zeros: int = parts[1]->parseJson()
+        digits = "0." + "0"->repeat(zeros - 1) + parts[0]->replace(".", "")
+    }
     let point = digits->indexOf(".") + 1
     if x == 0 => return 0.0
     if places >= digits.length - point => return x
