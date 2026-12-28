@@ -93,6 +93,29 @@ A program reaches them by name only. Every address stands here, never in a progr
 | A name that is not here | The call fails, and nothing goes to the main connection |
 | ⚠️ Transactions | `->atomic()` and `parallel` do not work on a named database. Both are refused |
 
+## An address from a variable
+
+A platform hands an address over in a variable, such as `DATABASE_URL`. The settings name it, and `passVariables` lets it reach the service. Nothing is picked up by itself.
+
+```json
+{
+  "database": { "variable": "DATABASE_URL" },
+  "redis": { "variable": "REDIS_URL" },
+  "jobs": { "variable": "REDIS_URL" },
+  "shared": { "url": { "variable": "REDIS_URL" } },
+  "passVariables": ["DATABASE_URL", "REDIS_URL"]
+}
+```
+
+| Setting | The variable holds |
+| --- | --- |
+| `database`, `databases` | `postgresql://`, `postgres://`, `mysql://` or `mariadb://` |
+| `identity` | `postgresql://` or `postgres://` |
+| `redis`, `redisNamed`, `identitySessions` | `redis://`, `rediss://`, `valkey://` or `valkeys://` |
+| `jobs`, `jobsNamed`, `shared.url` | One of PostgreSQL or Redis |
+
+The value follows the rules of a written address: TLS, `privateNetwork`, password files, and no two settings on one database. A variable that `passVariables` does not list, that is missing or that holds anything else, such as a file path, stops the service. `redis` can have `ca`, `name` and `scripts` beside `variable`. Needs a compiler that [passes variables](https://github.com/orimovo/kscript-lang/blob/main/docs/security.md#variables-that-a-provider-gets). Test: [the address rules](src/address.rs).
+
 ## A password in a file
 
 Docker, Kubernetes and `kscript/server` give a program its password as a file. Leave it out of the address and name the file.

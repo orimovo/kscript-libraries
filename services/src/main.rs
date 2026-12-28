@@ -2,6 +2,7 @@
 //! per worker. No listener, environment credentials or script-selected paths.
 #![forbid(unsafe_code)]
 mod ai;
+mod address;
 mod bucket;
 mod client;
 mod desktop;
@@ -51,6 +52,8 @@ const HELD: &str = "held";
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields, default)]
 struct Config {
+    /// Each address of a server below may be a variable instead. See `address`.
+    #[serde(deserialize_with = "address::optional")]
     database: Option<String>,
     /// The file with the password that `database` leaves out.
     #[serde(rename = "databasePasswordFile")]
@@ -64,6 +67,7 @@ struct Config {
     /// Beside the program, not a setting.
     #[serde(skip)]
     database_log: String,
+    #[serde(deserialize_with = "address::optional")]
     identity: Option<String>,
     /// For an `identity` on a PostgreSQL server: the file with the password
     /// that its address leaves out, the authority of its certificate, and a
@@ -75,7 +79,7 @@ struct Config {
     #[serde(rename = "identityName")]
     identity_name: Option<String>,
     /// A Redis or Valkey server for the sessions of `identity`.
-    #[serde(rename = "identitySessions")]
+    #[serde(rename = "identitySessions", deserialize_with = "address::optional")]
     identity_sessions: Option<String>,
     #[serde(rename = "identitySessionsCa")]
     identity_sessions_ca: Option<String>,
@@ -112,6 +116,7 @@ struct Config {
     tokens: Option<identity::TokenLimits>,
     #[serde(deserialize_with = "object")]
     passkeys: Option<identity::PasskeySettings>,
+    #[serde(deserialize_with = "address::optional")]
     jobs: Option<String>,
     #[serde(rename = "jobsPasswordFile")]
     jobs_password_file: Option<String>,
@@ -131,11 +136,11 @@ struct Config {
     pass_variables: Vec<String>,
     /// Further connections, by the name a program says. See `named`.
     #[serde(deserialize_with = "object")]
-    databases: Option<BTreeMap<String, String>>,
+    databases: Option<BTreeMap<String, address::Address>>,
     #[serde(rename = "redisNamed", deserialize_with = "object")]
-    redis_named: Option<BTreeMap<String, String>>,
+    redis_named: Option<BTreeMap<String, address::Address>>,
     #[serde(rename = "jobsNamed", deserialize_with = "object")]
-    jobs_named: Option<BTreeMap<String, String>>,
+    jobs_named: Option<BTreeMap<String, address::Address>>,
     #[serde(rename = "privateNetwork")]
     private_network: bool,
     crypto: bool,
@@ -287,9 +292,36 @@ fn refuse(mut input: impl Read, mut output: impl Write, path: &Path) -> Result<(
 
 impl Services {
     fn open(mut c: Config) -> Result<Self, &'static str> {
+        let read = |name: &str| std::env::var(name).ok();
         if let Some(redis) = &mut c.redis {
-            redis.address(&c.pass_variables, |name| std::env::var(name).ok())?;
+            redis.address(&c.pass_variables, read)?;
         }
+        // The settings name a variable, and only then is it read.
+        for (url, kinds) in [
+            (c.database.as_mut(), address::DATABASE),
+            (c.identity.as_mut(), address::POSTGRES),
+            (c.identity_sessions.as_mut(), address::REDIS),
+            (c.jobs.as_mut(), address::STORE),
+            (
+                c.shared.as_mut().and_then(|shared| shared.url.as_mut()),
+                address::STORE,
+            ),
+        ] {
+            if let Some(url) = url {
+                address::resolve(url, kinds, &c.pass_variables, read)?;
+            }
+        }
+        let resolved = |map: Option<BTreeMap<String, address::Address>>, kinds| {
+            let mut found = BTreeMap::new();
+            for (name, address::Address(mut url)) in map.unwrap_or_default() {
+                address::resolve(&mut url, kinds, &c.pass_variables, read)?;
+                found.insert(name, url);
+            }
+            Ok::<_, &'static str>(found)
+        };
+        let databases = resolved(c.databases.take(), address::DATABASE)?;
+        let redis_named = resolved(c.redis_named.take(), address::REDIS)?;
+        let jobs_named = resolved(c.jobs_named.take(), address::STORE)?;
         // From here on an address has its password, wherever it was written.
         for (setting, url, file) in [
             (
@@ -357,9 +389,6 @@ impl Services {
         if (c.jobs_ca.is_some() || c.jobs_name.is_some()) && c.jobs.is_none() {
             return Err("configuration");
         }
-        let databases = c.databases.take().unwrap_or_default();
-        let redis_named = c.redis_named.take().unwrap_or_default();
-        let jobs_named = c.jobs_named.take().unwrap_or_default();
         named::settled(&databases)?;
         named::settled(&redis_named)?;
         named::settled(&jobs_named)?;
