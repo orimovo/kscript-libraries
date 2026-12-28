@@ -167,7 +167,7 @@ fn testEveryQuestion() {
 }
 ```
 
-It returns what one place in the list takes, or null to leave the question to the list. After a tool ran it is asked again, with what the tools returned as the messages. It answers for the program of the test only, not for a site or a job beside it. This needs a KScript newer than 0.18.0, a `kscript/test` that has `replace`, and `kscript-services` 0.1.0-rc.55.
+It returns what one place in the list takes, or null to leave the question to the list. After a tool ran it is asked again, with what the tools returned as the messages. It answers for the program of the test only, not for a site or a job beside it. This needs a KScript newer than 0.19.0, a `kscript/test` that has `replace`, and `kscript-services` 0.1.0-rc.55.
 
 `ai.fake` also answers for pages and jobs that use the same provider. It works without `ai` in the settings or with `"default": "fake"`, and throws `real` where a real model is set up.
 
