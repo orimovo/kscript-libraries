@@ -23,7 +23,7 @@ if not crypto.verifyHmacSha256("example-key", "seed:42", mac) => throw Signature
 
 `randomToken()` returns 32 bytes from the operating system as 64 lowercase hexadecimal characters. `sha256(text)` returns the lowercase hexadecimal digest of the exact UTF-8 input. Use the password functions for credentials.
 
-`sha256Bytes(data)` is the digest of bytes, so `crypto.sha256Bytes(io.readBytes("logo.png"))` hashes a binary file. One read gives at most 1 MiB. It needs a service from this version on.
+`sha256Bytes(data)` is the digest of bytes, so `crypto.sha256Bytes(io.readBytes("logo.png"))` hashes a binary file. One read gives at most 1 MiB. It needs `kscript-services` 0.1.0-rc.54 or later.
 
 `randomUrlToken()` returns 32 fresh bytes as 43 unpadded base64url characters, for links and URLs. It re-encodes `randomToken()` output in the library, so it needs no newer service binary. `auth` accepts only its own hexadecimal tokens.
 

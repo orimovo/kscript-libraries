@@ -570,7 +570,10 @@ impl Services {
             _ => args,
         };
         match named.first().map(String::as_str) {
-            Some("crypto.sha256Bytes") if self.crypto && named.len() == 1 => {
+            Some("crypto.sha256Bytes") if named.len() == 1 => {
+                if !self.crypto {
+                    return Err("denied");
+                }
                 let data = data.ok_or("input")?;
                 return Ok((vec![identity::digest_bytes(&data)], None));
             }
