@@ -93,6 +93,24 @@ def keys(cli):
     return found
 
 
+STEPS = """import "./library.kscript" as model
+model Book { id: int }
+fn late(self: Book.Query): Book.Query => self->where(.id > 1)
+echo Book->late().table
+"""
+
+
+def steps(cli):
+    """Whether a function of this compiler may take the rows of a model."""
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, source in (("library.kscript", LIBRARY), ("main.kscript", STEPS)):
+            (Path(tmp) / name).write_text(source, encoding="utf-8")
+        found = subprocess.run([str(Path(cli).resolve()), "check", "main.kscript"], cwd=tmp, capture_output=True).returncode == 0
+    if not found:
+        print("Skipped: steps of your own on a model need the next KScript release")
+    return found
+
+
 CHECKS = """export interface Model { asked: bool }
 export interface FieldType { name: string, nullable: bool, refinement: string?, default: any, fits?: fn(any): bool }
 export fn block(name: string): Model => {asked: false}

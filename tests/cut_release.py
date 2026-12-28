@@ -491,7 +491,7 @@ fi
                 for port in ("3306", "3307"):
                     log = root / port
                     calls = log.read_text().splitlines()
-                    expected = 1 if fail == port else 26
+                    expected = 1 if fail == port else 27
                     self.assertEqual(calls[::2], ["reset"] * expected)
                     self.assertEqual(len(set(calls[1::2])), expected)
                     self.assertEqual(calls[1], "-B tests/claim_race.py cli service")

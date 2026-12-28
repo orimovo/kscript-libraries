@@ -436,6 +436,14 @@ A condition is made of these. The compiler refuses any other.
 | Limits | 64 tests, 8 levels of brackets, 200 values in a list, 256 values together |
 | ⚠️ Text order | `orderBy` sorts text as the database does. SQLite puts capitals first. `<` and `>` in a condition compare by character code on both |
 
+Name a step of your own with a function that takes `self: Book.Query`, and return `Book.Query` so that the next call follows. ⚠️ This needs a KScript release later than 0.18.0:
+
+```text
+fn novels(self: Book.Query): Book.Query => self->where(.genre == "novel")
+
+Book->novels()->orderBy(.title)->rows(10)
+```
+
 ## Many rows, groups and counts
 
 ```kscript
