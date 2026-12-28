@@ -174,6 +174,59 @@ def together(kscript, app):
             assert all(text == text[0] * 100000 for text in left), sources
 
 
+ROTATE = """
+for turn in 0..6 { io.appendRotating("app.log", "line {turn}\\n", maxBytes: 10, keep: 2) }
+for turn in 0..3 { io.appendRotating("old/sub.log", "line {turn}\\n", maxBytes: 7, keep: 1) }
+io.appendRotating("day.log", "new\\n", daily)
+io.appendRotating("day.log", "more\\n", daily)
+io.appendRotating("today.log", "new\\n", daily)
+"""
+# Files that are not its own, whatever they look like.
+KEPT = ["app.log.1", "app.log.rotated-old", "app.log.rotated-20200101T000000000Z.bak", "app.log.rotated-2020010xT000000000Z",
+        "other.log.rotated-20200101T000000000Z", "old/app.log.rotated-20200101T000000000Z", "app.log.rotated-20000101T000000000Z/inside"]
+REFUSED = [
+    ("io.appendRotating('new.log', 'x', keep: 0)", EDIT, "keep is at least 1"),
+    ("io.appendRotating('new.log', 'x', maxBytes: 0)", EDIT, "maxBytes is at least 1"),
+    ("io.appendRotating('../out.log', 'x')", EDIT, "KS_GRANT"),
+    ("io.appendRotating('a.txt', 'x', maxBytes: 1)", ["--edit", "data"], "KS_GRANT"),
+    ("io.appendRotating('a.txt', 'x', maxBytes: 1)", ["--read", "data"], "KS_EDIT"),
+    ("io.appendRotating('a.txt', 'x', maxBytes: 1)", ["--read", "data", "--write", "data"], "KS_EDIT"),
+]
+
+
+def rotation(kscript, app):
+    """A full or old file is renamed, `keep` of those stay and nothing else is touched."""
+    def run(source, flags):
+        (app / "main.kscript").write_text(IMPORT + source + "\n", encoding="utf-8")
+        subprocess.run([kscript, "lock", "main.kscript"], cwd=app, check=True, capture_output=True, timeout=30)
+        return subprocess.run([kscript, "main.kscript", *flags], cwd=app, capture_output=True, text=True, timeout=30)
+
+    data = fill(app, "")
+    for name in KEPT:
+        (data / name).parent.mkdir(exist_ok=True)
+        (data / name).write_text(name, encoding="utf-8")
+    for name in ["day.log", "today.log"]:
+        (data / name).write_text("old\n", encoding="utf-8")
+    # 4 March 2020.
+    os.utime(data / "day.log", (1583298367, 1583298367))
+    done = run(ROTATE, EDIT)
+    assert (done.returncode, done.stdout) == (0, ""), done
+    made = sorted(set(files(data)) - set(KEPT) - set(NAMES))
+    kinds = [name.split(".rotated-")[0] + (".rotated" if ".rotated-" in name else "") for name in made]
+    assert kinds == ["app.log", "app.log.rotated", "app.log.rotated", "day.log", "day.log.rotated", "old/sub.log", "old/sub.log.rotated", "today.log"], made
+    text = [(data / name).read_text(encoding="utf-8") for name in made]
+    assert text == ["line 5\n", "line 3\n", "line 4\n", "new\nmore\n", "old\n", "line 2\n", "line 1\n", "old\nnew\n"], (made, text)
+    assert made[4].startswith("day.log.rotated-20200304T"), made
+    for name in [*KEPT, *NAMES]:
+        assert (data / name).read_text(encoding="utf-8") == name, name
+    for source, flags, expected in REFUSED:
+        data = fill(app, source)
+        done = run(source, flags)
+        assert done.returncode == 3 and expected in done.stdout + done.stderr, (source, done)
+        assert files(data) == sorted(NAMES), (source, files(data))
+        assert all((data / name).read_text(encoding="utf-8") == name for name in NAMES), source
+
+
 def main():
     kscript = str(Path(sys.argv[1]).resolve())
     listed = "\n".join(
@@ -213,6 +266,7 @@ def main():
                 if left is None:
                     assert all((data / name).read_text(encoding="utf-8") == name for name in NAMES), source
         together(kscript, app)
+        rotation(kscript, app)
     print("io ok")
 
 

@@ -99,6 +99,88 @@ export fn replaceText(name: string, text: string) { hostReplace(name, text) }
 /// Adds text at the end of a file, or creates it. Needs `--edit`.
 export fn appendText(name: string, text: string) { hostAppend(name, text) }
 
+/// `keep` or `maxBytes` of `appendRotating` is below 1.
+export error RotationLimit { value: int }
+
+/// As `appendText`, and first starts a new file when you say so: when `text`
+/// would take it past `maxBytes`, or with `daily` when its last change was on an
+/// earlier day in UTC. The old file is named `name.rotated-20261224T090312121Z`
+/// after that change, and `keep` files of that shape stay. No other file is
+/// renamed or deleted. Needs `--read` and `--edit`.
+export fn appendRotating(name: string, text: string, maxBytes?: int, daily: bool = false, keep: int = 7) {
+    if keep < 1 => throw RotationLimit "keep is at least 1" {value: keep}
+    let most = maxBytes ?? 9000000000000000
+    if most < 1 => throw RotationLimit "maxBytes is at least 1" {value: most}
+    let file: Info? = hostStat(name)
+    if file != null and not file.folder and file.size > 0 {
+        let full = file.size + text->toBytes().length > most
+        let written = file.changed->divFloor(86400000)
+        let older = daily and (hostClock()->divFloor(86400000)) > written
+        if full or older {
+            // Another worker can have moved it first. The text is added all the same.
+            try {
+                rotate(name, file.changed, keep)
+            } catch err {
+                let code = err->has("code") ? "{err.code}" : ""
+                if code != "KS_FILE_MISSING" and code != "KS_EXISTS" => throw err
+            }
+        }
+    }
+    hostAppend(name, text)
+}
+
+// The name that a file gets when it is rotated, from the time of its last change.
+fn rotatedName(name: string, at: int): string {
+    let epoch: datetime = "1970-01-01T00:00:00Z"
+    let second = "{epoch + 1s * at->divFloor(1000)}"->replace("-", "")->replace(":", "")->replace("Z", "")
+    let rest = "{1000 + at - 1000 * at->divFloor(1000)}"->slice(1)
+    return "{name}.rotated-{second}{rest}Z"
+}
+
+// Whether this is a name that `rotatedName` gives the file `base`, exactly.
+fn rotatedFrom(name: string, base: string): bool {
+    let mark = "{base}.rotated-"
+    if not name->startsWith(mark) => return false
+    let stamp = name->slice(mark.length)->chars()
+    if stamp.length != 19 => return false
+    for index in 0..19 {
+        if index == 8 or index == 18 {
+            if stamp[index] != (index == 8 ? "T" : "Z") => return false
+        } else if stamp[index] not in "0123456789" => return false
+    }
+    return true
+}
+
+// Renames the file and deletes the oldest of the rotated ones beyond `keep`.
+fn rotate(name: string, changed: int, keep: int) {
+    var at = changed
+    var next = rotatedName(name, at)
+    while hostStat(next) != null {
+        at += 1
+        next = rotatedName(name, at)
+    }
+    hostMove(name, next)
+
+    // `audit:app.log` is in a further folder, `logs/app.log` in a folder below.
+    let colon = name->split(":")
+    let root = colon.length > 1 ? "{colon[0]}:" : ""
+    let parts = name->slice(root.length)->split("/")
+    let base = parts[parts.length - 1]
+    let below = name->slice(root.length, name.length - base.length - (parts.length > 1 ? 1 : 0))
+    let folder: Listing = hostList(root + below, false)
+    var old: list<string> = []
+    for item in folder.items {
+        let found = item.name->split("/")->last()->split(":")->last()
+        if not item.folder and rotatedFrom(found, base) { old->push(found) }
+    }
+    // The names differ in the time alone, so their order is the order of age.
+    let sorted = old->sortBy(fn(item: string) => item)
+    let before = below == "" ? root : "{root}{below}/"
+    for index in 0..sorted.length - keep {
+        hostDelete(before + sorted[index], false)
+    }
+}
+
 /// The bytes of a file, such as a picture, or a part of it. The part begins at
 /// `from` and holds `length` bytes, or what is left. It is empty behind the end.
 export fn readBytes(name: string, from: int = 0, length?: int): bytes => hostReadBytes(name, from, length)

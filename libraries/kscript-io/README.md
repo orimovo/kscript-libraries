@@ -57,6 +57,31 @@ kscript count.kscript --read data --edit data
 | Windows | The same between KScript programs. ⚠️ Another program, such as an editor or a virus scanner, can hold a file so that nobody replaces, moves or deletes it. The call tries for a second and then stops with `KS_IO` |
 | A disk such as exFAT | A new file can be there empty for a moment |
 
+## A log file that starts anew
+
+`appendRotating` appends like `appendText`, and first renames a file that is full or old:
+
+```kscript fragment
+io.appendRotating("app.log", line + "\n", maxBytes: 10000000, daily: true, keep: 14)
+```
+
+| Argument | Starts a new file |
+| --- | --- |
+| `maxBytes` | When the text would take the file past this size. A text longer than that still goes into one file |
+| `daily` | When the file last changed on an earlier day, in UTC |
+| `keep` | Not a reason: how many old files stay, 7 when left out |
+
+The old file is named `app.log.rotated-20261224T090312121Z`, after its last change. Only names of exactly that shape, after the name of your file, are deleted. The run needs `--read DIR` as well as `--edit DIR`, to see the size and the old files. When two workers rotate at the same moment no line is lost, but a file can be started twice.
+
+Send the lines of [`kscript/log`](../kscript-log/README.md) or of [`kscript/report`](../kscript-report/README.md) to such a file with your own call:
+
+```kscript fragment
+let entry = report.entry("Stock is low", level: "warn", fields: {left: 2})
+io.appendRotating("errors.jsonl", entry->line() + "\n", daily: true, keep: 30)
+```
+
+The file that `--log-file` writes is not rotated by this: the host holds it open. Use a name of its own.
+
 ## A long file, line by line
 
 One text holds up to 1 MiB. `io.lines` reads a longer file in parts, and the loop holds one part at a time.
@@ -131,6 +156,7 @@ echo io.delete("old", all)
 | `writeText(name, text)` | Creates a file. `true` |
 | `replaceText(name, text)` | Replaces or creates a file |
 | `appendText(name, text)` | Adds to a file or creates it |
+| `appendRotating(name, text, maxBytes?, daily = false, keep = 7)` | The same, and [starts a new file](#a-log-file-that-starts-anew) when it is full or old. Needs `--read` and `--edit` |
 | `readBytes(name, from = 0, length?)` | The bytes, or a part of them |
 | `readBytesOrNull(name)` | The bytes, or null when nothing has the name |
 | `writeBytes`, `replaceBytes`, `appendBytes` | As for text, with bytes |
