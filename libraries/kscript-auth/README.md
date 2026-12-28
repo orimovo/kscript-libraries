@@ -537,6 +537,8 @@ Keep what belongs to your application in a model of its own, keyed on `subject`.
 | --- | --- | --- |
 | `read` | `find(id)`, `findAddress(address)`, `findSubject(subject)` | The account, or null |
 | | `findSubjects(subjects)` | The accounts of up to 100 subjects, such as those of a page of your own rows |
+| | `changes(after, limit)` | The accounts that are new or changed, to [copy into a model](#copy-accounts-into-a-model-of-your-own) |
+| | `passkeys(id)` | The names and times of the account's passkeys. Only with `passkeys` in `accounts.fields` |
 | | `deleted(after, limit)` | The subjects of deleted accounts, oldest first. Pass the last `position` as `after` |
 | | `count()`, `list(after, limit)` | `list` gives up to 100, oldest first. Pass the last `id` as `after` |
 | `signIn` | `login(request, id, ttlSeconds, sameSite, idleSeconds)` | A session cookie for a person you identified, or null |
@@ -553,6 +555,49 @@ Keep what belongs to your application in a model of its own, keyed on `subject`.
 - `setAddress` counts as unconfirmed. `setPassword` keeps the [password minimum](../../services/README.md#a-shorter-password-minimum).
 - ⚠️ A session of `login` counts as a fresh sign-in. For an account without a password it can make a named token and delete the account. So give `signIn` only to code that may do both.
 - `importAccount` keeps an Argon2id hash with this provider's settings (`m=19456,t=2,p=1`). With `keepOldHash: true` it also keeps [an older Argon2 or bcrypt hash](#accounts-of-another-system). Another hash is dropped, and the person signs in by link or resets the password. A person with a correct password that is shorter than the minimum is refused and gets a reset mail.
+
+## Copy accounts into a model of your own
+
+A relation or a join needs a table of yours. Keep in it the fields you want, and fill it from the feed: the operator names those fields in `accounts.fields`, and nothing else comes. The provider keeps the accounts and every credential, and writes nothing to your database.
+
+```kscript fragment
+orm Member { id: orm.Id, subject: string(unique), name: string = "" }
+orm Sync(table: "syncs") { id: orm.Id, changed: int = 0, deleted: int = 0 }
+
+fn copy(accounts: auth.Accounts, at: Sync) {
+    let changed = accounts->changes(after: at.changed, limit: 100)
+    if changed == null {
+        // Another store, or a backup put back: start over.
+        Member->where(.id > 0)->deleteAll()
+        Sync->update(at.id, changed: 0, deleted: 0)
+        return
+    }
+    for change in changed ?? [] {
+        let account = change.account
+        let held = Member->findBy(subject: account.subject)
+        if held == null {
+            Member->create(subject: account.subject, name: account.name ?? "")
+        } else {
+            Member->update(held.id, name: account.name ?? "")
+        }
+        Sync->update(at.id, changed: change.position)
+    }
+    for gone in accounts->deleted(after: at.deleted, limit: 100) {
+        Member->where(subject: gone.subject)->deleteAll()
+        Sync->update(at.id, deleted: gone.position)
+    }
+}
+```
+
+Run it from a schedule or a job. Records of yours point at `Member`, and `auth.User.subject` finds the signed-in person's row.
+
+| Case | What the feed does |
+| --- | --- |
+| A new account, another name, facts or address, confirmed, a passkey added, renamed or removed | The account comes again, at its latest change |
+| A password, a sign-in, a passkey that was used | Nothing |
+| A deleted account | It is in `deleted`, which keeps every deletion with no end, so a copy that was away for long still learns of it |
+| You add a field to `accounts.fields` | Read again from 0 |
+| A backup of the store was put back | A position ahead of the store gives null. Read again from 0, also after a restore that you know of |
 
 ## Application responsibilities
 

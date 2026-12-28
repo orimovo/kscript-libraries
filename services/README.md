@@ -480,7 +480,7 @@ Put the digest in the provider's configuration. Leave out every power that the a
 | `manage` | Create, change and delete accounts, set passwords, end sessions, list and end named tokens |
 | `import` | Bring in accounts with an Argon2id hash |
 
-`fields` names what the application sees of an account: `email`, `name`, `facts`, `createdAt`, `updatedAt` and `verifiedAt`. The number and the subject are always given. **Left out, it names none.** From 0.1.0-rc.42; before that a key saw every field. Without `email`, `findAddress` is refused.
+`fields` names what the application sees of an account: `email`, `name`, `facts`, `createdAt`, `updatedAt` and `verifiedAt`, and `passkeys` for the names and times of its passkeys (from 0.1.0-rc.46). The number and the subject are always given. **Left out, it names none.** From 0.1.0-rc.42; before that a key saw every field. Without `email`, `findAddress` is refused.
 
 `fields` limits what the key reads. It does not limit what `signIn` or `manage` can do: an application with either can act as a person, and a signed-in person sees their whole account. Give those powers only to an application that may see everything. A key with `manage` or `import` can also learn whether an address has an account, because making a second one answers `duplicate`.
 

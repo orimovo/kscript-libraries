@@ -2569,6 +2569,9 @@ fn an_interrupted_upgrade_is_finished() {
     assert_eq!(version, 1);
 }
 
+#[path = "feed_service.rs"]
+mod feed;
+#[cfg(test)]
 #[path = "sessions_service.rs"]
 mod sessions;
 

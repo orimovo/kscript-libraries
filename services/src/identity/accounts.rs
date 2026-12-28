@@ -149,6 +149,7 @@ pub(super) fn migrate(db: &mut Connection) -> Result<(), &'static str> {
         )?;
         guests::migrate(&tx, &guest_key)?;
         passkeys::migrate(&tx, &passkey_key)?;
+        feed(&tx)?;
         let version: i32 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         if version < VERSION {
             tx.pragma_update(None, "user_version", VERSION)?;
@@ -156,6 +157,48 @@ pub(super) fn migrate(db: &mut Connection) -> Result<(), &'static str> {
         tx.commit()
     };
     run(db).map_err(|_| "storage")
+}
+
+/// Where each account stands in the feed of changes: the number of the last
+/// change of what an application can copy, its passkeys too. A password or a
+/// sign-in is no change. Triggers count, so that an older provider on the same
+/// file does too.
+fn feed(db: &Connection) -> rusqlite::Result<()> {
+    let found: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('users') WHERE name='changed')",
+        [],
+        |row| row.get(0),
+    )?;
+    if found {
+        return Ok(());
+    }
+    db.execute_batch(
+        "ALTER TABLE users ADD COLUMN changed INTEGER NOT NULL DEFAULT 0;
+         CREATE INDEX users_changed ON users(changed);
+         UPDATE users SET changed=id;
+         INSERT INTO settings(name,value)
+             SELECT 'changes',coalesce(max(id),0) FROM users;
+         CREATE TRIGGER account_added AFTER INSERT ON users BEGIN
+             UPDATE settings SET value=CAST(value AS INTEGER)+1 WHERE name='changes';
+             UPDATE users SET changed=(SELECT CAST(value AS INTEGER) FROM settings
+                                       WHERE name='changes') WHERE id=NEW.id; END;
+         CREATE TRIGGER account_changed AFTER UPDATE OF address,name,facts,verified_at ON users BEGIN
+             UPDATE settings SET value=CAST(value AS INTEGER)+1 WHERE name='changes';
+             UPDATE users SET changed=(SELECT CAST(value AS INTEGER) FROM settings
+                                       WHERE name='changes') WHERE id=NEW.id; END;
+         CREATE TRIGGER passkey_added AFTER INSERT ON passkeys BEGIN
+             UPDATE settings SET value=CAST(value AS INTEGER)+1 WHERE name='changes';
+             UPDATE users SET changed=(SELECT CAST(value AS INTEGER) FROM settings
+                                       WHERE name='changes') WHERE id=NEW.user_id; END;
+         CREATE TRIGGER passkey_renamed AFTER UPDATE OF name ON passkeys BEGIN
+             UPDATE settings SET value=CAST(value AS INTEGER)+1 WHERE name='changes';
+             UPDATE users SET changed=(SELECT CAST(value AS INTEGER) FROM settings
+                                       WHERE name='changes') WHERE id=NEW.user_id; END;
+         CREATE TRIGGER passkey_removed AFTER DELETE ON passkeys BEGIN
+             UPDATE settings SET value=CAST(value AS INTEGER)+1 WHERE name='changes';
+             UPDATE users SET changed=(SELECT CAST(value AS INTEGER) FROM settings
+                                       WHERE name='changes') WHERE id=OLD.user_id; END;",
+    )
 }
 
 /// What an application keeps with an account. The provider shows it and never
@@ -668,6 +711,8 @@ enum Field {
     CreatedAt,
     UpdatedAt,
     VerifiedAt,
+    /// The names and times of the passkeys. No part of the record.
+    Passkeys,
 }
 
 /// The fields in the order of `record`, after its number. The subject has none.
@@ -738,7 +783,7 @@ impl Identity {
         let op = op.strip_prefix("auth.accounts.").ok_or("operation")?;
         let power = match op {
             "find" | "findAddress" | "findSubject" | "findSubjects" | "count" | "list"
-            | "deleted" => Power::Read,
+            | "deleted" | "changes" | "passkeys" => Power::Read,
             "login" => Power::SignIn,
             "create" | "update" | "setAddress" | "setPassword" | "markVerified" | "signOut"
             | "delete" | "tokens" | "revokeToken" => Power::Manage,
@@ -750,6 +795,9 @@ impl Identity {
         };
         // Finding a person by the address tells that it has an account.
         if op == "findAddress" && !access.fields.contains(&Field::Email) {
+            return Err("field");
+        }
+        if op == "passkeys" && !access.fields.contains(&Field::Passkeys) {
             return Err("field");
         }
         let mut reply = self.account_call(op, args)?;
@@ -765,6 +813,17 @@ impl Identity {
                 let kept = reply.pop().ok_or("storage")?;
                 reply = access.seen(reply);
                 reply.push(kept);
+            }
+            // Each is a record and then where it stands.
+            "changes" => {
+                reply = reply
+                    .chunks(9)
+                    .flat_map(|change| {
+                        let mut seen = access.seen(change[..8].to_vec());
+                        seen.push(change[8].clone());
+                        seen
+                    })
+                    .collect();
             }
             "list" | "findSubjects" => {
                 reply = reply
@@ -796,6 +855,14 @@ impl Identity {
             ("findSubjects", _) => Err("input"),
             ("deleted", [after, limit]) => {
                 self.deleted(bound(after, 0, i64::MAX)?, bound(limit, 1, MAX_PAGE)?)
+            }
+            ("changes", [after, limit]) => {
+                self.changes(bound(after, 0, i64::MAX)?, bound(limit, 1, MAX_PAGE)?)
+            }
+            ("passkeys", [id]) => {
+                let id = identifier(id)?;
+                find(&self.db, id)?;
+                self.passkeys_of(id)
             }
             ("count", []) => self
                 .db
@@ -931,6 +998,41 @@ impl Identity {
             }
             _ => Err("operation"),
         }
+    }
+
+    /// The accounts that changed after the position `after`, each with where it
+    /// stands now. Deleted ones are in `deleted`.
+    fn changes(&self, after: i64, limit: i64) -> Reply {
+        // A position that the store has not reached comes from another store,
+        // or from before a backup was put back: what it read may be gone.
+        let reached: bool = self
+            .db
+            .query_row(
+                "SELECT CAST(value AS INTEGER)>=?1 FROM settings WHERE name='changes'",
+                [after],
+                |row| row.get(0),
+            )
+            .map_err(|_| "storage")?;
+        if !reached {
+            return Err("resync");
+        }
+        let run = || -> db::Result<Vec<String>> {
+            let rows = self.db.query(
+                concat!(
+                    "SELECT ",
+                    columns!(),
+                    ",u.changed FROM users u WHERE u.changed>?1 ORDER BY u.changed LIMIT ?2"
+                ),
+                [after, limit],
+            )?;
+            let mut values = vec![];
+            for row in &rows {
+                values.extend(record(row, 0)?);
+                values.push(row.get::<_, i64>(8)?.to_string());
+            }
+            Ok(values)
+        };
+        run().map_err(|_| "storage")
     }
 
     /// Who was deleted after the position `after`: position, subject, time.

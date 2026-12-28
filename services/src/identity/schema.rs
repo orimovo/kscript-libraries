@@ -176,4 +176,27 @@ pub(super) const STEPS: &[&str] = &["
     );
     ALTER TABLE oidc_logins ADD COLUMN connect_user bigint;
     ALTER TABLE oidc_logins ADD COLUMN connect_session text COLLATE \"C\";",
+    // The feed of changes, as `accounts::feed` makes it in a file.
+    "ALTER TABLE users ADD COLUMN changed bigint NOT NULL DEFAULT 0;
+    CREATE INDEX users_changed ON users (changed);
+    UPDATE users SET changed=id;
+    INSERT INTO settings(name,value) SELECT 'changes', coalesce(max(id),0)::text FROM users;
+    CREATE FUNCTION next_change() RETURNS bigint LANGUAGE sql SET search_path FROM CURRENT AS
+        $$ UPDATE settings SET value=(value::bigint+1)::text WHERE name='changes'
+           RETURNING value::bigint $$;
+    CREATE FUNCTION account_changed() RETURNS trigger LANGUAGE plpgsql SET search_path FROM CURRENT AS
+        $$ BEGIN NEW.changed := next_change(); RETURN NEW; END $$;
+    CREATE TRIGGER account_changed BEFORE INSERT OR UPDATE OF address,name,facts,verified_at
+        ON users FOR EACH ROW EXECUTE FUNCTION account_changed();
+    CREATE FUNCTION passkey_changed() RETURNS trigger LANGUAGE plpgsql SET search_path FROM CURRENT AS
+        $$ BEGIN
+            IF TG_OP='DELETE' THEN
+                UPDATE users SET changed=next_change() WHERE id=OLD.user_id;
+            ELSE
+                UPDATE users SET changed=next_change() WHERE id=NEW.user_id;
+            END IF;
+            RETURN NULL;
+        END $$;
+    CREATE TRIGGER passkey_changed AFTER INSERT OR DELETE OR UPDATE OF name
+        ON passkeys FOR EACH ROW EXECUTE FUNCTION passkey_changed();",
 ];

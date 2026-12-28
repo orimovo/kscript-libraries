@@ -817,7 +817,10 @@ impl Identity {
 
     /// Five fields for each passkey. Never the key or its number.
     fn passkey_list(&self, secret: &str) -> Reply {
-        let user = accounts::signed_in(&self.db, secret)?;
+        self.passkeys_of(accounts::signed_in(&self.db, secret)?)
+    }
+
+    pub(super) fn passkeys_of(&self, user: i64) -> Reply {
         let run = || -> db::Result<Vec<String>> {
             let rows = self.db.query(
                 "SELECT id,name,created_at,last_used_at,backed_up FROM passkeys
