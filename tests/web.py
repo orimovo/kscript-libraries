@@ -128,7 +128,8 @@ def verify(data, status, expected=None, mime=b"text/plain; charset=utf-8", head_
     head, separator, body = data.partition(b"\r\n\r\n")
     lines = head.split(b"\r\n")
     assert separator and lines[0].startswith(f"HTTP/1.1 {status} ".encode()), data[:300]
-    assert b"Connection: close" in lines, head
+    # A KScript that keeps connections open says so instead. `send` ends its side, so the server still closes.
+    assert b"Connection: close" in lines or b"Keep-Alive: timeout=3" in lines, head
     assert b"Cache-Control: no-store" in lines, head
     policy = b"default-src 'none'"
     if components:
