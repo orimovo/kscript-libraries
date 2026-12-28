@@ -1,7 +1,7 @@
 //! Values that an application keeps with a browser session. They hang on the
 //! session and not on its secret, so they outlive a rotation and a sign-in.
 use super::{Identity, Reply, digest};
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use super::db::{self, Db, OptionalExtension, params};
 
 const MAX_VALUES: i64 = 32;
 const MAX_KEY: usize = 64;
@@ -54,7 +54,7 @@ impl Identity {
                 Some(checked_key(key)?),
             ),
             ("flush", []) => changed(
-                "DELETE FROM session_values WHERE sid=?1 AND ?2 IS NULL",
+                "DELETE FROM session_values WHERE sid=?1 AND CAST(?2 AS TEXT) IS NULL",
                 None,
             ),
             ("all", []) => self.all(session),
@@ -70,7 +70,7 @@ impl Identity {
         self.visit(secret)?;
         let tx = self
             .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .write()
             .map_err(|_| "storage")?;
         let session = match number(&tx, secret)? {
             Some(session) => session,
@@ -87,7 +87,7 @@ impl Identity {
             )
             .and_then(|_| {
                 tx.query_row(
-                    "SELECT count(*),sum(length(key)+length(CAST(value AS BLOB)))
+                    "SELECT count(*),sum(octet_length(key)+octet_length(value))
                      FROM session_values WHERE sid=?1",
                     [session],
                     |row| Ok((row.get(0)?, row.get(1)?)),
@@ -122,14 +122,14 @@ impl Identity {
 
     /// Removes nothing, so a flashed value is not given: its one read comes later.
     fn look(&self, session: i64, keys: &[String]) -> Reply {
-        let run = |key: Option<&str>| -> rusqlite::Result<Vec<String>> {
-            let mut statement = self.db.prepare(
+        let run = |key: Option<&str>| -> db::Result<Vec<String>> {
+            let rows = self.db.query(
                 "SELECT key,value FROM session_values
-                 WHERE sid=?1 AND NOT flash AND (?2 IS NULL OR key=?2) ORDER BY key",
+                 WHERE sid=?1 AND NOT flash AND (CAST(?2 AS TEXT) IS NULL OR key=?2) ORDER BY key",
+                params![session, key],
             )?;
-            let mut rows = statement.query(params![session, key])?;
             let mut values = vec![];
-            while let Some(row) = rows.next()? {
+            for row in &rows {
                 values.extend([row.get(0)?, row.get(1)?]);
             }
             Ok(values)
@@ -146,20 +146,22 @@ impl Identity {
 
     fn all(&mut self, session: i64) -> Reply {
         // A read that finds nothing to remove takes no write lock.
-        let mut run = |behaviour| -> rusqlite::Result<(Vec<String>, usize)> {
-            let tx = self.db.transaction_with_behavior(behaviour)?;
+        let run = |write: bool| -> db::Result<(Vec<String>, usize)> {
+            let tx = if write {
+                self.db.write()?
+            } else {
+                self.db.read()?
+            };
             let (mut values, mut flashed) = (vec![], 0);
-            {
-                let mut statement = tx.prepare(
-                    "SELECT key,value,flash FROM session_values WHERE sid=?1 ORDER BY key",
-                )?;
-                let mut rows = statement.query([session])?;
-                while let Some(row) = rows.next()? {
-                    values.extend([row.get(0)?, row.get(1)?]);
-                    flashed += row.get::<_, usize>(2)?;
-                }
+            let rows = tx.query(
+                "SELECT key,value,flash FROM session_values WHERE sid=?1 ORDER BY key",
+                [session],
+            )?;
+            for row in &rows {
+                values.extend([row.get(0)?, row.get(1)?]);
+                flashed += row.get::<_, usize>(2)?;
             }
-            if flashed > 0 && matches!(behaviour, TransactionBehavior::Immediate) {
+            if flashed > 0 && write {
                 tx.execute(
                     "DELETE FROM session_values WHERE sid=?1 AND flash",
                     [session],
@@ -168,16 +170,16 @@ impl Identity {
             tx.commit()?;
             Ok((values, flashed))
         };
-        run(TransactionBehavior::Deferred)
+        run(false)
             .and_then(|(values, flashed)| match flashed {
                 0 => Ok(values),
-                _ => run(TransactionBehavior::Immediate).map(|(values, _)| values),
+                _ => run(true).map(|(values, _)| values),
             })
             .map_err(|_| "storage")
     }
 }
 
-fn take(db: &Connection, session: i64, key: &str) -> Reply {
+fn take(db: &Db, session: i64, key: &str) -> Reply {
     db.query_row(
         "DELETE FROM session_values WHERE sid=?1 AND key=?2 RETURNING value",
         params![session, key],
@@ -191,15 +193,17 @@ fn take(db: &Connection, session: i64, key: &str) -> Reply {
 
 /// The number that the values of a session hang on, made at its first value.
 /// It is random and never negative, so no later session gets the same one.
-fn number(db: &Connection, secret: &str) -> Result<Option<i64>, &'static str> {
+fn number(db: &Db, secret: &str) -> Result<Option<i64>, &'static str> {
+    let mut random = [0u8; 8];
+    getrandom::fill(&mut random).map_err(|_| "random")?;
     db.query_row(
         concat!(
-            "UPDATE browsers SET sid=coalesce(sid,random()&9223372036854775807)
+            "UPDATE browsers SET sid=coalesce(sid,?2)
              WHERE digest=?1 AND ",
             live!(),
             " RETURNING sid"
         ),
-        [digest(secret)],
+        params![digest(secret), i64::from_le_bytes(random) & i64::MAX],
         |row| row.get(0),
     )
     .optional()

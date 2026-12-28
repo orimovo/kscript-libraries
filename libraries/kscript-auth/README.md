@@ -2,7 +2,7 @@
 
 Accounts for an application: sign-up, sign-in with a password, a [passkey](#passkeys) or a mailed link, browser sessions with [values](#keep-values-in-a-session), [tokens for programs](#tokens-for-programs) and [guests](#guests). The [public types](src/types.kscript) use KScript's native `email` boundary. User IDs and session expiry come from the provider.
 
-Use a host-enabled KScript build. Declare both `kscript/auth` and `kscript/service` in the application. Add `"service": true` alongside the auth dependency's path. Configure `"identity"` with an absolute path to a new private SQLite file in `kscript-services.json` beside the trusted executable. Run the locked app with `--service /absolute/path/to/kscript-services`. Keep the provider, configuration and all database files outside the application's file grants. The provider creates mode 0600 databases on Unix. Identity, jobs and application SQL each require a distinct database.
+Use a host-enabled KScript build. Declare both `kscript/auth` and `kscript/service` in the application. Add `"service": true` alongside the auth dependency's path. Configure `"identity"` with an absolute path to a new private SQLite file, or the address of a [PostgreSQL database](../../services/README.md#keep-accounts-in-postgresql) that several servers share, in `kscript-services.json` beside the trusted executable. Run the locked app with `--service /absolute/path/to/kscript-services`. Keep the provider, configuration and all database files outside the application's file grants. The provider creates mode 0600 databases on Unix. Identity, jobs and application SQL each require a distinct database.
 
 ```kscript
 import "kscript/auth" as auth
