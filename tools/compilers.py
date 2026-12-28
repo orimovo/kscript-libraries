@@ -159,7 +159,7 @@ def checkout(root, temp, ref, event, payload, ask=gh, *, host_sha=None):
 
         def run(*args, stdin=subprocess.DEVNULL):
             return subprocess.check_output(["git", *options, *args], cwd=target, env=env,
-                                           stdin=stdin, text=True).strip()
+                                           stdin=stdin, encoding="utf-8").strip()
 
         run("init", "--quiet", "--template=")
         pack = temp / "compiler-pin" / "compiler.pack"
