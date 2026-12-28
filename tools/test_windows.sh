@@ -53,11 +53,16 @@ chmod +x "$window"
 # Which files of a project an app takes. No window opens, so it needs no OpenGL.
 files_pid=""
 msys=/c/msys64
-if [[ "${2:-}" == --prebuilt && ( "$RUNNER_OS" == macOS ||
+if [[ "${2:-}" == --prebuilt && ( "$RUNNER_OS" == macOS || "$RUNNER_OS" == Linux ||
       ( "$RUNNER_OS" == Windows && -x "$msys/usr/bin/pacman.exe" ) ) ]]; then
   # This suite has a private KSCRIPT_HOME and opens no windows. Keep the
   # actual windows in sequence so they never compete for focus.
-  "${runner[@]}" -B tests/app_files.py "$cli" "$window" toolchain &
+  files_runner=("${runner[@]}")
+  if [[ "$RUNNER_OS" == Linux ]]; then
+    # A separate display avoids a startup race with the foreground Xvfb.
+    files_runner=(xvfb-run -a -n 170 -s "-screen 0 1280x1024x24 -noreset" python3)
+  fi
+  "${files_runner[@]}" -B tests/app_files.py "$cli" "$window" toolchain &
   files_pid=$!
   # Also reap it if a foreground command fails under set -e.
   trap 'wait "$files_pid" || true' EXIT

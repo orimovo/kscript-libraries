@@ -403,6 +403,13 @@ class Workflow(unittest.TestCase):
                         patch("pr_native.key", return_value="sdk-v1") as sdk:
                     arm = intel_cache.identity("window")
                     sdk.assert_called_once_with("window", "windows-arm64")
+                    # Older Windows Python rejects follow_symlinks=False.
+                    real_utime = os.utime
+                    def windows_utime(path, times):
+                        real_utime(path, times)
+                    with patch.object(os, "utime", windows_utime), patch.object(os, "supports_follow_symlinks", set()):
+                        intel_cache.prepare("window", arm)
+                    self.assertEqual((root / "desktop/Cargo.lock").stat().st_mtime, 946684800)
                     sdk.return_value = "sdk-v2"
                     self.assertNotEqual(arm, intel_cache.identity("window"))
                 if os.name != "nt":

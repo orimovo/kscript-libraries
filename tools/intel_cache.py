@@ -52,11 +52,23 @@ def prepare(role, exact):
         if not record:
             continue
         mode, _, name = record.partition(b"\t")
-        if not mode.startswith((b"100644 ", b"100755 ")) or not stat.S_ISREG(os.lstat(name).st_mode):
+        path = Path(os.fsdecode(name))
+        info = path.lstat()
+        if not mode.startswith((b"100644 ", b"100755 ")) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             raise ValueError("Expected regular source files")
-        sources.append(name)
+        # Windows can have junctions even when the final file is regular.
+        for part in (path, *path.parents):
+            metadata = part.lstat()
+            if (stat.S_ISLNK(metadata.st_mode) or
+                    getattr(metadata, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                raise ValueError("Linked native source path")
+        sources.append(path)
     for name in sources:
-        os.utime(name, (946684800, 946684800), follow_symlinks=False)
+        if os.utime in os.supports_follow_symlinks:
+            os.utime(name, (946684800, 946684800), follow_symlinks=False)
+        else:
+            # Windows Python before 3.13 only supports the two-argument form.
+            os.utime(name, (946684800, 946684800))
 
 
 if __name__ == "__main__":
