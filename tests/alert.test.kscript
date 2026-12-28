@@ -26,7 +26,7 @@ fn testSentryGetsItsKeyInAHeader() {
 fn testWhatIsNotTakenIsFalseAndNeverThrows() {
     client.fake([client.reply(hook(), status: 500)])
     assert(not alert.line(hook(), "error", "x"))
-    for bad in ["", "sentry.example.com/7", "http://a@b/7", "https://a@b/x", "https://a:b@c/7", "https://@c/7"] {
+    for bad in ["https://a@b/c/7", "https://a@b@c/7", "https://a@b?x/7", "https://a.b@c/7", "", "sentry.example.com/7", "http://a@b/7", "https://a@b/x", "https://a:b@c/7", "https://@c/7"] {
         assert(not alert.sentryLine(bad, "info", "x"))
     }
     assert(client.sent().length == 1)
@@ -44,4 +44,12 @@ fn testAWatchedFunctionStillFails() {
     try { let n = save(0) } catch err { seen = err.message }
     assert(seen == "nothing to save")
     assert(client.sent().length == 1)
+}
+
+fn testTheTextOfAnErrorCanBeLeftOut() {
+    client.fake([client.reply(hook())])
+    try { throw "ann@example.com is taken" } catch err {
+        assert(alert.webhook(hook(), err, message: false))
+    }
+    assert(client.sent()[0].body->parseJson().message == "")
 }
