@@ -29,6 +29,27 @@ class RelayClock(unittest.TestCase):
                 self.app.write_text(self.source.replace(token, "changed", 1), encoding="utf-8")
                 check.deadlines(self.app, False)
 
+    def test_virtual_clock_requires_live_peers_and_a_matching_scan(self):
+        server, side = Mock(), Mock()
+        silent = ([], [], [])
+        ack = ([server.stderr], [], [])
+        read = patch.object(check.os, "read", return_value=b"SOCKET_CLOCK 300001\n")
+        reply = read.start()
+        self.addCleanup(read.stop)
+        with patch.object(check.select, "select", side_effect=[silent, ack]):
+            check.advance(server, 300001, side)
+        server.stdin.write.assert_called_once_with((300001).to_bytes(4, "big"))
+        reply.return_value = b"SOCKET_"
+        with patch.object(check.select, "select", side_effect=[silent, ack, silent]), self.assertRaises(AssertionError):
+            check.advance(server, 300001, side)
+        for replies in (([side.stream], [], []), silent, ack):
+            with self.subTest(replies=replies), self.assertRaises(AssertionError):
+                reply.return_value = b"SOCKET_CLOCK 300000\n"
+                with patch.object(check.select, "select", side_effect=[silent, replies]):
+                    check.advance(server, 300001, side)
+        with patch.object(check.select, "select", return_value=([side.stream], [], [])), self.assertRaises(AssertionError):
+            check.advance(server, 300001, side)
+
     def test_first_close_time_and_both_codes_are_checked(self):
         side, other = Mock(), Mock()
         for elapsed, first, second, valid in (

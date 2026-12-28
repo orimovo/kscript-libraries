@@ -75,6 +75,28 @@ function workspaceEdit(doc, reply) {
   return edit;
 }
 
+// "Move to its own file": a new .kscript file beside this one, its text, and
+// the change to this one. Nothing else is taken.
+function moveEdit(doc, reply) {
+  const origin = doc.uri.toString();
+  const folder = uri => uri.slice(0, uri.lastIndexOf('/'));
+  const [create, ...changes] = reply.documentChanges || [];
+  const target = create?.uri;
+  if (create?.kind !== 'create' || typeof target !== 'string' || !target.endsWith('.kscript')
+      || folder(target) !== folder(origin) || changes.some(c => ![origin, target].includes(c.textDocument?.uri))) {
+    throw new Error('KScript can only make a file beside this one.');
+  }
+  const edit = new vscode.WorkspaceEdit();
+  const made = vscode.Uri.parse(target);
+  edit.createFile(made, { overwrite: false, ignoreIfExists: false });
+  for (const change of changes) {
+    for (const part of change.edits) {
+      edit.replace(change.textDocument.uri === origin ? doc.uri : made, range(part.range), part.newText);
+    }
+  }
+  return edit;
+}
+
 function registerProviders(selector, capabilities, server, documents, registrations, docs, project) {
   async function request(method, doc, token, at, extra = {}) {
     const uri = doc.uri.toString();
@@ -201,7 +223,8 @@ function registerProviders(selector, capabilities, server, documents, registrati
 
   if (c.codeActionProvider) registrations.push(languages.registerCodeActionsProvider(selector, {
     async provideCodeActions(doc, span, context, token) {
-      const kinds = { quickfix: vscode.CodeActionKind.QuickFix, 'refactor.rewrite': vscode.CodeActionKind.RefactorRewrite };
+      const kinds = { quickfix: vscode.CodeActionKind.QuickFix, 'refactor.rewrite': vscode.CodeActionKind.RefactorRewrite,
+        'refactor.move': vscode.CodeActionKind.RefactorMove };
       const diagnostics = context.diagnostics.filter(d => d.source === 'kscript')
         .map(d => ({ code: d.code, message: d.message, range: d.range }));
       const actions = await request('codeAction', doc, token, null, {
@@ -209,12 +232,12 @@ function registerProviders(selector, capabilities, server, documents, registrati
       });
       return actions?.filter(a => a.edit && Object.hasOwn(kinds, a.kind)).map(a => {
         const fix = new vscode.CodeAction(a.title, kinds[a.kind]);
-        fix.edit = workspaceEdit(doc, a.edit);
+        fix.edit = a.kind === 'refactor.move' ? moveEdit(doc, a.edit) : workspaceEdit(doc, a.edit);
         fix.isPreferred = a.isPreferred;
         return fix;
       });
     },
-  }, { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix, vscode.CodeActionKind.RefactorRewrite] }));
+  }, { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix, vscode.CodeActionKind.RefactorRewrite, vscode.CodeActionKind.RefactorMove] }));
 
   if (c.documentLinkProvider) registrations.push(languages.registerDocumentLinkProvider(selector, {
     async provideDocumentLinks(doc, token) {

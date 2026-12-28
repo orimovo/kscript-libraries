@@ -2,7 +2,7 @@
 
 Open a `.kscript` file in a trusted workspace with a KScript developer installation. Run `kscript ide install` to install the prebuilt VSIX. No npm setup or build step is required.
 
-The extension looks for `~/.kscript/bin/kscript` (`kscript.exe` on Windows). For a custom installation, set **KScript › Server: Path** (`kscript.server.path`) in your user settings to the absolute executable path. The server restarts when the setting changes. Remote windows use the installation on their workspace host.
+The extension looks for `~/.kscript/bin/kscript` (`kscript.exe` on Windows). For a custom installation, set **KScript › Server: Path** (`kscript.server.path`) in your user settings to the absolute executable path. The server restarts when the setting changes. `kscript.server.extraArgs` adds words to `kscript lsp` and `kscript.server.trace` writes the protocol messages to the **KScript Protocol** output. Both are your own settings; a workspace cannot set them. Remote windows use the installation on their workspace host.
 
 ## Getting started
 
@@ -11,7 +11,9 @@ The extension looks for `~/.kscript/bin/kscript` (`kscript.exe` on Windows). For
 - **Debug Script** or **Start Debugging** (F5) launches the active file with `kscript debug --env dev`. Choose **KScript** if prompted. See [Debug a program](#debug-a-program).
 - **Check File** saves the active file and checks its dependency graph. Errors appear in Problems. A message about a different file includes its path.
 - **Format Document** formats the current buffer through the developer CLI. Review and save the result normally.
-- **Run Tests** discovers `*.test.kscript` files across the workspace. Use **Run Tests in This File** or select a file in the Testing view. The CLI executes a file at a time. The Testing output lists individual cases, output and failures. A dirty test file is saved before execution.
+- Text blocks tagged `html`, `css`, `sql`, `json`, `yaml`, `md`, `xml`, `js` or `ts` are formatted by the formatter your editor already has for that language. A block stays as typed without one, or when a filled-in piece such as `{id}` would change. **Format Project** leaves blocks as written.
+- A task of type `kscript` in `tasks.json` runs `check`, `test`, `run` or `serve` with an optional `file`, and its mistakes are listed in Problems. The matchers are `$kscript` and `$kscript-single`. Warnings stay in the terminal, as they name no line.
+- **Run Tests** discovers `*.test.kscript` files across the workspace. The Testing view lists each file and the tests in it. Run a file, a single test or **Run Tests in This File**; a failure is marked on its line. The Testing output lists individual cases, output and failures. A dirty test file is saved before execution.
 
 - **Run Command** lists supported commands reported by the installed binary. **Run Project**, **Check Project**, **Serve Site** and **Format Project** use the selected workspace. Check the proposed edits before saving formatted files.
 - **Add Import** inserts a local module or selected library with an unused alias. Type `f` at the start of a statement for snippets or use **Insert Snippet**. Only saved `.test.kscript` files offer the test declaration snippet and the compiler’s `assert()` completion. Ordinary code receives `KS_TEST_ONLY` with a suggestion to use a refined type or a descriptive error. HTML document blocks support closing tags.
@@ -59,7 +61,7 @@ A project cannot give itself a right. Before the program starts, the editor list
 
 With a current developer CLI and `kscript/lsp` 0.2.0, the editor provides completion details, signature help, type and parameter hints, semantic highlighting, folding, the Outline, hover documentation and links to relative KScript imports. Use F12 to jump to a definition, **Go to Type Definition** for a type, Shift+F12 to find references and F2 to rename a symbol. The lightbulb offers eligible `let` and `var` fixes. Go to Symbol in Workspace searches open KScript buffers by default. Renaming a script within its directory updates direct relative imports in open buffers in that directory.
 
-Open **KScript** in the activity bar to follow the caret or highlighted completion. **Search Docs** finds built-in types, properties and methods offline. Selecting a result pins the entry. Open the popup to inspect a worked example and follow links between entries. Use the pin button to resume following the caret. The extension also offers the assistant server `kscript mcp` to agents, one for each trusted folder: as **KScript Docs** in VS Code, as `kscript` in Cursor. The CLI checks the project's tool selection first. No settings file is written.
+Open **KScript** in the activity bar to follow the caret or highlighted completion. **Search Docs** finds built-in types, properties and methods offline. Selecting a result pins the entry. Open the popup to inspect a worked example and follow links between entries. **Run** under an example runs it with no rights (no files, network, environment or programs), through `kscript mcp` in an empty folder, and shows the output there. To run code with rights, use **Open in editor**. Use the pin button to resume following the caret. The extension also offers the assistant server `kscript mcp` to agents, one for each trusted folder: as **KScript Docs** in VS Code, as `kscript` in Cursor. The CLI checks the project's tool selection first. No settings file is written.
 
 The extension uses `kscript lsp --env dev` over local standard I/O. Click **KScript** in the status bar to see the connection log. Run **KScript: Restart Language Server** after replacing the executable. Older servers continue to provide completion and diagnostics.
 
@@ -118,6 +120,14 @@ In a trusted workspace the server resolves the imported signatures. With a CLI s
 For an imported library named `policy`, start `export policy SignedIn { fn al` and request completion. If the library declares `requiredAllowed(self: Policy, verified: bool): bool`, accepting the method inserts `allowed(verified: bool)` and puts the cursor in its body. An existing return annotation or body stays intact. The method runs when called. For example, another file can import the same library and the policy file as `policies`, bind `let guard = policies.SignedIn()` and call `guard->allowed(true)`.
 
 Inside a route group, complete a child call or type `->` after a route with a named handler to see modifiers. Accepting a call puts the cursor inside its parentheses. The library supplies the available names, including when imported under a different alias.
+
+### Colours in text blocks
+
+Blocks tagged `html`, `sql`, `json`, `css`, `scss`, `yaml`, `md`, `xml`, `js` or `ts` take the colours of the editor's own grammar for that language. A filled-in name such as `{id}` or `{$brand}` stands out.
+
+### Stylesheets
+
+`.ks.css` and `.ks.scss` files open as **KScript CSS** and **KScript SCSS**, with the CSS and SCSS colours, `{$name}` slots marked, and the editor's own completion and hover. The editor's CSS error checks do not run in them. A language server that checks stylesheets lists their mistakes; otherwise `kscript css` reports them.
 
 ### Markdown code blocks
 

@@ -25,6 +25,33 @@
       "include": "#html-fence"
     },
     {
+      "include": "#sql-fence"
+    },
+    {
+      "include": "#json-fence"
+    },
+    {
+      "include": "#css-fence"
+    },
+    {
+      "include": "#scss-fence"
+    },
+    {
+      "include": "#yaml-fence"
+    },
+    {
+      "include": "#markdown-fence"
+    },
+    {
+      "include": "#xml-fence"
+    },
+    {
+      "include": "#javascript-fence"
+    },
+    {
+      "include": "#typescript-fence"
+    },
+    {
       "name": "string.quoted.triple.kscript",
       "begin": "```([\\w.-]*)$",
       "beginCaptures": {
@@ -173,6 +200,298 @@
     }
   ],
   "repository": {
+    "sql-fence": {
+      "begin": "(```)(sql)$",
+      "beginCaptures": {
+        "1": {
+          "name": "punctuation.definition.string.begin.kscript"
+        },
+        "2": {
+          "name": "entity.name.tag.kscript"
+        }
+      },
+      "end": "^\\s*(```)",
+      "endCaptures": {
+        "1": {
+          "name": "punctuation.definition.string.end.kscript"
+        }
+      },
+      "contentName": "meta.embedded.block.sql.kscript",
+      "patterns": [
+        {
+          "begin": "(^|\\G)",
+          "while": "^(?!\\s*```)",
+          "patterns": [
+            {
+              "include": "#filled"
+            },
+            {
+              "include": "source.sql"
+            }
+          ]
+        }
+      ]
+    },
+    "json-fence": {
+      "begin": "(```)(jsonc?)$",
+      "beginCaptures": {
+        "1": {
+          "name": "punctuation.definition.string.begin.kscript"
+        },
+        "2": {
+          "name": "entity.name.tag.kscript"
+        }
+      },
+      "end": "^\\s*(```)",
+      "endCaptures": {
+        "1": {
+          "name": "punctuation.definition.string.end.kscript"
+        }
+      },
+      "contentName": "meta.embedded.block.json.kscript",
+      "patterns": [
+        {
+          "begin": "(^|\\G)",
+          "while": "^(?!\\s*```)",
+          "patterns": [
+            {
+              "include": "#filled"
+            },
+            {
+              "include": "source.json"
+            }
+          ]
+        }
+      ]
+    },
+    "css-fence": {
+      "begin": "(```)(css)$",
+      "beginCaptures": {
+        "1": {
+          "name": "punctuation.definition.string.begin.kscript"
+        },
+        "2": {
+          "name": "entity.name.tag.kscript"
+        }
+      },
+      "end": "^\\s*(```)",
+      "endCaptures": {
+        "1": {
+          "name": "punctuation.definition.string.end.kscript"
+        }
+      },
+      "contentName": "meta.embedded.block.css.kscript",
+      "patterns": [
+        {
+          "begin": "(^|\\G)",
+          "while": "^(?!\\s*```)",
+          "patterns": [
+            {
+              "include": "#filled"
+            },
+            {
+              "include": "source.css"
+            }
+          ]
+        }
+      ]
+    },
+    "scss-fence": {
+      "begin": "(```)(scss)$",
+      "beginCaptures": {
+        "1": {
+          "name": "punctuation.definition.string.begin.kscript"
+        },
+        "2": {
+          "name": "entity.name.tag.kscript"
+        }
+      },
+      "end": "^\\s*(```)",
+      "endCaptures": {
+        "1": {
+          "name": "punctuation.definition.string.end.kscript"
+        }
+      },
+      "contentName": "meta.embedded.block.scss.kscript",
+      "patterns": [
+        {
+          "begin": "(^|\\G)",
+          "while": "^(?!\\s*```)",
+          "patterns": [
+            {
+              "include": "#filled"
+            },
+            {
+              "include": "source.css.scss"
+            }
+          ]
+        }
+      ]
+    },
+    "yaml-fence": {
+      "begin": "(```)(yaml|yml)$",
+      "beginCaptures": {
+        "1": {
+          "name": "punctuation.definition.string.begin.kscript"
+        },
+        "2": {
+          "name": "entity.name.tag.kscript"
+        }
+      },
+      "end": "^\\s*(```)",
+      "endCaptures": {
+        "1": {
+          "name": "punctuation.definition.string.end.kscript"
+        }
+      },
+      "contentName": "meta.embedded.block.yaml.kscript",
+      "patterns": [
+        {
+          "begin": "(^|\\G)",
+          "while": "^(?!\\s*```)",
+          "patterns": [
+            {
+              "include": "#filled"
+            },
+            {
+              "include": "source.yaml"
+            }
+          ]
+        }
+      ]
+    },
+    "markdown-fence": {
+      "begin": "(```)(markdown|md)$",
+      "beginCaptures": {
+        "1": {
+          "name": "punctuation.definition.string.begin.kscript"
+        },
+        "2": {
+          "name": "entity.name.tag.kscript"
+        }
+      },
+      "end": "^\\s*(```)",
+      "endCaptures": {
+        "1": {
+          "name": "punctuation.definition.string.end.kscript"
+        }
+      },
+      "contentName": "meta.embedded.block.markdown.kscript",
+      "patterns": [
+        {
+          "begin": "(^|\\G)",
+          "while": "^(?!\\s*```)",
+          "patterns": [
+            {
+              "include": "#filled"
+            },
+            {
+              "include": "text.html.markdown"
+            }
+          ]
+        }
+      ]
+    },
+    "xml-fence": {
+      "begin": "(```)(xml)$",
+      "beginCaptures": {
+        "1": {
+          "name": "punctuation.definition.string.begin.kscript"
+        },
+        "2": {
+          "name": "entity.name.tag.kscript"
+        }
+      },
+      "end": "^\\s*(```)",
+      "endCaptures": {
+        "1": {
+          "name": "punctuation.definition.string.end.kscript"
+        }
+      },
+      "contentName": "meta.embedded.block.xml.kscript",
+      "patterns": [
+        {
+          "begin": "(^|\\G)",
+          "while": "^(?!\\s*```)",
+          "patterns": [
+            {
+              "include": "#filled"
+            },
+            {
+              "include": "text.xml"
+            }
+          ]
+        }
+      ]
+    },
+    "javascript-fence": {
+      "begin": "(```)(javascript|js)$",
+      "beginCaptures": {
+        "1": {
+          "name": "punctuation.definition.string.begin.kscript"
+        },
+        "2": {
+          "name": "entity.name.tag.kscript"
+        }
+      },
+      "end": "^\\s*(```)",
+      "endCaptures": {
+        "1": {
+          "name": "punctuation.definition.string.end.kscript"
+        }
+      },
+      "contentName": "meta.embedded.block.javascript.kscript",
+      "patterns": [
+        {
+          "begin": "(^|\\G)",
+          "while": "^(?!\\s*```)",
+          "patterns": [
+            {
+              "include": "#filled"
+            },
+            {
+              "include": "source.js"
+            }
+          ]
+        }
+      ]
+    },
+    "typescript-fence": {
+      "begin": "(```)(typescript|ts)$",
+      "beginCaptures": {
+        "1": {
+          "name": "punctuation.definition.string.begin.kscript"
+        },
+        "2": {
+          "name": "entity.name.tag.kscript"
+        }
+      },
+      "end": "^\\s*(```)",
+      "endCaptures": {
+        "1": {
+          "name": "punctuation.definition.string.end.kscript"
+        }
+      },
+      "contentName": "meta.embedded.block.typescript.kscript",
+      "patterns": [
+        {
+          "begin": "(^|\\G)",
+          "while": "^(?!\\s*```)",
+          "patterns": [
+            {
+              "include": "#filled"
+            },
+            {
+              "include": "source.ts"
+            }
+          ]
+        }
+      ]
+    },
+    "filled": {
+      "name": "meta.embedded.expression.kscript",
+      "match": "\\{\\$?[[:alpha:]_]\\w*(?:\\.\\w+)*\\}"
+    },
     "html-fence": {
       "begin": "(```)(html)$",
       "beginCaptures": {

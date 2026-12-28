@@ -962,8 +962,36 @@ jobs:
           config-file: .scurry/services.yml
           index: ${{ matrix.index }}
 
+  relay-clock:
+    needs: discover
+    permissions: *test-host-permissions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - *service-source
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: orimovo/kscript-lang
+          ref: 6d1c57e72e2b60d453cc5f1605ede4d42b1ab1ee
+          path: clock-host
+          persist-credentials: false
+      # Private test host only. Never cache or upload this binary.
+      - working-directory: clock-host
+        env:
+          RUSTFLAGS: --cfg kscript_socket_test_clock
+        run: cargo build --locked --features host,fast-build --bin kscript
+      - uses: orimovo/scurry/wait-artifacts@v0.3.0-beta.5
+        with:
+          timeout: 1200
+          names: native-linux-x64
+          producers: companion-linux-build
+      - *service-native
+      - run: |
+          chmod 700 target/native/kscript-services-linux-x64
+          python3 -B examples/relay/check.py clock-host/target/debug/kscript target/native/kscript-services-linux-x64 --virtual-time
+
   services:
-    needs: [service-plan, service-shards, service-relay]
+    needs: [service-plan, service-shards, service-relay, relay-clock]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -1043,7 +1071,7 @@ jobs:
   # The one check the shared Mergify queue requires (orimovo/mergify-config).
   ci-ok:
     if: always()
-    needs: [discover, build, catalog, companion-linux-build, companion-linux, companions, host, desktop, desktop-intel-window, desktop-intel-host, desktop-intel-tests, desktop-intel, programs, mac-package-host, mac-package-shards, mac-packages, libraries, compiler-tests, linux-packages, service-plan, service-shards, service-relay, services, cost, versions]
+    needs: [discover, build, catalog, companion-linux-build, companion-linux, companions, host, desktop, desktop-intel-window, desktop-intel-host, desktop-intel-tests, desktop-intel, programs, mac-package-host, mac-package-shards, mac-packages, libraries, compiler-tests, linux-packages, service-plan, service-shards, service-relay, relay-clock, services, cost, versions]
     permissions:
       actions: read
     runs-on: ubuntu-24.04

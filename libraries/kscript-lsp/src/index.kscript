@@ -37,7 +37,7 @@ fn capabilities(editor: bool, options: any): map {
         documentLinkProvider: {resolveProvider: false},
         codeActionProvider: {codeActionKinds: ["quickfix", "refactor.rewrite"]},
         documentFormattingProvider: options.format,
-        experimental: {kscriptFormatWithFences: options.format, kscriptDocs: true}
+        experimental: {kscriptFormatWithFences: options.format, kscriptDocs: true, kscriptFileActions: true}
     })
     if options.codeLens {
         providers = providers->set("codeLensProvider", {resolveProvider: false})
@@ -118,6 +118,10 @@ fn editorResult(method: string, data: any): any {
     }
     if method == "textDocument/codeAction" {
         fn declare(action: any): map {
+            // An action that the host wrote whole, such as one that makes a file.
+            if action->has("edit") {
+                return {kind: action.kind, title: action.title, edit: action.edit}
+            }
             let edit = {range: action.range, newText: action.newText}
             let title = "Declare {action.name} with {action.newText}"
             return {kind: action.kind, title: title, edit: {changes: {}->set(data.uri, [edit])}}
