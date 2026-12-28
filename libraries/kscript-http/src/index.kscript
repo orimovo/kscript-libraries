@@ -383,8 +383,11 @@ export fn receive(largest: int = 0): Request {
         site = siteOf(own, headers)
         if (site ?? "")->startsWith("http://") { kept = localCookies(headers, site ?? "") }
     }
-    let held = sessionName()
-    if held != usualSession() { kept = renamedSession(kept, held) }
+    // Only a request with cookies has one to rename, so no other pays for it.
+    if headers->has("cookie") {
+        let held = sessionName()
+        if held != usualSession() { kept = renamedSession(kept, held) }
+    }
     // The host adds who asks: `ip`, `scheme` and `visitor`.
     var asked = hostPeer({status: ok, method: method, path: path, query: query, headers: kept, body: ""})
     if site != null { asked = asked->set("site", site) }
@@ -684,7 +687,7 @@ fn cookieLines(cookies: list<Cookie>): string {
     if cookies.length > 8 => throw HttpResponse "Too many cookies"
     var lines = ""
     var seen = []
-    let signIn = sessionName()->lower()
+    let signIn = cookies.length == 0 ? "" : sessionName()->lower()
     for cookie in cookies {
         let letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
         let name = cookie.name
