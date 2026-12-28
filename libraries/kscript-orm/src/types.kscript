@@ -29,6 +29,8 @@ export struct Paged<T> { items: list<T>, page: int, perPage: int, total: int, la
 export struct Group { key: any, value: any }
 /// The SQL of a query and its values, from `toSql`.
 export struct Query { text: string, params: list }
+/// What several models share besides their fields: `orm.Shared(unique: ["slug"], saving: stamp)`, given as `orm Book(shared: slugged()) with [Slugged] { … }`. The fields themselves come from the interface.
+export struct Shared { unique: list? = null, index: list? = null, creating: any = null, saving: any = null, created: any = null, saved: any = null, deleting: any = null, deleted: any = null }
 /// Rows per page, from 1 to 100.
 export type PageSize with [int] { min: 1, max: 100 }
 /// Number of rows to skip, zero or more.

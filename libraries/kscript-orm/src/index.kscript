@@ -193,16 +193,37 @@ export const modelSql: string = 'FROM {table}'
 /// compiler, the record type `Book`. Without `table:` the compiler names the
 /// table (`books`) and refuses two models that would share one. A route handler
 /// may return a `Book` only when the header says `exposed`.
-export fn block(name: string, table: string? = null, key: string = "id", exposed: bool = false, unique: list? = null, index: list? = null, creating: any = null, saving: any = null, created: any = null, saved: any = null, deleting: any = null, deleted: any = null): Model {
+export fn block(name: string, table: string? = null, key: string = "id", exposed: bool = false, unique: list? = null, index: list? = null, creating: any = null, saving: any = null, created: any = null, saved: any = null, deleting: any = null, deleted: any = null, shared: any = null): Model {
     if table == null => throw ModelError "This compiler does not name tables. Write table:"
     var item: Model = {table: table, key: key, fields: {}, nullable: [], unique: []}
-    if unique != null { item = item->set("sets", unique->map(fn(entry) => fieldSet(entry))) }
-    if index != null { item = item->set("indexes", index->map(fn(entry) => fieldSet(entry))) }
+    var common: list<Shared> = []
+    if shared != null {
+        if shared->type() == "list" {
+            common = shared
+        } else {
+            let one: Shared = shared
+            common = [one]
+        }
+    }
+    var sets: list = unique ?? []
+    var indexes: list = index ?? []
     var hooks = {}
-    for moment, run in {creating: creating, saving: saving, created: created, saved: saved, deleting: deleting, deleted: deleted} {
-        if run == null { continue }
-        if run->type() != "function" => throw ModelError "A hook is a function: {moment}"
-        hooks = hooks->set(moment, run)
+    var given = [{creating: creating, saving: saving, created: created, saved: saved, deleting: deleting, deleted: deleted}]
+    for base in common {
+        sets = [sets, base.unique ?? []]->flatten()
+        indexes = [indexes, base.index ?? []]->flatten()
+        given = given->push({creating: base.creating, saving: base.saving, created: base.created, saved: base.saved, deleting: base.deleting, deleted: base.deleted})
+    }
+    if not sets->isEmpty() { item = item->set("sets", sets->map(fn(entry) => fieldSet(entry))) }
+    if not indexes->isEmpty() { item = item->set("indexes", indexes->map(fn(entry) => fieldSet(entry))) }
+    for found in given {
+        for moment, run in found {
+            if run == null { continue }
+            if run->type() != "function" => throw ModelError "A hook is a function: {moment}"
+            // One of them would be left out without a word.
+            if hooks->has(moment) => throw ModelError "The hook {moment} is given twice, in the header or in shared:"
+            hooks = hooks->set(moment, run)
+        }
     }
     // Hidden, so that a model with hooks still writes as JSON.
     return hooks->isEmpty() ? item : item->set("hooks", hooks->hide())
