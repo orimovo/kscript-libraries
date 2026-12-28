@@ -74,6 +74,17 @@ service(
 )
 ```
 
+A service that is set up by files gets them from the project:
+
+```text
+service(
+    name: "web", image: pin, files: {"/etc/nginx/nginx.conf": "nginx.conf"},
+    entrypoint: ["nginx", "-g"], command: ["daemon off;"]
+)
+```
+
+The container gets a read-only copy of each file. A file is text of at most 64 KiB inside the project, at most 16 for a service and 256 KiB together. A link and a hidden name, such as `.env` or `.secrets`, are refused. `entrypoint` starts another program than the image does. Both work only with `kscript run` on this machine: a deployment stops with an error. They need a KScript release after 0.18.0, which refuses such a service.
+
 `secretFiles` puts the path of the file in a variable. A name in `variables` that ends in `PASSWORD`, `SECRET`, `TOKEN` or `KEY` is refused, because the plan shows its value. `data` is kept between starts, `temp` is memory.
 
 To renew the images run `python3 -B tools/images.py --renew`. It asks the registry for a digest, never downloads an image and never leaves the line of versions.
