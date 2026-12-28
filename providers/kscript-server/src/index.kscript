@@ -583,7 +583,7 @@ export fn policy(target: Environment): string {
 }
 
 // The release whose `remote/receiver.py` belongs to this planner.
-fn release(): string => "server/v0.7.0"
+fn release(): string => "server/v0.7.1"
 
 /// The shell lines that install the receiver on a server, with the policy of the target. Read them,
 /// then run them there. Nothing is run here.
@@ -831,7 +831,10 @@ export fn publishing(build: Build, registry: Registry? = null, port: SitePort = 
     }
     for key in texts(reads) { variable(key) }
     var steps = []
-    if registry != null => steps = steps->push(login(registry, build.repository->split("/")[0]))
+    if registry != null {
+        if named(registry.userVar) == named(registry.tokenVar) => throw Deployment "Use a different variable for the registry user and token"
+        steps = steps->push(login(registry, build.repository->split("/")[0]))
+    }
     return [steps, imageSteps("worker", Container(build: build, port: port, volumes: volumes), build, texts(reads))]->flatten()
 }
 
