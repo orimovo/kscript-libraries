@@ -1,0 +1,27 @@
+import "kscript/sql" as sql
+import "kscript/orm" as orm
+import "kscript/migration" as migration
+import "kscript/database" as database
+
+// Two models share fields through an interface, and their rules through orm.Shared.
+interface Slugged { slug: string, shouted: string = "", section: string = "a" }
+
+fn shout(values: map): map => values->has("slug") ? values->set("shouted", values.slug->upper()) : values
+
+fn slugged(): orm.Shared => orm.Shared(unique: ["slug"], index: ["section"], saving: shout)
+
+orm Book(shared: slugged()) with [Slugged] { id: orm.Id, title: string }
+orm Film(shared: slugged()) with [Slugged] { id: orm.Id }
+orm Page(shared: [orm.Shared(unique: ["slug"]), orm.Shared(saving: shout)]) with [Slugged] { id: orm.Id }
+
+let plan = [database.tables([Book, Film, Page])]
+assert(database.migrate(plan) == 1)
+assert(Book->create(slug: "dune", title: "Dune").shouted == "DUNE")
+assert(Film->create(slug: "dune").shouted == "DUNE")
+var taken = 0
+try { Book->create(slug: "dune", title: "again") } catch Validation { taken += 1 }
+try { Film->create(slug: "dune") } catch Validation { taken += 1 }
+assert(taken == 2)
+assert(Page->create(slug: "home").shouted == "HOME")
+assert(sql.rollback(migration.plan(plan, sql.dialect())).ok)
+echo "storage passed"

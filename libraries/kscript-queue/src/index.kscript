@@ -58,6 +58,8 @@ fn trouble(code: string): string {
     if code == "denied" => return "Set `jobs` in kscript-services.json"
     if code == "no_connection" => return "`jobsNamed` in kscript-services.json has no connection with this name"
     if code == "conflict" => return "This key belongs to another job that is not done"
+    if code == "settings_missing" => return "kscript-services has no settings file. Make kscript-services.json beside it, or run with --service local while you develop"
+    if code == "settings_open" => return "Others can open kscript-services.json. Close it to them, as with chmod 600"
     return "The queue did not do this: {code}. Run kscript-services check, which says what to change"
 }
 

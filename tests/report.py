@@ -18,7 +18,7 @@ import time
 from static_files import fetch, listening
 
 LIBRARIES = Path(__file__).resolve().parents[1] / "libraries"
-SLUGS = ("report", "calendar", "client", "http", "random", "service")
+SLUGS = ("report", "calendar", "client", "http", "log", "random", "service")
 MAIN = r"""import "kscript/report" as report
 
 error Payment { code: string, card: hidden string }
@@ -70,6 +70,14 @@ var entries: list<report.Entry> = []
 for index in 0..30 { entries->push(report.entry("\\u{1}"->repeat(8000))) }
 echo report.webhook("HOOK")->sendAll(entries).code
 """
+
+# The operator says whether a mail target mails, and whom. A provider that only
+# logs mail answers with the letter's subject.
+MAILED = """import "kscript/report" as report
+let sent = report.to("mail")->send(report.entry("Card 4111 refused", where: "checkout"))
+echo "{sent.ok} {sent.code} {sent.sent}"
+"""
+LOGGED = {"default": "log", "from": {"email": "shop@books.test"}, "errors": {"to": ["ops@books.test"]}}
 
 # What nobody outside kscript/report reads.
 PEEK = """import "kscript/report" as report
@@ -168,8 +176,8 @@ def main():
     threading.Thread(target=server.serve_forever, daemon=True).start()
     base = f"127.0.0.1:{server.server_address[1]}"
     expected = ["true 200 1", "true", "2", "2", "false http 500 0", "network", "denied 0", "false", "true", "true", "true", "true",
-                "{environment: production, headers: <hidden>, release: 1.4.2, sentry: true, url: <hidden>}",
-                "{environment: , headers: <hidden>, release: , sentry: false, url: <hidden>}"]
+                "{by: , environment: production, headers: <hidden>, release: 1.4.2, sentry: true, url: <hidden>}",
+                "{by: , environment: , headers: <hidden>, release: , sentry: false, url: <hidden>}"]
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp).resolve()
         (root / "private").mkdir()
@@ -223,6 +231,18 @@ def main():
             (app / "peek.kscript").write_text(PEEK.replace("URL", field), encoding="utf-8")
             refused = call(app, kscript, "lock", "peek.kscript")
             assert refused.returncode != 0 and json.loads(refused.stdout)["diagnostics"][0]["code"] == "KS_PRIVATE", refused.stdout
+        (app / "mailed.kscript").write_text(MAILED, encoding="utf-8")
+        locked = call(app, kscript, "lock", "mailed.kscript")
+        assert locked.returncode == 0, locked.stdout
+        config.write_text(json.dumps({"mail": LOGGED}))
+        done = call(app, kscript, "run", "mailed.kscript", "--service", service, "--locked")
+        assert done.returncode == 0 and "true  1" in done.stdout, (done.stdout, done.stderr)
+        told = done.stdout + done.stderr
+        assert "No mail is sent" in told and "ops@books.test" in told and "4111" not in told, told
+        config.write_text(json.dumps({"mail": {key: value for key, value in LOGGED.items() if key != "errors"}}))
+        done = call(app, kscript, "run", "mailed.kscript", "--service", service, "--locked")
+        assert done.returncode == 0 and "false off 0" in done.stdout, (done.stdout, done.stderr)
+        config.write_text(json.dumps({"origins": [f"http://{base}", "http://127.0.0.1:9"]}))
         site = project(root, "site", ROUTES)
         (site / "main.kscript").write_text(SITE.replace("HOOK", f"http://{base}/in"), encoding="utf-8")
         locked = call(site, kscript, "lock", "main.kscript")
