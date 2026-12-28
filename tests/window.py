@@ -435,7 +435,7 @@ def data(kscript, service):
 
 def main():
     if os.name != "posix":
-        print("windows skipped: the stand-in is a script with a #! line")
+        print("::warning title=Skipped test::windows skipped: the stand-in is a script with a #! line")
         return
     kscript = str(Path(sys.argv[1]).resolve())
     if len(sys.argv) > 2:

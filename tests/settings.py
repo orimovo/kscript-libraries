@@ -202,7 +202,7 @@ def check(kscript, app):
 if __name__ == "__main__":
     cli = str(Path(sys.argv[1]).resolve())
     if subprocess.run([cli, "explain", "KS_SETTING"], capture_output=True, timeout=60).returncode:
-        print("Skipped the settings of an application: this KScript does not know them")
+        print("::warning title=Skipped test::Skipped the settings of an application: this KScript does not know them")
         raise SystemExit
     with tempfile.TemporaryDirectory() as folder:
         work = Path(folder).resolve()

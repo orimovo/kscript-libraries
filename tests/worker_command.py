@@ -637,7 +637,7 @@ def main():
     cli, provider = str(Path(cli).resolve()), Path(provider).resolve()
     # Not the menu of `context`, which lists it only inside a project that has the package.
     if subprocess.run([cli, "help", "worker"], capture_output=True).returncode != 0:
-        print("skipped: this compiler has no kscript worker")
+        print("::warning title=Skipped test::skipped: this compiler has no kscript worker")
         return
     with tempfile.TemporaryDirectory() as folder:
         app = App(cli, provider, Path(folder).resolve())
