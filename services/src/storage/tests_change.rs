@@ -3,18 +3,10 @@
 use super::{Scratch, call};
 use crate::storage::Storage;
 
-const BOOKS: &str =
-    "CREATE TABLE ch_books (id INTEGER PRIMARY KEY, title TEXT NOT NULL, note TEXT)";
-const NOTES: &str = "CREATE TABLE ch_notes (id INTEGER PRIMARY KEY, book INTEGER NOT NULL REFERENCES ch_books (id) ON DELETE CASCADE)";
-const ONE: &[&str] = &[
-    "1",
-    "2",
-    BOOKS,
-    NOTES,
-    "2",
-    "DROP TABLE ch_notes",
-    "DROP TABLE ch_books",
-];
+const BOOKS: &str = "CREATE TABLE ch_books (id INTEGER PRIMARY KEY, title TEXT NOT NULL, note TEXT)";
+const NOTES: &str =
+    "CREATE TABLE ch_notes (id INTEGER PRIMARY KEY, book INTEGER NOT NULL REFERENCES ch_books (id) ON DELETE CASCADE)";
+const ONE: &[&str] = &["1", "2", BOOKS, NOTES, "2", "DROP TABLE ch_notes", "DROP TABLE ch_books"];
 const TWO: &[&str] = &[
     "2",
     "1",
@@ -51,82 +43,42 @@ fn exercise(url: &str) {
     assert_eq!(status(&mut db, &both), ["local", "new", "0"]);
 
     // A look runs everything and keeps nothing.
-    assert_eq!(
-        change(&mut db, &["up", "1", "0", "0", "0"], &both).unwrap(),
-        ["dry", "2"]
-    );
+    assert_eq!(change(&mut db, &["up", "1", "0", "0", "0"], &both).unwrap(), ["dry", "2"]);
     assert_eq!(status(&mut db, &both), ["local", "new", "0"]);
-    assert_eq!(
-        change(&mut db, &["up", "0", "0", "0", "0"], ONE).unwrap(),
-        ["done", "1"]
-    );
+    assert_eq!(change(&mut db, &["up", "0", "0", "0", "0"], ONE).unwrap(), ["done", "1"]);
     assert_eq!(status(&mut db, &both), ["local", "same", "2", "1"]);
 
     // The second version drops a column that holds something.
-    put(
-        &mut db,
-        "INSERT INTO ch_books (id, title, note) VALUES (1, 'Dune', 'read')",
-    );
+    put(&mut db, "INSERT INTO ch_books (id, title, note) VALUES (1, 'Dune', 'read')");
     put(&mut db, "INSERT INTO ch_notes (id, book) VALUES (1, 1)");
     let careful = ["up", "0", "0", "0", "1", "2", LOSS];
-    assert_eq!(
-        change(&mut db, &careful, &both).unwrap(),
-        ["refused", "2", "1"]
-    );
+    assert_eq!(change(&mut db, &careful, &both).unwrap(), ["refused", "2", "1"]);
     assert_eq!(rows(&mut db, "ch_books WHERE note = 'read'"), "i1");
     assert_eq!(status(&mut db, &both), ["local", "same", "2", "1"]);
-    assert_eq!(
-        change(&mut db, &["up", "0", "0", "0", "0"], &both).unwrap(),
-        ["done", "2"]
-    );
+    assert_eq!(change(&mut db, &["up", "0", "0", "0", "0"], &both).unwrap(), ["done", "2"]);
     assert_eq!(rows(&mut db, "ch_books"), "i1");
     assert_eq!(status(&mut db, &both), ["local", "same", "2", "1", "2"]);
 
     // One version back, with its rows. The column is empty and in another
     // place, and the next change still understands the tables.
-    assert_eq!(
-        change(&mut db, &["down", "0", "2", "1", "0"], &both).unwrap(),
-        ["done", "1"]
-    );
+    assert_eq!(change(&mut db, &["down", "0", "2", "1", "0"], &both).unwrap(), ["done", "1"]);
     assert_eq!(rows(&mut db, "ch_books WHERE note IS NULL"), "i1");
     assert_eq!(rows(&mut db, "ch_notes"), "i1");
     assert_eq!(status(&mut db, &both), ["local", "same", "2", "1"]);
-    assert_eq!(
-        change(&mut db, &["up", "0", "0", "0", "0"], &both).unwrap(),
-        ["done", "2"]
-    );
+    assert_eq!(change(&mut db, &["up", "0", "0", "0", "0"], &both).unwrap(), ["done", "2"]);
     let down = ["down", "0", "2", "2", "1", "1", FULL];
-    assert_eq!(
-        change(&mut db, &down, &both).unwrap(),
-        ["refused", "0", "1"]
-    );
+    assert_eq!(change(&mut db, &down, &both).unwrap(), ["refused", "0", "1"]);
     assert_eq!(rows(&mut db, "ch_notes"), "i1");
-    assert_eq!(
-        change(&mut db, &["down", "0", "2", "3", "0"], &both).unwrap_err(),
-        "stale_schema"
-    );
+    assert_eq!(change(&mut db, &["down", "0", "2", "3", "0"], &both).unwrap_err(), "stale_schema");
 
     // Versions that fail halfway leave the tables and the history alone.
-    let wrong = [
-        "3",
-        "2",
-        "CREATE TABLE ch_more (id INTEGER)",
-        BOOKS,
-        "1",
-        "DROP TABLE ch_more",
-    ];
+    let wrong = ["3", "2", "CREATE TABLE ch_more (id INTEGER)", BOOKS, "1", "DROP TABLE ch_more"];
     let three = join(&[ONE, TWO, &wrong]);
     assert!(change(&mut db, &["up", "0", "0", "0", "0"], &three).is_err());
     assert_eq!(status(&mut db, &three), ["local", "same", "2", "1", "2"]);
 
     // A migration that is not the same any more, and one put before others.
-    let first = [
-        "1",
-        "1",
-        "CREATE TABLE ch_first (id INTEGER)",
-        "1",
-        "DROP TABLE ch_first",
-    ];
+    let first = ["1", "1", "CREATE TABLE ch_first (id INTEGER)", "1", "DROP TABLE ch_first"];
     let mut later = join(&[ONE, TWO]);
     later[0] = "2";
     later[ONE.len()] = "3";
@@ -141,23 +93,12 @@ fn exercise(url: &str) {
     let undo = ["down", "0", "2", "1", "0"];
     assert_eq!(change(&mut db, &undo, &both).unwrap(), ["done", "1"]);
     assert_eq!(change(&mut db, &undo, &both).unwrap_err(), "stale_schema");
-    assert_eq!(
-        change(&mut db, &["up", "0", "2", "0", "0"], &both).unwrap_err(),
-        "stale_schema"
-    );
+    assert_eq!(change(&mut db, &["up", "0", "2", "0", "0"], &both).unwrap_err(), "stale_schema");
     assert_eq!(status(&mut db, &both), ["local", "same", "2", "1"]);
-    assert_eq!(
-        change(&mut db, &["up", "0", "1", "0", "0"], &both).unwrap(),
-        ["done", "2"]
-    );
+    assert_eq!(change(&mut db, &["up", "0", "1", "0", "0"], &both).unwrap(), ["done", "2"]);
 
     // The databases do not agree about this character.
-    let odd = [
-        "sql.query",
-        "SELECT title FROM ch_books WHERE title = $1",
-        "1",
-        "tDu\0ne",
-    ];
+    let odd = ["sql.query", "SELECT title FROM ch_books WHERE title = $1", "1", "tDu\0ne"];
     assert_eq!(call(&mut db, &odd).unwrap_err(), "sql_bind");
 
     // A fresh start drops tables that point to each other, and says first
@@ -165,20 +106,11 @@ fn exercise(url: &str) {
     let refused = change(&mut db, &["fresh", "0", "0", "0", "0"], &both).unwrap();
     assert_eq!(refused, ["refused", "2", "ch_books", "ch_notes"]);
     assert_eq!(rows(&mut db, "ch_notes"), "i1");
-    assert_eq!(
-        change(&mut db, &["fresh", "0", "0", "1", "0"], &both).unwrap(),
-        ["done", "2"]
-    );
+    assert_eq!(change(&mut db, &["fresh", "0", "0", "1", "0"], &both).unwrap(), ["done", "2"]);
     assert_eq!(rows(&mut db, "ch_books"), "i0");
     // Empty tables need no yes.
-    assert_eq!(
-        change(&mut db, &["fresh", "0", "0", "0", "0"], &both).unwrap(),
-        ["done", "2"]
-    );
-    assert_eq!(
-        change(&mut db, &["down", "0", "2", "2", "0"], &both).unwrap(),
-        ["done", "0"]
-    );
+    assert_eq!(change(&mut db, &["fresh", "0", "0", "0", "0"], &both).unwrap(), ["done", "2"]);
+    assert_eq!(change(&mut db, &["down", "0", "2", "2", "0"], &both).unwrap(), ["done", "0"]);
     assert_eq!(status(&mut db, &both), ["local", "same", "0"]);
 }
 
@@ -200,49 +132,25 @@ fn stops(url: &str) {
     let up = ["up", "0", "0", "0", "0"];
     let both = join(&[ONE, bad]);
     let failed = ["failed", "2", "2", "sql_no_column"];
-    assert_eq!(
-        change(&mut db, "sql.apply", &up, ONE).unwrap(),
-        ["done", "1"]
-    );
+    assert_eq!(change(&mut db, "sql.apply", &up, ONE).unwrap(), ["done", "1"]);
     assert_eq!(change(&mut db, "sql.apply", &up, &both).unwrap(), failed);
-    assert_eq!(
-        change(&mut db, "sql.apply", &["up", "1", "0", "0", "0"], &both).unwrap(),
-        failed
-    );
-    assert_eq!(
-        change(&mut db, "sql.change", &up, &both).unwrap_err(),
-        "sql_no_column"
-    );
+    assert_eq!(change(&mut db, "sql.apply", &["up", "1", "0", "0", "0"], &both).unwrap(), failed);
+    assert_eq!(change(&mut db, "sql.change", &up, &both).unwrap_err(), "sql_no_column");
     // The table of the first statement went with the rest.
     let more = ["sql.query", "SELECT id FROM ch_more", "0"];
     assert_eq!(call(&mut db, &more).unwrap_err(), "sql_no_table");
-    assert_eq!(
-        change(&mut db, "sql.apply", &up, ONE).unwrap(),
-        ["done", "1"]
-    );
+    assert_eq!(change(&mut db, "sql.apply", &up, ONE).unwrap(), ["done", "1"]);
 
     // The way back stops the same way.
-    let back: &[&str] = &[
-        "2",
-        "1",
-        "CREATE TABLE ch_more (id INTEGER PRIMARY KEY)",
-        "1",
-        "DROP TABLE ch_missing",
-    ];
+    let back: &[&str] = &["2", "1", "CREATE TABLE ch_more (id INTEGER PRIMARY KEY)", "1", "DROP TABLE ch_missing"];
     let plan = join(&[ONE, back]);
-    assert_eq!(
-        change(&mut db, "sql.apply", &up, &plan).unwrap(),
-        ["done", "2"]
-    );
+    assert_eq!(change(&mut db, "sql.apply", &up, &plan).unwrap(), ["done", "2"]);
     let down = ["down", "0", "2", "1", "0"];
     assert_eq!(
         change(&mut db, "sql.apply", &down, &plan).unwrap(),
         ["failed", "2", "1", "sql_no_table"]
     );
-    assert_eq!(
-        change(&mut db, "sql.apply", &up, &plan).unwrap(),
-        ["done", "2"]
-    );
+    assert_eq!(change(&mut db, "sql.apply", &up, &plan).unwrap(), ["done", "2"]);
 }
 
 #[test]
@@ -270,18 +178,13 @@ fn a_person_changes_the_tables_on_postgres() {
     outside.batch_execute(empty).unwrap();
 }
 
-const NEW: &str = "CREATE TABLE \"_kscript_new\" (id INTEGER PRIMARY KEY, title TEXT NOT NULL, note TEXT NOT NULL DEFAULT '')";
-const COPY: &str = "INSERT INTO \"_kscript_new\" (id, title, note) SELECT id, title, coalesce(note, '') FROM ch_books";
+const NEW: &str =
+    "CREATE TABLE \"_kscript_new\" (id INTEGER PRIMARY KEY, title TEXT NOT NULL, note TEXT NOT NULL DEFAULT '')";
+const COPY: &str =
+    "INSERT INTO \"_kscript_new\" (id, title, note) SELECT id, title, coalesce(note, '') FROM ch_books";
 const REBUILT: &[&str] = &[
-    "2",
-    "5",
-    "REBUILD",
-    NEW,
-    COPY,
-    "DROP TABLE ch_books",
-    "ALTER TABLE \"_kscript_new\" RENAME TO \"ch_books\"",
-    "1",
-    "UPDATE ch_books SET id = id WHERE 1 = 0",
+    "2", "5", "REBUILD", NEW, COPY, "DROP TABLE ch_books",
+    "ALTER TABLE \"_kscript_new\" RENAME TO \"ch_books\"", "1", "UPDATE ch_books SET id = id WHERE 1 = 0",
 ];
 
 #[test]
@@ -290,50 +193,28 @@ fn a_rebuilt_table_keeps_the_rows_that_point_to_it() {
     let mut db = Storage::open(&scratch.path()).unwrap();
     let up = ["sql.change", "up", "0", "0", "0", "0"];
     call(&mut db, &join(&[&up, ONE])).unwrap();
-    put(
-        &mut db,
-        "INSERT INTO ch_books (id, title) VALUES (1, 'Dune')",
-    );
+    put(&mut db, "INSERT INTO ch_books (id, title) VALUES (1, 'Dune')");
     put(&mut db, "INSERT INTO ch_notes (id, book) VALUES (1, 1)");
     let plan = join(&[ONE, REBUILT]);
     assert_eq!(call(&mut db, &join(&[&up, &plan])).unwrap(), ["done", "2"]);
     assert_eq!(rows(&mut db, "ch_books WHERE note = ''"), "i1");
     assert_eq!(rows(&mut db, "ch_notes"), "i1");
     // The keys count again, also after a change that failed.
-    let orphan = [
-        "sql.execute",
-        "INSERT INTO ch_notes (id, book) VALUES (2, 9)",
-        "0",
-    ];
+    let orphan = ["sql.execute", "INSERT INTO ch_notes (id, book) VALUES (2, 9)", "0"];
     assert_eq!(call(&mut db, &orphan).unwrap_err(), "sql_constraint");
     let empty = format!("{COPY} WHERE id <> 1");
     let lost = [
-        "3",
-        "5",
-        "REBUILD",
-        NEW,
-        &empty,
-        REBUILT[5],
-        REBUILT[6],
-        "1",
-        "UPDATE ch_books SET id = id WHERE 1 = 0",
+        "3", "5", "REBUILD", NEW, &empty, REBUILT[5], REBUILT[6], "1", "UPDATE ch_books SET id = id WHERE 1 = 0",
     ];
     let broken = join(&[&up, &plan, &lost]);
     assert_eq!(call(&mut db, &broken).unwrap_err(), "sql_reference");
     assert_eq!(rows(&mut db, "ch_books"), "i1");
     // A copy that never gets its name.
-    let half = join(&[
-        &up,
-        &plan,
-        &["3", "1", "REBUILD", "1", "DROP TABLE ch_books"],
-    ]);
+    let half = join(&[&up, &plan, &["3", "1", "REBUILD", "1", "DROP TABLE ch_books"]]);
     assert_eq!(call(&mut db, &half).unwrap_err(), "invalid_sql");
     assert_eq!(call(&mut db, &orphan).unwrap_err(), "sql_constraint");
     // `sql.migrate` of a program runs the same plan.
-    assert_eq!(
-        call(&mut db, &join(&[&["sql.migrate"], &plan])).unwrap(),
-        ["2"]
-    );
+    assert_eq!(call(&mut db, &join(&[&["sql.migrate"], &plan])).unwrap(), ["2"]);
 }
 
 #[test]
@@ -343,53 +224,26 @@ fn a_rebuilt_table_keeps_what_a_statement_made() {
     let mut db = Storage::open(&path).unwrap();
     let up = ["sql.change", "up", "0", "0", "0", "0"];
     let own = [
-        "2",
-        "2",
-        "CREATE UNIQUE INDEX one_title ON ch_books (title) WHERE id > 5",
-        "ALTER TABLE ch_books ADD COLUMN extra TEXT",
-        "1",
-        "DROP INDEX one_title",
+        "2", "2", "CREATE UNIQUE INDEX one_title ON ch_books (title) WHERE id > 5",
+        "ALTER TABLE ch_books ADD COLUMN extra TEXT", "1", "DROP INDEX one_title",
     ];
     let begun = join(&[ONE, &own]);
     call(&mut db, &join(&[&up, &begun])).unwrap();
-    put(
-        &mut db,
-        "INSERT INTO ch_books (id, title, extra) VALUES (1, 'Dune', 'mine')",
-    );
+    put(&mut db, "INSERT INTO ch_books (id, title, extra) VALUES (1, 'Dune', 'mine')");
     let kept = "SELECT sql FROM sqlite_schema WHERE name = 'one_title'";
     let outside = rusqlite::Connection::open(&path).unwrap();
-    let index = || {
-        outside
-            .query_row(kept, [], |row| row.get::<_, String>(0))
-            .unwrap()
-    };
+    let index = || outside.query_row(kept, [], |row| row.get::<_, String>(0)).unwrap();
     let before = index();
 
     // Nobody said that this column goes.
     let copy = |word: &'static str| {
-        let steps = [
-            "3",
-            "5",
-            word,
-            NEW,
-            COPY,
-            REBUILT[5],
-            REBUILT[6],
-            "1",
-            "DROP TABLE ch_notes",
-        ];
+        let steps = ["3", "5", word, NEW, COPY, REBUILT[5], REBUILT[6], "1", "DROP TABLE ch_notes"];
         join(&[&up, &begun, &steps])
     };
     assert_eq!(call(&mut db, &copy("REBUILD")).unwrap_err(), "sql_column");
-    assert_eq!(
-        call(&mut db, &copy("REBUILD note")).unwrap_err(),
-        "sql_column"
-    );
+    assert_eq!(call(&mut db, &copy("REBUILD note")).unwrap_err(), "sql_column");
     assert_eq!(rows(&mut db, "ch_books WHERE extra = 'mine'"), "i1");
-    assert_eq!(
-        call(&mut db, &copy("REBUILD extra")).unwrap(),
-        ["done", "3"]
-    );
+    assert_eq!(call(&mut db, &copy("REBUILD extra")).unwrap(), ["done", "3"]);
     assert_eq!(index(), before);
     assert_eq!(rows(&mut db, "ch_books"), "i1");
 }
@@ -400,19 +254,10 @@ fn a_dropped_table_takes_no_rows_of_another_one() {
     let mut db = Storage::open(&scratch.path()).unwrap();
     let up = ["sql.change", "up", "0", "0", "0", "0"];
     call(&mut db, &join(&[&up, ONE])).unwrap();
-    put(
-        &mut db,
-        "INSERT INTO ch_books (id, title) VALUES (1, 'Dune'), (2, 'Emma')",
-    );
-    put(
-        &mut db,
-        "INSERT INTO ch_notes (id, book) VALUES (1, 1), (2, 2)",
-    );
+    put(&mut db, "INSERT INTO ch_books (id, title) VALUES (1, 'Dune'), (2, 'Emma')");
+    put(&mut db, "INSERT INTO ch_notes (id, book) VALUES (1, 1), (2, 2)");
     let parent = ["2", "1", "DROP TABLE ch_books", "1", BOOKS];
-    assert_eq!(
-        call(&mut db, &join(&[&up, ONE, &parent])).unwrap_err(),
-        "sql_reference"
-    );
+    assert_eq!(call(&mut db, &join(&[&up, ONE, &parent])).unwrap_err(), "sql_reference");
     assert_eq!(rows(&mut db, "ch_notes"), "i2");
     assert_eq!(rows(&mut db, "ch_books"), "i2");
 
@@ -420,29 +265,13 @@ fn a_dropped_table_takes_no_rows_of_another_one() {
     // migration of before made a copy of a table.
     let plan = join(&[ONE, REBUILT]);
     call(&mut db, &join(&[&up, &plan])).unwrap();
-    let delete = [
-        "3",
-        "1",
-        "DELETE FROM ch_books WHERE id = 1",
-        "1",
-        "DELETE FROM ch_books WHERE id = 1",
-    ];
+    let delete = ["3", "1", "DELETE FROM ch_books WHERE id = 1", "1", "DELETE FROM ch_books WHERE id = 1"];
     let plan = join(&[&plan, &delete]);
     assert_eq!(call(&mut db, &join(&[&up, &plan])).unwrap(), ["done", "3"]);
     assert_eq!(rows(&mut db, "ch_notes"), "i1");
     // In any order when both go.
-    let both = [
-        "4",
-        "2",
-        "DROP TABLE ch_books",
-        "DROP TABLE ch_notes",
-        "1",
-        BOOKS,
-    ];
-    assert_eq!(
-        call(&mut db, &join(&[&up, &plan, &both])).unwrap(),
-        ["done", "4"]
-    );
+    let both = ["4", "2", "DROP TABLE ch_books", "DROP TABLE ch_notes", "1", BOOKS];
+    assert_eq!(call(&mut db, &join(&[&up, &plan, &both])).unwrap(), ["done", "4"]);
 }
 
 #[test]
@@ -450,13 +279,7 @@ fn a_name_without_a_column_is_never_a_text() {
     let scratch = Scratch::new("quotes");
     let mut db = Storage::open(&scratch.path()).unwrap();
     // A migration of before may rely on it.
-    let old = [
-        "2",
-        "1",
-        "INSERT INTO ch_books (id, title) VALUES (1, \"Dune\")",
-        "1",
-        "DELETE FROM ch_books",
-    ];
+    let old = ["2", "1", "INSERT INTO ch_books (id, title) VALUES (1, \"Dune\")", "1", "DELETE FROM ch_books"];
     call(&mut db, &join(&[&["sql.migrate"], ONE, &old])).unwrap();
     assert_eq!(rows(&mut db, "ch_books WHERE \"title\" = 'Dune'"), "i1");
     for text in [
@@ -464,16 +287,8 @@ fn a_name_without_a_column_is_never_a_text() {
         "DELETE FROM ch_books WHERE \"gone\" = 'gone'",
         "UPDATE ch_books SET title = 'x' WHERE \"gone\" <> ''",
     ] {
-        let op = if text.starts_with('S') {
-            "sql.query"
-        } else {
-            "sql.execute"
-        };
-        assert_eq!(
-            call(&mut db, &[op, text, "0"]).unwrap_err(),
-            "sql_no_column",
-            "{text}"
-        );
+        let op = if text.starts_with('S') { "sql.query" } else { "sql.execute" };
+        assert_eq!(call(&mut db, &[op, text, "0"]).unwrap_err(), "sql_no_column", "{text}");
     }
     assert_eq!(rows(&mut db, "ch_books"), "i1");
 }
@@ -520,33 +335,19 @@ fn a_file_with_tables_opens_only_after_somebody_adopts_it() {
     let mut db = Storage::open(&path).unwrap();
     let mut other = Storage::open(&path).unwrap();
     let look = ["sql.query", "SELECT email FROM users", "0"];
-    for fields in [
-        &look[..],
-        &["sql.describe"],
-        &["sql.status"],
-        &["sql.begin", "10"],
-    ] {
+    for fields in [&look[..], &["sql.describe"], &["sql.status"], &["sql.begin", "10"]] {
         assert_eq!(call(&mut db, fields).unwrap_err(), "not_adopted");
     }
     for name in ["", "../x", ".x", "a/b"] {
-        assert_eq!(
-            call(&mut db, &["sql.adopt", name]).unwrap_err(),
-            "invalid_sql"
-        );
+        assert_eq!(call(&mut db, &["sql.adopt", name]).unwrap_err(), "invalid_sql");
     }
     let first = ["sql.change", "up", "0", "0", "0", "0"];
-    assert_eq!(
-        call(&mut db, &join(&[&first, ONE])).unwrap_err(),
-        "not_adopted"
-    );
+    assert_eq!(call(&mut db, &join(&[&first, ONE])).unwrap_err(), "not_adopted");
     #[cfg(unix)]
     {
         mode(&path, 0o644);
         assert_eq!(call(&mut db, &look).unwrap_err(), "file_mode");
-        assert_eq!(
-            call(&mut db, &["sql.adopt", "copy.db"]).unwrap_err(),
-            "file_mode"
-        );
+        assert_eq!(call(&mut db, &["sql.adopt", "copy.db"]).unwrap_err(), "file_mode");
         mode(&path, 0o600);
     }
 
@@ -562,33 +363,17 @@ fn a_file_with_tables_opens_only_after_somebody_adopts_it() {
     }
     // The other worker sees it too, and nobody adopts it twice.
     assert_eq!(call(&mut other, &look).unwrap()[2], "tada@example.com");
-    assert_eq!(
-        call(&mut db, &["sql.adopt", "more.db"]).unwrap_err(),
-        "adopted"
-    );
-    assert_eq!(
-        call(&mut db, &["sql.status"]).unwrap(),
-        ["sqlite", "local", "new", "3"]
-    );
+    assert_eq!(call(&mut db, &["sql.adopt", "more.db"]).unwrap_err(), "adopted");
+    assert_eq!(call(&mut db, &["sql.status"]).unwrap(), ["sqlite", "local", "new", "3"]);
 
     // The first migration describes tables that are there.
     let described = call(&mut db, &["sql.describe"]).unwrap();
     assert!(described.contains(&"tux_users_email".into()));
     let made: Vec<&str> = OLD.split(';').take(3).map(str::trim).collect();
-    let history =
-        "CREATE TABLE \"kscript_migrations\" (\"name\" VARCHAR(255) PRIMARY KEY, \"batch\" BIGINT)";
+    let history = "CREATE TABLE \"kscript_migrations\" (\"name\" VARCHAR(255) PRIMARY KEY, \"batch\" BIGINT)";
     let base = ["sql.change", "baseline", "0", "0", "0", "0"];
     let plan = |third| {
-        let list = [
-            "1",
-            "4",
-            made[0],
-            made[1],
-            third,
-            history,
-            "1",
-            "DROP TABLE posts",
-        ];
+        let list = ["1", "4", made[0], made[1], third, history, "1", "DROP TABLE posts"];
         [&base[..], &list].concat()
     };
     let wrong = plan("CREATE TABLE posts (id TEXT PRIMARY KEY, user_id INTEGER NOT NULL)");
@@ -600,27 +385,15 @@ fn a_file_with_tables_opens_only_after_somebody_adopts_it() {
     let status = call(&mut db, &status).unwrap();
     assert_eq!(status[2..], ["same", "3", "1"]);
     // And the next one runs.
-    let more = [
-        "2",
-        "1",
-        "ALTER TABLE users ADD COLUMN name TEXT",
-        "1",
-        "ALTER TABLE users DROP COLUMN name",
-    ];
+    let more = ["2", "1", "ALTER TABLE users ADD COLUMN name TEXT", "1", "ALTER TABLE users DROP COLUMN name"];
     let next = [&first[..], &good[6..], &more].concat();
     assert_eq!(call(&mut db, &next).unwrap(), ["done", "2"]);
     assert_eq!(rows(&mut db, "posts"), "i1");
     // A view that reads the table does not stop a copy of it.
     let copy = [
-        "3",
-        "5",
-        "REBUILD name",
-        "CREATE TABLE \"_kscript_new\" (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT, admin INTEGER)",
-        "INSERT INTO \"_kscript_new\" SELECT id, email, admin FROM users",
-        "DROP TABLE users",
-        "ALTER TABLE \"_kscript_new\" RENAME TO \"users\"",
-        "1",
-        "DROP TABLE posts",
+        "3", "5", "REBUILD name", "CREATE TABLE \"_kscript_new\" (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT, admin INTEGER)",
+        "INSERT INTO \"_kscript_new\" SELECT id, email, admin FROM users", "DROP TABLE users",
+        "ALTER TABLE \"_kscript_new\" RENAME TO \"users\"", "1", "DROP TABLE posts",
     ];
     let last = [&next[..], &copy].concat();
     assert_eq!(call(&mut db, &last).unwrap(), ["done", "3"]);
@@ -631,10 +404,7 @@ fn a_file_with_tables_opens_only_after_somebody_adopts_it() {
 #[test]
 fn a_file_that_is_damaged_or_of_another_program_is_left_alone() {
     let broken = "CREATE TABLE a (id INTEGER PRIMARY KEY); CREATE TABLE b (a INTEGER REFERENCES a (id)); INSERT INTO b VALUES (1);";
-    for (sql, code) in [
-        (broken, "sql_constraint"),
-        ("PRAGMA application_id = 7; CREATE TABLE a (id INTEGER)", ""),
-    ] {
+    for (sql, code) in [(broken, "sql_constraint"), ("PRAGMA application_id = 7; CREATE TABLE a (id INTEGER)", "")] {
         let scratch = Scratch::new("refuse");
         let (path, _) = old(&scratch, &format!("PRAGMA foreign_keys = OFF; {sql}"));
         let Ok(mut db) = Storage::open(&path) else {
@@ -648,13 +418,7 @@ fn a_file_that_is_damaged_or_of_another_program_is_left_alone() {
     let (path, _) = old(&scratch, OLD);
     std::fs::write(scratch.0.join("fixture.db.copy.db"), "mine").unwrap();
     let mut db = Storage::open(&path).unwrap();
-    assert_eq!(
-        call(&mut db, &["sql.adopt", "copy.db"]).unwrap_err(),
-        "copy_exists"
-    );
-    assert_eq!(
-        std::fs::read(scratch.0.join("fixture.db.copy.db")).unwrap(),
-        b"mine"
-    );
+    assert_eq!(call(&mut db, &["sql.adopt", "copy.db"]).unwrap_err(), "copy_exists");
+    assert_eq!(std::fs::read(scratch.0.join("fixture.db.copy.db")).unwrap(), b"mine");
     assert_eq!(call(&mut db, &["sql.status"]).unwrap_err(), "not_adopted");
 }

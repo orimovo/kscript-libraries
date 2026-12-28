@@ -1,7 +1,7 @@
 //! Values that an application keeps with a browser session. They hang on the
 //! session and not on its secret, so they outlive a rotation and a sign-in.
-use super::db::{self, Db, OptionalExtension, params};
 use super::{Identity, Reply, digest};
+use super::db::{self, Db, OptionalExtension, params};
 
 const MAX_VALUES: i64 = 32;
 const MAX_KEY: usize = 64;
@@ -102,7 +102,10 @@ impl Identity {
             let flash = if flash { "1" } else { "0" };
             return kept.values(secret, &["put", key, value, flash, &most, &bytes]);
         }
-        let tx = self.db.write().map_err(|_| "storage")?;
+        let tx = self
+            .db
+            .write()
+            .map_err(|_| "storage")?;
         let session = match number(&tx, secret)? {
             Some(session) => session,
             None => {

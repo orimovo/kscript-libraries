@@ -3,13 +3,13 @@
 //! secret, tokens and session digests never leave this process.
 use super::client::{address, http_client};
 use super::identity::{digest, token};
-use crate::identity::db::{Db, OptionalExtension, params};
 use base64::{
     Engine,
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
 };
 use reqwest::Url;
 use ring::signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey};
+use crate::identity::db::{Db, OptionalExtension, params};
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -398,8 +398,8 @@ fn upgrade(db: &Connection) -> Result<(), &'static str> {
     .map_err(|_| "storage")?;
     // Another worker may be opening the same file, so the columns are read
     // and added in one transaction that writes.
-    let upgrade =
-        Transaction::new_unchecked(db, TransactionBehavior::Immediate).map_err(|_| "storage")?;
+    let upgrade = Transaction::new_unchecked(db, TransactionBehavior::Immediate)
+        .map_err(|_| "storage")?;
     // Sign-ins pending from an earlier version gain the defaults: no step-up.
     // Each column is checked on its own, so a store that stopped between the
     // two additions is repaired too.
@@ -417,11 +417,10 @@ fn upgrade(db: &Connection) -> Result<(), &'static str> {
         ("connect_session", "TEXT"),
     ] {
         if !columns.iter().any(|c| c == name) {
-            upgrade
-                .execute_batch(&format!(
-                    "ALTER TABLE oidc_logins ADD COLUMN {name} {definition}"
-                ))
-                .map_err(|_| "storage")?;
+            upgrade.execute_batch(&format!(
+                "ALTER TABLE oidc_logins ADD COLUMN {name} {definition}"
+            ))
+            .map_err(|_| "storage")?;
         }
     }
     let kept: bool = upgrade
@@ -432,8 +431,7 @@ fn upgrade(db: &Connection) -> Result<(), &'static str> {
         )
         .map_err(|_| "storage")?;
     if !kept {
-        upgrade
-            .execute_batch("ALTER TABLE oidc_sessions ADD COLUMN claims TEXT NOT NULL DEFAULT '{}'")
+        upgrade.execute_batch("ALTER TABLE oidc_sessions ADD COLUMN claims TEXT NOT NULL DEFAULT '{}'")
             .map_err(|_| "storage")?;
     }
     upgrade.commit().map_err(|_| "storage")?;
@@ -752,7 +750,9 @@ impl Oidc {
         // here is retried when the token is checked.
         let _ = self.load_keys(None);
         let (secret, state, nonce, verifier) = (token()?, token()?, token()?, token()?);
-        let tx = db.write().map_err(|_| "storage")?;
+        let tx = db
+            .write()
+            .map_err(|_| "storage")?;
         let now = now()?;
         tx.execute(
             "DELETE FROM oidc_logins WHERE digest IN
@@ -824,11 +824,7 @@ impl Oidc {
                 url.query_pairs_mut().append_pair(name, value);
             }
         }
-        Ok(vec![
-            secret,
-            self.settings.sign_in_seconds.to_string(),
-            url.into(),
-        ])
+        Ok(vec![secret, self.settings.sign_in_seconds.to_string(), url.into()])
     }
 
     /// Spends the pending sign-in that a callback names and checks what the
@@ -945,12 +941,7 @@ impl Oidc {
         db.query_row(
             "SELECT EXISTS(SELECT 1 FROM oidc_purged
              WHERE client=?1 AND rtrim(issuer,'/')=?2 AND subject=?3 AND expires_at>?4)",
-            params![
-                self.settings.client_id,
-                self.settings.issuer,
-                subject,
-                now()?
-            ],
+            params![self.settings.client_id, self.settings.issuer, subject, now()?],
             |r| r.get(0),
         )
         .map_err(|_| "storage")
@@ -975,17 +966,20 @@ impl Oidc {
         self.begin(db, return_to, "", "", ["", ""], Some(connect))
     }
 
-    fn finish(&mut self, db: &Db, secret: &str, state: &str, code: &str, error: &str) -> Reply {
+    fn finish(
+        &mut self,
+        db: &Db,
+        secret: &str,
+        state: &str,
+        code: &str,
+        error: &str,
+    ) -> Reply {
         let person = match self.callback(db, secret, state, code, error)? {
             Callback::Done(reply) => return Ok(reply),
             Callback::Person(person) => person,
         };
         let failed = |why: &str| {
-            Ok(vec![
-                "failed".to_owned(),
-                person.return_to.clone(),
-                why.to_owned(),
-            ])
+            Ok(vec!["failed".to_owned(), person.return_to.clone(), why.to_owned()])
         };
         // One that was begun to connect an account signs nobody in here.
         if person.connect.is_some() {
@@ -994,7 +988,9 @@ impl Oidc {
         let issuer = self.discover()?.issuer.clone();
         let session = token()?;
         let now = now()?;
-        let tx = db.write().map_err(|_| "storage")?;
+        let tx = db
+            .write()
+            .map_err(|_| "storage")?;
         tx.execute(
             "DELETE FROM oidc_sessions WHERE digest IN
              (SELECT digest FROM oidc_sessions WHERE expires_at<=?1 LIMIT 128)",
@@ -1248,7 +1244,9 @@ impl Oidc {
             Some(PURGED) => Some(named_subject(claims, &issuer)?),
             _ => return Err("invalid_request"),
         };
-        let tx = db.write().map_err(|_| "storage")?;
+        let tx = db
+            .write()
+            .map_err(|_| "storage")?;
         // Remember the ID for as long as the message would still be accepted.
         use_once(&tx, claims, &issuer, iat + NOTICE_AGE + SKEW, now)?;
         if let Some(subject) = subject {
@@ -1295,7 +1293,9 @@ impl Oidc {
             return Err("invalid_request");
         }
         let subject = named_subject(claims, &issuer)?;
-        let tx = db.write().map_err(|_| "storage")?;
+        let tx = db
+            .write()
+            .map_err(|_| "storage")?;
         let until = (exp + SKEW).min(iat + QUESTION_AGE) + 1;
         use_once(&tx, claims, &issuer, until, now)?;
         tx.commit().map_err(|_| "storage")?;

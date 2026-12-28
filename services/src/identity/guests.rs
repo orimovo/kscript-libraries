@@ -3,9 +3,9 @@
 //!
 //! 16 random bytes, the end in seconds (4 bytes), and 12 bytes of an HMAC over
 //! both. A forged one would give no more than any visitor gets.
-use super::db::{Db, params};
 use super::{MAX_SESSION, digest, is_token, keyed_mac, token};
 use hmac::Mac;
+use super::db::{Db, params};
 use rusqlite::Connection;
 use std::time::{SystemTime, UNIX_EPOCH};
 

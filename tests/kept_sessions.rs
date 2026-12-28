@@ -54,10 +54,7 @@ fn sessions_are_keys_that_end_by_themselves_and_no_rows() {
     assert_eq!(keys(&path, "b:*"), std::slice::from_ref(&browser));
     let left = testing::redis(&path, &["PTTL", &browser]);
     assert!(matches!(left, crate::redis::Value::Number(ms) if (590_000..=600_000).contains(&ms)));
-    assert_eq!(
-        call(&mut auth, &["auth.lifetime", &token[1]]).unwrap()[1],
-        "1"
-    );
+    assert_eq!(call(&mut auth, &["auth.lifetime", &token[1]]).unwrap()[1], "1");
     thread::sleep(Duration::from_millis(1100));
     assert_eq!(call(&mut auth, &["auth.user", &token[1]]), Err("missing"));
     assert!(signed(&mut auth, &secret));
@@ -93,10 +90,7 @@ fn what_ends_a_session_is_the_mark_of_its_account() {
     testing::raw(&path)
         .execute("UPDATE users SET session_mark='other'", [])
         .unwrap();
-    assert_eq!(
-        call(&mut auth, &["auth.browser", &secret]),
-        Err("credentials")
-    );
+    assert_eq!(call(&mut auth, &["auth.browser", &secret]), Err("credentials"));
     assert_eq!(call(&mut auth, &["auth.user", &token[1]]), Err("missing"));
     assert_eq!(keys(&path, "b:*").len(), 0);
 }
@@ -115,10 +109,7 @@ fn signing_out_everywhere_and_a_new_password_end_them() {
     let change = ["auth.changePassword", &first, &proof, PASSWORD, next];
     call(&mut auth, &change).unwrap();
     for secret in [&first, &second] {
-        assert_eq!(
-            call(&mut auth, &["auth.browser", secret]),
-            Err("credentials")
-        );
+        assert_eq!(call(&mut auth, &["auth.browser", secret]), Err("credentials"));
     }
     assert_eq!(call(&mut auth, &["auth.user", &token[1]]), Err("missing"));
     // Nothing of the account stays, not even what it kept.
@@ -135,10 +126,7 @@ fn a_store_that_was_replaced_knows_none_of_the_old_sessions() {
     testing::raw(&path)
         .execute("UPDATE users SET subject='other'", [])
         .unwrap();
-    assert_eq!(
-        call(&mut auth, &["auth.browser", &secret]),
-        Err("credentials")
-    );
+    assert_eq!(call(&mut auth, &["auth.browser", &secret]), Err("credentials"));
 }
 
 #[test]
@@ -172,14 +160,7 @@ fn guests_keep_values_up_to_a_limit_of_holders() {
     assert_eq!(call(&mut auth, &put), Err("full"));
     // One that has its place keeps it, and takes it along at the sign-in.
     call(&mut auth, &["auth.values.put", &guest[0], "b", "2"]).unwrap();
-    let login = [
-        "auth.browserLogin",
-        &guest[0],
-        &guest[2],
-        EMAIL,
-        PASSWORD,
-        "600",
-    ];
+    let login = ["auth.browserLogin", &guest[0], &guest[2], EMAIL, PASSWORD, "600"];
     let opened = call(&mut auth, &login).unwrap();
     let kept = call(&mut auth, &["auth.values.all", &opened[0]]).unwrap();
     assert_eq!(kept, ["a", "1", "b", "2"]);

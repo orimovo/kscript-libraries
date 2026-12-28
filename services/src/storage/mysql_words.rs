@@ -31,11 +31,7 @@ pub(super) fn meet(version: &str) -> &'static str {
 fn collation(written: &str) -> Option<&'static str> {
     let maria = MARIA.get();
     if written.eq_ignore_ascii_case("utf8mb4_bin") {
-        Some(if maria {
-            "utf8mb4_nopad_bin"
-        } else {
-            "utf8mb4_0900_bin"
-        })
+        Some(if maria { "utf8mb4_nopad_bin" } else { "utf8mb4_0900_bin" })
     } else if written.eq_ignore_ascii_case("utf8mb4_general_ci") {
         let folded = "utf8mb4_uca1400_nopad_as_ci";
         Some(if maria { folded } else { "utf8mb4_0900_as_ci" })
@@ -326,11 +322,7 @@ mod tests {
         let text = "a TEXT COLLATE utf8mb4_bin, b TEXT COLLATE utf8mb4_general_ci, 'utf8mb4_bin'";
         for (version, bin, folded) in [
             ("8.4.0", "utf8mb4_0900_bin", "utf8mb4_0900_as_ci"),
-            (
-                "11.8.2-MariaDB",
-                "utf8mb4_nopad_bin",
-                "utf8mb4_uca1400_nopad_as_ci",
-            ),
+            ("11.8.2-MariaDB", "utf8mb4_nopad_bin", "utf8mb4_uca1400_nopad_as_ci"),
         ] {
             assert_eq!(meet(version), bin);
             assert_eq!(

@@ -730,16 +730,10 @@ fn pending_seconds(db: &Db) -> i64 {
 fn the_time_to_finish_a_sign_in_is_a_setting() {
     let provider = Provider::start();
     let (mut usual, mut db) = provider.client();
-    assert_eq!(
-        call(&mut usual, &mut db, &["oidc.begin", "/"]).unwrap()[1],
-        "600"
-    );
+    assert_eq!(call(&mut usual, &mut db, &["oidc.begin", "/"]).unwrap()[1], "600");
     assert_eq!(pending_seconds(&db), 600);
     let mut longer = provider.waiting(3600, &db).unwrap();
-    assert_eq!(
-        call(&mut longer, &mut db, &["oidc.begin", "/"]).unwrap()[1],
-        "3600"
-    );
+    assert_eq!(call(&mut longer, &mut db, &["oidc.begin", "/"]).unwrap()[1], "3600");
     assert_eq!(pending_seconds(&db), 3600);
     for seconds in [59, 3601, 0, -1] {
         assert_eq!(provider.waiting(seconds, &db).err(), Some("configuration"));
@@ -759,8 +753,7 @@ fn a_changed_setting_does_not_move_when_a_sign_in_began() {
     assert_eq!(finish(&mut longer, &mut db, &started)[0], "failed");
     // A sign-in that an earlier version began has no start time kept.
     let started = start_step(&mut usual, &mut db, "login", "");
-    db.execute("UPDATE oidc_logins SET started=NULL", [])
-        .unwrap();
+    db.execute("UPDATE oidc_logins SET started=NULL", []).unwrap();
     let mut claims = provider.id_claims(&started.nonce);
     claims["auth_time"] = json!(now().unwrap());
     provider.answer(200, &provider.signer.token("JWT", &claims));
@@ -771,9 +764,7 @@ fn a_changed_setting_does_not_move_when_a_sign_in_began() {
 fn a_deletion_is_remembered_for_the_longest_sign_in() {
     let provider = Provider::start();
     let (mut client, mut db) = provider.client();
-    let notice = provider
-        .signer
-        .token("secevent+jwt", &provider.notice_claims("n1"));
+    let notice = provider.signer.token("secevent+jwt", &provider.notice_claims("n1"));
     call(&mut client, &mut db, &["oidc.notice", &notice]).unwrap();
     let kept: i64 = db
         .query_row("SELECT expires_at FROM oidc_purged", [], |r| r.get(0))
@@ -904,11 +895,7 @@ fn a_missing_or_malformed_auth_time_fails_a_step_up() {
         ];
         for (label, edit) in cases {
             let (reply, count) = step_up(prompt, max_age, edit);
-            assert_eq!(
-                reply,
-                ["failed", "/", "token"],
-                "{label} {prompt} {max_age}"
-            );
+            assert_eq!(reply, ["failed", "/", "token"], "{label} {prompt} {max_age}");
             assert_eq!(count, 0, "{label}");
         }
     }
@@ -1098,49 +1085,20 @@ fn a_sign_in_carries_the_named_claims_the_hints_and_why_it_failed() {
         (Oidc::open(settings, &db), db)
     };
     // An address the provider calls unverified must not come by another door.
-    for claims in [
-        json!(["email"]),
-        json!([""]),
-        json!(["a b"]),
-        json!(["x".repeat(65)]),
-        json!(vec!["x"; 17]),
-    ] {
-        assert_eq!(
-            db_and_client(claims.clone()).0.err(),
-            Some("configuration"),
-            "{claims}"
-        );
+    for claims in [json!(["email"]), json!([""]), json!(["a b"]), json!(["x".repeat(65)]), json!(vec!["x"; 17])] {
+        assert_eq!(db_and_client(claims.clone()).0.err(), Some("configuration"), "{claims}");
     }
-    let (client, mut db) =
-        db_and_client(json!(["picture", "locale", "groups", "large", "missing"]));
+    let (client, mut db) = db_and_client(json!(["picture", "locale", "groups", "large", "missing"]));
     let mut client = client.unwrap();
 
-    let reply = call(
-        &mut client,
-        &mut db,
-        &["oidc.begin", "/", "", "", "ada@site.test", "da en-GB"],
-    )
-    .unwrap();
+    let reply = call(&mut client, &mut db, &["oidc.begin", "/", "", "", "ada@site.test", "da en-GB"]).unwrap();
     let url = Url::parse(&reply[2]).unwrap();
-    let asked = |name: &str| {
-        url.query_pairs()
-            .find(|p| p.0 == name)
-            .map(|p| p.1.into_owned())
-    };
+    let asked = |name: &str| url.query_pairs().find(|p| p.0 == name).map(|p| p.1.into_owned());
     assert_eq!(asked("login_hint").as_deref(), Some("ada@site.test"));
     assert_eq!(asked("ui_locales").as_deref(), Some("da en-GB"));
-    for (hint, locales) in [
-        ("a\nb", ""),
-        (&*"x".repeat(255), ""),
-        ("", "en&x=1"),
-        ("", &*"a".repeat(65)),
-    ] {
+    for (hint, locales) in [("a\nb", ""), (&*"x".repeat(255), ""), ("", "en&x=1"), ("", &*"a".repeat(65))] {
         let fields = ["oidc.begin", "/", "", "", hint, locales];
-        assert_eq!(
-            call(&mut client, &mut db, &fields),
-            Err("input"),
-            "{hint} {locales}"
-        );
+        assert_eq!(call(&mut client, &mut db, &fields), Err("input"), "{hint} {locales}");
     }
 
     let started = start(&mut client, &mut db, "/");
@@ -1158,34 +1116,16 @@ fn a_sign_in_carries_the_named_claims_the_hints_and_why_it_failed() {
         kept,
         json!({"picture": "https://id.site.test/ada.png", "locale": "da", "groups": ["editors"]})
     );
-    assert_eq!(
-        call(&mut client, &mut db, &["oidc.claims", &reply[1]]).unwrap(),
-        [reply[8].clone()]
-    );
-    assert_eq!(
-        call(&mut client, &mut db, &["oidc.claims", &"0".repeat(64)]),
-        Err("credentials")
-    );
+    assert_eq!(call(&mut client, &mut db, &["oidc.claims", &reply[1]]).unwrap(), [reply[8].clone()]);
+    assert_eq!(call(&mut client, &mut db, &["oidc.claims", &"0".repeat(64)]), Err("credentials"));
 
     // Why a sign-in failed, as a fixed code and never the provider's own words.
-    for (error, status, reason) in [
-        ("server_error", 200, "provider"),
-        ("", 500, "exchange"),
-        ("", 200, "token"),
-    ] {
+    for (error, status, reason) in [("server_error", 200, "provider"), ("", 500, "exchange"), ("", 200, "token")] {
         let started = start(&mut client, &mut db, "/");
-        provider.answer(
-            status,
-            &provider
-                .signer
-                .token("JWT", &provider.id_claims("another nonce")),
-        );
+        provider.answer(status, &provider.signer.token("JWT", &provider.id_claims("another nonce")));
         let code = if error.is_empty() { "code-1" } else { "" };
         let fields = ["oidc.finish", &started.secret, &started.state, code, error];
-        assert_eq!(
-            call(&mut client, &mut db, &fields).unwrap(),
-            ["failed", "/", reason]
-        );
+        assert_eq!(call(&mut client, &mut db, &fields).unwrap(), ["failed", "/", reason]);
     }
 }
 
@@ -1217,6 +1157,7 @@ fn a_claim_that_the_application_cannot_read_is_left_out() {
     let names: Vec<&String> = kept.as_object().unwrap().keys().collect();
     assert_eq!(names, ["level", "picture", "within"]);
 }
+
 
 #[test]
 fn the_kept_claims_stay_within_the_documented_bytes_as_they_are_written() {

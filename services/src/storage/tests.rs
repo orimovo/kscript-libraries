@@ -381,16 +381,8 @@ fn migrations_can_add_a_column() {
     let mut db = Storage::open(&scratch.path()).unwrap();
     call(&mut db, FIRST).unwrap();
     let two = [
-        "sql.migrate",
-        "1",
-        "1",
-        UP,
-        "1",
-        DOWN,
-        "2",
-        "1",
-        "ALTER TABLE ksql_books ADD COLUMN extra TEXT NOT NULL DEFAULT 'x'",
-        "1",
+        "sql.migrate", "1", "1", UP, "1", DOWN, "2", "1",
+        "ALTER TABLE ksql_books ADD COLUMN extra TEXT NOT NULL DEFAULT 'x'", "1",
         "ALTER TABLE ksql_books DROP COLUMN extra",
     ];
     assert_eq!(call(&mut db, &two).unwrap(), ["2"]);
@@ -434,11 +426,7 @@ fn returning(url: &str) {
     // The read operation and the row-less one never write.
     let second = "INSERT INTO ksql_returning (id) VALUES (2)";
     for request in [
-        &[
-            "sql.query",
-            "INSERT INTO ksql_returning (id) VALUES (2) RETURNING id",
-            "0",
-        ][..],
+        &["sql.query", "INSERT INTO ksql_returning (id) VALUES (2) RETURNING id", "0"][..],
         &[
             "sql.query",
             "WITH x AS (SELECT 2) INSERT INTO ksql_returning (id) SELECT * FROM x RETURNING id",
@@ -513,18 +501,7 @@ fn postgres_time_and_bytea_casts() {
                 encode(hash, 'hex') AS hex FROM ksql_casts ORDER BY id";
     assert_eq!(
         call(&mut db, &["sql.query", read, "0"]).unwrap(),
-        [
-            "3",
-            "ms",
-            "iso",
-            "hex",
-            at,
-            "t2026-12-04T10:00:00.123Z",
-            "tdeadbeef",
-            "n",
-            "n",
-            "n"
-        ]
+        ["3", "ms", "iso", "hex", at, "t2026-12-04T10:00:00.123Z", "tdeadbeef", "n", "n", "n"]
     );
     let find = "SELECT id FROM ksql_casts WHERE hash = decode($1, 'hex') \
                 AND at <= to_timestamp($2::int8 / 1000.0)";
@@ -537,11 +514,7 @@ fn postgres_time_and_bytea_casts() {
         ("SELECT at FROM ksql_casts", &[][..], "sql_type"),
         ("SELECT hash FROM ksql_casts", &[], "sql_type"),
         ("SELECT id FROM ksql_casts WHERE at > $1", &[at], "sql_bind"),
-        (
-            "SELECT id FROM ksql_casts WHERE hash = $1",
-            &["tdeadbeef"],
-            "sql_bind",
-        ),
+        ("SELECT id FROM ksql_casts WHERE hash = $1", &["tdeadbeef"], "sql_bind"),
     ] {
         let count = args.len().to_string();
         let mut request = vec!["sql.query", query, &count];
@@ -591,10 +564,7 @@ fn postgres_queries_cannot_write() {
     ];
     // Only an operator migration may create the fixture function. Exercise
     // query restrictions on a fresh application connection.
-    assert_eq!(
-        call(&mut Storage::open(&url).unwrap(), &setup).unwrap_err(),
-        INVALID
-    );
+    assert_eq!(call(&mut Storage::open(&url).unwrap(), &setup).unwrap_err(), INVALID);
     {
         let mut operator = Storage::open(&url).unwrap();
         operator.by_operator();
@@ -645,10 +615,7 @@ fn sqlite_query_guards_hold_on_their_own() {
     let db = rusqlite::Connection::open_in_memory().unwrap();
     db.execute_batch("CREATE TABLE t (id INTEGER)").unwrap();
     let write = "INSERT INTO t VALUES (1) RETURNING id";
-    assert_eq!(
-        super::Driver::query(&mut &db, write, &[]).err(),
-        Some(INVALID)
-    );
+    assert_eq!(super::Driver::query(&mut &db, write, &[]).err(), Some(INVALID));
     let rows: i64 = db
         .query_row("SELECT count(*) FROM t", [], |row| row.get(0))
         .unwrap();
@@ -657,8 +624,5 @@ fn sqlite_query_guards_hold_on_their_own() {
     let scratch = Scratch::new("verbs");
     let mut db = Storage::open(&scratch.path()).unwrap();
     let with = "WITH x AS (SELECT 1 AS n) SELECT n FROM x";
-    assert_eq!(
-        call(&mut db, &["sql.query", with, "0"]).unwrap_err(),
-        INVALID
-    );
+    assert_eq!(call(&mut db, &["sql.query", with, "0"]).unwrap_err(), INVALID);
 }

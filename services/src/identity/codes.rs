@@ -1,10 +1,10 @@
 //! One-time codes that the provider mails: to sign in, to confirm an address
 //! and to change it. Only a digest is stored, and no reply carries a code.
-use super::db::{self, Db, OptionalExtension, params};
 use super::{
     Identity, Life, NO_PASSWORD, QUEUED, RECOVERY_COOLDOWN, Reply, accounts, address, digest,
     is_token, mailer, pad, passkeys, private_directory, revoke, token,
 };
+use super::db::{self, Db, OptionalExtension, params};
 use serde::Deserialize;
 use std::{
     path::Path,
@@ -281,7 +281,12 @@ fn issue(
 
 /// Spends a code. Gives its account and the address it was mailed to. The
 /// caller's transaction keeps the code when a later check fails.
-fn take(db: &Db, purpose: Purpose, code: &str, bound: &str) -> Result<(i64, String), &'static str> {
+fn take(
+    db: &Db,
+    purpose: Purpose,
+    code: &str,
+    bound: &str,
+) -> Result<(i64, String), &'static str> {
     db.query_row(
         "DELETE FROM codes WHERE digest=?1 AND purpose=?2 AND bound=?3
          AND expires_at>unixepoch() AND created_at<=unixepoch() RETURNING user_id,address",
@@ -318,7 +323,10 @@ impl Identity {
     pub(super) fn sweep(&mut self) -> Result<(), &'static str> {
         let dir = self.outbox.as_deref().ok_or("denied")?;
         private_directory(dir)?;
-        let tx = self.db.write().map_err(|_| "storage")?;
+        let tx = self
+            .db
+            .write()
+            .map_err(|_| "storage")?;
         let expired = removed(
             &tx,
             &[
@@ -397,7 +405,10 @@ impl Identity {
     pub(super) fn mail_hint(&mut self, secret: &str, owner: &Owner) -> Reply {
         let Owner(user, subject, to) = owner;
         let dir = self.outbox.as_deref().ok_or("denied")?;
-        let tx = self.db.write().map_err(|_| "storage")?;
+        let tx = self
+            .db
+            .write()
+            .map_err(|_| "storage")?;
         self.guests.require(&tx, secret)?;
         if self.mail.is_none() || self.passkeys.is_none() {
             return Ok(vec![]);
@@ -419,7 +430,10 @@ impl Identity {
             return self.mail_hint(secret, &owner);
         }
         let dir = self.outbox.as_deref().ok_or("denied")?;
-        let tx = self.db.write().map_err(|_| "storage")?;
+        let tx = self
+            .db
+            .write()
+            .map_err(|_| "storage")?;
         self.guests.require(&tx, secret)?;
         let account: Option<(i64, String, String)> = tx
             .query_row(
@@ -446,7 +460,10 @@ impl Identity {
 
     fn mail_verification(&mut self, secret: &str) -> Reply {
         let dir = self.outbox.as_deref().ok_or("denied")?;
-        let tx = self.db.write().map_err(|_| "storage")?;
+        let tx = self
+            .db
+            .write()
+            .map_err(|_| "storage")?;
         let user = accounts::signed_in(&tx, secret)?;
         let (subject, stored, done): (String, String, bool) = tx
             .query_row(
@@ -472,7 +489,10 @@ impl Identity {
 
     fn mail_new_address(&mut self, secret: &str, who: &accounts::Confirmed, email: &str) -> Reply {
         let dir = self.outbox.as_deref().ok_or("denied")?;
-        let tx = self.db.write().map_err(|_| "storage")?;
+        let tx = self
+            .db
+            .write()
+            .map_err(|_| "storage")?;
         who.check(&tx, secret)?;
         let (subject, taken): (String, bool) = tx
             .query_row(
@@ -504,7 +524,10 @@ impl Identity {
         if !is_token(code) {
             return Err("credentials");
         }
-        let tx = self.db.write().map_err(|_| "storage")?;
+        let tx = self
+            .db
+            .write()
+            .map_err(|_| "storage")?;
         let (values, messages) = match (purpose, args) {
             ("signIn", life) => {
                 let life = Life::read(life, self.sessions)?;

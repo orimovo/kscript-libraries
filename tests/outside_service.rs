@@ -136,8 +136,7 @@ impl Site {
 fn a_new_person_with_a_verified_address_gets_an_account_and_a_usual_session() {
     let mut site = Site::new();
     let (guest, _) = site.guest();
-    site.call(&["auth.values.put", &guest, "basket", "[1]"])
-        .unwrap();
+    site.call(&["auth.values.put", &guest, "basket", "[1]"]).unwrap();
     let reply = site.sign_in(&guest, Some(true));
     assert_eq!(reply[..2], ["signed_in", "/account"]);
     let (session, user) = (reply[2].clone(), reply[4].clone());
@@ -184,13 +183,7 @@ fn a_signed_in_person_connects_the_provider_with_a_proof() {
     let mut site = Site::new();
     site.register("other@site.test");
     let session = site.password("other@site.test");
-    let wrong = [
-        "oidc.connect",
-        &session.0,
-        &session.1,
-        "not the password",
-        "/",
-    ];
+    let wrong = ["oidc.connect", &session.0, &session.1, "not the password", "/"];
     assert_eq!(site.outside(&wrong), Err("credentials"));
     let forged = token().unwrap();
     let unproven = ["oidc.connect", &session.0, &forged, PASSWORD, "/"];
@@ -205,8 +198,7 @@ fn a_signed_in_person_connects_the_provider_with_a_proof() {
     assert_eq!(site.come_back(&begun, "", None), failed);
     // And only while that session lasts.
     let begun = site.connect(&session);
-    site.call(&["auth.browserLogout", &session.0, &session.1])
-        .unwrap();
+    site.call(&["auth.browserLogout", &session.0, &session.1]).unwrap();
     assert_eq!(site.come_back(&begun, &session.0, None), failed);
     assert_eq!(site.count("outside_links"), 0);
 
@@ -301,7 +293,10 @@ fn a_deleted_person_loses_sessions_and_connection_and_the_account_stays() {
     let notice = texts(&["oidc.notice", &notice]);
     let told = site.oidc.call(&notice, site.auth.connection()).unwrap();
     assert_eq!(told, ["purged", "player-1"]);
-    assert_eq!(site.call(&["auth.browser", &session]), Err("credentials"));
+    assert_eq!(
+        site.call(&["auth.browser", &session]),
+        Err("credentials")
+    );
     assert_eq!(site.count("outside_links"), 0);
     assert_eq!(site.count("users"), 1);
     assert_eq!(
