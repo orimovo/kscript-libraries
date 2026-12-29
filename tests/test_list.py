@@ -158,6 +158,30 @@ class Lists(unittest.TestCase):
         ran = self.root / "ran"
         return done.returncode, ran.read_text(encoding="utf-8").split() if ran.exists() else []
 
+    def test_asking_for_a_test_follows_the_selection_and_runs_nothing(self):
+        ask = ("if list_selects -B tests/real_images.py; then echo yes >> ran; else echo no >> ran; fi\n"
+               "python3 -B tests/other.py")
+        self.assertEqual(self.run_list(ask), (0, ["yes", "tests/other.py"]))
+        self.assertEqual(self.run_list(ask, "queues"), (1, ["yes"]))
+        self.assertEqual(self.run_list(ask, "rest"), (0, ["no", "tests/other.py"]))
+
+    def test_images_are_fetched_by_digest_and_a_failure_is_reported(self):
+        from unittest.mock import patch
+        import pull_images
+
+        with patch("subprocess.run") as run:
+            self.assertEqual(pull_images.main(), 0)
+            fetched = [call.args[0][-1] for call in run.call_args_list]
+            pinned = [image for _, image in pull_images.PROVIDERS] + [pull_images.UBUNTU]
+            self.assertCountEqual(fetched, pinned)
+            run.side_effect = subprocess.CalledProcessError(1, "docker")
+            self.assertEqual(pull_images.main(), 1)
+            run.reset_mock()
+            for refused in ([], ["docker.io/library/redis:latest"]):
+                with self.assertRaises(ValueError):
+                    pull_images.main(refused)
+            run.assert_not_called()
+
     def test_mac_package_shards_cover_the_measured_commands(self):
         from scurry_packages import PACKAGES, inventory
         from unittest.mock import patch

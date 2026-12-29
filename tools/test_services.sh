@@ -19,6 +19,12 @@ if [[ "${STABLE_EDITOR:-}" == true ]]; then
   python3 -B tools/catalog.py --editor target/catalog/kscript-ide.vsix --compiler "$COMPILER_VERSION" --output target/test-catalog
   export KSCRIPT_CATALOG="$PWD/target/test-catalog/kscript-libraries-v1.json"
 fi
+# The part that runs the image tests fetches their images while the tests before
+# them run.
+pulls=
+if { list_selects -B tests/real_images.py || list_selects -B tests/search_server.py --real; } && command -v docker > /dev/null; then
+  command python3 -B tools/pull_images.py & pulls=$!
+fi
 python3 -B tests/provider_dispatch.py "$cli"
 python3 -B libraries/kscript-run/tests/plans.py "$cli"
 python3 -B libraries/kscript-convert/tests/check.py "$cli"
@@ -29,6 +35,9 @@ python3 -B providers/kscript-server/tests/stack.py "$cli"
 # Fetches the images. Only this shows that each starts without root and with a read-only disk.
 # A fault there still lets the other tests run, and ends the script red.
 images=0
+if [[ -n "${pulls:-}" ]]; then
+  wait "$pulls" || echo "::warning title=Images not fetched ahead::The tests fetch what is missing" >&2
+fi
 if [[ -n "${KSCRIPT_SERVICE_LIST:-}" ]] || command -v docker > /dev/null; then
   python3 -B tests/real_images.py "$cli" "$service" || images=$?
 else

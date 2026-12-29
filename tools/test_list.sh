@@ -47,8 +47,17 @@ else
   list_python3() { command python3 "$@"; }
 fi
 
+# Whether this run makes the test with these words. Runs nothing.
+list_selects() {
+  local list_ask=1
+  list_python "$@"
+}
+
 list_python() {
   local arg name="" part=rest begun=$SECONDS code=0 word=pass took
+  # What a test that this run leaves out answers.
+  local left=0
+  [[ -z "${list_ask:-}" ]] || left=1
   for arg in "$@"; do
     case "$arg" in
       -c) list_python3 "$@"; return ;;
@@ -62,11 +71,11 @@ list_python() {
   done
   # Use the same command names for discovery, selection and success receipts.
   if [[ -n "${KSCRIPT_SERVICE_LIST:-}" ]]; then
-    [[ "$name" == tools/* ]] || printf '%s\n' "$name" >> "$KSCRIPT_SERVICE_LIST"
-    return 0
+    [[ -n "${list_ask:-}" || "$name" == tools/* ]] || printf '%s\n' "$name" >> "$KSCRIPT_SERVICE_LIST"
+    return $left
   fi
   if [[ -n "${KSCRIPT_SERVICE_SELECTION:-}" && "$name" != tools/* ]]; then
-    grep -Fxq -- "$name" "$KSCRIPT_SERVICE_SELECTION" || return 0
+    grep -Fxq -- "$name" "$KSCRIPT_SERVICE_SELECTION" || return $left
   fi
   if [[ -n "$list_plan" ]]; then
     # Match the complete invocation, including the entry of a storage test.
@@ -79,9 +88,10 @@ list_python() {
   fi
   # What a list builds with its own tools, every part needs.
   if [[ -n "${KSCRIPT_TEST_PART:-}" && "$name" != tools/* && "$part" != "$KSCRIPT_TEST_PART" ]]; then
-    list_skipped=$((list_skipped + 1))
-    return 0
+    [[ -n "${list_ask:-}" ]] || list_skipped=$((list_skipped + 1))
+    return $left
   fi
+  [[ -z "${list_ask:-}" ]] || return 0
   list_python3 "$@" || code=$?
   took=$((SECONDS - begun))
   [[ $code == 0 ]] || word=fail
