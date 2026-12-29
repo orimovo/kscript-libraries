@@ -33,9 +33,13 @@ concurrency:
 
 jobs:
   discover:
+    permissions:
+      actions: read
+      contents: read
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     outputs:
+      signed_source: ${{ steps.signed.outputs.source || '{}' }}
       packages: ${{ steps.list.outputs.packages }}
       compiler: ${{ steps.compiler.outputs.sha }}
       compiler_pin: ${{ steps.pin.outputs.artifact-id }}
@@ -68,6 +72,16 @@ jobs:
       # this run builds and tests against the same commit. Jobs build it from
       # source: a released program would read the catalogue beside it in place of
       # the one under test. other-kscript.yml reports on the newest release.
+      # Verify only with the public key and an independently pinned binary.
+      # No release environment, private key or candidate executable is used.
+      - id: signed
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNER_TAG: ${{ vars.KSCRIPT_REGISTRY_SIGNER_TAG }}
+          SIGNER_SHA: ${{ vars.KSCRIPT_REGISTRY_SIGNER_SHA256 }}
+          KSCRIPT_REGISTRY_PUBLIC_KEY: ${{ vars.KSCRIPT_REGISTRY_PUBLIC_KEY }}
+        run: python3 -I tools/signed_source.py >> "$GITHUB_OUTPUT"
       - id: compiler
         env:
           GH_TOKEN: ${{ github.token }}
@@ -153,8 +167,9 @@ jobs:
           if-no-files-found: error
 
   # The Debian build uses neither KScript nor the Ubuntu target cache.
-  # Start alongside discovery. Services and programs still require both.
+  # Discovery checks the previous signed catalogue before any producer can restore.
   companion-linux-build:
+    needs: discover
     outputs:
       files: ${{ steps.digests.outputs.files }}
     permissions: &native-permissions
@@ -214,9 +229,19 @@ jobs:
           else
             echo "Invalid native bundle. Building locally."
           fi
+      - id: signed-native
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: ./.github/actions/signed-native
+        with:
+          source: ${{ needs.discover.outputs.signed_source }}
       - run: bash tools/companions.sh build
         env:
-          NATIVE_MODE: ${{ steps.native-install.outputs.mode }}
+          NATIVE_MODE: ${{ steps.signed-native.outputs.mode || steps.native-install.outputs.mode }}
+      - name: Record native build identity
+        if: steps.signed-native.outputs.key != ''
+        env:
+          NATIVE_KEY: ${{ steps.signed-native.outputs.key }}
+        run: python3 -I tools/signed_native.py record
       # What this job built, for the publisher to compare before it signs.
       - id: digests
         shell: bash
@@ -282,9 +307,11 @@ jobs:
           NATIVE_MODE: ${{ steps.native-install.outputs.mode }}
 
   companions:
+    needs: discover
     permissions: *native-permissions
     uses: ./.github/workflows/ci-companions.yml
     with:
+      signed_source: ${{ needs.discover.outputs.signed_source }}
       compiler: ${{ inputs.compiler || '' }}
       stable_editor: ${{ inputs.stable_editor || false }}
       release_sha: ${{ inputs.release_sha || '' }}
@@ -391,6 +418,7 @@ jobs:
     needs: discover
     uses: ./.github/workflows/ci-desktop.yml
     with:
+      signed_source: ${{ needs.discover.outputs.signed_source }}
       compiler_pin: ${{ needs.discover.outputs.compiler_pin }}
       compiler: ${{ inputs.compiler || '' }}
       stable_editor: ${{ inputs.stable_editor || false }}
@@ -399,6 +427,7 @@ jobs:
   # Cross-build on Apple Silicon. The native Intel GUI runner receives
   # the same window executable as programs.
   desktop-intel-window:
+    needs: discover
     outputs:
       files: ${{ steps.digests.outputs.files }}
     permissions: *native-permissions
@@ -465,10 +494,15 @@ jobs:
           MATCHED_KEY: ${{ steps.intel.outputs.cache-matched-key }}
           EXACT_KEY: ${{ steps.intel-key.outputs.key }}
         run: python3 -B tools/intel_cache.py prepare
+      - id: signed-native
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: ./.github/actions/signed-native
+        with:
+          source: ${{ needs.discover.outputs.signed_source }}
       - name: Test and build the window program
         shell: bash
         env:
-          NATIVE_MODE: ${{ steps.native-install.outputs.mode }}
+          NATIVE_MODE: ${{ steps.signed-native.outputs.mode || steps.native-install.outputs.mode }}
         run: bash tools/window_program.sh "$PLATFORM" ${{ (env.PLATFORM == 'macos-x64' || (runner.os != 'Linux' && steps.native-install.outputs.mode == 'restored')) && '--build-only' || '' }}
       - if: >-
           env.INTEL_ROLE != '' && steps.native-install.outputs.mode != 'restored' && steps.intel.outputs.cache-hit != 'true' &&
@@ -478,6 +512,11 @@ jobs:
           path: ${{ env.INTEL_TARGETS }}
           key: ${{ steps.intel-key.outputs.key }}
       - run: python3 -I tools/check_intel.py window
+      - name: Record native build identity
+        if: steps.signed-native.outputs.key != ''
+        env:
+          NATIVE_KEY: ${{ steps.signed-native.outputs.key }}
+        run: python3 -I tools/signed_native.py record
       # What this job built, for the publisher to compare before it signs.
       - id: digests
         shell: bash
@@ -790,6 +829,8 @@ jobs:
       - run: python3 -B tests/compilers.py
       - run: python3 -B tests/releases.py
       - run: python3 -B tests/cut_release.py
+      - run: python3 -B tests/test_signed_source.py
+      - run: python3 -B tests/test_signed_native.py
       - run: python3 -B tests/images.py
       - run: python3 -B tools/images.py --check
       - run: python3 -B tools/releases.py

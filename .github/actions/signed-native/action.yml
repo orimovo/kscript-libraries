@@ -1,0 +1,24 @@
+name: Check the last signed main binaries
+description: Stage complete verified programs for matching native inputs or leave the clean build enabled
+inputs:
+  source:
+    description: Signed digests and main run selected by discovery
+    required: true
+outputs:
+  mode:
+    description: Only restored after full verification
+    value: ${{ steps.stage.outputs.mode }}
+  key:
+    description: Current build identity for the publication receipt
+    value: ${{ steps.stage.outputs.key }}
+runs:
+  using: composite
+  steps:
+    - id: stage
+      if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      shell: bash
+      env:
+        SOURCE: ${{ inputs.source }}
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        ${{ runner.os == 'Windows' && 'python' || 'python3' }} -I tools/signed_native.py restore >> "$GITHUB_OUTPUT"

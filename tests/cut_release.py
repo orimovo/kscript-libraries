@@ -103,7 +103,8 @@ class Workflow(unittest.TestCase):
     def test_matrix_calls_keep_inputs_permissions_and_independent_failures(self):
         full = workflow_jobs((ROOT / ".github/workflows/libraries.yml").read_text())
         self.assertEqual({k for k, v in full.items() if "\n    uses: ./.github/workflows/" in "\n" + v}, set(GROUPS))
-        sources = {"host_sha": "needs.discover.outputs.compiler",
+        sources = {"signed_source": "needs.discover.outputs.signed_source",
+                   "host_sha": "needs.discover.outputs.compiler",
                    "packages": "needs.discover.outputs.packages", "compiler_pin": "needs.discover.outputs.compiler_pin",
                    "compiler_version": "needs.discover.outputs.version", "compiler": "inputs.compiler || ''",
                    "stable_editor": "inputs.stable_editor || false", "release_sha": "inputs.release_sha || ''"}
@@ -116,7 +117,12 @@ class Workflow(unittest.TestCase):
                 self.assertEqual(dict(re.findall(r"^      (\w+): (.+)$", caller.split("    with:\n")[1], re.M)),
                                  {k: "${{ " + sources[k] + " }}" for k in expected})
                 self.assertIn("fail-fast: false", worker)
-                self.assertEqual(definitions.count("required: true"), len(expected))
+                self.assertEqual(definitions.count("required: true"), len(expected - {"signed_source"}))
+                if name in ("desktop", "companions"):
+                    self.assertIn("signed_source", expected)
+                    self.assertIn("signed_source:\n        type: string\n        required: false\n        default: '{}'", definitions)
+                else:
+                    self.assertNotIn("signed_source", expected)
                 self.assertNotIn("persist-credentials: true", worker)
                 self.assertEqual(worker.count("actions/checkout@"), worker.count("persist-credentials: false"))
                 self.assertNotIn("compiler_sha", caller + child)
@@ -144,7 +150,7 @@ class Workflow(unittest.TestCase):
                     self.assertIn("library: ${{ fromJSON(inputs.packages) }}", worker)
                 else:
                     self.assertNotIn("    if:", caller)
-                expected = set() if name == "companions" else {"discover"}
+                expected = {"discover"}
                 if name in SHARD_HOSTS:
                     expected.add(SHARD_HOSTS[name])
                 needs = re.findall(r"(?m)^    needs: (.+)$", caller)
@@ -826,8 +832,8 @@ class Released(unittest.TestCase):
     def test_only_the_publishers_can_write(self):
         self.assertEqual({name for name, body in self.jobs.items() if "contents: write" in body}, set(self.publishers))
 
-    def test_debian_build_starts_independently_but_tests_still_wait_for_it(self):
-        self.assertEqual(self.needs("companion-linux-build"), set())
+    def test_debian_build_waits_only_for_discovery_and_tests_still_wait_for_it(self):
+        self.assertEqual(self.needs("companion-linux-build"), {"discover"})
         for consumer in ("service-shards", "service-relay", "relay-clock"):
             self.assertIn("companion-linux-build", matrix(consumer) if consumer in GROUPS else self.jobs[consumer])
             self.assertIn("discover", self.needs(consumer))
@@ -922,7 +928,7 @@ class Released(unittest.TestCase):
         self.assertLessEqual({"desktop-intel", "desktop-intel-tests", "desktop-intel-host"}, self.needs("tag"))
         self.assertFalse(self.needs("desktop-intel-tests"))
         self.assertIn("pr_native.py check-desktop", self.jobs["desktop-intel-tests"])
-        self.assertFalse(self.needs("desktop-intel-window"))
+        self.assertEqual(self.needs("desktop-intel-window"), {"discover"})
         self.assertEqual(self.needs("desktop-intel-host"), {"discover"})
         self.assertIn("desktop-intel-window", self.needs("programs"))
         for name in ("desktop-intel", "desktop-intel-tests"):
@@ -983,12 +989,27 @@ class Released(unittest.TestCase):
                     self.assertNotRegex(matrix(name), r"(?:always|cancelled|failure)\(\)")
 
     def test_no_test_is_left_out_of_the_run_that_publishes(self):
-        # A step for one kind of event would not have run on the commit on main.
+        # Only looking up previously signed inputs is event-specific.
+        # Match those guards exactly and reject any other event-gated step.
         for name in self.tests:
             with self.subTest(name):
-                self.assertNotRegex(self.jobs[name], r"(?m)^ *(?:- )?if:.*event_name")
-                if name in GROUPS:
-                    self.assertNotRegex(matrix(name), r"(?m)^ *(?:- )?if:.*event_name")
+                body = self.jobs[name] + (matrix(name) if name in GROUPS else "")
+                guard = "        if: github.event_name == 'push' && github.ref == 'refs/heads/main'"
+                if name == "discover":
+                    self.assertIn("      - id: signed\n" + guard + "\n        env:", body)
+                    self.assertIn('run: python3 -I tools/signed_source.py >> "$GITHUB_OUTPUT"', body)
+                    self.assertNotIn("secrets.", body)
+                    body = body.replace(guard + "\n", "", 1)
+                elif name in {"desktop", "companions", "companion-linux-build", "desktop-intel-window"}:
+                    if name == "companions":
+                        guard += " && matrix.task == 'build'"
+                    block = "      - id: signed-native\n" + guard + "\n        uses: ./.github/actions/signed-native\n"
+                    self.assertEqual(body.count(block), 1)
+                    self.assertIn("steps.signed-native.outputs.mode || steps.native-install.outputs.mode", body)
+                    self.assertLess(body.index(block), body.index("tools/signed_native.py record"))
+                    self.assertLess(body.index("tools/signed_native.py record"), body.index("- id: digests"))
+                    body = body.replace(block, "")
+                self.assertNotRegex(body, r"(?m)^ *(?:- )?if:.*event_name")
 
     def test_the_publishers_take_the_commit_that_was_tested(self):
         for name in self.publishers:
