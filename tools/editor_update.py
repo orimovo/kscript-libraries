@@ -7,7 +7,7 @@ import tempfile
 import catalog
 
 
-def build(base, editor, output):
+def build(base, editor, output, tag=None):
     current = catalog.LIBRARIES
     with tempfile.TemporaryDirectory() as temp:
         stable = Path(temp) / "libraries"
@@ -20,7 +20,7 @@ def build(base, editor, output):
         for package in ("kscript-ide", "kscript-lsp"):
             shutil.rmtree(stable / package)
             shutil.copytree(current / package, stable / package, symlinks=True)
-        if catalog.build(editor, output, stable) != "stable":
+        if catalog.build(editor, output, stable, tag=tag) != "stable":
             raise ValueError("The editor update must contain only stable versions")
 
 
@@ -29,5 +29,6 @@ if __name__ == "__main__":
     parser.add_argument("base", type=Path)
     parser.add_argument("--editor", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--tag")
     args = parser.parse_args()
-    build(args.base, args.editor, args.output)
+    build(args.base, args.editor, args.output, args.tag)
