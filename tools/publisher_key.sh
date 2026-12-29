@@ -15,7 +15,10 @@ libraries=github.com/orimovo/kscript-libraries
 compiler=github.com/orimovo/kscript-lang
 environment=registry-release
 secret=KSCRIPT_REGISTRY_SIGNING_KEY
-# The approved signing program, from an earlier release. Change both together.
+# The approved signing program, from an earlier release. Change both together, and
+# with the KSCRIPT_REGISTRY_SIGNER_* variables: this command sets them to these. A
+# signer from before kscript-rights-v1.json leaves the list of rights unsigned, and
+# the release job then refuses once a release has had it.
 signer_tag=catalog/509.1
 signer_sums=4939a1b154872c6577c97c409939acc8002480d1cd5a40bf40e6d11209895a51
 

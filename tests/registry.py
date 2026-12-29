@@ -264,7 +264,7 @@ class Publication(RegistryFixture):
                         GITHUB_RUN_NUMBER="10", GITHUB_RUN_ATTEMPT="2", GITHUB_OUTPUT=str(self.output),
                         RUNNER_TEMP=str(self.root), TEST_SIGNER=str(CLI), CHANNEL="stable",
                         STABLE_EDITOR="false", KSCRIPT_REGISTRY_PUBLIC_KEY=self.pin,
-                        HAS_SIGNING_KEY="true", SIGNER_TAG="catalog/9.1",
+                        HAS_SIGNING_KEY="true", SIGNER_TAG="catalog/9.1", PREVIOUS_INDEX='{"sha256":{}}',
                         SIGNER_SHA=sha256(CLI.read_bytes()).hexdigest())
         for name in ASSETS:
             (self.source / name).write_text(name)
@@ -282,7 +282,11 @@ class Publication(RegistryFixture):
                 api:*/git/ref/tags/catalog/9.1) echo cccccccccccccccccccccccccccccccccccccccc ;;
                 api:*/compare/cccccccccccccccccccccccccccccccccccccccc...*) echo ahead ;;
                 api:*/releases/latest) echo catalog/11.1 ;;
-                release:download) cp "$TEST_SIGNER" "$RUNNER_TEMP/signer" ;;
+                release:download)
+                  if [[ "$*" == *kscript-registry-v1.json* ]]; then
+                    [[ -n "$PREVIOUS_INDEX" ]] || exit 1
+                    printf %s "$PREVIOUS_INDEX" > "${@: -1}"
+                  else cp "$TEST_SIGNER" "$RUNNER_TEMP/signer"; fi ;;
                 api:*/git/refs) echo mock-tag ;;
                 release:create) echo "$*" ;;
                 *) exit 2 ;;
@@ -371,6 +375,34 @@ class Publication(RegistryFixture):
         for name in (INDEX, SIGNATURE):
             self.assertIn(name + ": OK", result)
         return result
+
+    def add_rights(self):
+        (self.source / RIGHTS).write_text(RIGHTS)
+        with (self.source / "SHA256SUMS").open("a") as sums:
+            sums.write(f"{sha256(RIGHTS.encode()).hexdigest()}  {RIGHTS}\n")
+
+    def unsigned_by_an_earlier_signer(self):
+        """A release folder whose signed index does not name the list of rights."""
+        self.signed_release()
+        self.add_rights()
+
+    def test_a_signed_list_of_rights_is_published(self):
+        self.add_rights()
+        self.assertIn(f" {RIGHTS} SHA256SUMS ", self.signed_release())
+
+    def test_an_unsigned_list_of_rights_stays_out(self):
+        self.unsigned_by_an_earlier_signer()
+        result = self.step("release", VERIFIED="success")
+        self.assertIn("release create catalog/10.2 ", result)
+        self.assertNotIn(f" {RIGHTS} SHA256SUMS ", result)
+        self.assertNotIn(RIGHTS, (self.source / "SHA256SUMS").read_text())
+
+    def test_the_list_of_rights_cannot_be_dropped_again(self):
+        self.unsigned_by_an_earlier_signer()
+        # The release before had it, or what it had cannot be read.
+        for previous in (json.dumps({"sha256": {RIGHTS: "0" * 64}}), "", "not an index"):
+            with self.subTest(previous=previous):
+                self.step("release", fail=True, VERIFIED="success", PREVIOUS_INDEX=previous)
 
     def test_verified_stable_is_latest(self):
         self.assertIn("--verify-tag --latest ", self.signed_release())
