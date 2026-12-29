@@ -39,6 +39,9 @@ AUTH = {
 }
 CATALOG = "kscript-libraries-v1.json"
 EDITOR = "kscript-ide.vsix"
+RIGHTS = "kscript-rights-v1.json"
+# What a line of a project's kscript.json can hand to a package.
+DELEGATIONS = re.compile("service|listen|write|edit|handlers")
 MAX_CATALOG = 4 * 1024 * 1024
 MAX_EDITOR = 131072
 
@@ -130,6 +133,31 @@ def compatible(slug, data, compiler):
     if compiler is None:
         raise ValueError(f"kscript/{slug} declares a compiler range. Pass --compiler")
     return satisfies(compiler, data["kscript"])
+
+
+def rights(libraries, files, versions, tag):
+    """The rights of the first-party packages that need one, as rights.json
+    declares them, with the digest of every file that such a package consists of."""
+    # An older tree declares none, and its release lists none.
+    declared = json.loads(source("rights.json", libraries)) if (libraries / "rights.json").is_file() else {}
+    packages = {}
+    for name, wanted in declared.items():
+        slug = name.removeprefix("kscript/")
+        if name != f"kscript/{slug}" or not wanted or wanted != sorted(set(wanted)) \
+                or not all(DELEGATIONS.fullmatch(right) for right in wanted):
+            raise ValueError(f"Invalid rights of {name}")
+        if slug not in versions:
+            # Left out for this compiler. A name that no folder has is a mistake.
+            if not (libraries / f"kscript-{slug}").is_dir() and not (libraries.parent / f"providers/kscript-{slug}").is_dir():
+                raise ValueError(f"Rights of a package that does not exist: {name}")
+            continue
+        folder = f"kscript-{slug}"
+        manifest = json.loads(files[f"{folder}/kscript.json"])
+        paths = ["kscript.json", "src/index.kscript", *manifest.get("parts", [])]
+        packages[name] = dict(version=versions[slug], rights=wanted, files={
+            path: sha256(files[f"{folder}/{path}"].encode("utf-8")).hexdigest() for path in paths})
+    return json.dumps(dict(schemaVersion=1, tag=tag, packages=packages), sort_keys=True,
+                      separators=(",", ":")).encode("utf-8")
 
 
 def channel(versions):
@@ -240,6 +268,9 @@ def build(editor, output, libraries=LIBRARIES, builds=None, tag=None, compiler=N
     if len(payload) >= MAX_CATALOG:
         raise ValueError("Catalogue must be smaller than 4 MiB")
     checksums = f"{sha256(payload).hexdigest()}  {CATALOG}\n{digest}  {EDITOR}\n"
+    # A release has a tag, and its rights are of that release alone.
+    if tag:
+        assets[RIGHTS] = rights(libraries, files, versions, tag)
     output.mkdir(parents=True)
     for name, data in assets.items():
         (output / name).write_bytes(data)

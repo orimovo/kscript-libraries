@@ -21,6 +21,7 @@ INDEX = "kscript-registry-v1.json"
 SIGNATURE = "kscript-registry-v1.sig"
 CATALOGUE = "kscript-libraries-v1.json"
 EDITOR = "kscript-ide.vsix"
+RIGHTS = "kscript-rights-v1.json"
 ASSETS = [f"kscript-{tool}-{system}-{cpu}" + (".exe" if system == "windows" else "")
           for tool in ("services", "registry")
           for system in ("linux", "macos", "windows")
@@ -81,7 +82,7 @@ class Registry(RegistryFixture):
         channel = subprocess.check_output([sys.executable, "-B", ROOT / "tools/catalog.py",
                                            "--editor", editor, "--output", bundle,
                                            # Every package, whichever release it waits for.
-                                           "--compiler", "1000.0.0"], text=True).strip()
+                                           "--compiler", "1000.0.0", "--tag", "catalog/10.2"], text=True).strip()
         for name in ASSETS:
             (bundle / name).write_bytes(name.encode())
         release = self.sign(channel=channel, source=bundle)
@@ -93,11 +94,37 @@ class Registry(RegistryFixture):
         self.assertEqual(index, dict(
             schemaVersion=1, registry="orimovo/kscript-libraries", channel=channel, tag="catalog/10.2",
             sha256={name: sha256((bundle / name).read_bytes()).hexdigest()
-                    for name in [CATALOGUE, EDITOR, *ASSETS]}))
+                    for name in [CATALOGUE, EDITOR, RIGHTS, *ASSETS]}))
+        self.check_rights(bundle)
         self.verify(release, channel=channel)
         self.verify(copy, channel=channel)
         self.command("sign", release, channel, "catalog/10.2", self.pin, seed=self.seed, error="replace")
         self.verify(release, channel=channel)
+
+    def check_rights(self, bundle):
+        """Every listed package has the digest of each of its files, as the catalogue holds them."""
+        listed = json.loads((bundle / RIGHTS).read_bytes())
+        self.assertEqual((listed["schemaVersion"], listed["tag"]), (1, "catalog/10.2"))
+        declared = json.loads((ROOT / "libraries/rights.json").read_bytes())
+        self.assertEqual({name: package["rights"] for name, package in listed["packages"].items()}, declared)
+        files = json.loads((bundle / CATALOGUE).read_bytes())["files"]
+        for name, package in listed["packages"].items():
+            folder = name.replace("/", "-")
+            manifest = json.loads(files[f"{folder}/kscript.json"])
+            self.assertEqual(package["version"], manifest["version"])
+            self.assertEqual(package["files"], {
+                path: sha256(files[f"{folder}/{path}"].encode()).hexdigest()
+                for path in ["kscript.json", "src/index.kscript", *manifest.get("parts", [])]})
+
+    def test_a_changed_list_of_rights_is_refused(self):
+        (self.source / RIGHTS).write_bytes(b'{"schemaVersion":1}')
+        release = self.sign()
+        self.assertIn(RIGHTS, json.loads((release / INDEX).read_bytes())["sha256"])
+        (release / RIGHTS).write_bytes(b'{"schemaVersion":2}')
+        self.verify(release, error="signed digest")
+        (release / RIGHTS).unlink()
+        self.verify(release, error="signed")
+        self.assertFalse(self.state.exists())
 
     def test_stale_signature_does_not_leave_partial_index(self):
         (self.source / SIGNATURE).write_bytes(b"stale")

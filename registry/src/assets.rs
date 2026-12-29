@@ -9,6 +9,8 @@ use std::{
 
 const CATALOGUE: &str = "kscript-libraries-v1.json";
 const EDITOR: &str = "kscript-ide.vsix";
+/// The rights of the first-party packages. Releases before it have none.
+const RIGHTS: &str = "kscript-rights-v1.json";
 const NATIVE: [&str; 2] = ["kscript-services-", "kscript-registry-"];
 const PLATFORMS: [&str; 6] = [
     "linux-x64",
@@ -81,7 +83,7 @@ fn native_digest(dir: &Path, name: &str) -> Result<String> {
 
 fn validate(files: &BTreeMap<String, String>) -> Result<()> {
     for (name, hash) in files {
-        if (!matches!(name.as_str(), CATALOGUE | EDITOR) && !platform_asset(name))
+        if (!matches!(name.as_str(), CATALOGUE | EDITOR | RIGHTS) && !platform_asset(name))
             || hash.len() != 64
             || !hash.bytes().all(|b| b.is_ascii_hexdigit())
         {
@@ -99,6 +101,9 @@ fn validate(files: &BTreeMap<String, String>) -> Result<()> {
 
 pub fn collect(dir: &Path) -> Result<BTreeMap<String, String>> {
     let mut files = core(dir)?;
+    if fs::symlink_metadata(dir.join(RIGHTS)).is_ok() {
+        files.insert(RIGHTS.into(), sha256(&read(&dir.join(RIGHTS), 262144)?));
+    }
     for entry in fs::read_dir(dir)? {
         let name = entry?
             .file_name()
