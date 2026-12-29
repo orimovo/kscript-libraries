@@ -67,6 +67,7 @@ Add the `services` of the request to the policy as they are, after you have read
 | --- | --- |
 | What a unit holds | Names only. It calls the receiver, which reads the policy that root owns |
 | Secrets | Files in `/run`, readable by the user of the container. None stands in a unit, a command or a variable |
+| Root password | For MySQL and MariaDB, only the database gets `DATABASE_ROOT_PASSWORD`. The application's unit does not read it |
 | Network | One of the application's own, `<unit>-private`, which the receiver makes. No other container is on it |
 | Ports | On `127.0.0.1` of the server only |
 | Data | A Docker volume `<unit>-<service>-data`. ⚠️ No backup is made of it |
@@ -88,6 +89,15 @@ The server keeps the old password until the application is healthy with the new 
 ⚠️ A change that stops half way, for instance when the server restarts, leaves `.secret.next` in the folder. Until you run `rotate` again, your application may not reach its database, and a deployment or rollback is refused. Running it again puts both on the same password first, then changes it.
 
 The other passwords do not change this way, the root password of MySQL and MariaDB included.
+
+## A server set up before 0.5.1
+
+Before 0.5.1, the application beside a MySQL or MariaDB was also given `DATABASE_ROOT_PASSWORD`. On each such server:
+
+1. Replace `/usr/local/libexec/kscript-systemd` with [the receiver](remote/receiver.py) of this version.
+2. Run `--print-unit`, install the application's unit again, then `systemctl daemon-reload` and restart it.
+3. Set a new root password, which no deployment does. Make one with `openssl rand -hex 32`. Open the client with `docker exec -it <unit>-mysql mysql -u root -p`, or `<unit>-mariadb mariadb`, and give it the old value. `SELECT host FROM mysql.user WHERE user = 'root';` lists the accounts: run `ALTER USER 'root'@'<host>' IDENTIFIED BY '<new>';` for each.
+4. Put the new value in the `DATABASE_ROOT_PASSWORD` line of `.secret` in the application's folder, keeping the owner and mode 0600, and restart the unit of the database.
 
 ## Variables with a value of their own
 
