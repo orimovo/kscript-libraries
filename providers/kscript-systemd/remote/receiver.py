@@ -395,6 +395,13 @@ def ensure_secrets(path, names):
     write(path, "".join(f"{name}={values[name]}\n" for name in names))
 
 
+def service_only(policy):
+    """The secrets that a service takes as its root password, and nothing else takes."""
+    taken = [item for spec in policy.get("services", {}).values() for item in spec.get("secretFiles", {}).items()]
+    root = {secret for key, secret in taken if key.endswith("_ROOT_PASSWORD_FILE")}
+    return root - {secret for key, secret in taken if not key.endswith("_ROOT_PASSWORD_FILE")}
+
+
 def unit_file(policy):
     # This mode only prints a unit from trusted configuration for operator review.
     validate(policy)
@@ -404,8 +411,10 @@ def unit_file(policy):
     if port:
         start += f" --serve --listen 127.0.0.1:{port}"
     variables = policy.get("variables", [])
+    hidden = service_only(policy)
     for name in policy["secrets"] + variables:
-        start += f" --read-env {name}"
+        if name not in hidden:
+            start += f" --read-env {name}"
     # Only root reads this file. A program that misses a value does not start.
     given = [f"EnvironmentFile=/etc/kscript/systemd/{policy['name']}.env"] if variables else []
     services = [container(policy, name) + ".service" for name in policy.get("services", {})]
@@ -415,6 +424,8 @@ def unit_file(policy):
         "", "[Service]", "Type=simple", "User=" + policy["runAs"],
         f"WorkingDirectory={folder}/current", f"Environment=HOME={folder}/data",
         "Environment=KSCRIPT_ENV=prod", f"EnvironmentFile={folder}/.secret", *given,
+        # systemd takes these out after it has read the files.
+        *(f"UnsetEnvironment={name}" for name in policy["secrets"] if name in hidden),
         f"ExecStart={start}", f"Restart={restart}", "RestartSec=2",
         "NoNewPrivileges=yes", "PrivateTmp=yes", "ProtectSystem=strict",
         "ProtectHome=yes", f"ReadWritePaths={folder}/data",

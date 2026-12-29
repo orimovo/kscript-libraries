@@ -134,6 +134,11 @@ def systemd_beside(run, project):
         request = json.loads(run(folder, "deploy", "--env", "staging", "--plan")["input"])
         assert set(request["services"]) == {name.lower() for name in names}, request
         receiver.validate_services(request)
+        policy = {key: value for key, value in request.items() if key not in ("action", "release")}
+        unit = receiver.unit_file(dict(policy, approved={"0123456789ab": "a" * 64}))
+        root = names[0] in ("mySql", "mariaDb")
+        assert ("--read-env DATABASE_ROOT_PASSWORD" in unit) is not root, unit
+        assert ("UnsetEnvironment=DATABASE_ROOT_PASSWORD" in unit) is root, unit
 
 
 def fly_beside(run, project):
