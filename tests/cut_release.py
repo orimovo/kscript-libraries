@@ -9,6 +9,8 @@ import tempfile
 import textwrap
 import unittest
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 from cut_release import markdown, plan
@@ -670,6 +672,65 @@ python3() {
             hidden = lambda name: path.name != "libraries.yml" and ("${{" in name or name[:1] in (">", "|", ""))
             gates = [name for name in names if "ci-ok" in name or hidden(name)]
             self.assertEqual(gates, ["ci-ok"] if path.name == "libraries.yml" else [], path.name)
+
+
+def conjuncts(condition):
+    """The parts of a condition that must all hold. None when `||` can get past them."""
+    parts, depth, start, text = [], 0, 0, " ".join(condition.split())
+    for index, letter in enumerate(text):
+        depth += {"(": 1, ")": -1}.get(letter, 0)
+        if depth == 0 and text.startswith("||", index):
+            return None
+        if depth == 0 and text.startswith("&&", index):
+            parts.append(text[start:index].strip())
+            start = index + 2
+    return parts + [text[start:].strip()]
+
+
+class CleanReleaseBuilds(unittest.TestCase):
+    def test_a_build_of_what_is_signed_restores_no_cache_on_main(self):
+        def spec(name):
+            return yaml.safe_load((ROOT / f".github/workflows/{name}").read_text(encoding="utf-8"))
+
+        # The publisher, and every workflow that it calls.
+        files = ["libraries.yml"]
+        for file in files:
+            for body in spec(file)["jobs"].values():
+                called_file = body.get("uses", "").removeprefix("./.github/workflows/")
+                if called_file and called_file not in files:
+                    files.append(called_file)
+        makers, guarded = set(), 0
+        for file in files:
+            for name, body in spec(file)["jobs"].items():
+                steps = body.get("steps", [])
+                uploads = [index for index, step in enumerate(steps)
+                           if "actions/upload-artifact@" in step.get("uses", "")
+                           and step["with"]["name"].startswith(("native-", "library-", "release-catalog"))]
+                if not uploads and name != "publish":
+                    continue
+                makers.add(name)
+                # Where one job both ships and tests, only its test task may restore.
+                tested_apart = all(steps[index].get("if") == "matrix.task != 'test'" for index in uploads)
+                allowed = {"github.ref != 'refs/heads/main'"}
+                if uploads and tested_apart:
+                    allowed.add("(matrix.task == 'test' || github.ref != 'refs/heads/main')")
+                # What comes after the upload can no longer change what was shipped.
+                for step in steps[:uploads[-1] if uploads else len(steps)]:
+                    uses = step.get("uses", "")
+                    restores = "cache" in uses and "actions/cache/save@" not in uses
+                    if not restores and "cache" not in step.get("with", {}):
+                        continue
+                    with self.subTest(workflow=file, job=name, step=uses):
+                        self.assertTrue(allowed & set(conjuncts(step.get("if", "")) or []), step.get("if"))
+                        guarded += 1
+        self.assertLessEqual({"companion-linux-build", "companions", "desktop", "desktop-intel-window",
+                              "catalog", "programs", "publish"}, makers)
+        self.assertGreaterEqual(guarded, 4)
+
+    def test_a_guard_that_can_be_passed_by_is_none(self):
+        self.assertIn("a", conjuncts("a && (b || c)"))
+        for passed in ("a && b || c", "a || b"):
+            self.assertIsNone(conjuncts(passed))
 
 
 class QueueTests(unittest.TestCase):

@@ -56,10 +56,7 @@ jobs:
       PLATFORM: ${{ matrix.platform }}
       NATIVE_ROLE: ${{ matrix.task || 'all' }}
       # Never populate a shipping target from a PR, branch or test harness.
-      INTEL_ROLE: >-
-        ${{ matrix.platform == 'macos-x64' && matrix.task == 'test' && 'test' ||
-            matrix.platform == 'macos-x64' && matrix.task == 'build' &&
-            github.event_name == 'push' && github.ref == 'refs/heads/main' && 'build' || '' }}
+      INTEL_ROLE: ${{ matrix.platform == 'macos-x64' && matrix.task == 'test' && 'test' || '' }}
       INTEL_TARGETS: |
         target/services/release
         target/registry/release
@@ -128,11 +125,15 @@ jobs:
             echo "Invalid native bundle. Building locally."
           fi
       - id: intel-key
-        if: env.INTEL_ROLE != '' && steps.native-install.outputs.mode != 'restored'
+        if: >-
+          (matrix.task == 'test' || github.ref != 'refs/heads/main') &&
+          env.INTEL_ROLE != '' && steps.native-install.outputs.mode != 'restored'
         shell: bash
         run: python3 -B tools/intel_cache.py key >> "$GITHUB_OUTPUT"
       - id: intel
-        if: env.INTEL_ROLE != '' && steps.native-install.outputs.mode != 'restored'
+        if: >-
+          (matrix.task == 'test' || github.ref != 'refs/heads/main') &&
+          env.INTEL_ROLE != '' && steps.native-install.outputs.mode != 'restored'
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
         with:
           path: ${{ env.INTEL_TARGETS }}
@@ -146,7 +147,9 @@ jobs:
           MATCHED_KEY: ${{ steps.intel.outputs.cache-matched-key }}
           EXACT_KEY: ${{ steps.intel-key.outputs.key }}
         run: python3 -B tools/intel_cache.py prepare
+      # A release build starts from a clean target.
       - if: >-
+          (matrix.task == 'test' || github.ref != 'refs/heads/main') &&
           steps.intel.outputs.cache-hit != 'true' && steps.native-install.outputs.mode != 'restored' &&
           (matrix.task == 'test' || runner.os != 'Linux')
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -155,11 +158,8 @@ jobs:
           workspaces: |
             services -> ../target/services
             registry -> ../target/registry
-          # Only one main job per platform writes. Linux builds ship Debian
-          # binaries, so the Ubuntu test job owns that dependency cache.
-          save-if: >-
-            ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-                matrix.task == (runner.os == 'Linux' && 'test' || 'build') }}
+          # Only one main job per platform writes: the test job, which ships nothing.
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.task == 'test' }}
       - name: Native companions
         shell: bash
         env:
