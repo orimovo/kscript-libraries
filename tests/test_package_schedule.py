@@ -94,6 +94,34 @@ class Schedule(unittest.TestCase):
         self.assertCountEqual(log.split("Failed tests:\n")[1].splitlines(),
                               [name + (" --editor" if name == "tests/ide/check.py" else "") for name in moved])
 
+    def test_mac_workers_report_each_selected_command_once(self):
+        import yaml
+
+        config = yaml.safe_load((ROOT / ".scurry/packages.yml").read_text())
+        self.assertEqual(config["workers"], 3)
+        self.assertEqual(config["slots"], 2)
+        self.assertEqual(config["exclusive"], ["tests/failure_log.py"])
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            listing = root / "inventory"
+            env = dict(os.environ, RUNNER_OS="macOS", KSCRIPT_SERVICE_LIST=str(listing))
+            subprocess.run(["bash", "tools/test_packages.sh", "host"], cwd=ROOT, env=env, check=True)
+            names = listing.read_text().splitlines()
+            # Exercise the shell's selection and receipts independently of Scurry's changing weights.
+            others = [name for name in names if name not in config["exclusive"]]
+            groups = [config["exclusive"], others[::2], others[1::2]]
+            commands = []
+            for index, group in enumerate(groups):
+                selection, receipts = root / "selected", root / str(index)
+                selection.write_text("".join(name + "\n" for name in group))
+                code, ran, log = self.schedule("macOS", KSCRIPT_SERVICE_SELECTION=str(selection),
+                                               KSCRIPT_SERVICE_TIMINGS=str(receipts))
+                self.assertEqual(code, 0, log)
+                commands.extend(ran)
+                observed = [row.split("\t", 1)[1] for row in receipts.read_text().splitlines()]
+                self.assertCountEqual(observed, group)
+            self.assertCountEqual(commands, self.schedule("macOS", ECOSYSTEM_OUTPUT="record")[1])
+
     def test_windows_overlaps_four_groups_and_runs_the_same_commands_once(self):
         code, serial, _ = self.schedule("Linux", ECOSYSTEM_OUTPUT="record")
         self.assertEqual(code, 0)
