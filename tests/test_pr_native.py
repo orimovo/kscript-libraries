@@ -99,8 +99,23 @@ class Native(unittest.TestCase):
                 file.write_text('#!/bin/sh\n[ -f "$(dirname "$0")/kscript-services.json" ] || exit 17\n'
                                 f'[ "$1" = "{option}" ] && [ "$FAIL" != "{tool}" ]\n')
             env = {"RUNNER_ARCH": "X64", "RUNNER_OS": "macOS"}
-            with patch.dict(os.environ, env | {"FAIL": ""}):
-                check_intel.start(root)
+            # A normal 022 umask must not create a group-readable configuration.
+            original = subprocess.run
+
+            def check_private(args, **kwargs):
+                config = Path(kwargs["cwd"]) / "kscript-services.json"
+                self.assertEqual(config.stat().st_mode & 0o777, 0o600)
+                self.assertEqual(config.stat().st_nlink, 1)
+                self.assertEqual(config.read_text(), "{}")
+                return original(args, **kwargs)
+
+            previous = os.umask(0o022)
+            try:
+                with patch.dict(os.environ, env | {"FAIL": ""}), patch.object(
+                        check_intel.subprocess, "run", side_effect=check_private):
+                    check_intel.start(root)
+            finally:
+                os.umask(previous)
             for tool in ("services", "registry"):
                 with patch.dict(os.environ, env | {"FAIL": tool}), self.assertRaises(subprocess.CalledProcessError):
                     check_intel.start(root)
