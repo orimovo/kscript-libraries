@@ -790,6 +790,17 @@ class CleanReleaseBuilds(unittest.TestCase):
 
 
 class QueueTests(unittest.TestCase):
+    def test_preflight_builds_source_prs_including_drafts_but_not_queue_candidates(self):
+        policy = yaml.safe_load((ROOT / ".mergify.yml").read_text())
+        prefix = policy["queue_rules"][0]["queue_branch_prefix"]
+        path = ROOT / ".github/workflows/prebuild.yml"
+        preflight = yaml.load(path.read_text(), Loader=yaml.BaseLoader)
+        self.assertEqual(preflight["on"], {"pull_request": {"branches": ["main"]}})
+        expected = ("github.event.pull_request.head.repo.id == github.event.repository.id && "
+                    f"!startsWith(github.head_ref, '{prefix}')")
+        for name, job in preflight["jobs"].items():
+            self.assertEqual(job["if"], expected, name)
+
     def test_entry_and_merge_are_separate(self):
         policy = (ROOT / ".mergify.yml").read_text()
         queue, merge = policy.split("    merge_conditions:\n")
