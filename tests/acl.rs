@@ -91,3 +91,14 @@ mod on_windows {
         assert_eq!(shared(key), Some(true));
     }
 }
+
+#[test]
+fn a_file_that_could_not_be_checked_is_said() {
+    assert_eq!(notice("keyFile", Some(false)), None);
+    let said = |shared| notice("keyFile", shared).expect("a line");
+    assert!(said(Some(true)).starts_with("oidcProvider.keyFile can be read by others"));
+    assert_eq!(
+        said(None),
+        "oidcProvider.keyFile could not be checked for who can read it."
+    );
+}
