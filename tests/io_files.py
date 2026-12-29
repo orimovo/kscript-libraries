@@ -227,6 +227,25 @@ def rotation(kscript, app):
         assert all((data / name).read_text(encoding="utf-8") == name for name in NAMES), source
 
 
+def order(kscript, app):
+    """A new old file sorts after the others, also when its time of change is not later than their names."""
+    (app / "main.kscript").write_text(IMPORT + 'io.appendRotating("app.log", "new\\n", maxBytes: 1, keep: 2)\n', encoding="utf-8")
+    subprocess.run([kscript, "lock", "main.kscript"], cwd=app, check=True, capture_output=True, timeout=30)
+    data = app / "data"
+    shutil.rmtree(data, ignore_errors=True)
+    data.mkdir()
+    # 4 March 2020, 05:06:07 UTC, which the two old names are already past.
+    for name, text in [("app.log", "third\n"), ("app.log.rotated-20200304T050607001Z", "first\n"),
+                       ("app.log.rotated-20200304T050607002Z", "second\n")]:
+        (data / name).write_text(text, encoding="utf-8")
+    os.utime(data / "app.log", (1583298367, 1583298367))
+    done = subprocess.run([kscript, "main.kscript", *EDIT], cwd=app, capture_output=True, text=True, timeout=30)
+    assert (done.returncode, done.stdout) == (0, ""), done
+    found = {name: (data / name).read_text(encoding="utf-8") for name in files(data)}
+    assert found == {"app.log": "new\n", "app.log.rotated-20200304T050607002Z": "second\n",
+                     "app.log.rotated-20200304T050607003Z": "third\n"}, found
+
+
 def apart(kscript, app):
     """Different folders for `--read` and `--edit`, or one too full to list, change nothing."""
     def run(source):
@@ -300,6 +319,7 @@ def main():
                     assert all((data / name).read_text(encoding="utf-8") == name for name in NAMES), source
         together(kscript, app)
         rotation(kscript, app)
+        order(kscript, app)
         apart(kscript, app)
     print("io ok")
 

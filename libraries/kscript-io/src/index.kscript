@@ -149,12 +149,18 @@ fn sameFolder(name: string) {
     }
 }
 
-// The name that a file gets when it is rotated, from the time of its last change.
-fn rotatedName(name: string, at: int): string {
+// The time `at` in UTC as the number that stands in a rotated name:
+// year, month, day, hour, minute, second and milliseconds, 17 digits.
+fn stampOf(at: int): int {
     let epoch: datetime = "1970-01-01T00:00:00Z"
-    let second = "{epoch + 1s * at->divFloor(1000)}"->replace("-", "")->replace(":", "")->replace("Z", "")
+    let second = "{epoch + 1s * at->divFloor(1000)}"->replace("-", "")->replace(":", "")->replace("T", "")->replace("Z", "")
     let rest = "{1000 + at - 1000 * at->divFloor(1000)}"->slice(1)
-    return "{name}.rotated-{second}{rest}Z"
+    return "{second}{rest}"->toInt(0)
+}
+
+fn rotatedName(name: string, stamp: int): string {
+    let digits = "{stamp}"
+    return "{name}.rotated-{digits->slice(0, 8)}T{digits->slice(8)}Z"
 }
 
 // Whether this is a name that `rotatedName` gives the file `base`, exactly.
@@ -173,12 +179,6 @@ fn rotatedFrom(name: string, base: string): bool {
 
 // Renames the file and deletes the oldest of the rotated ones beyond `keep`.
 fn rotate(name: string, changed: int, keep: int) {
-    var at = changed
-    var next = rotatedName(name, at)
-    while hostStat(next) != null {
-        at += 1
-        next = rotatedName(name, at)
-    }
     // `audit:app.log` is in a further folder, `logs/app.log` in a folder below.
     let colon = name->split(":")
     let root = colon.length > 1 ? "{colon[0]}:" : ""
@@ -190,16 +190,26 @@ fn rotate(name: string, changed: int, keep: int) {
     if folder.more {
         throw RotationRefused "This folder holds too many files to find the old ones. Give the log a folder of its own" {code: "listing"}
     }
-    hostMove(name, next)
-    var old: list<string> = [next->split("/")->last()->split(":")->last()]
+    var old: list<string> = []
     for item in folder.items {
         let found = item.name->split("/")->last()->split(":")->last()
         if not item.folder and rotatedFrom(found, base) { old->push(found) }
     }
     // The names differ in the time alone, so their order is the order of age.
     let sorted = old->sortBy(fn(item: string) => item)
+    // The new name sorts after all of them. Two changes can have one time, and a
+    // name that was freed must not be taken again.
+    var stamp = stampOf(changed)
+    if sorted.length > 0 {
+        let newest = sorted[sorted.length - 1]->slice(base.length + 9)->replace("T", "")->replace("Z", "")->toInt(0)
+        if stamp <= newest { stamp = newest + 1 }
+    }
+    while hostStat(rotatedName(name, stamp)) != null { stamp += 1 }
+    hostMove(name, rotatedName(name, stamp))
+
+    // The new one is one of those that stay.
     let before = below == "" ? root : "{root}{below}/"
-    for index in 0..sorted.length - keep {
+    for index in 0..sorted.length + 1 - keep {
         hostDelete(before + sorted[index], false)
     }
 }

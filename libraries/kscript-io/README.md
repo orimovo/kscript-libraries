@@ -71,7 +71,7 @@ io.appendRotating("app.log", line + "\n", maxBytes: 10000000, daily: true, keep:
 | `daily` | When the file last changed on an earlier day, in UTC |
 | `keep` | Not a reason: how many old files stay, 7 when left out |
 
-The old file is named `app.log.rotated-20261224T090312121Z`, after its last change. Only names of exactly that shape, after the name of your file, are deleted. The run needs `--read DIR` as well as `--edit DIR`, to see the size and the old files. `--read` and `--edit` must give the same folder, and the log is best in a folder of its own.
+The old file is named `app.log.rotated-20261224T090312121Z`, after its last change, or with the next number when that is not later than the newest old name. Only names of exactly that shape, after the name of your file, are deleted. The run needs `--read DIR` as well as `--edit DIR`, to see the size and the old files. `--read` and `--edit` must give the same folder, and the log is best in a folder of its own.
 
 | `RotationRefused` with `code` | Why. Nothing is written or renamed |
 | --- | --- |
