@@ -2,6 +2,8 @@
 //! per worker. No listener, environment credentials or script-selected paths.
 #![forbid(unsafe_code)]
 mod ai;
+#[cfg(any(windows, test))]
+mod acl;
 mod address;
 mod bucket;
 mod client;
@@ -536,6 +538,7 @@ impl Services {
             }
             _ => None,
         };
+        let notices = notices(c.password_minimum, c.oidc_provider.as_ref());
         let idp = match (c.oidc_provider, &identity) {
             (Some(settings), Some(identity)) => {
                 Some(idp::Provider::open(settings, identity.connection())?)
@@ -543,7 +546,6 @@ impl Services {
             (Some(_), None) => return Err("configuration"),
             (None, _) => None,
         };
-        let notices = notices(c.password_minimum);
         Ok(Self {
             notices,
             databases,
@@ -870,10 +872,11 @@ fn check(services: &mut Services, mut output: impl Write) -> Result<(), &'static
 }
 
 /// The lines for the start log of a site.
-fn notices(password_minimum: Option<usize>) -> Vec<String> {
+fn notices(password_minimum: Option<usize>, provider: Option<&idp::Settings>) -> Vec<String> {
     password_minimum
         .map(|minimum| format!("passwordMinimum is {minimum}. The default is 15."))
         .into_iter()
+        .chain(provider.into_iter().flat_map(idp::Settings::exposed_keys))
         .collect()
 }
 
@@ -902,7 +905,8 @@ fn start(
     if let Ok(Some((fields, data))) = wire::read(&mut kept)
         && fields.first().is_some_and(|op| op == "features")
         && let flight::Job::Answer(reply) =
-            flight::Intake::saying(notices(settings.password_minimum)).accept(fields, data)
+            flight::Intake::saying(notices(settings.password_minimum, settings.oidc_provider.as_ref()))
+                .accept(fields, data)
     {
         wire::write(&mut output, reply.map(|values| (values, None)))?;
         kept.1.clear();
@@ -937,7 +941,7 @@ fn run() -> Result<(), &'static str> {
     let visits = &mut settings.visits;
     visits.get_or_insert_with(|| beside("kscript-services-visits.sqlite"));
     settings.database_log = beside("kscript-services-database.log");
-    for notice in notices(settings.password_minimum) {
+    for notice in notices(settings.password_minimum, settings.oidc_provider.as_ref()) {
         eprintln!("KScript service: {notice}");
     }
     if checks {

@@ -67,6 +67,14 @@ class Catalog(unittest.TestCase):
         shutil.copytree(moved, package)
         self.reject()
 
+    def test_starter_lock_holds_the_sources_of_this_tree(self):
+        # The full run finds a stale one too, but a pull request does not have it.
+        lock = json.loads((ROOT / "libraries/_starter/kscript.lock").read_bytes())
+        for name, entry in lock["files"].items():
+            if name.startswith("kscript-"):
+                digest = sha256((ROOT / "libraries" / name).read_bytes()).hexdigest()
+                self.assertEqual(entry["sha256"], digest, f"run kscript lock again: {name}")
+
     def test_starter_lock_matches_the_starter_manifest_not_the_example_environment(self):
         # libraries/kscript.json is the environment library examples resolve
         # against. The web starter's manifest and its lock are kept apart.

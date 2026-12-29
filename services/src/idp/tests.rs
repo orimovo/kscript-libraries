@@ -8,21 +8,29 @@ const SECRET: &str = "a-long-random-client-secret-for-tests";
 const SESSION: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 const VERIFIER: &str = "verifier-verifier-verifier-verifier-verifier";
 
-struct Setup {
-    dir: PathBuf,
-    identity: Identity,
-    provider: Provider,
+/// The folder of a test, removed when dropped.
+pub(super) struct Root(pub(super) PathBuf);
+
+impl Drop for Root {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).unwrap();
+    }
 }
 
-impl Drop for Setup {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
+struct Setup {
+    identity: Identity,
+    provider: Provider,
+    /// Last, so that the database is closed first: Windows removes no open file.
+    _root: Root,
 }
 
 impl Setup {
     fn new() -> Self {
-        let dir = std::env::temp_dir().join(format!("ks-idp-{}", token().unwrap()));
+        // The temporary folder of macOS is behind a link, which the store refuses.
+        let dir = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("ks-idp-{}", token().unwrap()));
         std::fs::create_dir(&dir).unwrap();
         let store = dir.join("accounts.sqlite");
         let identity = Identity::open(store.to_str().unwrap(), Default::default()).unwrap();
@@ -58,7 +66,7 @@ impl Setup {
         )
         .unwrap();
         Self {
-            dir,
+            _root: Root(dir),
             identity,
             provider,
         }

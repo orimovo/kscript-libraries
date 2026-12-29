@@ -99,6 +99,7 @@ jobs:
     timeout-minutes: 3
     outputs:
       channel: ${{ steps.bundle.outputs.channel }}
+      files: ${{ steps.digests.outputs.files }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -109,6 +110,12 @@ jobs:
         with:
           pattern: library-*
           path: target/builds
+      - name: Require each build to be the files that its job made
+        env:
+          LISTED: |
+            ${{ needs.build.outputs.files-chrome }}
+            ${{ needs.build.outputs.files-ide }}
+        run: bash tools/same_files.sh target/builds
       # Keep unrelated release candidates off the stable installer channel.
       # This maintenance release uses the prior stable web lock and adapter.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -128,6 +135,17 @@ jobs:
         run: |
           channel=$(python3 -B tools/catalog.py --editor target/builds/library-ide/kscript-ide.vsix --builds target/builds --tag "catalog/$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" --compiler "$COMPILER_VERSION" --output target/catalog)
           echo "channel=$channel" >> "$GITHUB_OUTPUT"
+      # What goes on to `programs`, which compares it.
+      - id: digests
+        shell: bash
+        working-directory: target/catalog
+        run: |
+          set -euo pipefail
+          {
+            echo "files<<END"
+            sha256sum *
+            echo END
+          } >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: library-catalog
@@ -137,6 +155,8 @@ jobs:
   # The Debian build uses neither KScript nor the Ubuntu target cache.
   # Start alongside discovery. Services and programs still require both.
   companion-linux-build:
+    outputs:
+      files: ${{ steps.digests.outputs.files }}
     permissions: &native-permissions
       contents: read
       actions: read
@@ -197,6 +217,18 @@ jobs:
       - run: bash tools/companions.sh build
         env:
           NATIVE_MODE: ${{ steps.native-install.outputs.mode }}
+      # What this job built, for the publisher to compare before it signs.
+      - id: digests
+        shell: bash
+        working-directory: target-artifacts
+        run: |
+          set -euo pipefail
+          if command -v sha256sum >/dev/null; then sum=(sha256sum); else sum=(shasum -a 256); fi
+          {
+            echo "files<<END"
+            "${sum[@]}" kscript-*
+            echo END
+          } >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: native-linux-x64
@@ -351,6 +383,8 @@ jobs:
   # Keep publishable binaries native. The Intel GUI runner always receives
   # the same window executable as programs, including on a cross-build.
   desktop-intel-window:
+    outputs:
+      files: ${{ steps.digests.outputs.files }}
     permissions: *native-permissions
     runs-on: ${{ github.ref != 'refs/heads/main' && !inputs.stable_editor && !inputs.release_sha && 'macos-15' || 'macos-15-intel' }}
     timeout-minutes: 40
@@ -436,6 +470,18 @@ jobs:
         with:
           path: ${{ env.INTEL_TARGETS }}
           key: ${{ steps.intel-key.outputs.key }}
+      # What this job built, for the publisher to compare before it signs.
+      - id: digests
+        shell: bash
+        working-directory: target-artifacts
+        run: |
+          set -euo pipefail
+          if command -v sha256sum >/dev/null; then sum=(sha256sum); else sum=(shasum -a 256); fi
+          {
+            echo "files<<END"
+            "${sum[@]}" kscript-*
+            echo END
+          } >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: native-desktop-${{ env.PLATFORM }}
@@ -550,6 +596,8 @@ jobs:
   programs:
     # Assemble once all twelve payloads exist. Tagging still requires every test.
     needs: [catalog, companion-linux-build, desktop-intel-window]
+    outputs:
+      catalog: ${{ steps.digests.outputs.catalog }}
     permissions:
       actions: read
       contents: read
@@ -588,6 +636,10 @@ jobs:
         with:
           name: library-catalog
           path: target/catalog
+      - name: Require the catalogue that its job made
+        env:
+          LISTED: ${{ needs.catalog.outputs.files }}
+        run: bash tools/same_files.sh target/catalog
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           pattern: native-*
@@ -596,6 +648,18 @@ jobs:
       # The maintenance release goes out as the reviewed base has it.
       - if: ${{ !inputs.stable_editor }}
         run: python3 -B tools/programs.py target/catalog target/native --tag "catalog/$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
+      # What this job built, for the publisher to compare before it signs.
+      - id: digests
+        shell: bash
+        working-directory: target/catalog
+        run: |
+          set -euo pipefail
+          if command -v sha256sum >/dev/null; then sum=(sha256sum); else sum=(shasum -a 256); fi
+          {
+            echo "catalog<<END"
+            "${sum[@]}" *
+            echo END
+          } >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: release-catalog
@@ -979,7 +1043,7 @@ jobs:
       - run: python3 -B tools/releases.py --publish
 
   publish:
-    needs: [tag, catalog, programs]
+    needs: [tag, catalog, programs, companion-linux-build, companions, desktop, desktop-intel-window]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
@@ -1000,6 +1064,34 @@ jobs:
           pattern: native-*
           path: native
           merge-multiple: true
+      - name: Require each file to be the one that its job made
+        env:
+          CATALOG: ${{ needs.programs.outputs.catalog }}
+          NATIVE: |
+            ${{ needs.companion-linux-build.outputs.files }}
+            ${{ needs.companions.outputs.linux-arm64 }}
+            ${{ needs.companions.outputs.macos-arm64 }}
+            ${{ needs.companions.outputs.macos-x64 }}
+            ${{ needs.companions.outputs.windows-arm64 }}
+            ${{ needs.companions.outputs.windows-x64 }}
+            ${{ needs.desktop.outputs.linux-arm64 }}
+            ${{ needs.desktop.outputs.linux-x64 }}
+            ${{ needs.desktop.outputs.macos-arm64 }}
+            ${{ needs.desktop.outputs.windows-arm64 }}
+            ${{ needs.desktop.outputs.windows-x64 }}
+            ${{ needs.desktop-intel-window.outputs.files }}
+        run: |
+          set -euo pipefail
+          # The folder holds the listed files, each with its digest, and nothing else.
+          same() {
+            # A Windows runner marks a file it read as bytes with `*`.
+            listed=$(sed 's/ \*/  /' <<< "$2" | grep .)
+            [[ "$(awk '{print $2}' <<< "$listed" | LC_ALL=C sort)" == "$(cd "$1" && find . -mindepth 1 | cut -c3- | LC_ALL=C sort)" ]] ||
+              { echo "$1 does not hold the files that were made" >&2; return 1; }
+            (cd "$1" && sha256sum --check --strict <<< "$listed")
+          }
+          same catalog "$CATALOG"
+          same native "$NATIVE"
       - id: collect
         name: Collect the verified programs of the six systems
         working-directory: catalog

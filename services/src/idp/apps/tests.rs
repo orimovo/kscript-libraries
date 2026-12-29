@@ -1,6 +1,7 @@
 use super::*;
 use crate::identity::{Identity, testing};
-use std::{cell::RefCell, fs, path::PathBuf};
+use crate::idp::tests::Root;
+use std::{cell::RefCell, fs};
 
 const ISSUER: &str = "https://id.example.test";
 const APPS: [App<'static>; 2] = [
@@ -23,11 +24,12 @@ const APPS: [App<'static>; 2] = [
 ];
 
 struct Store {
-    root: PathBuf,
     identity: Identity,
     db: Db,
     /// Of every person here, made for this run.
     password: String,
+    /// Last, so that the database is closed first: Windows removes no open file.
+    _root: Root,
 }
 
 impl Store {
@@ -52,10 +54,10 @@ impl Store {
         }
         let password = crate::identity::token().unwrap();
         Self {
-            root,
             identity,
             db,
             password,
+            _root: Root(root),
         }
     }
 
@@ -100,12 +102,6 @@ impl Store {
             .query("SELECT client FROM oidc_notices", [""; 0])
             .unwrap()
             .len()
-    }
-}
-
-impl Drop for Store {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.root).unwrap();
     }
 }
 

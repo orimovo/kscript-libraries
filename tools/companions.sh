@@ -103,7 +103,9 @@ if [[ "$PLATFORM" == linux-x64 && ${NATIVE_MODE:-} != save ]]; then
   echo disposable > "$pg/password"
   "$pgbin/initdb" -U kscript --pwfile="$pg/password" --auth-local=trust --auth-host=scram-sha-256 -D "$pg/data"
   "$pgbin/pg_ctl" -D "$pg/data" -l "$pg/log" -w start -o "-k $pg -p 54329 -c max_connections=300 -c listen_addresses=localhost -c ssl=on -c ssl_cert_file=$pg/server.pem -c ssl_key_file=$pg/server.key"
-  trap '"$pgbin/pg_ctl" -D "$pg/data" -m fast -w stop' EXIT
+  # A failed job shows what the server itself said, then stops it.
+  trap 'if (( $? )); then echo "--- PostgreSQL log, last 200 lines ---"; tail -n 200 "$pg/log"; fi
+        "$pgbin/pg_ctl" -D "$pg/data" -m fast -w stop' EXIT
   KSCRIPT_TEST_POSTGRES_TLS="postgresql://kscript:disposable@localhost:54329/postgres?sslmode=require" \
     KSCRIPT_TEST_POSTGRES_CA="$pg/ca.pem" \
     "${stores[@]}" --ignored --exact storage::pg::tls::real_postgres_over_tls | tee target/pg-real-test.log

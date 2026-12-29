@@ -221,6 +221,24 @@ fn covers(granted: &str, asked: &[&str]) -> bool {
 }
 
 impl Settings {
+    /// A line for each key file that others may read, naming the setting and
+    /// never the content. Only Windows: elsewhere such a file is refused.
+    pub(crate) fn exposed_keys(&self) -> Vec<String> {
+        #[cfg(windows)]
+        {
+            let files = [
+                ("keyFile", Some(&self.key_file)),
+                ("previousKeyFile", self.previous_key_file.as_ref()),
+            ];
+            files
+                .into_iter()
+                .filter_map(|(name, file)| crate::acl::notice(name, crate::acl::shared(file?)))
+                .collect()
+        }
+        #[cfg(not(windows))]
+        Vec::new()
+    }
+
     fn checked(&self) -> bool {
         let text = |s: &str, max: usize| !s.is_empty() && s.len() <= max;
         let plain =

@@ -2296,7 +2296,7 @@ fn operand(item: Model, node: map, depth: int) {
     if node->has("value") { return }
     for word in ["lower", "trim"] { if node->has(word) { operand(item, node[word], depth + 1)
             return } }
-    for word in ["else", "add", "sub", "mul"] {
+    for word in ["else", "add", "sub", "mul", "div"] {
         if node->has(word) {
             for part in node[word] { operand(item, part, depth + 1) }
             return
@@ -2322,11 +2322,20 @@ fn expression(node: map, params: list, prefix: string, dialect: string): Clause 
         }
         return {text: (dialect == "postgres" ? "btrim(" : "trim(") + found.text + ", " + slot + ")", params: found.params->push(spaces())}
     }
-    let word = node->has("else") ? "else" : (node->has("add") ? "add" : (node->has("sub") ? "sub" : "mul"))
+    let word: string = ["else", "add", "sub", "mul", "div"]->filter(fn(name) => node->has(name))[0]
     let parts: list = node[word]
     let left = expression(parts[0], params, prefix, dialect)
     let right = expression(parts[1], left.params, prefix, dialect)
     if word == "else" { return {text: "COALESCE(" + left.text + ", " + right.text + ")", params: right.params} }
+    if word == "div" {
+        // Two whole numbers give a float, as `/` does in the language. A
+        // divisor of zero leaves the side null, so the row passes no test.
+        let kinds = {postgres: "double precision", mysql: "DOUBLE"}
+        // Both sides, or PostgreSQL takes a bound divisor for a whole number
+        // of 32 bits, after the 0 beside it.
+        let kind: string = kinds->get(dialect, "REAL")
+        return {text: "(CAST(" + left.text + " AS " + kind + ") / NULLIF(CAST(" + right.text + " AS " + kind + "), 0))", params: right.params}
+    }
     let signs = {add: " + ", sub: " - ", mul: " * "}
     return {text: "(" + left.text + signs[word] + right.text + ")", params: right.params}
 }
@@ -2334,7 +2343,7 @@ fn expression(node: map, params: list, prefix: string, dialect: string): Clause 
 fn columnsRead(node: map): list<string> {
     if node->has("field") { return [node.field] }
     for word in ["lower", "trim"] { if node->has(word) { return columnsRead(node[word]) } }
-    for word in ["else", "add", "sub", "mul"] { if node->has(word) { return node[word]->map(fn(part) => columnsRead(part))->flatten() } }
+    for word in ["else", "add", "sub", "mul", "div"] { if node->has(word) { return node[word]->map(fn(part) => columnsRead(part))->flatten() } }
     return []
 }
 

@@ -14,12 +14,30 @@ on:
       release_sha:
         required: true
         type: string
+    # One output for each platform: a matrix leg sets only its own.
+    outputs:
+      linux-arm64:
+        value: ${{ jobs.desktop.outputs.linux-arm64 }}
+      linux-x64:
+        value: ${{ jobs.desktop.outputs.linux-x64 }}
+      macos-arm64:
+        value: ${{ jobs.desktop.outputs.macos-arm64 }}
+      windows-arm64:
+        value: ${{ jobs.desktop.outputs.windows-arm64 }}
+      windows-x64:
+        value: ${{ jobs.desktop.outputs.windows-x64 }}
 permissions:
   contents: read
   actions: read
   pull-requests: read
 jobs:
   desktop:
+    outputs:
+      linux-arm64: ${{ steps.digests.outputs.linux-arm64 }}
+      linux-x64: ${{ steps.digests.outputs.linux-x64 }}
+      macos-arm64: ${{ steps.digests.outputs.macos-arm64 }}
+      windows-arm64: ${{ steps.digests.outputs.windows-arm64 }}
+      windows-x64: ${{ steps.digests.outputs.windows-x64 }}
     strategy:
       fail-fast: false
       matrix:
@@ -113,6 +131,18 @@ jobs:
         env:
           NATIVE_MODE: ${{ steps.native-install.outputs.mode }}
         run: bash tools/window_program.sh "$PLATFORM" "${WINDOW_BUILD_MODE:-}"
+      # What this job built, for the publisher to compare before it signs.
+      - id: digests
+        shell: bash
+        working-directory: target-artifacts
+        run: |
+          set -euo pipefail
+          if command -v sha256sum >/dev/null; then sum=(sha256sum); else sum=(shasum -a 256); fi
+          {
+            echo "${{ env.PLATFORM }}<<END"
+            "${sum[@]}" kscript-*
+            echo END
+          } >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: native-desktop-${{ env.PLATFORM }}
