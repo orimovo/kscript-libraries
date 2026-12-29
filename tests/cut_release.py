@@ -260,17 +260,20 @@ class Workflow(unittest.TestCase):
             self.assertNotIn("continue-on-error", body)
 
     def test_scurry_is_one_full_commit_everywhere(self):
-        refs = []
+        # Every line that names Scurry has one of two plain shapes, so a quoted
+        # or otherwise written reference fails here rather than passing unseen.
+        refs = set()
         for path in (ROOT / ".github").rglob("*.y*ml"):
-            text = path.read_text(encoding="utf-8")
-            refs += re.findall(r"uses:\s*orimovo/scurry[\w./-]*@(\S+)", text)
-            refs += re.findall(r"repository: orimovo/scurry\n\s+ref: (\S+)", text)
-            self.assertEqual(text.count("repository: orimovo/scurry\n"),
-                             len(re.findall(r"repository: orimovo/scurry\n\s+ref: ", text)), path)
-            # A reusable workflow loads actions of its own, by whatever it names.
-            self.assertNotIn("orimovo/scurry/.github/", text, path)
-        self.assertEqual(len(set(refs)), 1, refs)
-        self.assertRegex(refs[0], r"\A[0-9a-f]{40}\Z")
+            lines = path.read_text(encoding="utf-8").splitlines() + [""]
+            for number, line in enumerate(lines):
+                if "orimovo/scurry" not in line.lower():
+                    continue
+                found = re.fullmatch(r"\s*(?:- )?uses: orimovo/scurry(?:/[a-z-]+)?@([0-9a-f]{40})(?: #.*)?", line)
+                if re.fullmatch(r"\s*repository: orimovo/scurry", line):
+                    found = re.fullmatch(r"\s*ref: ([0-9a-f]{40})(?: #.*)?", lines[number + 1])
+                self.assertIsNotNone(found, f"{path}:{number + 1}: {line.strip()}")
+                refs.add(found[1])
+        self.assertEqual(len(refs), 1, refs)
 
     def test_released_and_virtual_relay_are_required(self):
         workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
