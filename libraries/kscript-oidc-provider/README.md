@@ -68,13 +68,14 @@ With a `page` in the answer, serve it as HTML. Otherwise send `setCookie` with `
 | Function | What it does |
 | --- | --- |
 | `connectedApps(request)` | The applications of the signed-in person, or null for a visitor. Show names as text. A `trusted` one is let in again without asking |
+| `disconnectPage(app, csrf, action)` | A plain page that asks first, with the warning below. Its form posts to `action`; answer that with `disconnectApp` |
 | `disconnectApp(request, origin)` | For a form with `app` and `csrf`. Ends its consent, codes and tokens |
 | `askApp(request, origin, kind)` | The JSON that one application holds: `data_export` or `subscriptions`, at its `exportUri` or `subscriptionsUri` |
 | `sendNotice()` | Sends one signed account-deleted notice to a `noticeUri`. Call it from a schedule until it gives `none` |
 
 Deleting an account only keeps the notices, so it never waits for an application. A notice is tried up to 18 times, later each time, for more than seven days. Only the addresses of the settings are called: `https`, a public address, no redirect, 1.5 s and 64 KiB. So an application on this machine or a private network cannot be told, and the service refuses such an address at start.
 
-A person cannot delete their account while an application with a `subscriptionsUri` that they let in answers `{"active": true}`. It answers `{"active": false}` when there is none. Any other answer, or none within 1.5 s, refuses the deletion too; disconnecting that application is the way past one that is gone. `auth.deleteAccount` returns null then, and `auth.closeAccount` says whether the person has a subscription (`subscribed`) or an application did not answer (`unavailable`). The password is checked before any application is asked, and all of them together have 5 s. Disconnecting an application that has a `subscriptionsUri` also skips a subscription that is still running, so your page should say so before it disconnects one. Deletion by the application itself, not by the person, asks nobody.
+A person cannot delete their account while an application with a `subscriptionsUri` that they let in answers `{"active": true}`. It answers `{"active": false}` when there is none. Any other answer, or none within 1.5 s, refuses the deletion too; disconnecting that application is the way past one that is gone. `auth.deleteAccount` returns null then, and `auth.closeAccount` says whether the person has a subscription (`subscribed`) or an application did not answer (`unavailable`). The password is checked before any application is asked, and all of them together have 5 s. Disconnecting an application that has a `subscriptionsUri` also skips a subscription that is still running. Show `disconnectPage` before `disconnectApp`, or say the same on a page of your own. Deletion by the application itself, not by the person, asks nobody.
 
 A disconnected application, or one whose consent ran out, is not asked about subscriptions and is not told of a later deletion.
 

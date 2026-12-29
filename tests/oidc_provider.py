@@ -97,6 +97,11 @@ for other in ["", "/", "//evil.example", "https://evil.example/oidc/authorize?",
 let step: provider.Step = {kind: provider.Kind.consent, back: "", location: "", request: "r\"><x", application: "<script>", scopes: ["openid", "<b>"], reason: ""}
 let page = provider.consentPage(step, "'<")
 if page->contains("<script>") or page->contains("<b>") or page->contains("<x") { throw Check "did not escape" }
+let app: provider.ConnectedApp = {id: "a\"><x", name: "<script>", scopes: [], since: 0, trusted: false}
+let ask = provider.disconnectPage(app, "'<", "/apps?\"><y")
+if ask->contains("<script>") or ask->contains("<x") or ask->contains("<y") or ask->contains("'<") { throw Check "did not escape the disconnect page" }
+if not ask->contains("name=\"app\"") or not ask->contains("name=\"csrf\"") { throw Check "not the form of disconnectApp" }
+if not ask->contains("subscription that is still running") or not ask->contains("is not told if you delete your account later") { throw Check "no warning" }
 if provider.landing("//evil.example")->contains("evil") { throw Check "left the site" }
 if not provider.landing("https://shop.example/?a=1&b=2")->contains("url=https://shop.example/?a=1&amp;b=2") { throw Check "lost the address" }
 """
