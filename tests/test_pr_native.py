@@ -200,6 +200,64 @@ class Native(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     pr_native.ci_keys(role, "macos-arm64", merged=True)
 
+    def test_merged_desktop_only_receives_its_own_intel_harnesses(self):
+        with patch.object(pr_native, "read", return_value="toolchain"), patch.dict(os.environ, clear=True):
+            self.assertEqual(pr_native.ci_keys("window-tests", "macos-x64", merged=True), {"receive": "true"})
+            for role in ("window", "all", "build"):
+                with self.assertRaises(ValueError):
+                    pr_native.ci_keys(role, "macos-x64", merged=True)
+            with self.assertRaises(ValueError):
+                pr_native.ci_keys("window-tests", "linux-x64", merged=True)
+            os.environ["CARGO_BUILD_TARGET"] = "x86_64-apple-darwin"
+            relay = pr_native.key("window-tests", "macos-x64")
+            self.assertNotEqual(relay, pr_native.key("window", "macos-x64"))
+            self.assertNotEqual(relay, pr_native.key("test", "macos-x64"))
+            self.assertEqual(pr_native.ci_keys("test", "linux-x64", merged=True),
+                             {"key": pr_native.key("test", "linux-x64")})
+
+    def test_merged_test_lookup_is_isolated_from_native_producers(self):
+        workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
+        all_jobs = jobs(workflow)
+        linux, intel = all_jobs["companion-linux"], all_jobs["desktop-intel-tests"]
+        relay = all_jobs["desktop-intel-host"]
+        main_only = ("github.event_name == 'push' && github.ref == 'refs/heads/main' && "
+                     "inputs.compiler == '' && !inputs.stable_editor && inputs.release_sha == ''")
+        test_guard = linux.split("id: native-key")[1].split("shell: bash")[0]
+        ship_guard = all_jobs["companion-linux-build"].split("id: native-key")[1].split("shell: bash")[0]
+        # The only eligibility difference is the isolated main test lookup.
+        self.assertEqual(" ".join(test_guard.split()).replace(f"({main_only}) || ", ""), " ".join(ship_guard.split()))
+        self.assertIn("NATIVE_ROLE: test\n", linux)
+        self.assertIn("preflight-merged: ${{ github.ref == 'refs/heads/main' }}", linux)
+        self.assertIn("preflight-early: true", linux)
+        self.assertIn("NATIVE_ROLE: window-tests", intel)
+        self.assertIn("*test-native-key", intel)
+        self.assertIn("*test-native-reuse", intel)
+        self.assertIn("if: &main-intel-tests >- " + main_only + " run:", " ".join(intel.split()))
+        self.assertIn("CARGO_PROFILE_DEV_DEBUG=0", intel)
+        self.assertIn("intel-desktop-checks", intel)
+        for job, command in ((linux, "tools/companions.sh test"), (intel, "tools/pr_native.py check-desktop")):
+            self.assertLess(job.index("*native-install"), job.index(command))
+            self.assertIn("NATIVE_MODE: ${{ steps.native-install.outputs.mode }}", job)
+            self.assertIn("permissions: *native-permissions", job)
+            self.assertNotIn("upload-artifact", job)
+            self.assertNotIn("signed-native", job)
+        for name in ("companion-linux-build", "desktop-intel-window", "programs", "tag", "publish"):
+            self.assertNotIn("test-native-", all_jobs[name])
+            self.assertNotIn("main-intel-tests", all_jobs[name])
+            self.assertNotIn("test-bundle", all_jobs[name])
+            self.assertNotIn("CARGO_PROFILE_DEV_DEBUG", all_jobs[name])
+        handoff = relay.split("*cross-intel")[1].split("&desktop-source")[0]
+        self.assertIn("id: test-key\n        if: *main-intel-tests", handoff)
+        self.assertIn("NATIVE_ROLE: window-tests", handoff)
+        self.assertIn("if: steps.test-key.outputs.key != ''", handoff)
+        self.assertIn("preflight-key: ${{ steps.test-key.outputs.key }}", handoff)
+        self.assertIn("preflight-merged: true", handoff)
+        self.assertIn("preflight-early: true", handoff)
+        self.assertIn("intel-window-tests-${{ github.run_attempt }}", handoff)
+        self.assertIn("preflight-hit == 'true' && 'intel-harness.tar' || 'intel-harness.miss'", handoff)
+        self.assertNotIn("native-install", relay)
+        self.assertNotIn("check-desktop", relay)
+
     def test_intel_handoff_is_attempt_scoped_complete_and_x64_only(self):
         env = dict(GITHUB_RUN_ID="70", GITHUB_RUN_ATTEMPT="3", GITHUB_REPOSITORY="example/repo", RUNNER_ARCH="X64",
                    GITHUB_SHA="head", GITHUB_REPOSITORY_ID="5", GH_TOKEN="fixture")

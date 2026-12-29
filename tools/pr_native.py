@@ -40,15 +40,16 @@ def key(role, platform, *, target=None):
 
 
 # Branch builds can look up both Preflight keys on a single Apple Silicon
-# runner. On main, the Apple Silicon test worker handles both test keys.
+# runner. On main, only test workers and the Intel test host relay harnesses.
 TEST_ROLES = {"build": "test", "window": "window-tests"}
 
 
 def ci_keys(role, platform, *, merged=False):
-    if merged and role != "test":
-        raise ValueError("Only companion tests can reuse merged native bundles")
     if platform == "macos-x64" and role in TEST_ROLES.values():
+        # The native Intel test runner can only receive its own test set.
         return {"receive": "true"}
+    if merged and role != "test":
+        raise ValueError("Only companion tests can look up merged native bundles here")
     result = {"key": key(role, platform)}
     if merged and platform == "macos-arm64":
         # Recreate the same target fingerprint as intel_target.sh without
