@@ -1,7 +1,7 @@
 //! Per-worker, origin-scoped HTTP transport. All callers, including raw
 //! service messages, go through the same checks before opening a connection.
 mod later;
-mod web;
+pub(crate) mod web;
 
 pub(crate) use later::Later;
 
@@ -632,7 +632,7 @@ pub(crate) fn pause(millis: &str) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn http_client() -> reqwest::ClientBuilder {
+pub(crate) fn http_client() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .http1_only()
         // Some servers refuse a request without a name. A caller's own header wins.

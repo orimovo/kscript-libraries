@@ -90,6 +90,7 @@ INVENTORY = {
     "net": 1,
     "nginx": 1,
     "oidc": 0,
+    "oidc-provider": 0,
     "openapi": 2,
     "orm": 13,
     "pdf": 4,

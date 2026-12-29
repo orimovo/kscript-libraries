@@ -22,6 +22,7 @@
     "kscript/math": { "path": "kscript-math" },
     "kscript/middleware": { "path": "kscript-middleware" },
     "kscript/oidc": { "path": "kscript-oidc", "service": true, "labels": ["web"] },
+    "kscript/oidc-provider": { "path": "kscript-oidc-provider", "service": true, "labels": ["web"] },
     "kscript/orm": { "path": "kscript-orm", "service": true },
     "kscript/pdf": { "path": "kscript-pdf" },
     "kscript/policy": { "path": "kscript-policy" },

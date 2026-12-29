@@ -395,7 +395,9 @@ fn post(request: BrowserRequest, csrf: string, operation: string, args: list<str
     for arg in args { fields = fields->push(arg) }
     let reply = taken(service.call(fields))
     if operation->startsWith("auth.passkey.") => passkeysOn(reply)
-    if not reply.ok and not (reply.code in ["credentials", "input", "duplicate", "missing", "full"]) => throw AuthService "Browser operation failed"
+    // A sign-in provider may refuse a deletion for what its applications say.
+    let held = operation == "auth.deleteAccount" and reply.code in ["subscribed", "unavailable"]
+    if not reply.ok and not held and not (reply.code in ["credentials", "input", "duplicate", "missing", "full"]) => throw AuthService "Browser operation failed"
     return reply
 }
 
@@ -519,6 +521,16 @@ export fn changeAddress(request: BrowserRequest, csrf: string, code: string): bo
 /// Delete the account of the signed-in person with its sessions and codes. Returns a cookie header that clears the session, or null. An account with a password must give it, unless a passkey was shown within ten minutes. An account with only a passkey must show that. Without either the person must have signed in within ten minutes.
 export fn deleteAccount(request: BrowserRequest, csrf: string, password: string = ""): string? {
     return accepted(post(request, csrf, "auth.deleteAccount", [password])) ? cookie("", 0) : null
+}
+
+/// `deleteAccount` that says why it was refused. `subscribed`: an application of
+/// your sign-in provider reports an active subscription. `unavailable`: one did
+/// not answer. `setCookie` is set only when the account is deleted.
+export fn closeAccount(request: BrowserRequest, csrf: string, password: string = ""): Closed {
+    let reply = post(request, csrf, "auth.deleteAccount", [password])
+    if accepted(reply) { return {outcome: Closing.deleted, setCookie: cookie("", 0)} }
+    let outcome = reply.code == "subscribed" ? Closing.subscribed : reply.code == "unavailable" ? Closing.unavailable : Closing.refused
+    return {outcome: outcome, setCookie: ""}
 }
 
 /// Make a named token for a program, from the page of the signed-in person. Show it once: nothing gives it back. An account with a password must give it, and without one the person must have signed in within ten minutes. Null when that fails, for a name that is empty or over 64 characters, or 50 live tokens.

@@ -77,3 +77,6 @@ export enum PasswordProblem { short, long, common, repeated, sequence, personal 
 /// `score` goes from 0, guessed at once, to 4. `problems` says why, and is empty when
 /// none was found.
 export interface PasswordStrength { score: int, problems: list<PasswordProblem> }
+/// How `closeAccount` ended.
+export enum Closing { deleted, refused, subscribed, unavailable }
+export interface Closed { outcome: Closing, setCookie: string }
