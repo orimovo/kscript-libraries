@@ -4,11 +4,17 @@ from hashlib import sha256
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import textwrap
 import unittest
 
-WORKFLOWS = Path(__file__).resolve().parents[1] / ".github/workflows"
+ROOT = Path(__file__).resolve().parents[1]
+WORKFLOWS = ROOT / ".github/workflows"
+SCRIPT = ROOT / "tools/same_files.sh"
+sys.path.insert(0, str(ROOT / "tools"))
+
+import builds  # noqa: E402
 
 
 @unittest.skipIf(os.name == "nt", "the step runs under bash on Linux")
@@ -62,6 +68,42 @@ class Publisher(unittest.TestCase):
                 system = output.split("outputs.")[1].split()[0]
                 self.assertIn(f"value: ${{{{ jobs.{job}.outputs.{system} }}}}", text)
                 self.assertIn(f"{system}: ${{{{ steps.digests.outputs.{system} }}}}", text)
+
+
+@unittest.skipIf(os.name == "nt", "the script runs on Linux")
+class Libraries(unittest.TestCase):
+    def passes(self, change):
+        with tempfile.TemporaryDirectory() as folder:
+            builds = Path(folder)
+            lines = []
+            for file in ("library-chrome/extension/a b.js", "library-ide/kscript-ide.vsix"):
+                (builds / file).parent.mkdir(parents=True, exist_ok=True)
+                (builds / file).write_bytes(file.encode())
+                lines.append(sha256(file.encode()).hexdigest() + "  " + file)
+            change(builds)
+            done = subprocess.run(["bash", str(SCRIPT), folder], env={**os.environ, "LISTED": "\n".join(lines) + "\n\n"},
+                                  capture_output=True, timeout=30)
+            return done.returncode == 0
+
+    def test_the_made_files_pass(self):
+        self.assertTrue(self.passes(lambda builds: None))
+
+    def test_a_changed_missing_or_extra_file_stops_the_step(self):
+        for change in (lambda builds: (builds / "library-ide/kscript-ide.vsix").write_bytes(b"other"),
+                       lambda builds: (builds / "library-chrome/extension/a b.js").unlink(),
+                       lambda builds: (builds / "library-chrome/added").write_bytes(b"x"),
+                       lambda builds: (builds / "library-new").symlink_to("library-ide")):
+            self.assertFalse(self.passes(change))
+
+    def test_every_library_build_has_an_output_and_each_reader_compares(self):
+        text = (WORKFLOWS / "ci-build.yml").read_text(encoding="utf-8")
+        libraries = (WORKFLOWS / "libraries.yml").read_text(encoding="utf-8")
+        for slug in builds.discover():
+            self.assertIn(f"value: ${{{{ jobs.library.outputs.files-{slug} }}}}", text)
+            self.assertIn(f"files-{slug}: ${{{{ steps.digests.outputs.files-{slug} }}}}", text)
+            self.assertIn(f"${{{{ needs.build.outputs.files-{slug} }}}}", libraries)
+        self.assertIn("run: bash tools/same_files.sh target/builds\n", libraries)
+        self.assertIn("run: bash tools/same_files.sh target/catalog\n", libraries)
 
 
 if __name__ == "__main__":
