@@ -463,7 +463,7 @@ A condition is made of these. The compiler refuses any other.
 | Text | `->startsWith(x)`, `->endsWith(x)`, `->contains(x)`, each with `ignoreCase` |
 | Join | `and`, `or`, `not`, brackets, or a second `->where(…)` |
 | Two fields | `.sold > .stock`, of the same kind. Not money, hidden, a list or a map. ⚠️ Needs a KScript release later than 0.18.0 |
-| Worked out | On the left: `->lower()` and `->trim()` on a text, `??` for a value that is missing, and `+`, `-`, `*` on numbers, as in `.title->trim()->lower() == "sea"`, `(.price ?? 0.0) < 9.0` or `.sold * 2 > 10`. Not on a hidden field, money, a list or a map. No division and no pattern. ⚠️ Needs a KScript release later than 0.18.0 |
+| Worked out | On the left: `->lower()` and `->trim()` on a text, `??` for a value that is missing, and `+`, `-`, `*`, `/` on numbers, as in `.title->trim()->lower() == "sea"`, `(.price ?? 0.0) < 9.0` or `.sold * 2 > 10`. Not on a hidden field, money, a list or a map. No pattern. `/` gives a float, as in the language, and a divisor of zero leaves the side null. ⚠️ Division needs a KScript release later than 0.20.0, the rest one later than 0.18.0 |
 
 | Rule | |
 | --- | --- |

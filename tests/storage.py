@@ -251,6 +251,8 @@ if __name__ == "__main__":
         raise SystemExit
     if args.entry == "storage-worked.test.kscript" and not newer.works(args.kscript.resolve(strict=True)):
         raise SystemExit
+    if args.entry == "storage-divided.test.kscript" and not newer.divides(args.kscript.resolve(strict=True)):
+        raise SystemExit
     if args.entry == "storage-uuid.test.kscript" and not newer.keys(args.kscript.resolve(strict=True)):
         raise SystemExit
     if args.entry == "storage-steps.test.kscript" and not newer.steps(args.kscript.resolve(strict=True)):
