@@ -6,6 +6,7 @@ import re
 import shutil
 import sys
 import tarfile
+import tempfile
 
 from scurry_services import execute, inventory
 
@@ -54,16 +55,37 @@ def install(archive, directory=RELEASE, host=HOST, expected=None):
             raise ValueError("Missing host")
 
 
+def finish_producer(temp, attempt):
+    """Keep the published producer files separate from the worker's fresh download."""
+    root = temp / "scurry"
+    name = root / "name"
+    if (root.is_symlink() or name.is_symlink()
+            or name.read_text() != f"scurry-mac-packages-{attempt}"):
+        raise ValueError("Unexpected macOS package producer")
+    saved = temp / "mac-package-producer"
+    saved.mkdir(mode=0o700)
+    root.rename(saved / "scurry")
+
+
+def run(archive, selected):
+    # The producer's Cargo output may still be present. Always test the shared archive.
+    with tempfile.TemporaryDirectory() as folder:
+        install(archive, Path(folder))
+        return execute(selected, [*PACKAGES[:-1], str(Path(folder) / "kscript")])
+
+
 if __name__ == "__main__":
+    if sys.argv[1] == "finish-producer":
+        finish_producer(Path(os.environ["RUNNER_TEMP"]), os.environ["GITHUB_RUN_ATTEMPT"])
+        raise SystemExit
     archive = Path(os.environ["SCURRY_ARCHIVE"])
     if sys.argv[1] == "bundle":
         bundle(archive)
     elif sys.argv[1] == "list":
         Path(os.environ["SCURRY_INVENTORY"]).write_text(json.dumps(inventory(PACKAGES)))
     elif sys.argv[1] == "run":
-        install(archive)
         plan = json.loads(Path(os.environ["SCURRY_PLAN"]).read_text())
-        observed = execute(plan[int(os.environ["SCURRY_INDEX"])], PACKAGES)
+        observed = run(archive, plan[int(os.environ["SCURRY_INDEX"])])
         Path(os.environ["SCURRY_RESULT"]).write_text(json.dumps(observed))
     else:
-        raise SystemExit("Expected bundle, list or run")
+        raise SystemExit("Expected bundle, list, run or finish-producer")

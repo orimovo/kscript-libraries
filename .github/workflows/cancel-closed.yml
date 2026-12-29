@@ -15,8 +15,10 @@ jobs:
     timeout-minutes: 2
     permissions:
       actions: write
+      pull-requests: read
     steps:
-      - env:
+      - if: ${{ !startsWith(github.head_ref, 'mergify/merge-queue/') }}
+        env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           HEAD_REF: ${{ github.head_ref }}
@@ -29,3 +31,11 @@ jobs:
           done | sort -u | while read -r id; do
             gh api -X POST "repos/$REPO/actions/runs/$id/cancel" --silent || echo "::warning::Could not cancel run $id"
           done
+      - if: >-
+          github.event.pull_request.draft && !github.event.pull_request.merged &&
+          github.event.pull_request.user.login == 'mergify[bot]' &&
+          startsWith(github.head_ref, 'mergify/merge-queue/')
+        uses: orimovo/scurry/cancel-queue@latest
+        with:
+          workflow: libraries.yml
+          dry-run: 'false'
