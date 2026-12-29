@@ -270,6 +270,8 @@ After every test of a run on main has passed on that commit, CI tags new package
 
 A package that needs a newer compiler declares a range, for example `"kscript": ">=0.5.0"` in its `kscript.json`. `tools/catalog.py --compiler VERSION` leaves out a package whose range that compiler does not meet, so a catalogue release only ships packages its compiler can load. The CLI checks the same range and reports `KS_PACKAGE_VERSION` with the required range. Keep [compiler_range.py](tools/compiler_range.py) in step with the compiler's `Version::satisfies`. [The shared cases](tests/compiler_range_cases.txt) come from the compiler.
 
+`libraries/rights.json` lists the rights of the first-party packages. ⚠️ A package that passes a function it was given straight on to one that has `handlers` there needs `handlers` too. Write the function at the call instead: `console.step(name, fn() => run())`.
+
 ### Cut release
 
 A push to main releases by itself. Run **Cut release** from the Actions tab on `main` to publish a new catalogue without a new commit, for example after a compiler release or a failed publish.

@@ -140,7 +140,7 @@ jobs:
       - name: Assemble the stable editor update
         if: inputs.stable_editor
         run: |
-          python3 -B tools/editor_update.py target/base/libraries --editor target/builds/library-ide/kscript-ide.vsix --output target/catalog
+          python3 -B tools/editor_update.py target/base/libraries --editor target/builds/library-ide/kscript-ide.vsix --tag "catalog/$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" --output target/catalog
       - id: bundle
         if: ${{ !inputs.stable_editor }}
         env:
@@ -1404,4 +1404,4 @@ jobs:
           gh release create "$tag" --verify-tag "${flags[@]}" \
             --title "KScript libraries $tag" \
             --notes "Libraries, extension and optional prebuilt tools from $GITHUB_SHA. Signed with Ed25519: verify with your independently pinned publisher key." \
-            kscript-libraries-v1.json kscript-ide.vsix SHA256SUMS kscript-services-* kscript-registry-* kscript-desktop-* "${archives[@]}"
+            kscript-libraries-v1.json kscript-ide.vsix kscript-rights-v1.json SHA256SUMS kscript-services-* kscript-registry-* kscript-desktop-* "${archives[@]}"
