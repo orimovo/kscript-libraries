@@ -90,6 +90,33 @@ class Hosts(unittest.TestCase):
                 changed = [b"100644 blob dd\tsrc/other.rs"]
                 self.assertNotEqual(key(b"01", changed, scan), key(b"02", changed, scan))
 
+    def test_only_plain_root_planning_notes_can_change_under_a_reviewed_build(self):
+        recipe = [b"100644 blob aa\tCargo.toml", b"100644 blob bb\tbuild.rs", b"100644 blob cc\tsrc/docs.rs"]
+        reviewed = hashlib.sha256(b"\0".join(recipe)).hexdigest()
+        sources = b"HEAD:src/docs.rs\0"
+
+        def key(path, blob=b"01", mode=b"100644", scan=sources):
+            extra = [b"100644 blob 00\tcatalogue.json", b"100644 blob ff\tsrc/extra.rs"]
+            if blob:
+                extra.append(mode + b" blob " + blob + b"\t" + path)
+            listing = b"\0".join([*recipe, *extra, b""])
+            with patch.object(pr_host.subprocess, "check_output", side_effect=[listing, scan]):
+                return pr_host.compiler_inputs()
+
+        notes = (b"PROGRESS.md", b"SCRATCHPAD.md", b"SUGGESTIONS.md")
+        for path in notes:
+            self.assertNotEqual(key(path), key(path, b"02"), path)
+        with patch.object(pr_host, "PIN_RECIPES", {reviewed}):
+            for path in notes:
+                self.assertEqual(key(path), key(path, b"02"), path)
+                self.assertNotEqual(key(path), key(path, b""), path)
+                self.assertNotEqual(key(path), key(path, mode=b"100755"), path)
+                self.assertNotEqual(key(path, mode=b"100755"), key(path, b"02", mode=b"100755"))
+                for scan in (sources + b"HEAD:src/extra.rs\0", OSError(), subprocess.TimeoutExpired("git", 10)):
+                    self.assertNotEqual(key(path, scan=scan), key(path, b"02", scan=scan))
+            for path in (b"docs/PROGRESS.md", b"README.md", b"progress.md", b"SCRATCHPAD.md.old", b"AGENTS.md"):
+                self.assertNotEqual(key(path), key(path, b"02"), path)
+
     def test_compiler_and_toolchain_changes_always_miss(self):
         def key(compiler=b"sha", rust=b"rustc", cargo=b"cargo", profile="packages"):
             with patch.object(pr_host.subprocess, "check_output", side_effect=[compiler, rust, cargo]) as run:

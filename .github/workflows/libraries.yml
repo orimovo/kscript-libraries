@@ -575,8 +575,10 @@ jobs:
       - *desktop-rust
       # Reduce the Intel dependency cache without changing assertions,
       # optimisation, shipped programs or the cross-built test harnesses.
-      - if: &main-intel-tests >-
-          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      # Queue pushes read the same dependency cache. Only main populates it.
+      - if: >-
+          github.event_name == 'push' && (github.ref == 'refs/heads/main' ||
+          startsWith(github.ref, 'refs/heads/mergify/merge-queue/')) &&
           inputs.compiler == '' && !inputs.stable_editor && inputs.release_sha == ''
         run: echo 'CARGO_PROFILE_DEV_DEBUG=0' >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
@@ -609,7 +611,9 @@ jobs:
       # Relay only opaque test bytes. This runner never executes the
       # harnesses or supplies any program to the catalogue.
       - id: test-key
-        if: *main-intel-tests
+        if: &main-intel-tests >-
+          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          inputs.compiler == '' && !inputs.stable_editor && inputs.release_sha == ''
         shell: bash
         env:
           NATIVE_ROLE: window-tests
@@ -831,7 +835,7 @@ jobs:
           config-file: .scurry/packages.yml
 
   mac-package-shards:
-    # The host produces the Scurry plan shared by all four macOS workers.
+    # The host produces the Scurry plan shared by all macOS workers.
     needs: [discover, mac-package-host]
     permissions:
       contents: read
