@@ -25,6 +25,23 @@ LOOK = (
 TALK = "import sys, time; print('one', flush=True); print('odd', file=sys.stderr, flush=True); time.sleep(float(sys.argv[1])); print('two')"
 
 
+# Says something, sleeps, and leaves a file that shows it was not ended.
+NAP = (
+    "import sys, time; print('one', flush=True); print('odd', file=sys.stderr, flush=True); "
+    "time.sleep(float(sys.argv[1])); open(sys.argv[2], 'w').close(); sys.exit(3)"
+)
+# Starts NAP as its own program, says so with a file, and stays.
+PARENT = (
+    "import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', sys.argv[1], '3', sys.argv[2]]); "
+    "open(sys.argv[3], 'w').close(); time.sleep(60)"
+)
+
+
+def begin(seconds, marker, more=""):
+    """A start of NAP, which leaves `marker` after so many seconds."""
+    return f"""process.start({json.dumps(['-c', NAP, seconds, marker])}{more}, folder: "site"{KEEP})"""
+
+
 def call(code, *args, more=""):
     """A call of the granted Python with this code."""
     return f"process.run({json.dumps(['-c', code, *args])}{more}{KEEP if 'keep:' not in more else ''})"
@@ -44,6 +61,45 @@ fn main(what: string) {{
     if what == "ungranted" => echo {call(LOOK, more=', keep: ["USER"]')}.code
     if what == "input" => echo {call("import sys; print(len(sys.stdin.read()))", more=', input: "x"->repeat(1048000)')}.output
     if what == "failed" => echo {call("import sys; sys.exit(3)")}.code
+    if what == "waits" {{
+        let done = {begin("0", "waited")}->wait(1m)
+        echo "{{done.code}} {{done.output->trim()}} {{done.errors->trim()}}"
+    }}
+    if what == "stops" => echo {begin("3", "stopped")}->stop().code
+    if what == "kills" => echo {begin("3", "killed")}->kill().code
+    if what == "tree" => tree()
+    if what == "left" => echo {begin("3", "left")}.id > 0
+    if what == "early" => echo {begin("3", "early")}->wait(100ms).code
+    if what == "on" => on()
+    if what == "twice" {{
+        let one = {begin("0", "twice")}
+        echo one->wait(1m).code
+        echo one->wait(1m).code
+    }}
+    if what == "eight" => many(8)
+    if what == "nine" => many(9)
+    if what == "other" => echo {begin("0", "other", more=', program: "sh"')}.id
+}}
+
+// A wait that is too short is caught, and the program runs on.
+fn on() {{
+    let one = {begin("2", "on")}
+    try {{ echo one->wait(100ms).code }} catch Timeout {{ echo "running" }}
+    echo one->wait(1m).code
+}}
+
+// Waits until the program says that it has started its own, then stops it.
+fn tree() {{
+    let one = process.start({json.dumps(['-c', PARENT, NAP, 'grandchild', 'parented'])}, folder: "site"{KEEP})
+    process.run(["-c", "import os, time\\nwhile not os.path.exists('parented'): time.sleep(0.05)"], program: "py", folder: "site"{KEEP}, timeout: 1m)
+    echo one->stop().code
+}}
+
+fn many(count: int) {{
+    for i in 0..count {{
+        let one = {begin("3", "many")}
+    }}
+    echo "started"
 }}
 
 fn show(seconds: string) {{
@@ -114,6 +170,38 @@ def main():
             assert time.monotonic() - begun < 30, "the program was not stopped"
             assert done.returncode == 3 and "KS_PROCESS_TIMEOUT" in done.stderr, done
             assert done.stdout.splitlines() == ["before", "one"], done
+
+        # A program beside the script.
+        for what, flags, expected in [
+            ("waits", one, "3 one odd"),
+            ("stops", one, "130"),
+            ("kills", one, "130"),
+            ("tree", one, "130"),
+            ("left", one, "true"),
+            ("eight", one, "started"),
+            ("early", one, "KS_PROCESS_TIMEOUT"),
+            ("on", one, "running\n3"),
+            ("twice", one, "KS_ARGUMENT"),
+            ("nine", one, "KS_VALUE_LIMIT"),
+            ("waits", grants, "KS_GRANT"),
+            ("other", two, "KS_PROGRAM"),
+        ]:
+            done = started(kscript, "main.kscript", *flags, "--", what)
+            if expected.startswith("KS_"):
+                assert done.returncode == 3 and expected in done.stdout + done.stderr, (what, done)
+            else:
+                assert done.returncode == 0 and done.stdout.strip() == expected, (what, done)
+        # Each was ended before its sleep was over: by a call or with the run.
+        done = started(kscript, "main.kscript", *one, "--", "waits")
+        assert done.returncode == 0, done
+        time.sleep(6)
+        here = app / "data/site"
+        assert (here / "waited").exists(), "a program that was waited for did not end"
+        left = [n for n in ("stopped", "killed", "grandchild", "left", "early", "many") if (here / n).exists()]
+        assert not left, f"still ran: {left}"
+        # A built program has no `start`.
+        done = started(program, *one, "--", "waits")
+        assert done.returncode == 3 and "KS_START" in done.stdout + done.stderr, done
 
         # A result that is one document holds what the program wrote too.
         done = started(kscript, "run", "main.kscript", *one, "--", "quiet")

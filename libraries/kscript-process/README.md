@@ -74,6 +74,30 @@ These stop the script.
 | `KS_VALUE_LIMIT` | More than 64 arguments or 16 KiB of them, more than 64 variables or 16 KiB of them, `input` and `env` of 1 MiB together, more than 1 MiB from one stream, or a ninth program at once |
 | `KS_UTF8` | The program printed something that is not UTF-8 text |
 
+## Start a program and go on
+
+```kscript
+import "kscript/process" as process
+
+let server = process.start(args: ["--port", "8080"])
+echo "started"
+let done = server->stop()
+echo done.output
+```
+
+`start` takes the parameters of `run` without `timeout` and `show`, and needs the same `--exec`.
+
+| Method | Does |
+| --- | --- |
+| `->wait(timeout: 5s)` | Waits for the end and gives the result of `run`. `KS_PROCESS_TIMEOUT` when it is still running: it runs on, and `catch Timeout` takes the failure |
+| `->stop()` | Ends it and what it started, at once. The code is 130 |
+| `->kill()` | Ends it at once. The code is 130 |
+
+- At most 8 programs run at once.
+- After `wait`, `stop` or `kill` has given a result, another call on the same program is `KS_ARGUMENT`.
+- A program that is still running ends with the run.
+- `start` works in `kscript run` without `--listen` and in tests. A built program, and one that runs with `--listen`, get `KS_START`.
+
 ## What a grant means
 
 ⚠️ A granted program can do whatever its arguments, variables and folder make it do, with your own rights: KScript does not hold it to `--read` or `--edit`. Grant only a program that is safe for every call that the script can make. A shell, an interpreter or a tool with plugins can do anything.
@@ -83,6 +107,6 @@ These stop the script.
 - At the time limit the host ends the program, not those that it started. Such a one can keep a place of the eight until it closes its output.
 - On Windows a program gets no `SYSTEMROOT`. Some need it: `keep: ["SYSTEMROOT"]` with `--read-env SYSTEMROOT`.
 
-Needs a compiler newer than 0.16.0. An older one rejects this package.
+Needs compiler 0.21.0 or newer. An older one rejects this package.
 
 Check: `python3 -B tests/process_run.py /path/to/kscript`.
