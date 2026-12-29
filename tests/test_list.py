@@ -18,9 +18,9 @@ os.environ.setdefault("KSCRIPT_TOOLS_CACHE", str(ROOT / "target/pinned-kscript")
 WORKERS = int(re.search(r"let workers = (\d+)", (ROOT / "tools/service_parts.kscript").read_text())[1])
 
 
-def plan(rows):
+def plan(rows, *args):
     """What tools/service_parts.kscript prints, as worker by command."""
-    done = subprocess.run([shutil.which("bash"), "tools/kscript_tool.sh", "service_parts", "\n".join(rows)],
+    done = subprocess.run([shutil.which("bash"), "tools/kscript_tool.sh", "service_parts", "\n".join(rows), *args],
                           cwd=ROOT, capture_output=True, text=True)
     if done.returncode:
         raise ValueError(done.stdout + done.stderr)
@@ -109,6 +109,13 @@ class Schedule(unittest.TestCase):
     def test_service_runners_leave_redis_port_free(self):
         action = (HELPER.parents[1] / ".github/actions/apt/action.yml").read_text()
         self.assertIn("sudo systemctl stop redis-server", action)
+
+    def test_service_plan_accounts_for_the_first_workers_databases(self):
+        rows = ["10 a", "9 b", "8 c", "7 d", "6 e", "5 f"]
+        self.assertEqual(plan(rows, "--serverSeconds", "7"), {"a": 2, "b": 3, "c": 4, "d": 5, "e": 6, "f": 6})
+        self.assertEqual(plan(rows, "--serverSeconds", "0"), plan(rows))
+        with self.assertRaises(ValueError):
+            plan(rows, "--serverSeconds", "-1")
 
     def test_longest_first_and_shared_images_do_not_depend_on_file_order(self):
         rows = ["5 tests/real_images.py", "5 tests/search_server.py --real",
@@ -221,15 +228,39 @@ python3 -B tests/worker_deaths.py"""
         seed = json.loads((root / ".scurry/services.json").read_text())
         self.assertTrue(seed.keys() <= names, seed.keys() - names)
         # Every part that a long script names is a command of its own, and none is lost.
-        for script, count in (("make_files", 32), ("new_projects", 17), ("worker_deaths", 37)):
+        for script, count in (("make_files", 32), ("new_projects", 17), ("worker_deaths", 37),
+                              ("worker_command", 3)):
             path = f"tests/{script}.py"
             listed = subprocess.check_output([sys.executable, "-B", path, "--list"], cwd=root, text=True).split()
             self.assertEqual(len(listed), count, path)
             found = {name for name in names if name.startswith(path)}
             self.assertEqual(found, {f"{path} --only={part}" for part in listed})
+            if script == "worker_command":
+                self.assertEqual(listed, ["sqlite", "postgres", "redis"])
+                self.assertTrue(all(seed[name] > 0 for name in found))
         self.assertIn("tests/storage.py --entry storage-claim.test.kscript --nested-loops", names)
         self.assertIn("tests/real_images.py", names)
         self.assertIn("tests/search_server.py --real", names)
+
+    def test_worker_command_parts_cover_the_same_stores_and_fail_when_missing(self):
+        from unittest.mock import patch
+        from worker_command import selected_places
+
+        postgres = "postgresql://localhost/kscript_test"
+        redis = "redis://localhost/2"
+        with patch.dict(os.environ, KSCRIPT_TEST_REDIS=redis):
+            all_stores = selected_places(self.root, [postgres], None)
+            self.assertEqual(all_stores, [self.root, postgres, redis])
+            for part, place in zip(("sqlite", "postgres", "redis"), all_stores):
+                self.assertEqual(selected_places(self.root, [postgres], part), [place])
+        no_worker = [sys.executable, "-B", "tests/worker_command.py", "/usr/bin/false", "unused"]
+        self.assertEqual(subprocess.run(no_worker, cwd=ROOT, capture_output=True).returncode, 0)
+        self.assertNotEqual(subprocess.run(no_worker + ["--only=sqlite"], cwd=ROOT, capture_output=True).returncode, 0)
+        with patch.dict(os.environ, KSCRIPT_TEST_REDIS=""):
+            self.assertEqual(selected_places(self.root, [], None), [self.root])
+            for part in ("postgres", "redis"):
+                with self.assertRaises(SystemExit):
+                    selected_places(self.root, [], part)
 
     def test_the_parts_together_run_every_test_once(self):
         names = ["tests/real_images.py", "tests/other.py", "tests/search_server.py", "tests/client_waits.py",

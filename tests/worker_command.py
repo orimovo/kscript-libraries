@@ -1,9 +1,11 @@
 """kscript worker, kscript queue, --jobs now and --service local, with a queue of an application whose handler reads a file.
 
-Run with python3 -B tests/worker_command.py /path/to/kscript /path/to/kscript-services [postgresql://...].
+Run with python3 -B tests/worker_command.py /path/to/kscript /path/to/kscript-services [postgresql://...] [--only=STORE].
+Use --list for the store names. Without --only, run all available stores as before.
 The store is a private SQLite file, then the disposable PostgreSQL database, then the Redis of redis_server.py.
 """
 
+import argparse
 from hashlib import sha256
 import json
 import os
@@ -632,19 +634,47 @@ def documented(app):
         (app.app / name).write_text(text, encoding="utf-8")
 
 
+STORES = ("sqlite", "postgres", "redis")
+
+
+def selected_places(work, databases, only):
+    if only is None:
+        return places(work, databases)
+    if only == "sqlite":
+        return [work]
+    if only == "postgres" and databases and all(url.startswith(("postgresql://", "postgres://")) for url in databases):
+        return databases
+    redis = os.environ.get("KSCRIPT_TEST_REDIS", "")
+    if only == "redis" and redis.startswith(("redis://", "rediss://")):
+        return [redis]
+    raise SystemExit(f"Missing {only} store for the worker test")
+
+
 def main():
-    cli, provider, *databases = [sys.argv[1], sys.argv[2], *sys.argv[3:]]
-    cli, provider = str(Path(cli).resolve()), Path(provider).resolve()
+    if sys.argv[1:] == ["--list"]:
+        print(*STORES, sep="\n")
+        return
+    parser = argparse.ArgumentParser()
+    parser.add_argument("cli", type=Path)
+    parser.add_argument("provider", type=Path)
+    parser.add_argument("databases", nargs="*")
+    parser.add_argument("--only", choices=STORES)
+    args = parser.parse_args()
+    cli, provider = str(args.cli.resolve()), args.provider.resolve()
     # Not the menu of `context`, which lists it only inside a project that has the package.
     if subprocess.run([cli, "help", "worker"], capture_output=True).returncode != 0:
+        if args.only:
+            raise SystemExit("The selected worker test requires kscript worker")
         print("::warning title=Skipped test::skipped: this compiler has no kscript worker")
         return
     with tempfile.TemporaryDirectory() as folder:
-        app = App(cli, provider, Path(folder).resolve())
+        work = Path(folder).resolve()
+        selected = selected_places(work, args.databases, args.only)
+        app = App(cli, provider, work)
         binary, worker = app.app / f"program{SUFFIX}", app.app / f"built{SUFFIX}"
         app.kscript("build", "main.kscript", "--out", binary, service=False, read=False)
         app.kscript("build", "worker", "--out", worker, service=False, read=False)
-        for place in places(app.work, databases):
+        for place in selected:
             stores = []
 
             def fresh():

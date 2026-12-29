@@ -175,7 +175,7 @@ in_parts tests/worker_deaths.py "${redis[@]}" tests/worker_deaths.py "$cli" "$se
 # launchers serial so they cannot choose the same unused port.
 readme_examples() { python3 -B tests/readme_examples.py "$cli" "$service"; }
 schedule() { "${redis[@]}" tests/schedule.py "$cli" "$service" "$postgres"; }
-worker_command() { "${redis[@]}" tests/worker_command.py "$cli" "$service" "$postgres"; }
+worker_command() { in_parts tests/worker_command.py "${redis[@]}" tests/worker_command.py "$cli" "$service" "$postgres"; }
 if parallel_part queues; then
   list_together schedule readme_examples
   list_together worker_command client_waits
