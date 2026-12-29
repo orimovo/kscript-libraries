@@ -245,7 +245,11 @@ class Workflow(unittest.TestCase):
                     section = section.replace(command + " " + mode, command)
             # Non-Linux workers run the toolkit checks in the application job.
             section = section.replace(' "${WINDOW_BUILD_MODE:-}"', "")
-            section = section.replace('bash tools/window_program.sh "$PLATFORM" --check-only) &', '')
+            if job == "desktop":
+                for mode in ("--lint-only", "--test-only) &"):
+                    split = 'bash tools/window_program.sh "$PLATFORM" ' + mode
+                    self.assertEqual(section.count(split), 1)
+                    section = section.replace(split, "")
             commands = set(re.findall(r"(?:cargo (?:test|build|clippy)|bash tools/\w+\.sh) .*?(?= - | \(| \w+: | \|\| |$)", section))
             # The Windows shards run on no other system.
             commands = {c for c in commands if not c.startswith("bash tools/kscript_tool.sh windows_packages ")}

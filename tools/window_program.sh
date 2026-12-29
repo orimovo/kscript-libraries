@@ -5,14 +5,21 @@
 set -euo pipefail
 platform=$1
 manifest=desktop/Cargo.toml
-check_window() {
-  cargo clippy --locked --all-targets --manifest-path "$manifest" -- -D warnings || return $?
+lint_window() {
+  cargo clippy --locked --all-targets --manifest-path "$manifest" -- -D warnings
+}
+test_window() {
   cargo test --locked --no-fail-fast --manifest-path "$manifest"
 }
-if [[ ${2:-} == --check-only ]]; then
-  check_window
-  exit 0
-fi
+check_window() {
+  lint_window || return $?
+  test_window
+}
+case "${2:-}" in
+  --check-only) check_window; exit 0 ;;
+  --lint-only) lint_window; exit 0 ;;
+  --test-only) test_window; exit 0 ;;
+esac
 build=(cargo build --locked --release --manifest-path "$manifest" --target-dir target/window)
 build_window() {
   if [[ "$RUNNER_OS" == Linux ]]; then

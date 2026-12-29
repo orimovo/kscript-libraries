@@ -141,10 +141,11 @@ jobs:
       - if: runner.os != 'Linux'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # Match the original platform key plus the desktop job ID.
-          shared-key: ${{ env.PLATFORM }}-desktop
+          # Only the application runner uses these debug test dependencies.
+          shared-key: ${{ env.PLATFORM }}-desktop-tests
           workspaces: desktop
-          save-if: false
+          cache-bin: 'false'
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - uses: ./.github/actions/compiler-pin
         with:
           artifact-id: ${{ inputs.compiler_pin }}
@@ -214,6 +215,10 @@ jobs:
           github.event_name == 'push' && github.ref == 'refs/heads/main' &&
           steps.local-host.outcome == 'success'
         uses: ./.github/actions/save-test-host
+      - name: Lint the toolkit while the release builds
+        if: runner.os != 'Linux'
+        shell: bash
+        run: bash tools/window_program.sh "$PLATFORM" --lint-only
       - uses: orimovo/scurry/wait-artifacts@2cb6f95441e213f4e9bc6592b1afc3d5b637ceca # v0.3.0-beta.13
         with:
           timeout: 1800
@@ -230,7 +235,7 @@ jobs:
           # The window tests have their own compiler home. Check the toolkit
           # concurrently using its own cache, without competing for focus.
           if [[ "${WINDOW_BUILD_MODE:-}" == --build-only ]]; then
-            (unset CARGO_HOME CARGO_PROFILE_DEV_DEBUG; bash tools/window_program.sh "$PLATFORM" --check-only) &
+            (unset CARGO_HOME CARGO_PROFILE_DEV_DEBUG; bash tools/window_program.sh "$PLATFORM" --test-only) &
             checks=$!
           fi
           status=0
