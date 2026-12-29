@@ -155,6 +155,30 @@ class Lists(unittest.TestCase):
         ran = self.root / "ran"
         return done.returncode, ran.read_text(encoding="utf-8").split() if ran.exists() else []
 
+    def test_asking_for_a_test_follows_the_selection_and_runs_nothing(self):
+        ask = ("if list_selects -B tests/real_images.py; then echo yes >> ran; else echo no >> ran; fi\n"
+               "python3 -B tests/other.py")
+        self.assertEqual(self.run_list(ask), (0, ["yes", "tests/other.py"]))
+        self.assertEqual(self.run_list(ask, "queues"), (1, ["yes"]))
+        self.assertEqual(self.run_list(ask, "rest"), (0, ["no", "tests/other.py"]))
+
+    def test_images_are_fetched_by_digest_and_a_failure_is_reported(self):
+        from unittest.mock import patch
+        import pull_images
+
+        with patch("subprocess.run") as run:
+            self.assertEqual(pull_images.main(), 0)
+            fetched = [call.args[0][-1] for call in run.call_args_list]
+            pinned = [image for _, image in pull_images.PROVIDERS] + [pull_images.UBUNTU]
+            self.assertCountEqual(fetched, pinned)
+            run.side_effect = subprocess.CalledProcessError(1, "docker")
+            self.assertEqual(pull_images.main(), 1)
+            run.reset_mock()
+            for refused in ([], ["docker.io/library/redis:latest"]):
+                with self.assertRaises(ValueError):
+                    pull_images.main(refused)
+            run.assert_not_called()
+
     def test_mac_package_shards_cover_the_measured_commands(self):
         from scurry_packages import PACKAGES, inventory
         from unittest.mock import patch
@@ -457,6 +481,26 @@ else:
     def test_a_part_that_runs_nothing_or_is_not_known_fails(self):
         self.assertNotEqual(self.run_list("python3 -B tests/other.py", "deaths")[0], 0)
         self.assertNotEqual(self.run_list("python3 -B tests/other.py", "fast"), (0, ["tests/other.py"]))
+
+
+class MissingRuntime(unittest.TestCase):
+    def test_only_the_missing_target_is_offline_and_its_error_must_match(self):
+        from unittest.mock import patch
+        import app_program
+
+        kept = {"cwd": ROOT, "env": {"KSCRIPT_HOME": "home"}}
+        command = ["kscript", "build", "--app"]
+        diagnostic = {"code": "KS_APP", "message": "There is no KScript runtime for amiga here"}
+        with patch.object(app_program, "run") as run:
+            run.return_value = (3, json.dumps({"diagnostics": [diagnostic]}), "")
+            app_program.missing_runtime(kept, command, "parts")
+            run.assert_called_once_with([*command, "--parts", "parts", "--target", "amiga"],
+                                        cwd=ROOT, env={"KSCRIPT_HOME": "home", "KSCRIPT_NO_DOWNLOADS": "1"})
+            self.assertEqual(kept["env"], {"KSCRIPT_HOME": "home"})
+            for change in ({"code": "KS_IO"}, {"message": "Broken manifest"}):
+                run.return_value = (3, json.dumps({"diagnostics": [diagnostic | change]}), "")
+                with self.assertRaises(AssertionError):
+                    app_program.missing_runtime(kept, command, "parts")
 
 
 @unittest.skipIf(sys.platform == "win32", "The stand-ins are shell scripts")
