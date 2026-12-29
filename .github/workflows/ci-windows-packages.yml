@@ -19,26 +19,22 @@ permissions:
   actions: read
   pull-requests: read
 jobs:
-  windows-packages:
-    env:
-      KSCRIPT_CATALOG: ${{ github.workspace }}/target/catalog/kscript-libraries-v1.json
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-2022]
-        # Keep release dispatches and custom compiler runs on a single worker.
-        worker: ${{ fromJSON(((github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/mergify/merge-queue/'))) || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && inputs.compiler == '' && !inputs.stable_editor && inputs.release_sha == '')) && '[0,1,2,3]' || '[-1]') }}
-    runs-on: ${{ matrix.os }}
+  windows-host:
+    runs-on: windows-2022
     timeout-minutes: 30
+    outputs:
+      host_id: ${{ steps.upload.outputs.artifact-id }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 2
           persist-credentials: false
       - uses: ./.github/actions/compiler-pin
-        with:
+        with: &pin
           artifact-id: ${{ inputs.compiler_pin }}
-      - name: Verify and check out the discovered compiler
+      - &verify
+        name: Verify and check out the discovered compiler
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -75,20 +71,61 @@ jobs:
           else
             echo "Invalid host bundle. Building locally."
           fi
-      - if: steps.install.outputs.installed != 'true'
+      - id: saved-host
+        if: >-
+          steps.install.outputs.installed != 'true' &&
+          github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python -B tools/pr_host.py restore-host >> "$GITHUB_OUTPUT"
+      - if: steps.install.outputs.installed != 'true' && steps.saved-host.outputs.installed != 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: libraries-no-lto
           workspaces: toolchain -> target
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Build the host
-        if: steps.install.outputs.installed != 'true'
+        id: local-host
+        if: steps.install.outputs.installed != 'true' && steps.saved-host.outputs.installed != 'true'
         working-directory: toolchain
         # Same link settings as the compiler's CI developer tools.
         env:
           CARGO_PROFILE_RELEASE_LTO: 'off'
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
         run: cargo build --locked --release --features host,debug,ide,mcp,fast-build --bins
+      - name: Save locally compiled test host
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          steps.local-host.outcome == 'success'
+        uses: ./.github/actions/save-test-host
+      - run: python -B tools/pr_host.py bundle
+      - id: upload
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: windows-package-host-${{ github.run_attempt }}
+          path: test-host.tar
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  windows-packages:
+    needs: windows-host
+    env:
+      KSCRIPT_CATALOG: ${{ github.workspace }}/target/catalog/kscript-libraries-v1.json
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022]
+        # Keep release dispatches and custom compiler runs on a single worker.
+        worker: ${{ fromJSON(((github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/mergify/merge-queue/'))) || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && inputs.compiler == '' && !inputs.stable_editor && inputs.release_sha == '')) && '[0,1,2,3]' || '[-1]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - *checkout
+      - uses: ./.github/actions/compiler-pin
+        with: *pin
+      - *verify
       - uses: orimovo/scurry/wait-artifacts@cad158ecf17882cbeb1d6317bec6bf77b60ed153 # v0.3.0-beta.12
         with:
           timeout: 1200
@@ -100,6 +137,17 @@ jobs:
         with:
           name: library-catalog
           path: target/catalog
+      # Never let an empty ID select every artifact in the run.
+      - shell: bash
+        env:
+          HOST_ID: ${{ needs.windows-host.outputs.host_id }}
+        run: '[[ "$HOST_ID" =~ ^[1-9][0-9]{0,14}$ ]]'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.windows-host.outputs.host_id }}
+          merge-multiple: true
+          digest-mismatch: error
+      - run: python -B tools/pr_host.py install
       - name: Test packages on VM and standalone executables
         shell: bash
         env:

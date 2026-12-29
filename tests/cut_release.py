@@ -130,7 +130,9 @@ class Workflow(unittest.TestCase):
                         self.assertIn("HOST_SHA: ${{ inputs.host_sha }}", verify)
                         self.assertEqual(worker.count("inputs.host_sha"), 3)
                         self.assertEqual(after.count("host-linux-x64-${{ inputs.host_sha }}"), 2)
-                self.assertNotRegex(worker, r"(?m)^    (if|needs):")
+                self.assertNotRegex(worker, r"(?m)^    if:")
+                self.assertEqual(re.findall(r"(?m)^    needs: (.+)$", worker),
+                                 ["windows-host"] if name == "libraries" else [])
                 self.assertNotIn("secrets:", caller + child)
                 for forbidden in (": write", "continue-on-error", "!cancelled()", "CARRY_ON", "environment:"):
                     self.assertNotIn(forbidden, caller + child)
@@ -143,6 +145,28 @@ class Workflow(unittest.TestCase):
         self.assertCountEqual(re.findall(r"os: ([^,]+), platform: ([^ ]+) }", matrix("desktop")), [
             ("ubuntu-24.04", "linux-x64"), ("ubuntu-24.04-arm", "linux-arm64"),
             ("macos-15", "macos-arm64"), ("windows-2022", "windows-x64"), ("windows-11-arm", "windows-arm64")])
+
+    def test_windows_workers_share_one_checked_host_in_this_run(self):
+        workflow = yaml.safe_load(called("libraries"))
+        producer = workflow["jobs"]["windows-host"]
+        worker = workflow["jobs"]["windows-packages"]
+        self.assertEqual(producer["runs-on"], "windows-2022")
+        self.assertNotIn("strategy", producer)
+        self.assertEqual(worker["needs"], "windows-host")
+        self.assertEqual(producer["steps"][:3], worker["steps"][:3])
+        self.assertEqual(sum("cargo build --locked" in step.get("run", "") for step in producer["steps"]), 1)
+        self.assertNotIn("cargo build", json.dumps(worker))
+        self.assertIn("tools/pr_host.py bundle", producer["steps"][-2]["run"])
+        upload = producer["steps"][-1]
+        self.assertEqual(upload["with"]["path"], "test-host.tar")
+        self.assertEqual(upload["with"]["if-no-files-found"], "error")
+        self.assertEqual(producer["outputs"]["host_id"], "${{ steps.upload.outputs.artifact-id }}")
+        download, = [step for step in worker["steps"] if "artifact-ids" in step.get("with", {})]
+        self.assertEqual(download["with"]["artifact-ids"], "${{ needs.windows-host.outputs.host_id }}")
+        self.assertEqual(download["with"]["digest-mismatch"], "error")
+        install = worker["steps"][worker["steps"].index(download) + 1]
+        self.assertIn("tools/pr_host.py install", install["run"])
+        self.assertIn("tools/test_packages.sh", worker["steps"][-1]["run"])
 
     def test_compiler_pin_is_only_fetched_by_one_immutable_id_in_this_run(self):
         discover = workflow_jobs((ROOT / ".github/workflows/libraries.yml").read_text())["discover"]

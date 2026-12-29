@@ -26,5 +26,6 @@ jobs:
           groups: 'libraries.yml: mac-packages services'
           artifacts: |
             libraries.yml: desktop-host-macos-x64-{sha} host-linux-x64-{sha}
+            libraries.yml: windows-package-host-{n}
             libraries.yml: intel-test-{n} intel-window-tests-{n}
             branch.yml: service-tests-{n}
