@@ -17,7 +17,7 @@ on:
       native:
         type: string
         default: '["build", "test", "window"]'
-# Inherit the caller's read-only permissions. Only Linux x64 reads main artifacts.
+# Inherit the caller's read-only permissions. Only host jobs read main artifacts.
 jobs:
   host:
     if: &eligible >-
@@ -61,30 +61,30 @@ jobs:
         if: matrix.profile != 'desktop'
         shell: bash
         run: '"$PY" -B tools/package_rust.py'
-      - id: saved-cost
-        if: matrix.profile == 'cost'
+      - id: saved-host
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 -B tools/pr_host.py restore-cost >> "$GITHUB_OUTPUT"
-      - if: steps.saved-cost.outputs.installed != 'true'
+        run: '"$PY" -B tools/pr_host.py restore-host >> "$GITHUB_OUTPUT"'
+      - if: steps.saved-host.outputs.installed != 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           shared-key: ${{ matrix.profile == 'desktop' && 'desktop-compiler' || matrix.profile == 'cost' && 'libraries-cost' || 'libraries-no-lto' }}
           cache-bin: 'false'
           workspaces: toolchain -> target
           save-if: false
-      - if: matrix.profile == 'desktop'
+      - if: matrix.profile == 'desktop' && steps.saved-host.outputs.installed != 'true'
         shell: bash
         env:
           TARGET_OS: ${{ inputs.os }}
         run: bash tools/test_windows.sh "$TARGET_OS" --build-only
-      - if: matrix.profile == 'packages'
+      - if: matrix.profile == 'packages' && steps.saved-host.outputs.installed != 'true'
         working-directory: toolchain
         env:
           CARGO_PROFILE_RELEASE_LTO: 'off'
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
         run: cargo build --locked --release --features host,debug,ide,mcp,fast-build --bins
-      - if: matrix.profile == 'cost' && steps.saved-cost.outputs.installed != 'true'
+      - if: matrix.profile == 'cost' && steps.saved-host.outputs.installed != 'true'
         working-directory: toolchain
         env:
           KSCRIPT_FAST_TARGET: x86_64-unknown-linux-musl

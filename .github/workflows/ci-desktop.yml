@@ -183,9 +183,17 @@ jobs:
           else
             echo "Invalid host bundle. Building locally."
           fi
+      - id: saved-host
+        if: >-
+          steps.install.outputs.installed != 'true' &&
+          github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B tools/pr_host.py restore-host >> "$GITHUB_OUTPUT"
       # The debug compiler has its own Cargo home so saving its dependencies
       # cannot prune the desktop toolkit from the window program's cache.
-      - if: steps.install.outputs.installed != 'true'
+      - if: steps.install.outputs.installed != 'true' && steps.saved-host.outputs.installed != 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         env: &compiler-env
           CARGO_HOME: ${{ runner.temp }}/compiler-cargo
@@ -195,10 +203,17 @@ jobs:
           workspaces: toolchain -> target
           cache-bin: 'false'
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-      - if: steps.install.outputs.installed != 'true'
+      - id: local-host
+        name: Build the host
+        if: steps.install.outputs.installed != 'true' && steps.saved-host.outputs.installed != 'true'
         run: bash tools/test_windows.sh "$PLATFORM" --build-only
         shell: bash
         env: *compiler-env
+      - name: Save locally compiled test host
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          steps.local-host.outcome == 'success'
+        uses: ./.github/actions/save-test-host
       - uses: orimovo/scurry/wait-artifacts@cad158ecf17882cbeb1d6317bec6bf77b60ed153 # v0.3.0-beta.12
         with:
           timeout: 1800

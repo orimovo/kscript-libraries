@@ -32,7 +32,7 @@ jobs:
           sha: ${{ steps.compiler.outputs.sha }}
 
   package-linux-x64:
-    permissions:
+    permissions: &host-permissions
       contents: read
       actions: read
     if: *same-repo
@@ -44,6 +44,7 @@ jobs:
       os: ubuntu-24.04
       hosts: '["packages", "cost", "desktop"]'
   package-linux-arm64:
+    permissions: *host-permissions
     if: *same-repo
     needs: discover
     uses: ./.github/workflows/prebuild-package.yml
@@ -52,6 +53,7 @@ jobs:
       platform: linux-arm64
       os: ubuntu-24.04-arm
   package-macos-arm64:
+    permissions: *host-permissions
     if: *same-repo
     needs: discover
     uses: ./.github/workflows/prebuild-package.yml
@@ -61,6 +63,7 @@ jobs:
       os: macos-15
       hosts: '["packages", "desktop"]'
   package-intel:
+    permissions: *host-permissions
     if: *same-repo
     needs: discover
     uses: ./.github/workflows/prebuild-package.yml
@@ -70,6 +73,7 @@ jobs:
       os: macos-15-intel
       native: '["build", "test", "window", "window-tests"]'
   package-windows-x64:
+    permissions: *host-permissions
     if: *same-repo
     needs: discover
     uses: ./.github/workflows/prebuild-package.yml
@@ -79,6 +83,7 @@ jobs:
       os: windows-2022
       hosts: '["packages", "desktop"]'
   package-windows-arm64:
+    permissions: *host-permissions
     if: *same-repo
     needs: discover
     uses: ./.github/workflows/prebuild-package.yml

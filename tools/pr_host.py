@@ -66,19 +66,59 @@ def stage(archive, destination, profile):
         staged.rename(destination)
 
 
-# Reuse between unrelated PRs is narrower than same-tree Scurry Preflight.
-# Only the cost job of a successful main push, after a local release build,
-# can seed this layer. The catalogue and measurements are always fresh.
-def cost_name(root=Path(".")):
-    inputs = [compiler_key("cost"), os.environ["ImageVersion"], os.environ["RUNNER_OS"],
-              os.environ["RUNNER_ARCH"]]
+# Reuse between unrelated PRs is narrower than same-tree Preflight. Only
+# locally built test hosts of successful main pushes can seed this layer.
+def producer(profile):
+    if profile == "cost":
+        return "cost"
+    system, arch = os.environ["RUNNER_OS"], os.environ["RUNNER_ARCH"]
+    if profile == "packages":
+        return {("Linux", "X64"): "host", ("macOS", "ARM64"): "mac-package-host",
+                ("Windows", "X64"): "libraries / windows-host"}[system, arch]
+    if os.environ.get("CARGO_BUILD_TARGET") == "x86_64-apple-darwin":
+        return "desktop-intel-host"
+    platform = {
+        ("Linux", "X64"): "ubuntu-24.04, linux-x64",
+        ("Linux", "ARM64"): "ubuntu-24.04-arm, linux-arm64",
+        ("macOS", "ARM64"): "macos-15, macos-arm64",
+        ("Windows", "X64"): "windows-2022, windows-x64",
+        ("Windows", "ARM64"): "windows-11-arm, windows-arm64",
+    }[system, arch]
+    return f"desktop / applications ({platform})"
+
+
+def host_name(profile, root=Path(".")):
+    inputs = [compiler_key(profile), producer(profile), os.environ["ImageVersion"],
+              os.environ["RUNNER_OS"], os.environ["RUNNER_ARCH"]]
+    if os.environ["RUNNER_OS"] == "macOS":
+        inputs.extend([subprocess.check_output(cmd, text=True).strip() for cmd in
+                       (["xcodebuild", "-version"], ["xcrun", "--show-sdk-version"])])
+    if os.environ["RUNNER_OS"] == "Windows":
+        root_dir = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"))
+        vs = root_dir / "Microsoft Visual Studio/Installer/vswhere.exe"
+        sdk = root_dir / "Windows Kits/10/Include"
+        inputs.extend([subprocess.check_output([vs, "-latest", "-products", "*", "-property",
+                                                "installationVersion"], text=True).strip(),
+                       sorted(p.name for p in sdk.iterdir() if p.is_dir())])
     if not all(inputs):
-        raise ValueError("Missing host identity")
+        raise ValueError("Missing host toolchain")
+    paths = [".github/workflows/prebuild-package.yml", ".github/workflows/libraries.yml",
+             "tools/package_rust.py", "tools/pr_host.py", "tools/scurry_packages.py",
+             "tools/compilers.py", ".github/actions/compiler-pin/action.yml"]
+    if profile != "cost":
+        paths.append(".github/actions/save-test-host/action.yml")
+    if profile == "desktop":
+        paths.extend(["tools/test_windows.sh", "tools/intel_target.sh", ".github/workflows/ci-desktop.yml"])
+    if profile == "packages" and os.environ["RUNNER_OS"] == "Windows":
+        paths.append(".github/workflows/ci-windows-packages.yml")
     digest = hashlib.sha256(json.dumps(inputs).encode())
-    for path in (".github/workflows/prebuild-package.yml", ".github/workflows/libraries.yml",
-                 "tools/package_rust.py", "tools/pr_host.py", "tools/scurry_packages.py"):
+    # Cargo also reads settings from the parent Libraries checkout, even
+    # when a command points explicitly at the compiler's manifest.
+    digest.update(subprocess.check_output(["git", "ls-tree", "-rz", "HEAD", "--", ".cargo",
+                                           "rust-toolchain.toml", "rust-toolchain"], cwd=root))
+    for path in paths:
         digest.update(hashlib.sha256((root / path).read_bytes()).digest())
-    return "cost-host-" + digest.hexdigest()
+    return f"{profile}-host-" + digest.hexdigest()
 
 
 def request(endpoint, *, stream=subprocess.PIPE):
@@ -90,10 +130,21 @@ def request(endpoint, *, stream=subprocess.PIPE):
 MAX_SIZE = 513 * 1024 * 1024  # tar headers and zip overhead over the executable bound
 
 
-def cost_artifact(name, repo, get=request):
+def host_artifact(name, repo, profile, get=request):
     page = json.loads(get(f"artifacts?name={name}&per_page=10"))
-    item = next(a for a in page["artifacts"] if a["name"] == name and not a["expired"]
-                and a["workflow_run"]["head_branch"] == "main")
+    # A failed publication or an in-progress build can hide an older good
+    # artifact. Check each independently. Network failures fall back locally.
+    for item in page["artifacts"][:10]:
+        try:
+            if (item["name"] == name and not item["expired"]
+                    and item["workflow_run"]["head_branch"] == "main"):
+                return verified_artifact(item, repo, profile, get)
+        except (TypeError, ValueError, KeyError):
+            continue
+    raise ValueError("No verified host")
+
+
+def verified_artifact(item, repo, profile, get):
     source = item["workflow_run"]
     run = json.loads(get(f"runs/{int(source['id'])}"))
     if not (source["repository_id"] == source["head_repository_id"] == repo
@@ -102,51 +153,53 @@ def cost_artifact(name, repo, get=request):
             and run["path"] == ".github/workflows/libraries.yml" and run["event"] == "push"
             and run["head_branch"] == "main" and run["status"] == "completed"
             and run["conclusion"] == "success" and 0 < item["size_in_bytes"] <= MAX_SIZE):
-        raise ValueError("Untrusted cost producer")
+        raise ValueError("Untrusted host producer")
     jobs = json.loads(get(f"runs/{run['id']}/attempts/{int(run['run_attempt'])}/jobs?per_page=100"))
-    job, = [j for j in jobs["jobs"] if j["name"] == "cost"]
+    job, = [j for j in jobs["jobs"] if j["name"] == producer(profile)]
     if not (jobs["total_count"] == len(jobs["jobs"]) and job["run_id"] == run["id"]
             and job["run_attempt"] == run["run_attempt"] and job["head_sha"] == run["head_sha"]
             and job["conclusion"] == "success" and job["runner_group_id"] == 0
             and job["runner_group_name"] == "GitHub Actions"):
-        raise ValueError("Unverified cost job")
+        raise ValueError("Unverified host job")
     completed = {s["name"] for s in job["steps"] if s["conclusion"] == "success"}
-    if not {"Build kscript as it is released", "Upload locally compiled cost host",
-            "Record cost host receipt"} <= completed:
-        raise ValueError("Missing local cost build")
+    required = ({"Build kscript as it is released", "Upload locally compiled cost host", "Record cost host receipt"}
+                if profile == "cost" else {"Build the host", "Save locally compiled test host"})
+    if not required <= completed:
+        raise ValueError("Missing local host build")
     log = get(f"jobs/{int(job['id'])}/logs")
+    name = item["name"]
     receipts = re.findall(rb"(?m)^\d{4}-\d{2}-\d{2}T[0-9:.]+Z Stored " + re.escape(name.encode())
                           + rb" artifact (\d+)\r?$", log)
     if receipts != [str(int(item["id"])).encode()]:
-        raise ValueError("Missing cost upload receipt")
+        raise ValueError("Missing host upload receipt")
     return item
 
 
-def unpack_cost(path, item, destination):
+def unpack_host(path, item, destination, profile):
     with path.open("rb") as stream:
         if (path.stat().st_size != item["size_in_bytes"]
                 or "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest() != item["digest"]):
-            raise ValueError("Cost archive digest mismatch")
+            raise ValueError("Host archive digest mismatch")
     with zipfile.ZipFile(path) as archive:
         entry, = archive.infolist()
-        if entry.filename != "cost-host.tar" or not 0 < entry.file_size <= MAX_SIZE:
-            raise ValueError("Unexpected cost archive member")
+        if entry.filename != f"{profile}-host.tar" or not 0 < entry.file_size <= MAX_SIZE:
+            raise ValueError("Unexpected host archive member")
         with archive.open(entry) as src, path.with_suffix(".tar").open("xb") as out:
             shutil.copyfileobj(src, out)
-    stage(path.with_suffix(".tar"), destination, "cost")
+    stage(path.with_suffix(".tar"), destination, profile)
 
 
-def restore_cost(destination):
+def restore_host(destination, profile):
     try:
-        item = cost_artifact(cost_name(), int(os.environ["GITHUB_REPOSITORY_ID"]))
+        item = host_artifact(host_name(profile), int(os.environ["GITHUB_REPOSITORY_ID"]), profile)
         with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / "cost.zip"
+            path = Path(folder) / "host.zip"
             with path.open("xb") as stream:
                 request(f"artifacts/{int(item['id'])}/zip", stream=stream)
-            unpack_cost(path, item, destination)
+            unpack_host(path, item, destination, profile)
     except (OSError, ValueError, KeyError, TypeError, StopIteration, subprocess.SubprocessError,
             EOFError, RuntimeError, zipfile.BadZipFile, zlib.error, tarfile.TarError) as error:
-        print(f"Cost host miss ({type(error).__name__}). Building locally.", file=sys.stderr)
+        print(f"{profile} host miss ({type(error).__name__}). Building locally.", file=sys.stderr)
     else:
         print("installed=true")
 
@@ -157,11 +210,12 @@ if __name__ == "__main__":
     archive = Path("test-host.tar")
     if sys.argv[1:] == ["key"]:
         print("key=" + compiler_key(profile))
-    elif profile == "cost" and sys.argv[1:] == ["restore-cost"]:
-        restore_cost(target)
-    elif profile == "cost" and sys.argv[1:] == ["save-cost"]:
-        bundle(Path(os.environ["RUNNER_TEMP"]) / "cost-host.tar", target, expected=executables("cost"))
-        print("name=" + cost_name())
+    elif sys.argv[1:] == ["restore-host"] or profile == "cost" and sys.argv[1:] == ["restore-cost"]:
+        restore_host(target, profile)
+    elif sys.argv[1:] == ["save-host"] or profile == "cost" and sys.argv[1:] == ["save-cost"]:
+        bundle(Path(os.environ["RUNNER_TEMP"]) / f"{profile}-host.tar", target, expected=executables(profile))
+        print("name=" + host_name(profile))
+        print(f"file={profile}-host.tar")
     elif sys.argv[1:] == ["bundle"]:
         bundle(archive, target, expected=executables(profile))
     elif sys.argv[1:] == ["install"]:
