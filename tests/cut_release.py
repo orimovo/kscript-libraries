@@ -571,6 +571,44 @@ fi
         self.assertEqual(x64, build + [tests[0].split(" -- ")[0], tests[2]])
 
     @unittest.skipIf(sys.platform == "win32", "POSIX stand-ins for Linux servers")
+    def test_both_server_partitions_cover_the_unfiltered_run(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name, body in (("mysql", 'echo reset >> "$4"'),
+                               ("python3", 'port=${KSCRIPT_TEST_MYSQL##*:}\necho "$*" >> "${port%/app}"')):
+                path = root / name
+                path.write_text("#!/bin/bash\n" + body + "\n")
+                path.chmod(0o755)
+            env = dict(os.environ, KSCRIPT_TEST_MYSQL="mysql://app@127.0.0.1:3306/app",
+                       KSCRIPT_TEST_MYSQL84="mysql://app@127.0.0.1:3307/app", PATH=f"{root}:/usr/bin:/bin")
+            command = ["bash", ROOT / "tools/test_servers.sh", "cli", "service"]
+
+            def inventory(*part):
+                subprocess.run(command + list(part), env=env, cwd=root, capture_output=True, check=True, timeout=10)
+                calls = []
+                for port in ("3306", "3307"):
+                    path = root / port
+                    rows = path.read_text().splitlines()
+                    path.unlink()
+                    self.assertEqual(rows[::2], ["reset"] * len(rows[1::2]))
+                    calls.append(rows[1::2])
+                self.assertEqual(calls[0], calls[1])
+                return calls[0]
+
+            all_cases, first, second = inventory(), inventory("first"), inventory("second")
+            self.assertEqual(len(all_cases), 29)
+            self.assertTrue(first and second)
+            self.assertEqual(first + second, all_cases)
+            self.assertIn("-B tests/storage.py cli service --entry storage-queries.test.kscript", second)
+            bad = subprocess.run(command + ["unknown"], env=env, cwd=root, capture_output=True, timeout=10)
+            self.assertEqual(bad.returncode, 2)
+            self.assertFalse((root / "3306").exists() or (root / "3307").exists())
+        servers = workflow_jobs((ROOT / ".github/workflows/libraries.yml").read_text())["typed-servers"]
+        self.assertIn("part: [first, second]", servers)
+        self.assertIn("fail-fast: false", servers)
+        self.assertIn('kscript-services-linux-x64 "${{ matrix.part }}"', servers)
+
+    @unittest.skipIf(sys.platform == "win32", "POSIX stand-ins for Linux servers")
     def test_server_resets_and_tests_stay_ordered_per_port(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -618,26 +656,66 @@ fi
 worker() {
     touch "$1"
     for n in {1..100}; do
-        [[ -f pg && -f redis && -f mysql ]] && break
+        [[ -f pg && -f jobs && -f oidc && -f redis && -f mysql ]] && break
         sleep 0.02
     done
-    [[ -f pg && -f redis && -f mysql ]] || exit 8
+    [[ -f pg && -f jobs && -f oidc && -f redis && -f mysql ]] || exit 8
     if [[ "$1" == "$FAIL" ]]; then exit 9; fi
     sleep 0.05
     touch "$1-done"
 }
 postgres_checks() { worker pg; }
+postgres_jobs() { worker jobs; }
+oidc_checks() { worker oidc; }
 redis_checks() { worker redis; }
 mysql_checks() { worker mysql; }
 trap 'ls *-done > joined' EXIT
 """
-        for fail in ("", "pg", "redis", "mysql"):
+        stores = ("pg", "jobs", "oidc", "redis", "mysql")
+        for fail in ("", *stores):
             with tempfile.TemporaryDirectory() as folder:
                 result = subprocess.run(["bash", "-c", stub + schedule], cwd=folder,
                                         env=dict(os.environ, FAIL=fail), timeout=10)
                 self.assertEqual(result.returncode, 9 if fail else 0)
                 self.assertCountEqual(Path(folder, "joined").read_text().splitlines(),
-                                      [f"{store}-done" for store in ("pg", "redis", "mysql") if store != fail])
+                                      [f"{store}-done" for store in stores if store != fail])
+
+    @unittest.skipIf(sys.platform == "win32", "POSIX stand-in for the Linux runner")
+    def test_postgres_oidc_has_a_private_database_and_keeps_every_filter(self):
+        script = (ROOT / "tools/companions.sh").read_text()
+        live = script[script.index("  postgres_checks()"):script.index("  mysql_checks()")]
+        stub = """set -euo pipefail
+mkdir target
+pgbin=$PWD
+pg=socket
+stores=(harness)
+harness() {
+    echo "${KSCRIPT_TEST_IDENTITY:-${KSCRIPT_TEST_POSTGRES:-}} $*" >> calls
+    if [[ "$1" == "$FAIL" ]]; then return 7; fi
+    local count=1
+    if [[ "$1" == "$EMPTY" ]]; then count=0; fi
+    echo "test result: ok. $count passed;"
+}
+"""
+        url = "postgresql://kscript:disposable@"
+        for fail, empty, code in (("", "", 0), ("identity::", "", 7), ("oidc::", "", 7),
+                                  ("jobs::", "", 7), ("", "identity::", 1), ("", "oidc::", 1)):
+            with tempfile.TemporaryDirectory() as folder:
+                createdb = Path(folder, "createdb")
+                createdb.write_text('#!/bin/sh\necho "$7" >> databases\n')
+                createdb.chmod(0o755)
+                result = subprocess.run(["bash", "-c", stub + live + "postgres_checks\npostgres_jobs\noidc_checks\n"],
+                                        cwd=folder, env=dict(PATH=os.environ["PATH"], FAIL=fail, EMPTY=empty),
+                                        capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, code, result.stderr)
+                if code == 0:
+                    self.assertEqual(Path(folder, "databases").read_text().splitlines(), ["identity", "jobs", "oidc"])
+                    self.assertEqual(Path(folder, "calls").read_text().splitlines(), [
+                        url + "127.0.0.1:54329/identity identity::",
+                        url + "127.0.0.1:54329/jobs jobs:: shared::",
+                        url + "localhost:54329/jobs?sslmode=require jobs:: shared::",
+                        url + "127.0.0.1:54329/oidc oidc:: --skip identity:: --test-threads 1",
+                    ])
 
     @unittest.skipIf(sys.platform == "win32", "POSIX stand-in for the Linux runner")
     def test_redis_lock_runs_alone_in_both_modes_and_all_failures_count(self):

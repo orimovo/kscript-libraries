@@ -16,6 +16,30 @@ def read(*args):
     return subprocess.check_output(args, text=True).strip()
 
 
+# At b23b3eb the service and registry crates embed Lua and fixture data.
+# No top-level Python test driver is compiled. A change to either crate,
+# the root Cargo configuration or the external Rust tests restores the
+# complete key until their reads have been reviewed again.
+TEST_RECIPE = "cf82d13cddde8bcc0dd48bb5414944ff7d3572b8b815df0019ea2e9231ea89d6"
+
+
+def python_driver(name):
+    return name.startswith(b"tests/") and name.count(b"/") == 1 and name.endswith(b".py")
+
+
+def test_tree(paths):
+    entries = subprocess.check_output(["git", "ls-tree", "-rz", "HEAD", "--", *paths])
+    files = {entry.split(b"\t", 1)[1]: entry for entry in entries.split(b"\0") if entry}
+    recipe = b"\0".join(entry for name, entry in files.items()
+                        if name.startswith((b"services/", b"registry/", b".cargo/"))
+                        or name in (b"Cargo.toml", b"Cargo.lock")
+                        or (name.startswith(b"tests/") and name.endswith(b".rs")))
+    if hashlib.sha256(recipe).hexdigest() == TEST_RECIPE:
+        entries = b"\0".join(entry for name, entry in files.items()
+                            if not (python_driver(name) and entry.startswith((b"100644 ", b"100755 "))))
+    return hashlib.sha256(entries).hexdigest()
+
+
 def identity(role):
     # Include all tracked crate files, including locks, assets and build scripts.
     paths = [*CRATES[role], ".cargo", ".gitattributes", "tools/companions.sh", "tools/window_program.sh",
@@ -24,6 +48,8 @@ def identity(role):
         paths.append(".github/workflows/ci-companions.yml")
     else:
         paths.extend([".github/workflows/ci-desktop.yml", "tools/pr_native.py"])
+    if role == "test":
+        paths.extend(["Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml"])
     subprocess.run(["git", "diff", "--quiet", "HEAD", "--", *paths], check=True)
     if os.environ.get("RUNNER_OS") == "Windows":
         from pr_native import key
@@ -33,7 +59,8 @@ def identity(role):
         sdk = [read("xcodebuild", "-version"), read("xcrun", "--show-sdk-version"), read("sw_vers", "-buildVersion")]
     flags = ("CARGO_PROFILE_", "CARGO_BUILD_", "CARGO_TARGET_", "CARGO_ENCODED_RUSTFLAGS",
              "RUSTFLAGS", "RUSTC", "MACOSX_DEPLOYMENT_TARGET", "SDKROOT", "CC", "CXX", "CFLAGS", "LDFLAGS")
-    inputs = [role, str(Path.cwd()), read("git", "ls-tree", "HEAD", "--", *paths),
+    tree = test_tree(paths) if role == "test" else read("git", "ls-tree", "HEAD", "--", *paths)
+    inputs = [role, str(Path.cwd()), tree,
               read("rustc", "-vV"), read("cargo", "-V"), sdk,
               os.environ["RUNNER_ARCH"], os.environ.get("ImageVersion"),
               {k: v for k, v in os.environ.items() if k.startswith(flags)}]
@@ -62,7 +89,8 @@ def prepare(role, exact):
             if (stat.S_ISLNK(metadata.st_mode) or
                     getattr(metadata, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
                 raise ValueError("Linked native source path")
-        sources.append(path)
+        if role != "test" or not python_driver(name):
+            sources.append(path)
     for name in sources:
         if os.utime in os.supports_follow_symlinks:
             os.utime(name, (946684800, 946684800), follow_symlinks=False)

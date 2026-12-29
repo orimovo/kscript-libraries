@@ -143,6 +143,11 @@ jobs:
     steps:
       - *desktop-checkout
       - *desktop-rust
+      # Reduce the Windows toolkit cache and link work. Omit debug symbols
+      # on the application runner while retaining debug assertions.
+      - if: runner.os == 'Windows'
+        shell: bash
+        run: echo 'CARGO_PROFILE_DEV_DEBUG=0' >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           # Only the application runner uses these debug test dependencies.
@@ -227,7 +232,7 @@ jobs:
             bash tools/window_program.sh "$PLATFORM" --lint-only
           }
           lint=""
-          if [[ "$PLATFORM" == windows-arm64 ]]; then
+          if [[ "$RUNNER_OS" == Windows ]]; then
             # MSYS2 installs Mesa separately from the MSVC toolkit build.
             lint_toolkit &
             lint=$!
@@ -257,7 +262,9 @@ jobs:
           # The window tests have their own compiler home. Check the toolkit
           # concurrently using its own cache, without competing for focus.
           if [[ "$RUNNER_OS" != Linux ]]; then
-            (unset CARGO_HOME CARGO_PROFILE_DEV_DEBUG; bash tools/window_program.sh "$PLATFORM" --test-only) &
+            (unset CARGO_HOME
+             if [[ "$RUNNER_OS" != Windows ]]; then unset CARGO_PROFILE_DEV_DEBUG; fi
+             bash tools/window_program.sh "$PLATFORM" --test-only) &
             checks=$!
           fi
           status=0

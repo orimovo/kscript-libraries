@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
 # Typed models and migrations on MariaDB and MySQL, each script on an empty
-# database: tools/test_servers.sh KSCRIPT SERVICES. KSCRIPT_TEST_MYSQL names a
+# database: tools/test_servers.sh KSCRIPT SERVICES [first|second]. KSCRIPT_TEST_MYSQL names a
 # MariaDB on port 3306 and KSCRIPT_TEST_MYSQL84 a MySQL on port 3307, both with
 # the root password `disposable`. Whatever is in their database `app` is dropped.
 set -euo pipefail
 cli=$1
 service=$2
+part=${3-all}
+case "$part" in
+  all|first|second) ;;
+  *) echo "Expected first, second or all" >&2; exit 2 ;;
+esac
 mariadb=${KSCRIPT_TEST_MYSQL:-}
 mysql84=${KSCRIPT_TEST_MYSQL84:-}
 # With neither, nothing would run, and nothing would say so.
@@ -17,6 +22,13 @@ check_server() {
   for entry in atomic checked claim compared dates email everyday fake fields hashed hooks keys many model native queries relations search shared stamps steps tables targets uuid where worked; do
     scripts+=("tests/storage.py --entry storage-$entry.test.kscript")
   done
+  # Both disposable servers take the same slice. The query test in the
+  # second slice costs roughly as much as ten of the shorter scripts.
+  local split=18
+  case "$part" in
+    first) scripts=("${scripts[@]:0:split}") ;;
+    second) scripts=("${scripts[@]:split}") ;;
+  esac
   for script in "${scripts[@]}"; do
     MYSQL_PWD=disposable mysql -h 127.0.0.1 -P "$port" -u root -e 'DROP DATABASE IF EXISTS app; CREATE DATABASE app'
     read -r file option entry <<< "$script"
