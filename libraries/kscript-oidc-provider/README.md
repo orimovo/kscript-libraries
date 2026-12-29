@@ -1,6 +1,6 @@
 # kscript/oidc-provider
 
-Let other applications sign people in with the accounts of this one (OpenID Connect). Not released: it waits for its security review.
+Let other applications sign people in with the accounts of this one (OpenID Connect). A release candidate.
 
 ⚠️ Experimental. Known limits: sessions in Redis are not supported; `id_token_hint` is ignored; `prompt=login` and a small `max_age` accept a sign-in up to 60 s old; wrong client secrets are only counted by each service process; disconnected applications are not told of a deletion.
 
