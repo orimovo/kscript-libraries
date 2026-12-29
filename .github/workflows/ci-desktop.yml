@@ -222,14 +222,24 @@ jobs:
       - name: Check the toolkit and prepare the display while the release builds
         shell: bash
         run: |
-          # Linux tests run on the same Ubuntu host image as before, without
-          # the GUI packages or compiler-specific Cargo settings.
-          if [[ "$RUNNER_OS" == Linux ]]; then
+          lint_toolkit() {
+            bash tools/window_program.sh "$PLATFORM" --lint-only
+          }
+          lint=""
+          if [[ "$PLATFORM" == windows-arm64 ]]; then
+            # MSYS2 installs Mesa separately from the MSVC toolkit build.
+            lint_toolkit &
+            lint=$!
+          elif [[ "$RUNNER_OS" == Linux ]]; then
+            # Linux tests still run before installing GUI packages.
             bash tools/window_program.sh "$PLATFORM" --check-only
           else
-            bash tools/window_program.sh "$PLATFORM" --lint-only
+            lint_toolkit
           fi
-          bash tools/test_windows.sh "$PLATFORM" --prepare
+          status=0
+          bash tools/test_windows.sh "$PLATFORM" --prepare || status=$?
+          if [[ -n "$lint" ]]; then wait "$lint" || status=$?; fi
+          if (( status )); then exit "$status"; fi
       - uses: orimovo/scurry/wait-artifacts@2cb6f95441e213f4e9bc6592b1afc3d5b637ceca # v0.3.0-beta.13
         with:
           timeout: 1800

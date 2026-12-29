@@ -77,7 +77,7 @@ class Preview(unittest.TestCase):
             plan(self.root, "1.0.0")
 
 
-SHARD_HOSTS = {"service-shards": "host", "mac-package-shards": "mac-package-host"}
+SHARD_HOSTS = {"mac-package-shards": "mac-package-host"}
 
 
 class Workflow(unittest.TestCase):
@@ -296,7 +296,7 @@ class Workflow(unittest.TestCase):
                        "KSCRIPT_TEST_MYSQL: mysql://", "KSCRIPT_TEST_MYSQL84: mysql://"):
             self.assertIn(wanted, servers)
         shards = matrix("service-shards")
-        self.assertIn("needs: [discover, host]", job("service-shards"))
+        self.assertIn("needs: discover", job("service-shards"))
         for item in ("tools/compilers.py checkout", "name: native-linux-x64", "name: host-linux-x64-"):
             self.assertIn(item, shards)
         self.assertIn("name: native-linux-x64", job("service-relay"))

@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import pr_host
 import package_rust
-from ci_groups import matrix
+from ci_groups import jobs, matrix
 from preflight_groups import CALLER, PACKAGE, groups
 from scurry_packages import bundle, install
 
@@ -426,9 +426,12 @@ class Hosts(unittest.TestCase):
             self.assertEqual(full.count(line), 1)
             self.assertEqual(matrix("libraries").count(line), 1)
         self.assertIn("run-name: Scurry PR ${{ github.event.pull_request.number }} at ${{ github.sha }}", CALLER)
-        self.assertEqual(full.count("preflight-merged: true"), 1)
+        # Only the test host and the two isolated harness lookups may
+        # consume a merged PR. Aliases are checked in test_pr_native.py.
+        self.assertEqual({name for name, job in jobs(full).items() if "preflight-merged:" in job},
+                         {"host", "companion-linux", "desktop-intel-host"})
+        self.assertEqual(full.count("preflight-merged:"), 3)
         self.assertIn("preflight-merged: true", full.split("      - &reuse-host")[1].split("      - &install-host")[0])
-        self.assertNotIn("preflight-merged:", full.split("  host:\n")[0])
         self.assertIn("preflight: save", source)
         self.assertIn("preflight: restore", full)
         self.assertIn("github.ref != 'refs/heads/main' && inputs.compiler == '' && !inputs.stable_editor", full)
