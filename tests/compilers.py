@@ -324,6 +324,42 @@ def job(workflow, name):
 
 
 class Workflows(unittest.TestCase):
+    def test_the_resource_scan_overlaps_the_rest_and_both_results_count(self):
+        step = yaml.safe_load((ROOT / ".github/workflows/ci-compiler-tests.yml").read_text())["jobs"]["test"]["steps"][-1]
+        original = "cargo test --locked --features host,mcp,lsp,debug --test it --"
+        filters = ["debug::", "mcp::", "lsp::", "process::", "connect::", "io::"]
+        self.assertEqual(step["working-directory"], "toolchain")
+        self.assertIn("../tools/compiler_tests.py " + original + " " + " ".join(filters), step["run"])
+        # Use a stand-in harness to require overlap and separate the two streams.
+        harness = """
+from pathlib import Path
+import sys, time
+filters = sys.argv[2:]
+needle = "mcp::server::every_listed_resource_can_be_read"
+if filters == [needle]:
+    name, other = "scan", "rest"
+else:
+    assert filters == "debug:: mcp:: lsp:: process:: connect:: io:: --skip".split() + [needle], filters
+    name, other = "rest", "scan"
+print(name, end="", flush=True)
+Path(name).touch()
+deadline = time.monotonic() + 5
+while not Path(other).exists():
+    assert time.monotonic() < deadline
+    time.sleep(.01)
+print(" finished")
+sys.exit(1 if Path("fail-" + name).exists() else 0)
+"""
+        for fail in (None, "scan", "rest"):
+            with self.subTest(fail=fail), tempfile.TemporaryDirectory() as folder:
+                if fail:
+                    (Path(folder) / ("fail-" + fail)).touch()
+                result = subprocess.run([sys.executable, "-B", ROOT / "tools/compiler_tests.py",
+                                         sys.executable, "-c", harness, "--", *filters],
+                                        cwd=folder, capture_output=True, text=True, timeout=15)
+                self.assertEqual(result.returncode, int(bool(fail)), result.stderr)
+                self.assertCountEqual(result.stdout.splitlines(), ["scan finished", "rest finished"])
+
     def test_a_job_with_an_unreleased_compiler_gets_no_key_and_no_write_token(self):
         # Parsed, so that a shared block or permission counts where it is used.
         workflows = {path.name: yaml.safe_load(path.read_text(encoding="utf-8"))

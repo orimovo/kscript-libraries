@@ -77,9 +77,6 @@ class Preview(unittest.TestCase):
             plan(self.root, "1.0.0")
 
 
-SHARD_HOSTS = {"mac-package-shards": "mac-package-host"}
-
-
 class Workflow(unittest.TestCase):
     def test_hands_over_to_the_only_publisher(self):
         cut = (ROOT / ".github/workflows/cut-release.yml").read_text()
@@ -150,11 +147,7 @@ class Workflow(unittest.TestCase):
                     self.assertIn("library: ${{ fromJSON(inputs.packages) }}", worker)
                 else:
                     self.assertNotIn("    if:", caller)
-                expected = {"discover"}
-                if name in SHARD_HOSTS:
-                    expected.add(SHARD_HOSTS[name])
-                needs = re.findall(r"(?m)^    needs: (.+)$", caller)
-                self.assertEqual(set(re.findall(r"[\w-]+", " ".join(needs))), expected)
+                self.assertEqual(re.findall(r"(?m)^    needs: (.+)$", caller), ["discover"])
         self.assertCountEqual(re.findall(r"os: ([^,]+), platform: ([^ ]+) }", matrix("desktop")), [
             ("ubuntu-24.04", "linux-x64"), ("ubuntu-24.04-arm", "linux-arm64"),
             ("macos-15", "macos-arm64"), ("windows-2022", "windows-x64"), ("windows-11-arm", "windows-arm64")])
@@ -378,19 +371,31 @@ class Workflow(unittest.TestCase):
         self.assertIn("cargo test --locked", job("compiler-tests"))
         self.assertIn("os: [windows-2022]", job("libraries"))
         self.assertIn("*package-build", job("mac-package-host"))
-        self.assertIn("repository: orimovo/kscript-lang", job("mac-package-host"))
+        self.assertIn("artifact-id: ${{ needs.discover.outputs.compiler_pin }}", job("mac-package-host"))
+        self.assertIn("HOST_SHA: ${{ needs.discover.outputs.compiler }}", job("mac-package-host"))
+        self.assertIn("tools/compilers.py checkout", job("mac-package-host"))
         self.assertIn("tools/compilers.py checkout", job("mac-package-shards"))
         self.assertIn("name: library-catalog", job("mac-package-shards"))
-        self.assertIn("needs: [discover, mac-package-host]", workflow_jobs(workflow)["mac-package-shards"])
         for name, role in (("mac-package-host", "producer"), ("mac-package-shards", "worker"),
                            ("mac-packages", "verify")):
             runner = "ubuntu-24.04" if role == "verify" else "macos-15"
             self.assertIn("runs-on: " + runner, job(name))
             self.assertIn("role: " + role, job(name))
             self.assertIn("config-file: .scurry/packages.yml", job(name))
+        steps = yaml.safe_load(workflow)["jobs"]["mac-package-host"]["steps"]
+        producer, worker = [s for s in steps if s.get("with", {}).get("group") == "mac-packages"]
+        self.assertEqual(producer["with"]["role"], "producer")
+        self.assertEqual(worker["with"], dict(producer["with"], role="worker", index="0", timeout="1200"))
+        self.assertEqual(worker["uses"], producer["uses"])
+        self.assertEqual(worker["env"]["RUSTUP_TOOLCHAIN"], "${{ steps.worker-rust.outputs.toolchain }}")
+        self.assertEqual(worker["env"]["KSCRIPT_CATALOG"],
+                         "${{ github.workspace }}/target/catalog/kscript-libraries-v1.json")
+        between = steps[steps.index(producer) + 1:steps.index(worker)]
+        self.assertIn("python3 -B tools/scurry_packages.py finish-producer", [s.get("run") for s in between])
         workers = json.loads(re.search(r"worker: (.*)", job("mac-package-shards"))[1])
-        config = (ROOT / ".scurry/packages.yml").read_text()
-        self.assertEqual(workers, list(range(int(re.search(r"workers: (\d+)", config)[1]))))
+        self.assertIn("index: ${{ matrix.worker }}", job("mac-package-shards"))
+        config = yaml.safe_load((ROOT / ".scurry/packages.yml").read_text())
+        self.assertEqual([int(worker["with"]["index"]), *workers], list(range(config["workers"])))
         self.assertIn("runs-on: ubuntu-24.04", job("linux-packages"))
         self.assertIn("needs: discover", workflow_jobs(workflow)["linux-packages"])
         self.assertIn("name: host-linux-x64-", job("linux-packages"))
@@ -790,6 +795,17 @@ class CleanReleaseBuilds(unittest.TestCase):
 
 
 class QueueTests(unittest.TestCase):
+    def test_preflight_builds_source_prs_including_drafts_but_not_queue_candidates(self):
+        policy = yaml.safe_load((ROOT / ".mergify.yml").read_text())
+        prefix = policy["queue_rules"][0]["queue_branch_prefix"]
+        path = ROOT / ".github/workflows/prebuild.yml"
+        preflight = yaml.load(path.read_text(), Loader=yaml.BaseLoader)
+        self.assertEqual(preflight["on"], {"pull_request": {"branches": ["main"]}})
+        expected = ("github.event.pull_request.head.repo.id == github.event.repository.id && "
+                    f"!startsWith(github.head_ref, '{prefix}')")
+        for name, job in preflight["jobs"].items():
+            self.assertEqual(job["if"], expected, name)
+
     def test_entry_and_merge_are_separate(self):
         policy = (ROOT / ".mergify.yml").read_text()
         queue, merge = policy.split("    merge_conditions:\n")
@@ -886,7 +902,9 @@ class Released(unittest.TestCase):
             "service-shards": ("package: redis-server", [native, host, catalog]),
             "linux-packages": ("bash tools/browser_worker.sh prepare", [catalog, host]),
             "compiler-tests": ("shared-key: compiler-tests", [catalog]),
-            "mac-package-shards": ("tools/compilers.py checkout", [catalog]),
+            "mac-package-host": ("tools/scurry_packages.py finish-producer", [catalog]),
+            "mac-package-shards": ("tools/compilers.py checkout",
+                                   [catalog, ("scurry-mac-packages-${{ github.run_attempt }}", "mac-package-host")]),
             "libraries": ("name: Build the host", [catalog]),
             "cost": ("Build kscript as it is released", [catalog]),
         }
@@ -895,8 +913,7 @@ class Released(unittest.TestCase):
                 code = matrix(job) if job in GROUPS else self.jobs[job]
                 if job in GROUPS:
                     transfers = [(n.replace(sha, "${{ inputs.host_sha }}"), p) for n, p in transfers]
-                expected = {"discover", SHARD_HOSTS[job]} if job in SHARD_HOSTS else {"discover"}
-                self.assertEqual(self.needs(job), expected)
+                self.assertEqual(self.needs(job), {"discover"})
                 setup, waiting = code.split("uses: orimovo/scurry/wait-artifacts@", 1)
                 self.assertIn(prepare, setup)
                 self.assertNotIn("download-artifact", setup)
@@ -906,7 +923,12 @@ class Released(unittest.TestCase):
                 self.assertEqual([line.strip() for line in names.strip().splitlines()], [n for n, _ in transfers])
                 self.assertEqual(producers.split(), [p for _, p in transfers])
                 for name, producer in transfers:
-                    self.assertIn("name: " + name, consume)
+                    if producer == "mac-package-host":
+                        # The worker action downloads its own attempt-specific bundle.
+                        self.assertIn("role: worker", consume)
+                        self.assertIn("group: mac-packages", consume)
+                    else:
+                        self.assertIn("name: " + name, consume)
                     self.assertIn(producer, self.before("tag"))
                     self.assertIn(producer, self.needs("ci-ok"))
         self.assertFalse(self.needs("versions"))

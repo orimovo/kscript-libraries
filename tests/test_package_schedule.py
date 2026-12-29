@@ -94,6 +94,94 @@ class Schedule(unittest.TestCase):
         self.assertCountEqual(log.split("Failed tests:\n")[1].splitlines(),
                               [name + (" --editor" if name == "tests/ide/check.py" else "") for name in moved])
 
+    def test_mac_producer_cannot_replace_stale_state_or_reuse_another_bundle(self):
+        from scurry_packages import finish_producer
+
+        with tempfile.TemporaryDirectory() as folder:
+            temp = Path(folder)
+            producer = temp / "scurry"
+            producer.mkdir()
+            (producer / "name").write_text("scurry-mac-packages-1")
+            with self.assertRaises(ValueError):
+                finish_producer(temp, "2")
+            original = producer / "published"
+            (producer / "name").rename(original)
+            (producer / "name").symlink_to(original)
+            with self.assertRaises(ValueError):
+                finish_producer(temp, "1")
+            (producer / "name").unlink()
+            original.rename(producer / "name")
+            saved = temp / "mac-package-producer"
+            saved.mkdir()
+            with self.assertRaises(FileExistsError):
+                finish_producer(temp, "1")
+            saved.rmdir()
+            finish_producer(temp, "1")
+            producer.mkdir()
+            self.assertEqual((saved / "scurry/name").read_text(), "scurry-mac-packages-1")
+            self.assertEqual(list(producer.iterdir()), [])
+
+    def test_mac_worker_downloads_a_fresh_host_even_on_the_producer(self):
+        from scurry_packages import bundle
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            host = root / "toolchain/target/release/kscript"
+            host.parent.mkdir(parents=True)
+            host.write_text("shared")
+            host.chmod(0o755)
+            archive = root / "archive"
+            bundle(archive, host.parent)
+            host.write_text("producer")
+            (root / "tools").mkdir()
+            (root / "tools/test_packages.sh").write_text(
+                'set -eu\ntest -x "$1"\ntest "$(cat "$1")" = shared\n'
+                'echo "$1" > executable\n'
+                'printf "1\\t%s\\n" "$(cat "$KSCRIPT_SERVICE_SELECTION")" > "$KSCRIPT_SERVICE_TIMINGS"\n')
+            (root / "plan").write_text(json.dumps([["local"], ["remote"]]))
+            env = dict(os.environ, SCURRY_INDEX="0", SCURRY_ARCHIVE=str(archive),
+                       SCURRY_PLAN="plan", SCURRY_RESULT="result")
+            command = [sys.executable, "-B", ROOT / "tools/scurry_packages.py", "run"]
+            subprocess.run(command, cwd=root, env=env, check=True)
+            self.assertEqual(json.loads((root / "result").read_text()), {"local": 1.0})
+            self.assertFalse(Path((root / "executable").read_text().strip()).exists())
+            self.assertEqual(host.read_text(), "producer")
+            # A missing download must fail even when the producer's binary still exists.
+            (root / "result").unlink()
+            archive.unlink()
+            failed = subprocess.run(command, cwd=root, env=env, capture_output=True)
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertFalse((root / "result").exists())
+
+    def test_mac_workers_report_each_selected_command_once(self):
+        import yaml
+
+        config = yaml.safe_load((ROOT / ".scurry/packages.yml").read_text())
+        self.assertEqual(config["workers"], 3)
+        self.assertEqual(config["history-platform"], "macOS-ARM64")
+        self.assertEqual(config["slots"], 2)
+        self.assertEqual(config["exclusive"], ["tests/failure_log.py"])
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            listing = root / "inventory"
+            env = dict(os.environ, RUNNER_OS="macOS", KSCRIPT_SERVICE_LIST=str(listing))
+            subprocess.run(["bash", "tools/test_packages.sh", "host"], cwd=ROOT, env=env, check=True)
+            names = listing.read_text().splitlines()
+            # Exercise the shell's selection and receipts independently of Scurry's changing weights.
+            others = [name for name in names if name not in config["exclusive"]]
+            groups = [config["exclusive"], others[::2], others[1::2]]
+            commands = []
+            for index, group in enumerate(groups):
+                selection, receipts = root / "selected", root / str(index)
+                selection.write_text("".join(name + "\n" for name in group))
+                code, ran, log = self.schedule("macOS", KSCRIPT_SERVICE_SELECTION=str(selection),
+                                               KSCRIPT_SERVICE_TIMINGS=str(receipts))
+                self.assertEqual(code, 0, log)
+                commands.extend(ran)
+                observed = [row.split("\t", 1)[1] for row in receipts.read_text().splitlines()]
+                self.assertCountEqual(observed, group)
+            self.assertCountEqual(commands, self.schedule("macOS", ECOSYSTEM_OUTPUT="record")[1])
+
     def test_windows_overlaps_four_groups_and_runs_the_same_commands_once(self):
         code, serial, _ = self.schedule("Linux", ECOSYSTEM_OUTPUT="record")
         self.assertEqual(code, 0)

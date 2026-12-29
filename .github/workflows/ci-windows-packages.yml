@@ -59,6 +59,7 @@ jobs:
           preflight: restore
           preflight-early: true
           preflight-merged: true
+          preflight-single-parent: true
           preflight-key: ${{ steps.compiler-key.outputs.key }}
           preflight-noninputs: progress
           preflight-path: test-host.tar

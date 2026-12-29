@@ -94,6 +94,7 @@ jobs:
           preflight: restore
           preflight-early: true
           preflight-merged: ${{ github.ref == 'refs/heads/main' && matrix.task == 'test' }}
+          preflight-single-parent: true
           preflight-path: intel-harness.tar
           preflight-key: ${{ steps.native-key.outputs.harness }}
           preflight-noninputs: progress
@@ -114,6 +115,7 @@ jobs:
           preflight: restore
           preflight-early: true
           preflight-merged: ${{ github.ref == 'refs/heads/main' && matrix.task == 'test' }}
+          preflight-single-parent: true
           preflight-path: native.tar
           preflight-key: ${{ steps.native-key.outputs.key }}
           preflight-noninputs: progress

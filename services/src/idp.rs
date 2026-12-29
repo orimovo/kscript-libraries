@@ -382,6 +382,17 @@ fn person(db: &Db, secret: &str) -> Result<Option<Person>, &'static str> {
     .map_err(|_| "storage")
 }
 
+/// Whether the session is still there. Asked inside the transaction that keeps
+/// something for it, as signing out removes only what is kept by then.
+fn remains(db: &Db, person: &Person) -> Result<bool, &'static str> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM browsers WHERE sid=?1 AND user_id=?2)",
+        params![person.sid, person.user],
+        |row| row.get(0),
+    )
+    .map_err(|_| "storage")
+}
+
 fn find(db: &Db, secret: &str) -> Result<Option<Issued>, &'static str> {
     db.query_row(
         "SELECT kind,family,user_id,client,scopes,sid,mark,redirect,nonce,challenge,auth_at,expires_at
@@ -727,6 +738,13 @@ impl Provider {
             expires_at: 0,
         };
         let tx = db.write().map_err(|_| "storage")?;
+        // A sign-out since the read above removed nothing of this.
+        if !remains(&tx, &person)? {
+            if prompt == "none" {
+                return back("login_required");
+            }
+            return reply(&["login", &self.settings.sign_in]);
+        }
         if needed {
             keep(
                 &tx,
@@ -779,6 +797,9 @@ impl Provider {
             return Err("credentials");
         };
         let tx = db.write().map_err(|_| "storage")?;
+        if !remains(&tx, &person)? {
+            return Err("credentials");
+        }
         let found = find(&tx, request)?.filter(|f| {
             f.kind == "request"
                 && f.user == person.user

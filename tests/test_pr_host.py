@@ -22,6 +22,39 @@ from scurry_packages import bundle, install
 
 
 class Hosts(unittest.TestCase):
+    def test_closed_queue_push_is_separate_from_branch_wide_pr_cleanup(self):
+        workflow = (ROOT / ".github/workflows/cancel-closed.yml").read_text(encoding="utf-8")
+        self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", workflow)
+        self.assertIn("!startsWith(github.head_ref, 'mergify/merge-queue/')", workflow)
+        self.assertNotIn("event=push", workflow)
+        self.assertNotIn("actions/checkout", workflow)
+        self.assertIn("pull-requests: read", workflow)
+        queue = workflow.split("      - if: >-")[-1]
+        for rule in ("github.event.pull_request.draft", "!github.event.pull_request.merged",
+                     "github.event.pull_request.user.login == 'mergify[bot]'",
+                     "startsWith(github.head_ref, 'mergify/merge-queue/')",
+                     "uses: orimovo/scurry/cancel-queue@latest",
+                     "workflow: libraries.yml", "dry-run: 'false'"):
+            self.assertIn(rule, queue)
+
+    def test_only_merged_preflight_consumers_enable_single_parent(self):
+        consumers = 0
+        for path in (ROOT / ".github").rglob("*.yml"):
+            text = path.read_text(encoding="utf-8")
+            for step in text.split("uses: orimovo/scurry@latest")[1:]:
+                inputs = step.split("\n      - ")[0]
+                self.assertEqual("preflight-single-parent: true" in inputs,
+                                 "preflight-merged:" in inputs, path)
+                consumers += "preflight-single-parent: true" in inputs
+        self.assertGreater(consumers, 0)
+
+    def test_mac_workers_share_only_the_pinned_tool_archive(self):
+        workflow = (ROOT / ".github/workflows/ci-mac-package-shards.yml").read_text(encoding="utf-8")
+        self.assertEqual(workflow.count("path: target/pinned-kscript/*.zip"), 2)
+        self.assertIn("hashFiles('tools/kscript_tool.sh')", workflow)
+        self.assertIn("github.event_name == 'push' && github.ref == 'refs/heads/main'", workflow)
+        self.assertIn("steps.pinned-tool.outputs.cache-primary-key", workflow)
+
     def test_package_host_installs_only_the_pinned_native_toolchain(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(package_rust.subprocess, "run") as install:
             pin, output = Path(tmp, "rust-toolchain.toml"), Path(tmp, "env")
@@ -75,7 +108,7 @@ class Hosts(unittest.TestCase):
                 return pr_host.compiler_inputs()
 
         reviewed = hashlib.sha256(b"\0".join(recipe)).hexdigest()
-        with patch.object(pr_host, "PIN_RECIPE", reviewed):
+        with patch.object(pr_host, "PIN_RECIPES", {"unrelated", reviewed}):
             self.assertEqual(key(b"01"), key(b"02"))
             self.assertNotEqual(key(b"01"), key(b""))
             self.assertNotEqual(key(b"01", mode=b"100755"), key(b"02", mode=b"100755"))
@@ -89,6 +122,33 @@ class Hosts(unittest.TestCase):
             for scan in (sources + b"HEAD:src/other.rs\0", OSError(), subprocess.CalledProcessError(2, "git")):
                 changed = [b"100644 blob dd\tsrc/other.rs"]
                 self.assertNotEqual(key(b"01", changed, scan), key(b"02", changed, scan))
+
+    def test_only_plain_root_planning_notes_can_change_under_a_reviewed_build(self):
+        recipe = [b"100644 blob aa\tCargo.toml", b"100644 blob bb\tbuild.rs", b"100644 blob cc\tsrc/docs.rs"]
+        reviewed = hashlib.sha256(b"\0".join(recipe)).hexdigest()
+        sources = b"HEAD:src/docs.rs\0"
+
+        def key(path, blob=b"01", mode=b"100644", scan=sources):
+            extra = [b"100644 blob 00\tcatalogue.json", b"100644 blob ff\tsrc/extra.rs"]
+            if blob:
+                extra.append(mode + b" blob " + blob + b"\t" + path)
+            listing = b"\0".join([*recipe, *extra, b""])
+            with patch.object(pr_host.subprocess, "check_output", side_effect=[listing, scan]):
+                return pr_host.compiler_inputs()
+
+        notes = (b"PROGRESS.md", b"SCRATCHPAD.md", b"SUGGESTIONS.md")
+        for path in notes:
+            self.assertNotEqual(key(path), key(path, b"02"), path)
+        with patch.object(pr_host, "PIN_RECIPES", {reviewed}):
+            for path in notes:
+                self.assertEqual(key(path), key(path, b"02"), path)
+                self.assertNotEqual(key(path), key(path, b""), path)
+                self.assertNotEqual(key(path), key(path, mode=b"100755"), path)
+                self.assertNotEqual(key(path, mode=b"100755"), key(path, b"02", mode=b"100755"))
+                for scan in (sources + b"HEAD:src/extra.rs\0", OSError(), subprocess.TimeoutExpired("git", 10)):
+                    self.assertNotEqual(key(path, scan=scan), key(path, b"02", scan=scan))
+            for path in (b"docs/PROGRESS.md", b"README.md", b"progress.md", b"SCRATCHPAD.md.old", b"AGENTS.md"):
+                self.assertNotEqual(key(path), key(path, b"02"), path)
 
     def test_compiler_and_toolchain_changes_always_miss(self):
         def key(compiler=b"sha", rust=b"rustc", cargo=b"cargo", profile="packages"):

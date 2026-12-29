@@ -311,6 +311,7 @@ jobs:
           preflight: restore
           preflight-early: true
           preflight-merged: ${{ github.ref == 'refs/heads/main' }}
+          preflight-single-parent: true
           preflight-path: native.tar
           preflight-key: ${{ steps.native-key.outputs.key }}
           preflight-noninputs: progress
@@ -384,6 +385,7 @@ jobs:
           preflight: restore
           preflight-early: true
           preflight-merged: true
+          preflight-single-parent: true
           preflight-key: ${{ steps.compiler-key.outputs.key }}
           preflight-noninputs: progress
           preflight-path: test-host.tar
@@ -575,8 +577,10 @@ jobs:
       - *desktop-rust
       # Reduce the Intel dependency cache without changing assertions,
       # optimisation, shipped programs or the cross-built test harnesses.
-      - if: &main-intel-tests >-
-          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      # Queue pushes read the same dependency cache. Only main populates it.
+      - if: >-
+          github.event_name == 'push' && (github.ref == 'refs/heads/main' ||
+          startsWith(github.ref, 'refs/heads/mergify/merge-queue/')) &&
           inputs.compiler == '' && !inputs.stable_editor && inputs.release_sha == ''
         run: echo 'CARGO_PROFILE_DEV_DEBUG=0' >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
@@ -609,7 +613,9 @@ jobs:
       # Relay only opaque test bytes. This runner never executes the
       # harnesses or supplies any program to the catalogue.
       - id: test-key
-        if: *main-intel-tests
+        if: &main-intel-tests >-
+          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          inputs.compiler == '' && !inputs.stable_editor && inputs.release_sha == ''
         shell: bash
         env:
           NATIVE_ROLE: window-tests
@@ -625,6 +631,7 @@ jobs:
           preflight: restore
           preflight-early: true
           preflight-merged: true
+          preflight-single-parent: true
           preflight-path: intel-harness.tar
           preflight-key: ${{ steps.test-key.outputs.key }}
           preflight-noninputs: progress
@@ -810,12 +817,19 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: ./.github/actions/compiler-pin
         with:
-          repository: orimovo/kscript-lang
-          ref: ${{ needs.discover.outputs.compiler }}
-          path: toolchain
-          persist-credentials: false
+          artifact-id: ${{ needs.discover.outputs.compiler_pin }}
+      - name: Verify and check out the discovered compiler
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HOST_SHA: ${{ needs.discover.outputs.compiler }}
+        run: python3 -B tools/compilers.py checkout
+      - name: Remember the runner's Rust toolchain for the native package checks
+        id: worker-rust
+        run: |
+          active=$(rustup show active-toolchain)
+          echo "toolchain=${active%% *}" >> "$GITHUB_OUTPUT"
       - *package-rust
       - *compiler-key
       - *reuse-host
@@ -829,10 +843,49 @@ jobs:
           role: producer
           group: mac-packages
           config-file: .scurry/packages.yml
+      - name: Set aside the producer's Scurry files for a fresh worker
+        run: python3 -B tools/scurry_packages.py finish-producer
+      - name: Restore the pinned KScript release archive
+        id: pinned-tool
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: target/pinned-kscript/*.zip
+          key: macos-arm64-tools-${{ hashFiles('tools/kscript_tool.sh') }}
+      - uses: orimovo/scurry/wait-artifacts@latest
+        with:
+          timeout: 1200
+          names: |
+            library-catalog
+          producers: |
+            catalog
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: library-catalog
+          path: target/catalog
+      - name: Run macOS package shard 0 on the producer
+        uses: orimovo/scurry@latest
+        env:
+          KSCRIPT_CATALOG: ${{ github.workspace }}/target/catalog/kscript-libraries-v1.json
+          PYTHONUTF8: "1"
+          RUSTUP_TOOLCHAIN: ${{ steps.worker-rust.outputs.toolchain }}
+        with:
+          role: worker
+          group: mac-packages
+          config-file: .scurry/packages.yml
+          index: '0'
+          timeout: '1200'
+      - name: Cache the verified KScript release archive
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          steps.pinned-tool.outputs.cache-hit != 'true' && hashFiles('target/pinned-kscript/*.zip') != ''
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: target/pinned-kscript/*.zip
+          key: ${{ steps.pinned-tool.outputs.cache-primary-key }}
 
   mac-package-shards:
-    # The host produces the Scurry plan shared by all four macOS workers.
-    needs: [discover, mac-package-host]
+    # Prepare while the producer builds. Wait only for its published plan and the catalogue.
+    needs: discover
     permissions:
       contents: read
       actions: read
