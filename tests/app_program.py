@@ -305,8 +305,16 @@ def other(kept, build, work, window):
         out = work / f"out-{name}"
         made = json.loads(ok([*build, "--parts", parts, "--target", name, "--out", out], **kept))["result"]["apps"]
         assert made[0]["target"] == name and start_of(Path(made[0]["path"]))[2].is_file(), made
-    code, _, _ = run([*build, "--parts", parts, "--target", "amiga"], **kept)
-    assert code != 0
+    missing_runtime(kept, build, parts)
+
+
+def missing_runtime(kept, build, parts):
+    # The missing runtime is intentional. Do not wait for a release download
+    # for this fictitious system or accept an unrelated failure as a pass.
+    offline = kept | {"env": kept["env"] | {"KSCRIPT_NO_DOWNLOADS": "1"}}
+    code, output, said = run([*build, "--parts", parts, "--target", "amiga"], **offline)
+    report = json.loads(output or said)["diagnostics"][0]
+    assert code != 0 and report["code"] == "KS_APP" and "no KScript runtime for amiga" in report["message"], report
 
 
 if __name__ == "__main__":
