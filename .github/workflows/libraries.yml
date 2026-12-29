@@ -429,12 +429,13 @@ jobs:
       - *native-install
       # This runner only links the release program. The test job owns
       # desktop/target and never writes to the exact release target cache.
+      # A release build starts from a clean target.
       - id: intel-key
-        if: env.INTEL_ROLE != '' && steps.native-install.outputs.mode != 'restored'
+        if: github.ref != 'refs/heads/main' && env.INTEL_ROLE != '' && steps.native-install.outputs.mode != 'restored'
         shell: bash
         run: python3 -B tools/intel_cache.py key >> "$GITHUB_OUTPUT"
       - id: intel
-        if: env.INTEL_ROLE != '' && steps.native-install.outputs.mode != 'restored'
+        if: github.ref != 'refs/heads/main' && env.INTEL_ROLE != '' && steps.native-install.outputs.mode != 'restored'
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
         with:
           path: ${{ env.INTEL_TARGETS }}
@@ -455,8 +456,7 @@ jobs:
         run: bash tools/window_program.sh "$PLATFORM" ${{ (env.PLATFORM == 'macos-x64' || (runner.os != 'Linux' && steps.native-install.outputs.mode == 'restored')) && '--build-only' || '' }}
       - if: >-
           env.INTEL_ROLE != '' && steps.native-install.outputs.mode != 'restored' && steps.intel.outputs.cache-hit != 'true' &&
-          ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
-           (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'))
+          github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25
         with:
           path: ${{ env.INTEL_TARGETS }}

@@ -224,10 +224,9 @@ class Native(unittest.TestCase):
 
     def test_native_release_target_cache_is_separate_from_pr_transfers(self):
         desktop = matrix("desktop")
-        self.assertIn("WINDOW_ROLE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main'", desktop)
-        self.assertIn("if: env.WINDOW_ROLE == 'window'", desktop)
-        self.assertEqual(desktop.count("path: target/window/release"), 2)
-        self.assertLess(desktop.index("tools/window_program.sh"), desktop.index("actions/cache/save@"))
+        # A shipping build of the desktop keeps and restores no release target.
+        self.assertNotIn("WINDOW_ROLE", desktop)
+        self.assertNotIn("actions/cache", desktop)
         producer, worker = jobs(called("desktop")).values()
         self.assertNotIn("compiler-pin", producer)
         self.assertNotIn("preflight-merged:", producer)
@@ -248,9 +247,9 @@ class Native(unittest.TestCase):
         self.assertLess(worker.index("wait-artifacts@"), worker.index("actions/download-artifact@"))
         self.assertLess(worker.index("actions/download-artifact@"), worker.index("tools/test_windows.sh \"$PLATFORM\" --prebuilt"))
         companions = matrix("companions")
-        self.assertIn("github.event_name == 'push' && github.ref == 'refs/heads/main' && 'build'", companions)
+        self.assertNotIn("&& 'build'", companions)
+        self.assertIn("MATCHED_KEY:", companions)
         for job in (companions, desktop):
-            self.assertIn("MATCHED_KEY:", job)
             self.assertNotIn("restore-keys:", job)
 
     @unittest.skipIf(sys.platform == "win32", "Bash test harness")
