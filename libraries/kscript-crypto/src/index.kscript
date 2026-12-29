@@ -287,6 +287,13 @@ fn base64Url(hex: string): string {
 /// Returns the SHA-256 digest of a value from the crypto service.
 export fn sha256(value: string): string => request(["crypto.sha256", value])
 
+/// The SHA-256 digest of bytes, such as a file from `io.readBytes`.
+export fn sha256Bytes(data: bytes): string {
+    let reply = service.callBytes(["crypto.sha256Bytes"], data)
+    if not reply.ok or reply.values.length != 1 => throw CryptoService "Expected one cryptographic result"
+    return reply.values[0]
+}
+
 /// True when `signature` is the Ed25519 signature of the UTF-8 `message` under `publicKey`.
 /// A changed message, key or signature, or a signature of the wrong shape, is false.
 /// A malformed or non-Ed25519 key throws CryptoService, and the error holds no input.

@@ -395,7 +395,9 @@ fn post(request: BrowserRequest, csrf: string, operation: string, args: list<str
     for arg in args { fields = fields->push(arg) }
     let reply = taken(service.call(fields))
     if operation->startsWith("auth.passkey.") => passkeysOn(reply)
-    if not reply.ok and not (reply.code in ["credentials", "input", "duplicate", "missing", "full"]) => throw AuthService "Browser operation failed"
+    // A sign-in provider may refuse a deletion for what its applications say.
+    let held = operation == "auth.deleteAccount" and reply.code in ["subscribed", "unavailable"]
+    if not reply.ok and not held and not (reply.code in ["credentials", "input", "duplicate", "missing", "full"]) => throw AuthService "Browser operation failed"
     return reply
 }
 
@@ -521,6 +523,16 @@ export fn deleteAccount(request: BrowserRequest, csrf: string, password: string 
     return accepted(post(request, csrf, "auth.deleteAccount", [password])) ? cookie("", 0) : null
 }
 
+/// `deleteAccount` that says why it was refused. `subscribed`: an application of
+/// your sign-in provider reports an active subscription. `unavailable`: one did
+/// not answer. `setCookie` is set only when the account is deleted.
+export fn closeAccount(request: BrowserRequest, csrf: string, password: string = ""): Closed {
+    let reply = post(request, csrf, "auth.deleteAccount", [password])
+    if accepted(reply) { return {outcome: Closing.deleted, setCookie: cookie("", 0)} }
+    let outcome = reply.code == "subscribed" ? Closing.subscribed : reply.code == "unavailable" ? Closing.unavailable : Closing.refused
+    return {outcome: outcome, setCookie: ""}
+}
+
 /// Make a named token for a program, from the page of the signed-in person. Show it once: nothing gives it back. An account with a password must give it, and without one the person must have signed in within ten minutes. Null when that fails, for a name that is empty or over 64 characters, or 50 live tokens.
 export fn createToken(request: BrowserRequest, csrf: string, name: string, password: string = "", ttlSeconds: TokenSeconds? = null): NewToken? {
     return newToken(post(request, csrf, "auth.token.create", [name, password, seconds(ttlSeconds)]))
@@ -604,6 +616,11 @@ export fn passkeys(request: BrowserRequest): list<Passkey> {
     if secret == "" { return found }
     let reply = service.call(["auth.passkey.list", secret])
     if not reply.ok and reply.code == "credentials" { return found }
+    return passkeyList(reply)
+}
+
+fn passkeyList(reply: service.Reply): list<Passkey> {
+    var found: list<Passkey> = []
     if not reply.ok or reply.values.length % 5 != 0 => throw AuthService "Expected a list of passkeys"
     for row in reply.values->chunk(5) {
         found = found->push({id: row[0]->toInt(0), name: row[1], createdAt: row[2]->toInt(0), lastUsedAt: time(row[3]), synced: row[4] == "1"})
@@ -943,8 +960,9 @@ fn owned(key: string, operation: string, args: list<string>): service.Reply {
     var fields = ["auth.accounts." + operation, key]
     for arg in args { fields = fields->push(arg) }
     let reply = service.call(fields)
+    if not reply.ok and reply.code == "field" and operation == "passkeys" => throw AuthService 'Account operation refused: add "passkeys" to accounts.fields'
     if not reply.ok and reply.code == "field" => throw AuthService "Account operation refused: this key does not see the address. Since kscript-services 0.1.0-rc.42 a key sees no account field until accounts.fields names it; add \"email\""
-    if not reply.ok and not (reply.code in ["missing", "input", "duplicate"]) => throw AuthService "Account operation refused: {reply.code}"
+    if not reply.ok and not (reply.code in ["missing", "input", "duplicate", "resync"]) => throw AuthService "Account operation refused: {reply.code}"
     return reply
 }
 
@@ -1002,6 +1020,21 @@ export struct Accounts {
         }
         return found
     }
+
+    /// The accounts that are new or changed after the position `after`, to copy into a model of your own. Each comes once, at its latest change, with the fields that the key sees. Keep the last `position` for the next call. What `deleted` lists is not here. Null means that the position is of another store, so read again from 0.
+    fn changes(after: int = 0, limit: PageSize = 50): list<Change>? {
+        let reply = owned(this.key->reveal(), "changes", ["{after}", "{limit}"])
+        if not reply.ok and reply.code == "resync" { return null }
+        if not reply.ok or reply.values.length % 10 != 0 => throw AuthService "Expected a page of changes"
+        var found: list<Change> = []
+        for row in reply.values->chunk(10) {
+            found = found->push({position: row[9]->toInt(0), account: account(row->slice(0, 9))})
+        }
+        return found
+    }
+
+    /// The passkeys of the account: names and times, never a key. The operator has to name `passkeys` in `accounts.fields`.
+    fn passkeys(id: int): list<Passkey> => passkeyList(owned(this.key->reveal(), "passkeys", ["{id}"]))
 
     fn count(): int => owned(this.key->reveal(), "count", []).values[0]->toInt()
 

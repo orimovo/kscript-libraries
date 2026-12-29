@@ -17,9 +17,9 @@ let destination = docker.deploy("staging", docker.target(staging, image))
 let ready = staging->deploy(to: destination)
 ```
 
-A new setup selects the host and the application's entry script. Sites default to port 8080. Changing the process kind resets its port, restart policy and health check. Check intervals and timeouts use seconds. Use `env(set: ..., require: ..., file: ...)` for string values, required names and a project-local file name. Pass nonempty variable names to `missing` as the available set. Keep secret values out of declarations. Explicit `config` maps merge recursively over provider defaults.
+A new setup selects the host and the application's entry script. Sites default to port 8080. Changing the process kind resets its port, restart policy and health check. A KScript release after 0.18.0 starts a service or a script of a local run again where `restart:` is written. The `"on-failure"` that `as: service` has by itself counts for a deployment only. Check intervals and timeouts use seconds. Use `env(set: ..., require: ..., file: ...)` for string values, required names and a project-local file name. Pass nonempty variable names to `missing` as the available set. Keep secret values out of declarations. Explicit `config` maps merge recursively over provider defaults.
 
-`provide` supplies connection settings and required variable names for MySql, MariaDb, Postgres, Redis, Valkey, Mailpit, Meilisearch and RustFS. Settings use loopback for `host` and service names for `docker`. Provider constants are lower camelCase, such as `environment.mySql` and `environment.rustFs`. The last provider for a connection wins. Each service starts with a checked image, and `external: true` says that it runs elsewhere.
+`provide` supplies required variable names and lines of [kscript-services.json](../../services/README.md) for MySql, MariaDb, Postgres, Redis, Valkey, Mailpit, Meilisearch and RustFS. Settings use loopback for `host`, where you write the password over `PASSWORD`, and service names for `docker`, with the password file under `/run/secrets` and `privateNetwork`. For `docker`, Meilisearch and RustFS are asked by name over plain HTTP, which `privateNetwork` allows. Provider constants are lower camelCase, such as `environment.mySql` and `environment.rustFs`. The last provider for a connection wins. Each service starts with a checked image, and `external: true` says that it runs elsewhere.
 
 ## Environment files
 
@@ -74,11 +74,24 @@ service(
 )
 ```
 
+A service that is set up by files gets them from the project:
+
+```text
+service(
+    name: "web", image: pin, files: {"/etc/nginx/nginx.conf": "nginx.conf"},
+    entrypoint: ["nginx", "-g"], command: ["daemon off;"]
+)
+```
+
+The container gets a read-only copy of each file. A file is text of at most 64 KiB inside the project, at most 16 for a service and 256 KiB together. A link and a hidden name, such as `.env` or `.secrets`, are refused. `entrypoint` starts another program than the image does. Both work only with `kscript run` on this machine: a deployment stops with an error. They need a KScript release after 0.18.0, which refuses such a service.
+
 `secretFiles` puts the path of the file in a variable. A name in `variables` that ends in `PASSWORD`, `SECRET`, `TOKEN` or `KEY` is refused, because the plan shows its value. `data` is kept between starts, `temp` is memory.
 
 To renew the images run `python3 -B tools/images.py --renew`. It asks the registry for a digest, never downloads an image and never leaves the line of versions.
 
 Use `steps` to append ordered commands before launch and after shutdown. Use argument lists to preserve spaces. No shell expands commands. Review `kscript run --plan` before granting each trusted executable with `--step-exec ABSOLUTE_PATH`, Docker with `--docker ABSOLUTE_PATH` and each required host variable with `--pass-env KEY`. A deployment to [Docker](../../providers/kscript-docker/README.md) or to [a server of your own](../../providers/kscript-server/README.md#a-database-beside-the-application) starts the same services, and [Kubernetes](../../providers/kscript-kubernetes/README.md#services-of-provide) starts those of `provide(..)`. Other targets stop with an error, and need `external: true`.
+
+`steps(deploy: [["check-release", "production"]])` names programs that `kscript deploy` runs before anything is deployed, such as a test or a check of your own. They run in the folder of the project with no variables of yours, one after the other, and each needs `--step-exec` with its full path, beside `--exec`. One that fails stops the deployment. `kscript deploy --plan` lists them. This needs a KScript release after 0.18.0: an older one refuses to execute such a plan. There is no hook for while a site runs.
 
 Use `run(as: site, reload: true)` for a single-worker development site. Valid application edits take effect on the next request without restarting services. Invalid changes leave the previous program running. Explicit script runs skip the lifecycle. A managed launch starts services, checks readiness and runs startup steps. On application exit or graceful site shutdown, the host runs shutdown steps and stops containers in reverse order. Persistent data volumes remain. See the [managed site example](https://github.com/orimovo/kscript-lang/tree/main/examples/run/managed).
 

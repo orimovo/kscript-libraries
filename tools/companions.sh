@@ -7,10 +7,9 @@ ext=""
 if [[ "$RUNNER_OS" == Windows ]]; then ext=.exe; fi
 # Linux x64 can ship the Debian binaries to the service tests while
 # Ubuntu runs its own release-profile tests in a separate job. Intel macOS
-# also splits these builds, both on the same native platform.
+# runs its tests natively and can cross-build the tools on Apple Silicon.
 case ${1:-all} in
-  all) ;;
-  build|test) [[ "$PLATFORM" == linux-x64 || "$PLATFORM" == macos-x64 ]] || exit 2 ;;
+  all|build|test) ;;
   *) exit 2 ;;
 esac
 if [[ ${1:-all} != test ]]; then
@@ -34,6 +33,7 @@ if [[ ${1:-all} != test ]]; then
       RUSTUP_TOOLCHAIN='' bash tools/debian12.sh cargo "$toolchain" "${build[@]:1}" --target-dir "$built"
     else
       "${build[@]}" --target-dir "$native"
+      if [[ -n ${CARGO_BUILD_TARGET:-} ]]; then built="$native/$CARGO_BUILD_TARGET"; fi
     fi
     cp "$built/release/kscript-$tool$ext" "target-artifacts/kscript-$tool-$PLATFORM$ext"
   done
@@ -102,8 +102,10 @@ if [[ "$PLATFORM" == linux-x64 && ${NATIVE_MODE:-} != save ]]; then
   chmod 600 "$pg/ca.pem" "$pg/server.key"
   echo disposable > "$pg/password"
   "$pgbin/initdb" -U kscript --pwfile="$pg/password" --auth-local=trust --auth-host=scram-sha-256 -D "$pg/data"
-  "$pgbin/pg_ctl" -D "$pg/data" -l "$pg/log" -w start -o "-k $pg -p 54329 -c listen_addresses=localhost -c ssl=on -c ssl_cert_file=$pg/server.pem -c ssl_key_file=$pg/server.key"
-  trap '"$pgbin/pg_ctl" -D "$pg/data" -m fast -w stop' EXIT
+  "$pgbin/pg_ctl" -D "$pg/data" -l "$pg/log" -w start -o "-k $pg -p 54329 -c max_connections=300 -c listen_addresses=localhost -c ssl=on -c ssl_cert_file=$pg/server.pem -c ssl_key_file=$pg/server.key"
+  # A failed job shows what the server itself said, then stops it.
+  trap 'if (( $? )); then echo "--- PostgreSQL log, last 200 lines ---"; tail -n 200 "$pg/log"; fi
+        "$pgbin/pg_ctl" -D "$pg/data" -m fast -w stop' EXIT
   KSCRIPT_TEST_POSTGRES_TLS="postgresql://kscript:disposable@localhost:54329/postgres?sslmode=require" \
     KSCRIPT_TEST_POSTGRES_CA="$pg/ca.pem" \
     "${stores[@]}" --ignored --exact storage::pg::tls::real_postgres_over_tls | tee target/pg-real-test.log
@@ -133,19 +135,14 @@ if [[ "$PLATFORM" == linux-x64 && ${NATIVE_MODE:-} != save ]]; then
   for test in postgres_migrations_binds_and_rollback \
     atomic::postgres_one_transaction_over_many_requests atomic::postgres_two_that_decide_on_the_same_row \
     change::a_person_changes_the_tables_on_postgres \
-    schema_objects::fresh_on_postgres_drops_the_views_that_a_migration_makes; do
+    schema_objects::fresh_on_postgres_drops_the_views_that_a_migration_makes \
+    schema_objects::postgres_takes_a_function_from_the_operator_only; do
     number=$((number + 1))
     "$pgbin/createdb" -h "$pg" -p 54329 -U kscript "storage$number"
     KSCRIPT_TEST_POSTGRES="postgresql://kscript:disposable@127.0.0.1:54329/storage$number" \
       "${stores[@]}" --ignored --exact "storage::tests::$test" | tee target/pg-storage-test.log
     grep -F "test result: ok. 1 passed" target/pg-storage-test.log
   done
-  "$pgbin/createdb" -h "$pg" -p 54329 -U kscript jobs
-  KSCRIPT_TEST_POSTGRES="postgresql://kscript:disposable@127.0.0.1:54329/jobs" \
-    "${stores[@]}" jobs:: shared::
-  KSCRIPT_TEST_POSTGRES="postgresql://kscript:disposable@localhost:54329/jobs?sslmode=require" \
-    KSCRIPT_TEST_POSTGRES_CA="$pg/ca.pem" \
-    "${stores[@]}" jobs:: shared::
   # Ubuntu's own package. The tests start a server of their own beside it.
   command -v redis-server || { sudo apt-get update -q; sudo apt-get install -y --no-install-recommends redis-server; }
   redis=(python3 -B tests/redis_server.py)
@@ -153,12 +150,55 @@ if [[ "$PLATFORM" == linux-x64 && ${NATIVE_MODE:-} != save ]]; then
   grep -F "test result: ok. 1 passed" target/redis-tls-test.log
   # The 50 ms lock must still be held on the second SET. Keep the original
   # deadline and exercise both transports without concurrent store tests.
-  redis_checks() {
-    local lock=redis::tests::values_counters_and_lists_keep_what_they_are_given
+  lock=redis::tests::values_counters_and_lists_keep_what_they_are_given
+  redis_lock() {
     "${redis[@]}" "$@" "${stores[@]}" --exact "$lock" | tee target/redis-lock-test.log
     grep -Fq "test result: ok. 1 passed;" target/redis-lock-test.log
-    "${redis[@]}" "$@" "${stores[@]}" redis:: jobs:: shared:: --skip "$lock"
   }
-  redis_checks
-  redis_checks --tls
+  redis_lock
+  redis_lock --tls
+  redis_checks() {
+    "${redis[@]}" "${stores[@]}" redis:: jobs:: shared:: --skip "$lock"
+    "${redis[@]}" --tls "${stores[@]}" redis:: jobs:: shared:: --skip "$lock"
+    # The identity tests again, with their sessions in Redis.
+    KSCRIPT_TEST_SESSIONS=redis "${redis[@]}" "${stores[@]}" identity:: | tee target/redis-identity-test.log
+    grep -F "test result: ok." target/redis-identity-test.log
+  }
+
+  postgres_checks() {
+    # Accounts and sessions, each store of a test in a schema of its own.
+    "$pgbin/createdb" -h "$pg" -p 54329 -U kscript identity
+    KSCRIPT_TEST_IDENTITY="postgresql://kscript:disposable@127.0.0.1:54329/identity" \
+      "${stores[@]}" identity:: oidc:: | tee target/pg-identity-test.log
+    grep -F "test result: ok." target/pg-identity-test.log
+    "$pgbin/createdb" -h "$pg" -p 54329 -U kscript jobs
+    KSCRIPT_TEST_POSTGRES="postgresql://kscript:disposable@127.0.0.1:54329/jobs" \
+      "${stores[@]}" jobs:: shared::
+    KSCRIPT_TEST_POSTGRES="postgresql://kscript:disposable@localhost:54329/jobs?sslmode=require" \
+      KSCRIPT_TEST_POSTGRES_CA="$pg/ca.pem" \
+      "${stores[@]}" jobs:: shared::
+  }
+
+  mysql_checks() {
+    # The workflow runs a throwaway MariaDB beside the job. One test at a time,
+    # as they share its database.
+    if [[ -n "${KSCRIPT_TEST_MYSQL:-}" ]]; then
+      "${stores[@]}" --ignored --test-threads 1 storage::mysql:: | tee target/mysql-test.log
+      grep -F "test result: ok. 6 passed" target/mysql-test.log
+    fi
+  }
+
+  # One worker per store. Start the two identity suites at opposite ends
+  # of their respective lists and reap every worker before stopping Postgres.
+  postgres_checks &
+  pg_pid=$!
+  redis_checks &
+  redis_pid=$!
+  mysql_checks &
+  mysql_pid=$!
+  status=0
+  for pid in "$pg_pid" "$redis_pid" "$mysql_pid"; do
+    wait "$pid" || status=$?
+  done
+  exit "$status"
 fi

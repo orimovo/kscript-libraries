@@ -36,6 +36,8 @@ export interface Account {
 }
 /// A deleted account: its subject, when it went, and its position in the list.
 export interface Deleted { position: int, subject: string, deletedAt: int }
+/// An account that is new or changed, and where it stands in the feed.
+export interface Change { position: int, account: Account }
 /// A bearer session: user id, secret token and expiry time.
 export interface Session { userId: int, token: string, expiresAt: int }
 /// A named token, given once. `expiresAt` is null when it lasts until somebody revokes it.
@@ -75,3 +77,6 @@ export enum PasswordProblem { short, long, common, repeated, sequence, personal 
 /// `score` goes from 0, guessed at once, to 4. `problems` says why, and is empty when
 /// none was found.
 export interface PasswordStrength { score: int, problems: list<PasswordProblem> }
+/// How `closeAccount` ended.
+export enum Closing { deleted, refused, subscribed, unavailable }
+export interface Closed { outcome: Closing, setCookie: string }

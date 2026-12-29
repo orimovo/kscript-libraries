@@ -21,3 +21,22 @@ fn testRejectsInvalidInput() {
         assert(failure.message == "Expected equal values")
     }
 }
+
+fn testListsAndPatterns() {
+    test.matches("a-1", /[a-z]-[0-9]/)
+    test.length([1, 2], 2)
+    test.has(["a", "b"], "b")
+    test.fails(fn() => test.matches("a-12", /^[a-z]-[0-9]$/), "TestFailure")
+    test.fails(fn() => test.length([], 1), "TestFailure")
+    test.fails(fn() => test.has([1], 2), "TestFailure")
+}
+
+fn refuses() { throw NotFound "no order" }
+
+fn quiet() {}
+
+fn testFailures() {
+    test.fails(refuses, "NotFound")
+    test.fails(fn() => test.fails(quiet, "NotFound"), "TestFailure")
+    test.fails(fn() => test.fails(refuses, "Conflict"), "TestFailure")
+}

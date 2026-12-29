@@ -1581,6 +1581,17 @@ fn readPlain(text: string, operator: string, line: int): list? {
     return row
 }
 
+// What `kscript check` knows about the lines of a graph block, read as data and never called: a rule a line, tried in
+// order. `! words /pattern/` is a mistake and `kind /pattern/` a line of a kind, and a block has one kind. A line that
+// no rule matches is left to `docblock`.
+fn docblockLines(): string => ```text
+! An edge needs a node on each side /\s*(?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|[^\s'"<>():\-\/]+(?:-[^\s'"<>():\->\/]+)*)\s*(?:--|->)\s*(?:\/\/.*)?/
+! Join two nodes with -- or -> /\s*(?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|[^\s'"<>():\-\/]+(?:-[^\s'"<>():\->\/]+)*)\s*(?:=>|<->|<-)\s*(?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|[^\s'"<>():\-\/]+(?:-[^\s'"<>():\->\/]+)*).*/
+! The bracket of the weight is not closed /\s*(?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|[^\s'"<>():\-\/]+(?:-[^\s'"<>():\->\/]+)*)\s*(?:--|->)\s*(?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|[^\s'"<>():\-\/]+(?:-[^\s'"<>():\->\/]+)*)\s*\([^)]*/
+-- /\s*(?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|[^\s'"<>():\-\/]+(?:-[^\s'"<>():\->\/]+)*)\s*--\s*(?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|[^\s'"<>():\-\/]+(?:-[^\s'"<>():\->\/]+)*).*/
+-> /\s*(?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|[^\s'"<>():\-\/]+(?:-[^\s'"<>():\->\/]+)*)\s*->\s*(?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|[^\s'"<>():\-\/]+(?:-[^\s'"<>():\->\/]+)*).*/
+```
+
 /// Reads a graph block. Each line is a node or an edge: `a -- b` goes both ways and `a -> b` one way. An edge may give
 /// a weight in brackets, then named values and flags after a colon: `a -> b (12): toll, lanes 3`.
 /// Malformed text is a GraphError with the number of its line.
@@ -1657,6 +1668,20 @@ export fn docblock(source: string): Graph<any, map> {
         }
     }
     return result
+}
+
+/// The nodes of a graph block and its edges, for a block given to a typed `Graph<Node, Edge>`. The compiler checks
+/// both and hands them to `docblockOf`.
+export fn docblockParts(parsed: Graph<any, map>): list => [parsed.nodes, edges(parsed)]
+
+/// The typed graph of a graph block, from its checked nodes and edges.
+export fn docblockOf<N, E>(parsed: Graph<any, map>, nodes: list<N>, records: list<E>): Graph<N, E> {
+    // An edge type without `weight` would drop the number in brackets, and every route would be costed wrongly.
+    let written = edges(parsed)
+    for at in 0..records.length {
+        if written[at].weight !== 1 and not records[at]->has("weight") { refuse("Edge {at + 1} has a weight, and the edge type has no field weight to hold it") }
+    }
+    return fromRecords(records, nodes, directed: parsed.directed)
 }
 
 // The name of a node or the text of a value as a block has it, in quotes unless it is a plain word.

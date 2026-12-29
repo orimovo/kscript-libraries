@@ -19,3 +19,12 @@ export interface SignOut { location: string, cookies: list<http.Cookie> }
 export interface Notice { status: http.StatusCode, error: string, event: string, subject: string }
 /// The answer to a signed question. `kind` is `data_export` or `subscriptions` when `status` is 200.
 export interface Question { status: http.StatusCode, error: string, kind: string, subject: string }
+/// How a return to `signIn` ended. `exists` means an account has the address:
+/// sign in as before and connect. `refused` means the identity provider does not
+/// vouch for the address. `taken` means its person is connected to another account.
+export enum Arrival { signedIn, connected, declined, expired, failed, exists, refused, taken }
+/// The result of `signIn`. `setCookie` is the session of `kscript/auth`, empty
+/// unless `outcome` is `signedIn`. `returnTo` is always a path on this site.
+export interface SignedIn { outcome: Arrival, returnTo: string, setCookie: string, cookies: list<http.Cookie> }
+/// A connected identity provider.
+export interface Connection { issuer: string, connectedAt: int }

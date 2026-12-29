@@ -54,6 +54,8 @@ struct State {
     discovery: Value,
     keys: Value,
     token: (u16, Value),
+    /// How long the token answer takes.
+    slow: Duration,
     requests: Vec<(String, String)>,
 }
 
@@ -78,6 +80,7 @@ impl Provider {
             }),
             keys: json!({"keys": [signer.jwk()]}),
             token: (200, json!({})),
+            slow: Duration::ZERO,
             requests: vec![],
         }));
         let shared = state.clone();
@@ -110,6 +113,9 @@ impl Provider {
                         }
                     };
                     let path = request.split_whitespace().nth(1).unwrap().to_owned();
+                    if path == "/token" {
+                        std::thread::sleep(shared.lock().unwrap().slow);
+                    }
                     let (status, body) = {
                         let mut state = shared.lock().unwrap();
                         state.requests.push((path.clone(), request.clone()));
@@ -139,8 +145,8 @@ impl Provider {
         }
     }
 
-    fn client(&self) -> (Oidc, Connection) {
-        let db = Connection::open_in_memory().unwrap();
+    fn client(&self) -> (Oidc, Db) {
+        let db = crate::identity::testing::blank();
         let settings: Settings = serde_json::from_value(self.settings()).unwrap();
         (Oidc::open(settings, &db).unwrap(), db)
     }
@@ -156,7 +162,7 @@ impl Provider {
     }
 
     // A client with its own time to finish a sign-in, on a database in use.
-    fn waiting(&self, seconds: i64, db: &Connection) -> Result<Oidc, &'static str> {
+    fn waiting(&self, seconds: i64, db: &Db) -> Result<Oidc, &'static str> {
         let mut settings = self.settings();
         settings["signInSeconds"] = json!(seconds);
         Oidc::open(serde_json::from_value(settings).unwrap(), db)
@@ -198,7 +204,7 @@ impl Provider {
     }
 }
 
-fn call(client: &mut Oidc, db: &mut Connection, fields: &[&str]) -> Reply {
+fn call(client: &mut Oidc, db: &mut Db, fields: &[&str]) -> Reply {
     let fields: Vec<String> = fields.iter().map(|s| (*s).to_owned()).collect();
     client.call(&fields, db)
 }
@@ -210,7 +216,7 @@ struct Started {
     challenge: String,
 }
 
-fn start(client: &mut Oidc, db: &mut Connection, return_to: &str) -> Started {
+fn start(client: &mut Oidc, db: &mut Db, return_to: &str) -> Started {
     let reply = call(client, db, &["oidc.begin", return_to]).unwrap();
     let url = Url::parse(&reply[2]).unwrap();
     let query = |name: &str| {
@@ -231,12 +237,12 @@ fn start(client: &mut Oidc, db: &mut Connection, return_to: &str) -> Started {
     }
 }
 
-fn finish(client: &mut Oidc, db: &mut Connection, started: &Started) -> Vec<String> {
+fn finish(client: &mut Oidc, db: &mut Db, started: &Started) -> Vec<String> {
     let fields = ["oidc.finish", &started.secret, &started.state, "code-1", ""];
     call(client, db, &fields).unwrap()
 }
 
-fn sign_in(provider: &Provider, client: &mut Oidc, db: &mut Connection) -> String {
+fn sign_in(provider: &Provider, client: &mut Oidc, db: &mut Db) -> String {
     let started = start(client, db, "/account?tab=1");
     let claims = provider.id_claims(&started.nonce);
     provider.answer(200, &provider.signer.token("JWT", &claims));
@@ -510,7 +516,7 @@ fn bad_notices_are_refused() {
     let (mut client, mut db) = provider.client();
     let session = sign_in(&provider, &mut client, &mut db);
     let other = Signer::new("one");
-    let send = |client: &mut Oidc, db: &mut Connection, token: &str| {
+    let send = |client: &mut Oidc, db: &mut Db, token: &str| {
         call(client, db, &["oidc.notice", token]).unwrap_err()
     };
     for (name, value, code) in [
@@ -687,7 +693,7 @@ fn keys_and_issuers_outside_the_rules_are_refused() {
         jwk[name] = json!(value);
         assert!(key(&jwk).is_none(), "{name}");
     }
-    let db = Connection::open_in_memory().unwrap();
+    let db = crate::identity::testing::blank();
     for issuer in ["http://account.example.org", "https://account.example.org/"] {
         let settings: Settings = serde_json::from_value(json!({
             "issuer": issuer, "clientId": "site", "clientSecret": "fixture",
@@ -711,7 +717,7 @@ fn a_connection_closed_between_calls_does_not_fail_the_sign_in() {
     assert_eq!(finish(&mut client, &mut db, &started)[0], "signed_in");
 }
 
-fn pending_seconds(db: &Connection) -> i64 {
+fn pending_seconds(db: &Db) -> i64 {
     db.query_row(
         "SELECT expires_at - started FROM oidc_logins ORDER BY rowid DESC LIMIT 1",
         [],
@@ -768,7 +774,7 @@ fn a_deletion_is_remembered_for_the_longest_sign_in() {
 
 // Step-up sign-in: `prompt` and `maxAge` on begin, `auth_time` on finish.
 
-fn start_step(client: &mut Oidc, db: &mut Connection, prompt: &str, max_age: &str) -> Started {
+fn start_step(client: &mut Oidc, db: &mut Db, prompt: &str, max_age: &str) -> Started {
     let reply = call(client, db, &["oidc.begin", "/", prompt, max_age]).unwrap();
     let url = Url::parse(&reply[2]).unwrap();
     let query = |name: &str| {
@@ -792,7 +798,7 @@ fn start_step(client: &mut Oidc, db: &mut Connection, prompt: &str, max_age: &st
     }
 }
 
-fn sessions(db: &Connection) -> i64 {
+fn sessions(db: &Db) -> i64 {
     db.query_row("SELECT count(*) FROM oidc_sessions", [], |r| r.get(0))
         .unwrap()
 }
@@ -1005,9 +1011,13 @@ fn a_step_up_keeps_the_subject_and_the_other_checks() {
 
 #[test]
 fn pending_sign_ins_from_an_older_store_gain_the_step_up_columns() {
+    // Only a file has upgrades.
+    if crate::identity::testing::server().is_some() {
+        return;
+    }
     let provider = Provider::start();
-    let db = Connection::open_in_memory().unwrap();
-    db.execute_batch(
+    let db = crate::identity::testing::blank();
+    db.batch(
         "CREATE TABLE oidc_logins (
             digest TEXT PRIMARY KEY, state TEXT NOT NULL, nonce TEXT NOT NULL,
             verifier TEXT NOT NULL, return_to TEXT NOT NULL, expires_at INTEGER NOT NULL
@@ -1033,9 +1043,13 @@ fn pending_sign_ins_from_an_older_store_gain_the_step_up_columns() {
 
 #[test]
 fn a_store_that_stopped_between_the_two_additions_is_repaired() {
+    // Only a file has upgrades.
+    if crate::identity::testing::server().is_some() {
+        return;
+    }
     let provider = Provider::start();
-    let db = Connection::open_in_memory().unwrap();
-    db.execute_batch(
+    let db = crate::identity::testing::blank();
+    db.batch(
         "CREATE TABLE oidc_logins (
             digest TEXT PRIMARY KEY, state TEXT NOT NULL, nonce TEXT NOT NULL,
             verifier TEXT NOT NULL, return_to TEXT NOT NULL, expires_at INTEGER NOT NULL,
@@ -1052,14 +1066,14 @@ fn a_store_that_stopped_between_the_two_additions_is_repaired() {
     let max_age = db.query_row("SELECT max_age FROM oidc_logins", [], |r| {
         r.get::<_, Option<i64>>(0)
     });
-    assert!(matches!(max_age, Err(rusqlite::Error::QueryReturnedNoRows)));
+    assert!(matches!(max_age, Err(crate::identity::db::Error::NoRows)));
 }
 
 #[test]
 fn a_sign_in_carries_the_named_claims_the_hints_and_why_it_failed() {
     let provider = Provider::start();
     let db_and_client = |claims: Value| {
-        let db = Connection::open_in_memory().unwrap();
+        let db = crate::identity::testing::blank();
         let settings: Settings = serde_json::from_value(json!({
             "issuer": provider.issuer,
             "clientId": "site",
@@ -1118,7 +1132,7 @@ fn a_sign_in_carries_the_named_claims_the_hints_and_why_it_failed() {
 #[test]
 fn a_claim_that_the_application_cannot_read_is_left_out() {
     let provider = Provider::start();
-    let mut db = Connection::open_in_memory().unwrap();
+    let mut db = crate::identity::testing::blank();
     let settings: Settings = serde_json::from_value(json!({
         "issuer": provider.issuer,
         "clientId": "site",
@@ -1148,7 +1162,7 @@ fn a_claim_that_the_application_cannot_read_is_left_out() {
 #[test]
 fn the_kept_claims_stay_within_the_documented_bytes_as_they_are_written() {
     let provider = Provider::start();
-    let mut db = Connection::open_in_memory().unwrap();
+    let mut db = crate::identity::testing::blank();
     let names: Vec<String> = (10..26).map(|number| format!("claim{number}")).collect();
     let settings: Settings = serde_json::from_value(json!({
         "issuer": provider.issuer,
@@ -1173,3 +1187,6 @@ fn the_kept_claims_stay_within_the_documented_bytes_as_they_are_written() {
     let kept: Value = serde_json::from_str(&reply[8]).unwrap();
     assert!(!kept.as_object().unwrap().is_empty());
 }
+
+#[path = "outside_service.rs"]
+mod outside;

@@ -23,9 +23,9 @@ The process has no public listener. It adds a pipe round trip and a process per 
 
 ## Install a provider
 
-Choose the matching `kscript-services-{linux,macos,windows}-{x64,arm64}` asset from the [catalogue release](https://github.com/orimovo/kscript-libraries/releases). Windows executables end in `.exe`. Verify the file against the release checksum and use the [pinned verifier](../registry/README.md) for signed catalogues. Store it in a private, administrator-controlled directory. On Unix grant the owner execute permission. Keep configuration, executable and databases outside script write grants. On Windows restrict their ACLs to the service account and administrators.
+Choose the matching `kscript-services-{linux,macos,windows}-{x64,arm64}` asset from the [catalogue release](https://github.com/orimovo/kscript-libraries/releases). Windows executables end in `.exe`. Verify the file against the release checksum and use the [pinned verifier](../registry/README.md) for signed catalogues. Store it in a private, administrator-controlled directory. On Unix grant the owner execute permission. Keep configuration, executable and databases outside script write grants. On Windows restrict their ACLs to the service account and administrators. `new-key` does that for the key it writes, and the service says at start when others can read a key of `oidcProvider`.
 
-Create `kscript-services.json` alongside that executable. Use a private directory, mode 0700 on Unix, and a regular file, mode 0600. Keep the database files private and separate. Start with an empty JSON object and add only what this app needs. A notebook configuration might contain these paths.
+Create `kscript-services.json` alongside that executable. Use a private directory, mode 0700 on Unix, and a regular file, mode 0600. Keep the database files private and separate. Start with an empty JSON object and add only what this app needs. From 0.1.0-rc.53 a program is told `settings_missing` when the file is not there, and on Unix `settings_open` when others can open it. `kscript-services check` says `configuration` or `permissions` for the same. A server that runs picks the file up once it is there and closed to others: the one request that finds it fails, and the next is served. A notebook configuration might contain these paths.
 
 ```json
 {
@@ -37,11 +37,11 @@ Create `kscript-services.json` alongside that executable. Use a private director
 
 | Property | Authority |
 | --- | --- |
-| `database` | [SQL](../libraries/kscript-sql/README.md) and [typed models](../libraries/kscript-orm/README.md) for a private SQLite file or PostgreSQL role |
+| `database` | [SQL](../libraries/kscript-sql/README.md) and [typed models](../libraries/kscript-orm/README.md) for a private SQLite file or PostgreSQL role. [MySQL and MariaDB](../libraries/kscript-sql/README.md#mysql-and-mariadb) take statements, migrations, `kscript db` and typed models |
 | `databaseCa` | Certificate authority for [PostgreSQL over TLS](../libraries/kscript-sql/README.md), required for any host other than loopback, or a `privateNetwork` |
 | `logDatabaseErrors` | Set to true to write [what the database said](#see-what-the-database-said) to a file. Off by default. ⚠️ Rows and values can appear in it |
-| `databasePasswordFile`, `jobsPasswordFile`, `redisPasswordFile` | The [file with the password](#a-password-in-a-file) of that address. In `shared` it is `passwordFile` |
-| `identity` | [Accounts and sessions](../libraries/kscript-auth/README.md) in their own SQLite file |
+| `databasePasswordFile`, `identityPasswordFile`, `jobsPasswordFile`, `redisPasswordFile` | The [file with the password](#a-password-in-a-file) of that address. In `shared` it is `passwordFile` |
+| `identity` | [Accounts and sessions](../libraries/kscript-auth/README.md) in their own SQLite file, or in [PostgreSQL](#keep-accounts-in-postgresql) |
 | `authThrottle` | Optional [password attempt limits](#limit-password-attempts) shared by all workers using the same `identity` database |
 | `recoveryOutbox` | Optional private directory for [one-time password recovery messages](../examples/browser-auth/README.md). Requires `identity`. Grant access to the trusted sender only and keep the directory outside application file grants. |
 | `mail` | [Mail servers, senders and limits](#send-mail). Without it no mail leaves the machine |
@@ -52,7 +52,7 @@ Create `kscript-services.json` alongside that executable. Use a private director
 | `codes` | How long each mailed code works, in seconds |
 | `passwordMinimum` | A [shorter password minimum](#a-shorter-password-minimum), 8 to 15. Requires `identity` |
 | `passkeys` | [Sign-in with a passkey](#passkeys). Requires `identity` |
-| `sessions` | `{"seconds": 86400, "idleSeconds": 7200}`: the longest a sign-in lasts, and the longest it may stay quiet, whatever the program asks for. It only shortens. Requires `identity` |
+| `sessions` | `{"seconds": 86400, "idleSeconds": 7200}`: the longest a sign-in lasts, and the longest it may stay quiet, whatever the program asks for. It only shortens: sessions that are open stay as they are. `idleSeconds` is for browser sessions, not the tokens of `auth.login`. Requires `identity` |
 | `tokens` | The [longest life of a named token](#limit-how-long-tokens-last). Requires `identity` |
 | `accounts` | [Powers over every account](#give-an-application-powers-over-accounts) for one application. Requires `identity` |
 | `oidc` | [Sign-in with an OpenID Connect provider](#sign-in-with-openid-connect). Requires `identity` |
@@ -61,7 +61,7 @@ Create `kscript-services.json` alongside that executable. Use a private director
 | `shared` | [Cache, locks and limits](#share-state-between-workers) shared by all workers, in its own SQLite file, in PostgreSQL or in Redis |
 | `redis` | [Values, counters and lists](../libraries/kscript-redis/README.md) in Redis or Valkey. With `"scripts": true` also [scripts of your own](../libraries/kscript-redis/README.md#scripts-of-your-own), which reach every key. Then every script the program or any package with a service grant sends runs, also one built at run time |
 | `databases`, `redisNamed`, `jobsNamed` | [Further connections by name](#further-connections) |
-| `privateNetwork` | Set to true to allow Redis and PostgreSQL without TLS on private addresses as well as this machine, such as on a container network |
+| `privateNetwork` | Set to true to allow Redis, PostgreSQL, MySQL and MariaDB without TLS on private addresses as well as this machine, such as on a container network. From 0.1.0-rc.46 a name in `origins` or a bucket’s `origin` may also be asked over plain HTTP, when it resolves to such addresses only. ⚠️ Anybody on that network can read what is sent. To ask a server that these rules refuse, the application, not this file, names the bucket or the exact origin in [`allowPlainHttp`](https://github.com/orimovo/kscript-lang/blob/main/docs/security.md#optional-service-processes) of its `kscript.json`. It takes a KScript release later than 0.18.0 |
 | `origins` | Array of exact [HTTP client origins](../libraries/kscript-client/README.md) |
 | `anyPublicOrigin` | Set to true to let `kscript/client` call [any public HTTPS address](#call-any-public-address). Off by default |
 | `proxy` | [Proxy](#send-requests-through-a-proxy) of `kscript/client`, with `proxyAuthFile` or `proxyAuthEnv` for its sign-in |
@@ -72,7 +72,7 @@ The service rejects unknown configuration fields, disabled operations and SQLite
 
 ## Further connections
 
-A program reaches them by name only. Every address stands here, never in a program.
+A program reaches them by name only. Every address stands here, never in a program. A further database also has to be [listed by the application](../libraries/kscript-sql/README.md#another-database).
 
 ```json
 {
@@ -92,6 +92,29 @@ A program reaches them by name only. Every address stands here, never in a progr
 | ⚠️ A server that is down | Every PostgreSQL database and job store is connected when the first request arrives, after at most 10 seconds for one that never answers. One that cannot be reached stops the whole service from starting, and one that hangs a connection later ends it. Redis servers are connected at first use. From 0.1.0-rc.38 the start log of a site does not wait for them |
 | A name that is not here | The call fails, and nothing goes to the main connection |
 | ⚠️ Transactions | `->atomic()` and `parallel` do not work on a named database. Both are refused |
+
+## An address from a variable
+
+A platform hands an address over in a variable, such as `DATABASE_URL`. The settings name it, and `passVariables` lets it reach the service. Nothing is picked up by itself.
+
+```json
+{
+  "database": { "variable": "DATABASE_URL" },
+  "redis": { "variable": "REDIS_URL" },
+  "jobs": { "variable": "REDIS_URL" },
+  "shared": { "url": { "variable": "REDIS_URL" } },
+  "passVariables": ["DATABASE_URL", "REDIS_URL"]
+}
+```
+
+| Setting | The variable holds |
+| --- | --- |
+| `database`, `databases` | `postgresql://`, `postgres://`, `mysql://` or `mariadb://` |
+| `identity` | `postgresql://` or `postgres://` |
+| `redis`, `redisNamed`, `identitySessions` | `redis://`, `rediss://`, `valkey://` or `valkeys://` |
+| `jobs`, `jobsNamed`, `shared.url` | One of PostgreSQL or Redis |
+
+The value follows the rules of a written address: TLS, `privateNetwork`, password files, and no two settings on one database. A variable that `passVariables` does not list, that is missing or that holds anything else, such as a file path, stops the service. `redis` can have `ca`, `name` and `scripts` beside `variable`. Needs a compiler that [passes variables](https://github.com/orimovo/kscript-lang/blob/main/docs/security.md#variables-that-a-provider-gets). Test: [the address rules](src/address.rs).
 
 ## A password in a file
 
@@ -150,6 +173,7 @@ Starting with `kscript-services` 0.1.0-rc.11, the provider can act as a relying 
 | `signInSeconds` | How long a person has to finish a sign-in at the provider, 60 to 3600, default 600. From 0.1.0-rc.41. Update all workers together before raising it, so that no account deletion is missed |
 | `browserOrigins` | Extra origins allowed for the authorization and logout pages. Token and key requests never leave the issuer's origin |
 | `claims` | Up to 16 further claims of the ID token that the application may read, such as `["picture", "groups"]`. Not `email`. From 0.1.0-rc.37 |
+| `accounts` | `true` lets a sign-in end in [the session of an account](../libraries/kscript-oidc/README.md#one-sign-in-with-kscriptauth): it can then make accounts, for verified addresses. Off by default. From 0.1.0-rc.47. Update all workers first |
 
 - Starting with `kscript-services` 0.1.0-rc.13, `oidc.begin` takes `prompt` (`login` or empty) and `maxAge` (0 to 2592000 or empty). They are stored with the pending sign-in, sent as `prompt` and `max_age`, and make the callback require a sound `auth_time`. `finish` returns it as an eighth value, empty when absent. Pending sign-ins from an older store gain the two columns on open. See the [step-up rules](../libraries/kscript-oidc/README.md#step-up-sign-in). Tests: `cargo test --locked --manifest-path services/Cargo.toml oidc` and `python3 -B tests/oidc.py KSCRIPT SERVICE`.
 - Sessions live in the identity database. Only digests of session and login secrets are stored.
@@ -364,7 +388,7 @@ From 0.1.0-rc.33 the provider signs requests to an S3-compatible server for [ksc
 
 | Setting | Meaning |
 | --- | --- |
-| `origin` | HTTPS, or plain HTTP to a numeric address of this machine. It does not need to be in `origins` |
+| `origin` | HTTPS, or plain HTTP to a numeric address of this machine, or to a name on a `privateNetwork`. It does not need to be in `origins` |
 | `bucket` | The one bucket of this entry |
 | `region` | Default `us-east-1`. `auto` for Cloudflare R2 |
 | `keyId` | The access key id |
@@ -479,13 +503,69 @@ Put the digest in the provider's configuration. Leave out every power that the a
 | `manage` | Create, change and delete accounts, set passwords, end sessions, list and end named tokens |
 | `import` | Bring in accounts with an Argon2id hash |
 
-`fields` names what the application sees of an account: `email`, `name`, `facts`, `createdAt`, `updatedAt` and `verifiedAt`. The number and the subject are always given. **Left out, it names none.** From 0.1.0-rc.42; before that a key saw every field. Without `email`, `findAddress` is refused.
+`fields` names what the application sees of an account: `email`, `name`, `facts`, `createdAt`, `updatedAt` and `verifiedAt`, and `passkeys` for the names and times of its passkeys (from 0.1.0-rc.47). The number and the subject are always given. **Left out, it names none.** From 0.1.0-rc.42; before that a key saw every field. Without `email`, `findAddress` is refused.
 
 `fields` limits what the key reads. It does not limit what `signIn` or `manage` can do: an application with either can act as a person, and a signed-in person sees their whole account. Give those powers only to an application that may see everything. A key with `manage` or `import` can also learn whether an address has an account, because making a second one answers `duplicate`.
 
 Update all workers before you rely on `deleted`: an older one deletes without recording it.
 
 ⚠️ Keep `accounts.key` in a private folder, mode 0600, and give the application that folder with `--read`. An imported package can send frames to the provider, but it cannot read the file. To replace the key, change the digest and restart.
+
+## Keep accounts in PostgreSQL
+
+From 0.1.0-rc.45 `identity` can be a PostgreSQL address, so that several servers have the same accounts, sessions, tokens and passkeys. No program changes.
+
+```json
+{
+  "identity": "postgresql://shop_accounts@db.example.org/shop",
+  "identityPasswordFile": "/srv/shop/secrets/accounts.password",
+  "identityCa": "/srv/shop/certs/db.pem"
+}
+```
+
+| Setting | Meaning |
+| --- | --- |
+| `identityPasswordFile` | The [file with the password](#a-password-in-a-file) |
+| `identityCa` | The certificate authority of the server. Required for any host other than loopback, or a `privateNetwork` |
+| `identityName` | Keeps the accounts of several sites apart in one database, up to 32 letters, digits and `-`. The schema is `kscript_identity` or `kscript_identity_NAME` |
+
+On the first open the provider makes that schema and its tables, and the `citext` extension if the database has none, so that an address is found in any letter case. The role needs the right to create them, or somebody makes them first. Give it a role of its own: the provider refuses the address of `database`, and application SQL must have no rights on the schema.
+
+| Case | What to expect |
+| --- | --- |
+| Accounts in a file | Not moved. The server starts empty. [Import](#give-an-application-powers-over-accounts) the accounts with their hashes. Sessions and tokens do not come along |
+| Writes | One at a time across all servers, as in a file. A write that waits 3 seconds for its turn fails |
+| Clocks | Sessions and codes end by the clock of the database. A guest's form and a passkey challenge end by the clock of the server that made them, so keep the servers' clocks in step |
+| Mail | Each server has its own `recoveryOutbox` and sends what it wrote |
+| A deleted account | Its rows are gone, but PostgreSQL keeps old bytes in its files and journal until its own cleanup, and in backups |
+| A NUL character | A session value or name with one is refused. A file keeps it |
+| Guests' stored values of [`kscript/session`](../libraries/kscript-session/README.md) | Stay in `visits`, a file of each server |
+
+Tests: `KSCRIPT_TEST_IDENTITY=postgresql://… cargo test --locked --manifest-path services/Cargo.toml identity` runs the identity tests on a disposable database, and the same with `oidc`.
+
+## Keep sessions in Redis
+
+From 0.1.0-rc.47 browser sessions, the values kept in them and the sessions of `auth.login` can live in Redis or Valkey, while accounts stay in `identity`, a file or PostgreSQL. Named tokens, codes, passkeys and OpenID Connect sessions stay in `identity`.
+
+```json
+{
+  "identity": "postgresql://shop_accounts@db.example.org/shop",
+  "identitySessions": "rediss://shop_sessions@redis.example.org:6380",
+  "identitySessionsPasswordFile": "/srv/shop/secrets/sessions.password"
+}
+```
+
+| Setting | Meaning |
+| --- | --- |
+| `identitySessions` | The [address](../libraries/kscript-redis/README.md#address) of the server, with the [rules](#redis-or-valkey) of a queue there: TLS, version and no eviction of every key |
+| `identitySessionsCa`, `identitySessionsPasswordFile` | Its certificate authority and the [file with the password](#a-password-in-a-file) |
+| `identityName` | Also keeps the sessions of several sites apart on one server. Give each site its own: without one they share the room for 65,536 guests with values |
+
+Each use of a session still reads its account from `identity`. So a new password, a deleted account and [`accounts->signOut`](../libraries/kscript-auth/README.md#reach-every-account) end every session even when Redis cannot be reached then. `browserLogout(..., everywhere: true)` needs the session that asks, so it fails while Redis is down, as every use of a session does. A server that restarts without its data signs everybody out. After a failover a session that was signed out on its own can come back until it ends.
+
+⚠️ Turning it on signs browsers and `auth.login` out: the sessions in the store are deleted. Update every server before you turn it on: an older one that changes a password does not end the sessions in Redis. Everything is below `{kscript_sessions}:`, which `kscript/redis` cannot open. Give it a user of its own, as in [rights on a server](#rights-on-a-redis-server). A script of the application reaches every key of its user, so with `"redis": {"scripts": true}` the provider refuses the same server.
+
+Tests: `KSCRIPT_TEST_SESSIONS=redis python3 -B tests/redis_server.py cargo test --locked --manifest-path services/Cargo.toml identity`.
 
 ## Upgrade an identity file
 
@@ -507,11 +587,12 @@ Update the provider before `kscript/auth` 0.1.0-rc.10. The new library throws wi
 
 ## Reads marked by the host
 
-A frame may start with the field `read` (from 0.1.0-rc.15). The mark asks the provider to refuse writes. A script can send it too, so it is not trusted and grants nothing.
+A frame may start with the field `read` (from 0.1.0-rc.15). The mark asks the provider to refuse writes. It is not trusted and grants nothing. A KScript after 0.19.0 refuses a program that writes it.
 
 | Marked operation | Check |
 | --- | --- |
 | `sql.query` | One SELECT. PostgreSQL runs it in a `READ ONLY` transaction that is always rolled back. SQLite runs it only if the prepared statement is read-only, with a fixed function list |
+| `sql.on`, a name, `sql.query` | The same, on that [further database](#further-connections). No other operation behind `sql.on` |
 | `http.request` or `http.requestBytes` with `GET` or `HEAD` | The usual origin, header and size checks. A method override header such as `X-HTTP-Method-Override` is `read_only` |
 | Anything else, including a second mark | `read_only`, before any store or connection is used |
 

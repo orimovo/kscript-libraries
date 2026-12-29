@@ -7,6 +7,11 @@ set -euo pipefail
 source tools/test_list.sh
 cli=$1
 service=$2
+# A MariaDB and a MySQL that one part has beside it. Only the runs at the end
+# use them, so that no other test shares their databases.
+mysql=${KSCRIPT_TEST_MYSQL:-}
+mysql84=${KSCRIPT_TEST_MYSQL84:-}
+unset KSCRIPT_TEST_MYSQL KSCRIPT_TEST_MYSQL84
 if [[ -z "${KSCRIPT_SERVICE_LIST:-}" ]]; then
   chmod 700 "$service"
 fi
@@ -26,6 +31,8 @@ python3 -B providers/kscript-server/tests/stack.py "$cli"
 images=0
 if [[ -n "${KSCRIPT_SERVICE_LIST:-}" ]] || command -v docker > /dev/null; then
   python3 -B tests/real_images.py "$cli" "$service" || images=$?
+else
+  echo "::warning title=Skipped test::tests/real_images.py needs Docker" >&2
 fi
 python3 -B tests/deploy_steps.py "$cli"
 python3 -B tests/destinations.py "$cli"
@@ -75,7 +82,7 @@ python3 -B tests/service_reads.py "$cli" "$service"
 # With a Redis server of its own beside the file and PostgreSQL.
 redis=(python3 -B tests/redis_server.py python3 -B)
 python3 -B tests/redis.py "$cli" "$service"
-for entry in relations many where targets everyday model tables plans atomic changes stamps queries fields checked search fake dates email hooks native; do
+for entry in relations many where targets everyday model tables plans atomic changes stamps queries fields checked search fake dates email hooks native compared hashed; do
   python3 -B tests/storage.py "$cli" "$service" --entry "storage-$entry.test.kscript"
 done
 python3 -B tests/storage.py "$cli" "$service" --entry storage-claim.test.kscript --nested-loops
@@ -86,12 +93,14 @@ python3 -B tests/orm_queries.py "$cli" "$service"
 if [[ -n "${KSCRIPT_SERVICE_LIST:-}" ]] || command -v docker > /dev/null; then
   python3 -B tests/search_server.py "$cli" "$service" --real
 else
+  echo "::warning title=Skipped test::the real image part of tests/search_server.py needs Docker" >&2
   python3 -B tests/search_server.py "$cli" "$service"
 fi
 python3 -B tests/form_asks.py "$cli" "$service"
 python3 -B tests/migration.py "$cli" "$service"
 python3 -B tests/database_command.py "$cli" "$service"
 python3 -B tests/named_database.py "$cli" "$service"
+python3 -B tests/named_model.py "$cli" "$service"
 postgres=$KSCRIPT_TEST_POSTGRES
 unset KSCRIPT_TEST_POSTGRES
 # Each generator has a temporary home. Only make_files uses our PostgreSQL
@@ -132,6 +141,8 @@ python3 -B tests/passkeys.py "$cli" "$service"
 python3 -B tests/make_auth.py "$cli" "$service"
 python3 -B tests/visits.py "$cli" "$service"
 python3 -B tests/oidc.py "$cli" "$service"
+python3 -B tests/oidc_provider.py "$cli" "$service"
+python3 -B tests/oidc_provider_denied.py "$cli" "$service"
 python3 -B tests/portable.py "$cli"
 python3 -B tests/openapi.py "$cli" "$service"
 python3 -B tests/client_files.py "$cli" "$service"
@@ -186,4 +197,7 @@ python3 -B tests/board.py "$cli" "$service"
 if ! parallel_part queues; then readme_examples; fi
 python3 -B tests/delivery.py "$cli" "$service"
 python3 -B tests/window.py "$cli" "$service"
+if [[ -n "${mysql:-}${mysql84:-}" ]]; then
+  KSCRIPT_TEST_MYSQL="${mysql:-}" KSCRIPT_TEST_MYSQL84="${mysql84:-}" command bash tools/test_servers.sh "$cli" "$service"
+fi
 exit "$images"

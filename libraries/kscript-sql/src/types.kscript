@@ -1,7 +1,7 @@
 /// Migration version, 1 to 256.
 export type Version with [int] { min: 1, max: 256 }
-/// Supported databases: sqlite or postgres.
-export type Dialect with [string] { oneOf: ["sqlite", "postgres"] }
+/// Supported databases: sqlite, postgres, or mysql, which MariaDB is too.
+export type Dialect with [string] { oneOf: ["sqlite", "postgres", "mysql"] }
 
 /// Query result: success flag, failure code and rows.
 export interface Rows { ok: bool, code: string, rows: list }

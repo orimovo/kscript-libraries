@@ -1,3 +1,5 @@
+mod rtl;
+
 use eframe::egui::{
     self, Key, Modifiers, PointerButton, Pos2, Vec2, accesskit::Role, text_edit::TextEditState,
 };

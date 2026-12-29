@@ -285,5 +285,21 @@ assert(slugs(sql.query("SELECT slug FROM pages WHERE slug IN ($1)", params: [num
 assert(slugs(sql.query("SELECT slug FROM pages WHERE slug IN ($1)", params: [numbered(257)])) == "sql_bind")
 assert(sql.execute("DELETE FROM pages WHERE slug IN ($1)", params: [["list-a", "list-b", "list-c"]]).affected == 3)
 
+// Another case, an accent or a space at the end is another owner, on every database.
+fn mayPin(who: string, note: int): bool {
+    let made = Pin->ownedBy(who)->create(note_id: note) catch Validation => return false
+    return true
+}
+for near in ["BOB", "b\u00f3b", "bob "] {
+    let close = Note->ownedBy(near)
+    assert(close->count() == 0 and close->find(theirs.id) == null)
+    assert(close->where(.id > 0)->updateAll(text: "taken") == 0 and not close->delete(theirs.id))
+    assert(not mayPin(near, theirs.id))
+}
+assert(mayPin("bob", theirs.id) and other->find(theirs.id)?.text == "theirs")
+// And so is a token that a request brings.
+for near in ["theirs ", "THEIRS", "th\u00e9irs"] { assert(other->where(text: near)->count() == 0) }
+assert(other->where(text: "theirs")->count() == 1)
+
 assert(sql.rollback(migration.plan(plan, sql.dialect())).ok)
 echo "storage passed"

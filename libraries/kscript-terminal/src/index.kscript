@@ -12,7 +12,9 @@ export enum Colour { black, red, green, yellow, blue, magenta, cyan, white, grey
 // Every control character but the tab and the new line. A terminal reads the
 // second line of them as commands too.
 fn controls(): string => "\u{0} \u{1} \u{2} \u{3} \u{4} \u{5} \u{6} \u{7} \u{8} \u{b} \u{c} \u{d} \u{e} \u{f} \u{10} \u{11} \u{12} \u{13} \u{14} \u{15} \u{16} \u{17} \u{18} \u{19} \u{1a} \u{1b} \u{1c} \u{1d} \u{1e} \u{1f} \u{7f}" +
-    " \u{80} \u{81} \u{82} \u{83} \u{84} \u{85} \u{86} \u{87} \u{88} \u{89} \u{8a} \u{8b} \u{8c} \u{8d} \u{8e} \u{8f} \u{90} \u{91} \u{92} \u{93} \u{94} \u{95} \u{96} \u{97} \u{98} \u{99} \u{9a} \u{9b} \u{9c} \u{9d} \u{9e} \u{9f}"
+    " \u{80} \u{81} \u{82} \u{83} \u{84} \u{85} \u{86} \u{87} \u{88} \u{89} \u{8a} \u{8b} \u{8c} \u{8d} \u{8e} \u{8f} \u{90} \u{91} \u{92} \u{93} \u{94} \u{95} \u{96} \u{97} \u{98} \u{99} \u{9a} \u{9b} \u{9c} \u{9d} \u{9e} \u{9f}" +
+    // Marks that turn the direction of text, so that it reads as something else.
+    " \u{202a} \u{202b} \u{202c} \u{202d} \u{202e} \u{2066} \u{2067} \u{2068} \u{2069}"
 
 fn clean(value: string): string {
     var kept = value
@@ -102,8 +104,38 @@ export fn interactive(): bool {
     return to.input and (to.output or to.error)
 }
 
+/// Waits for a key, after the question, and gives what it typed: a character,
+/// or `enter`, `tab`, `escape`, `backspace`, `up`, `down`, `left` or `right`.
+/// "" for a key with neither. Null when standard input is no terminal: what
+/// comes through a pipe is not read. It is a question as `ask` is: a package
+/// needs the same right for it.
+export fn key(question: string = ""): string? {
+    let pressed: string? = hostAskKey(clean(question))
+    return pressed
+}
+
 /// How many characters fit on a line. 80 when that is not known.
 export fn width(): int => screen().width ?? 80
+
+/// Shows how far a job is. Start with `done: 0`, then call it again as the job
+/// goes on: a terminal draws the same line again, so print nothing in between.
+/// A file or a pipe gets one line, when `done` reaches `total`.
+export fn progress(done: int, total: int, label: string = "") {
+    let to = screen()
+    let all = total->max(1)
+    let shown = done->max(0)->min(all)
+    if not to.output and shown < all => return
+    // A huge total is counted in larger steps, so that the sums below fit.
+    let step = all->divFloor(1000000)->max(1)
+    let part = shown->divFloor(step)
+    let whole = all->divFloor(step)
+    let filled = (part * 20)->divFloor(whole)
+    let percent = (part * 100)->divFloor(whole)
+    var line = "[" + "#"->repeat(filled) + "-"->repeat(20 - filled) + "] {percent}%"
+    if label != "" { line = line + " " + clean(label)->replace("\n", " ") }
+    let back = to.output and done > 0 ? "\u{1b}[1A\u{1b}[2K" : ""
+    echo back + line->slice(0, (to.width ?? 80) - 1)
+}
 
 /// There is no answer: what the script reads has ended, or 100 answers in a
 /// row did not fit.

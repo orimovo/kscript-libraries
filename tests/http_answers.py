@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 
 from web import SOURCE, listening, send
 
@@ -307,6 +308,10 @@ def run(kscript, root):
             sign_in(address)
             limits(address)
             assert server.poll() is None
+            # A line can reach the pipe after its answer. Wait for the last one before the server stops.
+            until = time.monotonic() + 10
+            while developing and b"bodyLimit" not in b"".join(lines) and time.monotonic() < until:
+                time.sleep(0.05)
             server.kill()
             reader.join(timeout=30)
             log = b"".join(lines).decode()

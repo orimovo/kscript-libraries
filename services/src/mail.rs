@@ -301,8 +301,17 @@ impl Mail {
                 let after = bound(after, 0, i64::MAX)?;
                 store::next(self.db()?, which, address, after)
             }
-            // type, code, place, message
-            ("mail.report", [kind, code, place, message]) => {
+            // type, code, place, message, and how long the first answer may
+            // take in milliseconds
+            ("mail.report", [kind, code, place, message, rest @ ..]) if rest.len() <= 1 => {
+                let longest = crate::tasks::LONGEST_WAIT;
+                let first = match rest.first() {
+                    Some(millis) => {
+                        let millis = bound(millis, 0, longest.as_millis() as i64)?;
+                        Duration::from_millis(millis as u64)
+                    }
+                    None => longest,
+                };
                 let Some(errors) = &office.errors else {
                     return Ok(vec!["off".into()]);
                 };
@@ -311,12 +320,26 @@ impl Mail {
                     let note = errors.letter(&office.senders, &[report.alone()])?;
                     return Ok(shown(&note));
                 }
-                reports::add(self.db()?, &report)?;
+                let every = errors.every_seconds();
+                let groups = reports::add_and_claim(self.db()?, &report, every)?;
+                // Counted, and goes with the next letter. No task for nothing:
+                // a burst would take every slot that other mail needs.
+                if groups.is_empty() {
+                    return Ok(vec!["reported".into()]);
+                }
                 // Long enough for a program that ends with this failure, and
                 // short enough for a page that shows it.
-                tasks.start(Duration::from_secs(30), move |stop| {
-                    reports::pass(&office, stop).map(|()| vec!["reported".into()])
-                })
+                let started = tasks.start_waiting(Duration::from_secs(30), first, move |stop| {
+                    reports::deliver(&office, &groups, stop).map(|()| vec!["reported".into()])
+                });
+                match started {
+                    // The failure is stored, and a later pass sends it.
+                    Err("busy") => {
+                        reports::release(self.db()?)?;
+                        Ok(vec!["kept".into()])
+                    }
+                    other => other,
+                }
             }
             _ => Err("operation"),
         }

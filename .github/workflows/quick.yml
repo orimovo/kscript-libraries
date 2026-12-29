@@ -26,7 +26,9 @@ jobs:
       - run: python3 -B tests/test_pr_native.py
       - run: python3 -B examples/relay/test_clock.py
       - run: python3 -B tests/test_package_schedule.py
+      - run: python3 -B tests/test_publish_digests.py
       - run: python3 -B tests/test_library_examples.py
+      - run: python3 -B tests/test_service_touched.py
       - run: python3 -B tests/api_check.py
       - run: python3 -B tools/api_check.py
       - run: python3 -B tests/builds.py
@@ -71,6 +73,73 @@ jobs:
         run: cargo build --locked --features host,debug,ide,mcp,fast-build --bin kscript
       - name: Run the package tests and documentation examples
         run: python3 -B tests/library_examples.py toolchain/target/debug/kscript
+      # It runs against the starter's lock, so a stale one is seen here and not
+      # first when main publishes.
+      - name: The web app of the starter
+        run: python3 -B tests/web.py toolchain/target/debug/kscript
+
+  # The service tests take seven runners, so only a pull request that touches
+  # what they test starts them. The merge queue runs them for every change.
+  touched:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    outputs:
+      services: ${{ steps.touched.outputs.services }}
+      native: ${{ steps.touched.outputs.native }}
+      compiler: ${{ steps.compiler.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: touched
+        run: |
+          set -euo pipefail
+          # The checkout is the merge commit, so its first parent is the base.
+          changed=$(git diff --name-only --no-renames HEAD^1 HEAD)
+          answer=$(python3 -B tools/service_touched.py <<< "$changed")
+          echo "services=$answer" >> "$GITHUB_OUTPUT"
+          echo "Service tests: $answer" | tee -a "$GITHUB_STEP_SUMMARY"
+          native=false
+          if grep -qE '^(services/|tools/companions\.sh$|\.github/workflows/quick\.yml$)' <<< "$changed"; then native=true; fi
+          echo "native=$native" >> "$GITHUB_OUTPUT"
+      - id: compiler
+        if: steps.touched.outputs.services == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B tools/compilers.py gate >> "$GITHUB_OUTPUT"
+
+  service-tests:
+    needs: touched
+    if: needs.touched.outputs.services == 'true'
+    uses: ./.github/workflows/branch-services.yml
+    with:
+      compiler: ${{ needs.touched.outputs.compiler }}
+      carry_on: true
+
+  # The service tests run on Linux. A change to the native service is also
+  # tested on macOS and Windows before the queue's full run.
+  native:
+    needs: touched
+    if: needs.touched.outputs.native == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15, platform: macos-arm64 }
+          - { os: windows-2022, platform: windows-x64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      RUSTUP_TOOLCHAIN: 1.91.1
+      PLATFORM: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.91.1 --profile minimal
+      - shell: bash
+        run: bash tools/companions.sh test
 
   # Entry to the queue only. A skipped or cancelled prerequisite cannot pass.
   ci-quick:

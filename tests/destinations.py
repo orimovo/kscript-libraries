@@ -1,5 +1,6 @@
 """Compare `deploy(to: provider(...))` in a run environment with the provider's own registration."""
 
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -24,7 +25,7 @@ CARRIES = {"docker", "fly", "kubernetes"}
 # Docker reads the restart policy and the required names from the run setup.
 EXTRA = {"docker": ', restart: "unless-stopped", require: ["APP_KEY"]'}
 PORT = {"docker": "port", "fly": "port", "kubernetes": "port", "server": "sitePort", "systemd": "sitePort"}
-# Fly and systemd run the application alone, and never leave a service out without a word.
+# Neither starts a service beside a program that runs on the host, and neither leaves one out without a word.
 BESIDE = "provide(mailpit)"
 PROGRAMS = {"server": "ssh", "systemd": "ssh", "fly": "flyctl", "kubernetes": "kubectl", "docker": "docker"}
 
@@ -116,6 +117,138 @@ def allowed(run, project):
     plan("server-many", "server", site(secrets=many), error="KS_THROW")
 
 
+def systemd_beside(run, project):
+    """Every service that `provide(..)` knows goes to a systemd server, and the receiver takes each one."""
+    path = Path(__file__).resolve().parents[1] / "providers/kscript-systemd/remote/receiver.py"
+    spec = importlib.util.spec_from_file_location("systemd_receiver", path)
+    receiver = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(receiver)
+    secrets = ["DATABASE_PASSWORD", "DATABASE_ROOT_PASSWORD", "REDIS_PASSWORD", "VALKEY_PASSWORD",
+               "MEILI_MASTER_KEY", "RUSTFS_ACCESS_KEY", "RUSTFS_SECRET_KEY"]
+    for number, names in enumerate((["postgres", "redis", "mailpit", "rustFs", "meilisearch"], ["mySql"], ["mariaDb", "valkey"])):
+        folder = project(f"systemd-beside-{number}", ["kscript/run", "kscript/systemd"], (
+            'import "kscript/run" as environment\nimport "kscript/systemd" as target\n'
+            'environment staging {\n    run(as: site, entry: "web.kscript", port: 8080)\n'
+            f'    provide([{", ".join("environment." + name for name in names)}])\n'
+            f'    deploy(to: target({SETTINGS["systemd"].replace(json.dumps(["APP_KEY"]), json.dumps(secrets))}))\n}}\n'))
+        request = json.loads(run(folder, "deploy", "--env", "staging", "--plan")["input"])
+        assert set(request["services"]) == {name.lower() for name in names}, request
+        receiver.validate_services(request)
+
+
+def fly_beside(run, project):
+    """Each service that `provide(..)` knows gets a private Fly app with a volume, and no public address."""
+    pin = SETTINGS["fly"].replace(json.dumps(["APP_KEY"]), json.dumps(
+        ["DATABASE_PASSWORD", "REDIS_PASSWORD", "MEILI_MASTER_KEY"]))
+
+    def plan(name, providers, settings="", runtime=", in: environment.docker", pinned=pin, more="", **expect):
+        folder = project(name, ["kscript/run", "kscript/fly"], (
+            'import "kscript/run" as environment\nimport "kscript/fly" as target\nenvironment staging {\n'
+            f'    run(as: site, entry: "web.kscript", port: 8080{runtime})\n'
+            f'    provide([{", ".join("environment." + item for item in providers)}])\n'
+            f'    {settings}\n    deploy(to: target({pinned}{more}))\n}}\n'))
+        return run(folder, "deploy", "--env", "staging", "--plan", **expect)
+
+    at = lambda name: f"acme-shop-stage-{name}.internal"
+    every = ["postgres", "redis", "mailpit", "meilisearch"]
+    found_at = (f'config({{database: "postgres://app@{at("postgres")}:5432/shop", redis: "redis://{at("redis")}:6379", '
+                f'mail: {{mailers: {{mailpit: {{host: "{at("mailpit")}"}}}}}}, origins: ["http://{at("meilisearch")}:7700"]}})')
+    *steps, last = plan("fly-beside", every, found_at, more=', services: {postgres: {memory: "1gb", volumeSize: 5}}')["steps"]
+    configs = {config["app"].removeprefix("acme-shop-stage-"): config for config in (tomllib.loads(step["input"]) for step in steps)}
+    assert set(configs) == set(every), configs
+    for step in steps:
+        assert "--no-public-ips" in step["args"] and "--ha=false" in step["args"], step
+    for config in configs.values():
+        assert "http_service" not in config and "services" not in config, config
+    database = configs["postgres"]
+    assert database["env"]["PGDATA"] == "/var/lib/postgresql/data/db" and database["vm"][0]["memory"] == "1gb", database
+    assert database["mounts"] == [{"source": "postgres_data", "destination": "/var/lib/postgresql/data", "initial_size": 5}], database
+    assert database["files"] == [{"guest_path": "/run/secrets/DATABASE_PASSWORD", "secret_name": "DATABASE_PASSWORD"}], database
+    assert configs["redis"]["experimental"]["cmd"][0] == "sh" and "mounts" not in configs["mailpit"], configs
+    assert configs["mailpit"]["env"]["MP_SMTP_BIND_ADDR"] == "[::]:1025", configs
+    assert configs["meilisearch"]["env"]["MEILI_HTTP_ADDR"] == "[::]:7700", configs
+    application = tomllib.loads(last["input"])
+    assert {item["secret_name"] for item in application["files"]} == {"DATABASE_PASSWORD", "REDIS_PASSWORD"}, application
+
+    own = f'config({{database: "postgres://app@{at("postgres")}:5432/shop"}})'
+    mysql = plan("fly-mysql", ["mySql"], f'config({{database: "mysql://app@{at("mysql")}:3306/shop"}})')["steps"][0]
+    assert tomllib.loads(mysql["input"])["experimental"]["cmd"] == ["--datadir=/var/lib/mysql/db"], mysql
+    # A rollback starts the application alone, which still reads its passwords from files.
+    undone = plan("fly-undo", ["postgres"], own, more=', action: "rollback"')
+    assert "--rollback" in undone["args"] and tomllib.loads(undone["input"])["files"], undone
+    plan("fly-lost", ["postgres"], error="KS_THROW", names=at("postgres"))
+    plan("fly-host", ["postgres"], runtime="", error="KS_THROW", names="environment.docker")
+    search = 'service("search", image: "docker.io/acme/search@sha256:" + "e"->repeat(64)USER)'
+    assert len(plan("fly-own", ["postgres"], f'{own}\n    {search.replace("USER", "")}')["steps"]) == 3
+    plan("fly-user", ["postgres"], f'{own}\n    {search.replace("USER", ", user: " + json.dumps("1000:1000"))}',
+         error="KS_THROW", names="search")
+    # Files of the project stay on this machine, and no destination leaves them out without a word.
+    filed = ', files: {"/etc/search.conf": "search.conf"}'
+    plan("fly-files", ["postgres"], f'{own}\n    {search.replace("USER", filed)}', error="KS_THROW", names="files")
+    # A password in an address is found also behind a user name that has an `@` of its own.
+    address = 'variables: {SEARCH_URL: "http://app@corp:open@search/"}'
+    plan("fly-address", ["postgres"], f'{own}\n    {search.replace("USER", ", " + address)}', error="KS_THROW", names="SEARCH_URL")
+    rust = pin.replace('secrets: [', 'secrets: ["RUSTFS_ACCESS_KEY", "RUSTFS_SECRET_KEY", ')
+    plan("fly-rustfs", ["rustFs"], pinned=rust, error="KS_THROW", names="rustfs")
+    plan("fly-size", ["postgres"], own, more=', services: {redis: {memory: "1gb"}}', error="KS_THROW", names="redis")
+
+
+def built(env, run, project):
+    """With `build:`, Fly and Kubernetes start the image that the same plan builds and pushes."""
+    build = ('build: images.Build(repository: "{repository}", base: "docker.io/library/debian@sha256:" + "a"->repeat(64), '
+             'entry: "web.kscript", compiler: {{version: "0.17.0", sha256: "c"->repeat(64)}}), registry: images.Registry()')
+    cases = {
+        "fly": ('app: "acme-shop", region: "lhr", health: "/up"', "registry.fly.io/acme-shop"),
+        "kubernetes": ('context: "test-cluster", namespace: "shop"', "ghcr.io/acme/shop"),
+    }
+    for slug, (settings, repository) in cases.items():
+        def plan(name, more, **expect):
+            folder = project(name, ["kscript/run", "kscript/" + slug, "kscript/server"], (
+                f'import "kscript/run" as environment\nimport "kscript/{slug}" as target\nimport "kscript/server" as images\n'
+                'environment staging {\n    run(as: site, entry: "web.kscript", port: 8080)\n'
+                f'    deploy(to: target({settings}, {more}))\n}}\n'))
+            return folder, run(folder, "deploy", "--env", "staging", "--plan", **expect)
+
+        folder, found = plan(f"{slug}-built", build.format(repository=repository))
+        *steps, last = found["steps"]
+        verbs = [step["args"][2] for step in steps]
+        assert verbs == ["login", "build", "push", "image"] and steps[3]["digest"] == "IMAGE_WORKER", found
+        assert repository + "@${digest:IMAGE_WORKER}" in json.dumps(last) and "0" * 64 not in json.dumps(found), last
+        assert "COPY" in steps[1]["input"] and "web.kscript" in steps[1]["input"], steps[1]
+        # The plan runs: what comes after the push names the digest that the registry gave.
+        digest = "sha256:" + "d" * 64
+        programs = []
+        for program in found["exec"]:
+            mock = folder / "mocks" / program
+            mock.parent.mkdir(exist_ok=True)
+            mock.write_text("#!/usr/bin/python3 -I\nimport sys\n"
+                            f"open({str(folder / 'ran')!r}, 'a').write(' '.join(sys.argv[1:]) + ' ' + sys.stdin.read() + '\\n')\n"
+                            f"if 'inspect' in sys.argv: print({digest!r})\n", encoding="utf-8")
+            mock.chmod(0o700)
+            programs += ["--exec", str(mock)]
+        given = dict.fromkeys(found["passEnv"], "fixture")
+        given.update({key: str(folder) for key in ("DEPLOY_ROOT", "FLY_CONFIG_DIR") if key in given})
+        before = dict(env)
+        env.update(given)
+        run(folder, "deploy", "--lock")
+        run(folder, "deploy", "--env", "staging", *programs, *[word for key in given for word in ("--pass-env", key)])
+        env.clear()
+        env.update(before)
+        ran = (folder / "ran").read_text(encoding="utf-8")
+        assert repository + "@" + digest in ran and "${digest" not in ran, ran
+        plan(f"{slug}-both", 'image: "' + repository + '@sha256:" + "b"->repeat(64), ' + build.format(repository=repository), error="KS_THROW")
+        plan(f"{slug}-neither", "action: target.Action.deploy", error="KS_THROW", names="build:")
+        # A registry name that cannot work is refused by the plan, not by the run.
+        forwarded = {"fly": "FLY_API_TOKEN", "kubernetes": "KUBECONFIG"}[slug]
+        for number, login in enumerate((f'tokenVar: "{forwarded}"', 'tokenVar: "lower"', 'tokenVar: "GHCR_USER"')):
+            wrong = build.format(repository=repository).replace("images.Registry()", f"images.Registry({login})")
+            plan(f"{slug}-login-{number}", wrong, error="KS_THROW")
+        for number, login in enumerate(('userVar: "DEPLOY_ROOT"', 'tokenVar: "DEPLOY_RELEASE"')):
+            wrong = build.format(repository=repository).replace("images.Registry()", f"images.Registry({login})")
+            plan(f"{slug}-folder-{number}", wrong, error="KS_THROW", names="build")
+        plan(f"{slug}-back", 'action: "rollback", ' + build.format(repository=repository), error="KS_THROW", names="image:")
+
+
 def beside(run, project):
     """What `provide(..)` starts goes to the server with the application, and its password as a file."""
     build = ('build: target.Build(repository: "ghcr.io/acme/shop", base: "docker.io/library/debian@sha256:" + "a"->repeat(64), '
@@ -139,6 +272,8 @@ def beside(run, project):
     assert database["secretFiles"] == {"POSTGRES_PASSWORD_FILE": "DATABASE_PASSWORD"} and database["ready"], database
     assert database["volumes"] == {"postgres-data": "/var/lib/postgresql/data"} and not database["publish"], database
     assert cache["command"] and cache["ready"] and not cache["publish"], cache
+    # An empty password file would leave the cache open, so it does not start.
+    assert cache["command"][2].startswith("head -n 1 /run/secrets/REDIS_PASSWORD | grep -q . && "), cache
     # The application asked for neither, but its kscript-services needs both.
     assert worker["secretFiles"] == {"DATABASE_PASSWORD_FILE": "DATABASE_PASSWORD", "REDIS_PASSWORD_FILE": "REDIS_PASSWORD"}, worker
     [config] = [line.split("'")[1] for line in found["steps"][0]["input"].splitlines() if line.startswith("RUN echo ")]
@@ -156,12 +291,30 @@ def beside(run, project):
     listed = deployed("server-own", own.replace("USER", ', user: "1000:1000"'), ', stores: ["shared"]', ', volumes: {data: "/data"}')
     listed = json.loads(listed["steps"][-1]["input"])
     assert "secretFiles" not in listed["containers"]["worker"] and listed["secretFiles"] == ["SEARCH_KEY"], listed
+    deployed("server-entry", own.replace("USER", ', user: "1000:1000", entrypoint: ["search"]'), ', stores: ["shared"]',
+             ', volumes: {data: "/data"}', error="KS_THROW", names="entrypoint")
     for number, (services, more) in enumerate((
             (', database: "postgresql://app:open@shop-postgres/shop"', ""), (', database: "/data/shop.sqlite"', ""),
             (', database: "postgresql://app@db/shop", stores: ["database"]', ', volumes: {data: "/data"}'),
             (", redis: \"redis://cache/'; id\"", ""),
             ("", ', services: {postgres: target.Container(image: "docker.io/acme/db@sha256:" + "a"->repeat(64))}'))):
         deployed(f"server-wrong-{number}", "provide(postgres)", services, more, error="KS_THROW")
+
+
+def deploying(run, project):
+    """`steps(deploy:)` stands around the plan, wherever it is written in the block."""
+    to = 'context: "test-cluster", namespace: "shop", image: "ghcr.io/acme/shop@sha256:" + "a"->repeat(64), health: "/up"'
+    for number, lines in enumerate((('steps(deploy: [["check", "live"]])', "deploy(to: target(TO))"),
+                                    ("deploy(to: target(TO))", 'steps(deploy: ["check live"])'))):
+        folder = project(f"deploying-{number}", ["kscript/run", "kscript/kubernetes"], (
+            'import "kscript/run" as environment\nimport "kscript/kubernetes" as target\nenvironment staging {\n'
+            '    run(as: site, entry: "web.kscript", port: 8080)\n    '
+            + "\n    ".join(line.replace("TO", to) for line in lines) + "\n}\n"))
+        found = run(folder, "deploy", "--env", "staging", "--plan")
+        # A CLI that runs the programs shows them beside the plan. An older one shows the plan under `then`.
+        planned = found.get("then", found)
+        assert planned["program"] == "kubectl" and set(found) - {"then"} >= {"deploying"}, found
+        assert found["deploying"] == ([["check", "live"]] if number == 0 else ["check live"]), found
 
 
 def beside_kubernetes(root, env, run, project):
@@ -383,7 +536,7 @@ def check(cli, root):
     for slug, declared in (
             ("fly", 'require: ["LOST_KEY"]'), ("kubernetes", 'require: ["LOST_KEY"]'),
             ("systemd", 'require: ["LOST_KEY"]'), ("systemd", 'set: {LOST_KEY: "one"}'),
-            ("fly", BESIDE), ("systemd", BESIDE),
+            ("fly", BESIDE),
             ("server", 'require: ["LOST_KEY"]'), ("server", 'set: {LOST_KEY: "one"}')):
         folder = root / f"{slug}-listed"
         before = (folder / "environments.kscript").read_text(encoding="utf-8")
@@ -396,6 +549,10 @@ def check(cli, root):
         (folder / "environments.kscript").write_text(before, encoding="utf-8")
     allowed(run, project)
     beside(run, project)
+    systemd_beside(run, project)
+    fly_beside(run, project)
+    built(env, run, project)
+    deploying(run, project)
     beside_kubernetes(root, env, run, project)
     print(f"{len(SETTINGS)} destinations matched their registrations and dispatched to mocks.")
 

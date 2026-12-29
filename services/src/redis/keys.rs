@@ -19,11 +19,15 @@ const MAX_SCRIPT: usize = 64 << 10;
 /// Of the queue and the shared state.
 const OWN: &str = "{kscript_";
 
-/// The address alone, or an object with it.
+/// The address alone, or an object with it or with the variable that has it.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
+    #[serde(default)]
     pub url: String,
+    /// The environment variable with the address, such as `REDIS_URL` of a
+    /// platform. The host passes it only when `passVariables` names it.
+    variable: Option<String>,
     ca: Option<String>,
     name: Option<String>,
     #[serde(default)]
@@ -31,10 +35,36 @@ pub struct Settings {
 }
 
 impl Settings {
+    pub fn scripts(&self) -> bool {
+        self.scripts
+    }
+
+    /// Gives the address its value, when a variable has it. It takes one of
+    /// the two, and a variable that `passed` names.
+    pub fn address(
+        &mut self,
+        passed: &[String],
+        read: impl Fn(&str) -> Option<String>,
+    ) -> Result<()> {
+        let Some(name) = &self.variable else {
+            return if self.url.is_empty() {
+                Err(BAD)
+            } else {
+                Ok(())
+            };
+        };
+        if !self.url.is_empty() || !passed.contains(name) {
+            return Err(BAD);
+        }
+        self.url = read(name).filter(|url| !url.is_empty()).ok_or(BAD)?;
+        Ok(())
+    }
+
     /// An address by itself, with no file of its own.
     pub fn at(url: String) -> Self {
         Self {
             url,
+            variable: None,
             ca: None,
             name: None,
             scripts: false,
@@ -48,6 +78,7 @@ pub fn settings<'de, D: serde::Deserializer<'de>>(
     let found = match serde_json::Value::deserialize(input)? {
         serde_json::Value::String(url) => Settings {
             url,
+            variable: None,
             ca: None,
             name: None,
             scripts: false,

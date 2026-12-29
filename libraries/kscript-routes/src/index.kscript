@@ -309,6 +309,21 @@ export enum RouteName { unnamed }
 /// Placeholder for the route index the compiler generates from the program source.
 @internal
 export fn index(): map => {}
+/// Every route of the program, also the unnamed ones, in the order they are
+/// written: `method`, `path`, `name`, `handler`, `guards`, `meta`, `params`,
+/// `body`, `response` and `status`. Types are JSON Schema. `router.table` takes
+/// these rows once each has a name, and `openapi.fromRoutes` writes a document.
+export fn table(): list => tableJson()->parseJson() ?? []
+
+/// Placeholder for what the compiler reads from the routes blocks.
+@internal
+export fn tableJson(): string => "[]"
+
+/// Data of a route for `table()`, such as `->meta({label: "Books"})`. Write it
+/// as a literal: the compiler copies it, and nothing reads it while serving.
+@internal
+export fn modifyMeta(self: Scope, value: map): Scope => self
+
 /// Compiler hook behind the name modifier. Returns the Scope unchanged at runtime.
 @internal
 export fn modifyName(self: Scope, name: RouteName): Scope => self
@@ -448,14 +463,33 @@ fn posted(request: http.Request): bool => request.headers->get("content-type", "
 /// such as `input: NewBook`. A name sent more than once is a list, and a field
 /// typed `http.Upload` takes a file of a `multipart/form-data` form. The
 /// compiler reads each field as its declared type and checks the interface
-/// before the handler runs. Null for any other body, or one that cannot be read.
+/// before the handler runs. A GET or HEAD request gives the query the same way,
+/// so a record such as `search: Search` reads `?q=owl&page=2`. Null for any
+/// other body, or one that cannot be read.
 @internal
-export fn form(self: Scope): map? => posted(self.request) ? web.body(self.request).values : null
+export fn form(self: Scope): map? {
+    if self.request.method in [http.Method.GET, http.Method.HEAD] { return queried(self.request.query) }
+    return posted(self.request) ? web.body(self.request).values : null
+}
 
 /// The JSON object of the body for the same parameter, when no form was
 /// posted. JSON has its own types, so its text is never read as a number. A
 /// body that cannot be read gives `null`, which the compiler turns into `reject`.
 export fn input(self: Scope): map? => posted(self.request) ? null : web.body(self.request).values
+
+// The query as the fields of a form: a name sent more than once is a list.
+fn queried(query: string): map? {
+    let decoded = codec.decode(query, form: true)
+    if decoded.error != null { return null }
+    var sent = {}
+    for pair in decoded.pairs {
+        let key: string = pair[0]
+        sent = sent->set(key, sent->get(key, [])->push(pair[1]))
+    }
+    var taken = {}
+    for key, values in sent { taken = taken->set(key, values.length == 1 ? values[0] : values) }
+    return taken
+}
 
 fn jsonSent(request: http.Request): bool {
     let mime = request.headers->get("content-type", "")->lower()
@@ -593,6 +627,12 @@ export fn files(request: http.Request, rest: string): Files {
     return {prefix: rest == "" ? request.path + "/" : sent->slice(0, sent.length - rest->split("/").length)->join("/") + "/"}
 }
 
+/// The page of a folder below `--public` that this path names, with `[id].html`
+/// for any value: `get("/:path*", page)` with
+/// `fn page(request: http.Request): routes.Files => routes.pages(request)`.
+/// See `http.servePage`.
+export fn pages(request: http.Request, folder: string = ""): Files => {prefix: "pages:" + folder}
+
 /// A handler returning `Files` sends the file itself, with the headers that
 /// `after:` adds.
 @internal
@@ -630,6 +670,9 @@ export fn send(self: Scope, answer: web.Response): bool {
         // While files need no route, only `finish` names one. A handler or an
         // `after:` that does would guard a file with an open second address.
         if autoFiles() and (self.selected or not (asset in ["/", "/static/"])) => throw RouteContract "Answer with routes.files to send a file of the --public folder"
+        if asset->startsWith("pages:") {
+            return http.servePage(request, asset->slice(6), headers: headers, cookies: cookies) or http.respond(request, http.notFound, headers: headers)
+        }
         // The adapter sends its own 404, and nothing for a path outside the prefix.
         return http.serveFile(request, asset, headers: headers, cookies: cookies) or http.respond(request, http.notFound, headers: headers)
     }

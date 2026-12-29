@@ -117,9 +117,9 @@ assert(Post->with([.desk])->find(2) != null)
 // However many rows there are, none is left out and the order holds, over
 // more owners than one statement can bind and more rows than one answer holds.
 // The rows come from the database itself: every number below ten thousand.
-const NUMBERS: string = "WITH d(i) AS (VALUES (0), (1), (2), (3), (4), (5), (6), (7), (8), (9)), n(id) AS (SELECT a.i * 1000 + b.i * 100 + c.i * 10 + e.i FROM d a, d b, d c, d e) "
+const NUMBERS: string = "WITH d(i) AS (SELECT 0 UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9), n(id) AS (SELECT a.i * 1000 + b.i * 100 + c.i * 10 + e.i FROM d a, d b, d c, d e) "
 fn filled(done: sql.Mutation): bool => done.ok
-assert(filled(sql.execute("INSERT INTO posts (id, author_id, title, rank) " + NUMBERS + "SELECT id, 3, 't', CASE WHEN id % 3 = 0 THEN NULL ELSE id % 7 END FROM n WHERE id >= 1001 AND id <= 1700")))
+assert(filled(sql.execute("INSERT INTO posts (id, author_id, title, \"rank\") " + NUMBERS + "SELECT id, 3, 't', CASE WHEN id % 3 = 0 THEN NULL ELSE id % 7 END FROM n WHERE id >= 1001 AND id <= 1700")))
 assert(filled(sql.execute("INSERT INTO notes (id, post_id, text) " + NUMBERS + "SELECT id, CASE WHEN id < 5001 THEN 1001 ELSE id - 4000 END, 'n' FROM n WHERE id >= 1001 AND id <= 5700")))
 let many = User->with([.posts], from: Post->orderBy(.rank, desc)->orderBy(.title))->with([.posts.notes])->find(3) ?? throw NotFound "No user"
 let rows = many.posts->all()

@@ -42,7 +42,9 @@ def check(cli, root):
 
     def invoke(*args, error=None):
         proc = subprocess.run([cli, *args], cwd=root, env=env, timeout=120, capture_output=True)
-        assert proc.returncode == (3 if error else 0), (args, proc)
+        # A newer `check` ends with 1 for mistakes, where it ended with 3.
+        refused = (1, 3) if args[0] == "check" else (3,)
+        assert proc.returncode in (refused if error else (0,)), (args, proc)
         doc = json.loads(proc.stdout)
         if error:
             assert doc["diagnostics"][0]["code"] == error, (args, doc)

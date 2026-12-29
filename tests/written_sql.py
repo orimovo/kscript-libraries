@@ -22,6 +22,18 @@ PACKAGES = ("database", "migration", "orm", "sql")
 CALLS = {
     "migration.modifyCheck.condition": 'migration.block("m")->modifyCheck({})',
     "migration.statement.text": 'migration.block("m")->statement({})',
+    # A further database's name, which data must not pick.
+    "database.migrate.database": "database.migrate(database: {})",
+    "database.rollback.database": "database.rollback(database: {})",
+    "database.status.database": "database.status(database: {})",
+    "migration.block.database": 'migration.block("m", database: {})',
+    "orm.block.database": 'orm.block("m", table: "m", database: {})',
+    "sql.change.database": 'sql.change("up", [], database: {})',
+    "sql.dialectOf.name": "sql.dialectOf({})",
+    "sql.migrate.database": "sql.migrate([], database: {})",
+    "sql.rollback.database": "sql.rollback([], database: {})",
+    "sql.status.database": "sql.status([], database: {})",
+    "sql.verify.database": "sql.verify([], database: {})",
     "orm.fromSql.text": "Book->fromSql({})",
     "sql.execute.text": "sql.execute({})",
     "sql.executeReturning.text": "sql.executeReturning({})",
@@ -75,6 +87,7 @@ UNMARKED = set("""
 
 # The same types where every text in them is bound or quoted. A hook of
 # `orm.block` takes a function only, and what it gives back is bound.
+# Shared options feed the same field sets and hooks as direct arguments.
 BOUND = set("""
     migration.modifyDefault.value migration.modifyFill.value orm.askExists.except
     orm.askExists.values orm.askFree.except orm.askFree.values orm.delete.id orm.find.id
@@ -82,7 +95,7 @@ BOUND = set("""
     orm.unlink.other orm.update.id orm.restore.id orm.forceDelete.id orm.touch.id sql.execute.params sql.executeReturning.params
     orm.sync.id orm.sync.others orm.toggle.id orm.toggle.other
     orm.block.created orm.block.creating orm.block.deleted orm.block.deleting orm.block.saved orm.block.saving
-    orm.block.index orm.block.unique orm.fromSql.params
+    orm.block.index orm.block.unique orm.block.shared orm.fromSql.params
     sql.query.params sql.statement.params
 """.split())
 
@@ -146,12 +159,14 @@ def check(cli, work):
         newer.loosen(work / folder)
         deps[f"kscript/{slug}"] = {"path": folder, "service": True}
     del deps["kscript/migration"]["service"]
+    if newer.lists(cli):
+        deps["kscript/sql"]["databases"] = ["reports"]
     (work / "kscript.json").write_text(json.dumps({"schemaVersion": 1, "dependencies": deps}), encoding="utf-8")
 
     def codes(line):
         (work / "app.kscript").write_text(
             'import "kscript/migration" as migration\nimport "kscript/sql" as sql\nimport "kscript/service" as service\n'
-            'import "kscript/orm" as orm\norm Book { id: orm.Id }\n'
+            'import "kscript/orm" as orm\nimport "kscript/database" as database\norm Book { id: orm.Id }\n'
             f'let built = "x"->repeat(2)\n{line}\n', encoding="utf-8")
         proc = subprocess.run([cli, "check", "app.kscript"], cwd=work, capture_output=True,
                               text=True, timeout=120)
@@ -160,7 +175,9 @@ def check(cli, work):
         return found
 
     for name, call in CALLS.items():
-        assert codes("let taken = " + call.format('"SELECT 1"')) == [], name
+        # `sql.on` takes the name of a database, which has to be listed.
+        written = '"reports"' if name == "sql.on.name" or name.endswith((".database", ".dialectOf.name")) else '"SELECT 1"'
+        assert codes("let taken = " + call.format(written)) == [], name
         assert codes("let taken = " + call.format("built")) == ["KS_SQL"], name
     # Nor as a value, nor as a statement that was put together by hand.
     assert codes("let run = sql.query") == ["KS_SQL"]

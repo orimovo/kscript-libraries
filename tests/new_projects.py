@@ -170,8 +170,25 @@ def matrix(install, quick, share=0, of=1):
 
 def refusals(install):
     """Nothing is written for a choice that does not exist."""
+    # Older releases reject both server choices. Check the advertised contract
+    # independently of the exit status of the generator under test.
+    help_text = subprocess.check_output([install.cli, "help", "make"], cwd=install.work,
+                                        env=install.env, encoding="utf-8", timeout=60)
+    databases = next(line for line in help_text.splitlines() if "--database " in line)
+    for name in ("mysql", "mariadb"):
+        args = ("make", "app", name, "--api", "--database", name)
+        root = install.work / name
+        if f"|{name}|" in databases:
+            made = install.run(*args)
+            assert ".env.example" in made["files"], made
+            example = (root / ".env.example").read_text(encoding="utf-8")
+            assert f"DATABASE_URL={name}://" in example, name
+            count("server projects")
+        else:
+            assert install.run(*args, status=1)["code"] == "KS_MAKE", name
+            assert not root.exists(), name
+            count("refusals")
     for words, code in [
-        (["--api", "--database", "mysql"], "KS_MAKE"), (["--api", "--database", "mariadb"], "KS_MAKE"),
         (["--api", "--database", "oracle"], "KS_MAKE"), (["--api", "--deploy", "heroku"], "KS_MAKE"),
         (["--api", "--port", "0"], "KS_MAKE"), (["--api", "--port", "65536"], "KS_MAKE"),
         (["--api", "--port", "+80"], "KS_MAKE"), (["--api", "--auth", "--no-auth"], "KS_MAKE"),
@@ -713,7 +730,7 @@ def postgres(install, given):
     values.chmod(0o600)
     with database(given, password) as url:
         if url is None:
-            print("PostgreSQL: skipped, there is no initdb and no URL was given")
+            print("::warning title=Skipped test::PostgreSQL: skipped, there is no initdb and no URL was given")
             return
         values.write_text(f"DATABASE_URL={url}?sslmode=disable\nDATABASE_PASSWORD={password}\n")
         with serving(line, project.root, install.env) as (address, said):

@@ -1,0 +1,52 @@
+name: Reusable - macOS package shards
+on:
+  workflow_call:
+    inputs:
+      compiler_pin:
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+jobs:
+  worker:
+    strategy:
+      fail-fast: false
+      matrix:
+        worker: [0, 1, 2, 3]
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      KSCRIPT_CATALOG: ${{ github.workspace }}/target/catalog/kscript-libraries-v1.json
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: ./.github/actions/compiler-pin
+        with:
+          artifact-id: ${{ inputs.compiler_pin }}
+      - name: Verify and check out the discovered compiler
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B tools/compilers.py checkout
+      - uses: orimovo/scurry/wait-artifacts@9e1c2862bc0db7e69091be9f5dbde11504c6bd0a # v0.3.0-beta.11
+        with:
+          timeout: 1200
+          names: |
+            library-catalog
+          producers: |
+            catalog
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: library-catalog
+          path: target/catalog
+      - uses: orimovo/scurry@9e1c2862bc0db7e69091be9f5dbde11504c6bd0a # v0.3.0-beta.11
+        with:
+          role: worker
+          group: mac-packages
+          config-file: .scurry/packages.yml
+          index: ${{ matrix.worker }}
+          timeout: '1200'

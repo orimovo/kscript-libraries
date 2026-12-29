@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -10,8 +11,20 @@ import tempfile
 import unittest
 
 HELPER = Path(__file__).resolve().parents[1] / "tools/test_list.sh"
+ROOT = HELPER.parents[1]
 sys.path.insert(0, str(HELPER.parent))
-from service_parts import WORKERS, plan
+# One download of the pinned KScript serves every copy of the tools.
+os.environ.setdefault("KSCRIPT_TOOLS_CACHE", str(ROOT / "target/pinned-kscript"))
+WORKERS = int(re.search(r"let workers = (\d+)", (ROOT / "tools/service_parts.kscript").read_text())[1])
+
+
+def plan(rows):
+    """What tools/service_parts.kscript prints, as worker by command."""
+    done = subprocess.run([shutil.which("bash"), "tools/kscript_tool.sh", "service_parts", "\n".join(rows)],
+                          cwd=ROOT, capture_output=True, text=True)
+    if done.returncode:
+        raise ValueError(done.stdout + done.stderr)
+    return {name: int(worker) for worker, name in (row.split(" ", 1) for row in done.stdout.splitlines())}
 
 
 class Schedule(unittest.TestCase):
@@ -175,7 +188,7 @@ python3 -B tests/worker_deaths.py"""
 
     def test_weighted_workers_cover_the_exact_service_invocations(self):
         # Record the real script calls without starting databases or containers.
-        for name in ("service_parts.py", "service_times.txt"):
+        for name in ("kscript_tool.sh", "service_parts.kscript", "service_times.txt"):
             shutil.copy2(HELPER.with_name(name), self.root / "tools")
         services = HELPER.with_name("test_services.sh").read_text()
         before = services[services.index("python3 -B tests/provider_dispatch.py"):services.index("\n", services.index("python3 -B tests/adapter_integrity.py")) + 1]
@@ -368,6 +381,70 @@ class Windows(unittest.TestCase):
             done = subprocess.run(["bash", "tools/test_windows.sh", "macos-arm64"], cwd=root, env=env,
                                   capture_output=True, timeout=60)
             return done.returncode, (root / "ran").read_text(encoding="utf-8").split()
+
+    def test_prebuilt_windows_overlaps_files_with_mesa_and_waits_for_failure(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            script = (HELPER.parent / "test_windows.sh").read_text()
+            (root / "run").write_text(script.replace("/c/", "./c/"))
+            for path in ("toolchain/target/debug/kscript.exe", "target-artifacts/kscript-desktop-windows-x64.exe",
+                         "c/msys64/ucrt64/bin/mesa.dll", "c/Windows/System32/version.dll"):
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).touch()
+            for name, body in {
+                "python": """echo "$2" >> ran
+if [ "$2" = tests/app_files.py ]; then
+  for i in $(seq 1 100); do
+    if [ -e mesa ]; then exit 7; fi
+    sleep 0.02
+  done
+  exit 8
+fi""",
+                "c/msys64/usr/bin/pacman.exe": "touch mesa",
+                "cygpath": "echo gl",
+            }.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("#!/bin/sh\n" + body + "\n")
+                path.chmod(0o755)
+            env = {"PATH": f"{root}:/usr/bin:/bin", "RUNNER_OS": "Windows"}
+            result = subprocess.run(["bash", "run", "windows-x64", "--prebuilt"], env=env, cwd=root, timeout=10)
+            self.assertEqual(result.returncode, 7)
+            self.assertCountEqual((root / "ran").read_text().split(),
+                                  ["tests/" + name for name in self.TESTS if name != "desktop_editor.py"])
+
+    def test_linux_file_checks_overlap_windows_and_propagate_failure(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for path in ("target-artifacts/kscript-desktop-linux-x64", "toolchain/target/debug/kscript"):
+                (root / path).parent.mkdir(parents=True)
+                (root / path).touch()
+            for name, script in {
+                "sudo": "exit 0",
+                "xvfb-run": """if [ "$2" = -n ]; then
+  test "$3" = 170 && test "$8" = tests/app_files.py || exit 9
+  shift 2
+fi
+shift 3
+exec "$@" """,
+                "python3": """case "$2" in tests/*) echo "${2#tests/}" >> ran;; esac
+if [ "$2" = tests/app_files.py ]; then
+  for i in $(seq 1 100); do
+    if [ -e opened ]; then exit 7; fi
+    sleep 0.02
+  done
+  exit 8
+fi
+if [ "$2" = tests/window_program.py ]; then touch opened; fi""",
+            }.items():
+                command = root / name
+                command.write_text("#!/bin/sh\n" + script + "\n")
+                command.chmod(0o755)
+            env = {"PATH": f"{root}:/usr/bin:/bin", "RUNNER_OS": "Linux"}
+            result = subprocess.run(["bash", HELPER.parent / "test_windows.sh", "linux-x64", "--prebuilt"],
+                                    cwd=root, env=env, timeout=10)
+            self.assertEqual(result.returncode, 7)
+            self.assertCountEqual((root / "ran").read_text().split(), self.TESTS)
 
     def test_intel_build_then_run_uses_the_same_tests_and_one_compiler_build(self):
         with tempfile.TemporaryDirectory() as folder:

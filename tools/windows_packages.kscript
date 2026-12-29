@@ -1,0 +1,53 @@
+// Balance the live Windows command list using timings from run 52163088701.
+//   bash tools/kscript_tool.sh windows_packages plan WORKER INVENTORY TIMES
+//   bash tools/kscript_tool.sh windows_packages verify WORKER INVENTORY TIMES --receipts RECEIPTS
+// INVENTORY is one command a line, TIMES the JSON of seconds by command and
+// RECEIPTS `SECONDS<tab>COMMAND` a line. `plan` prints the commands of WORKER,
+// 0 to 3. `verify` fails unless exactly those ran.
+
+fn plan(names: list<string>, times: map): list<list<string>> {
+    let workers = 4
+    var seen: map = {}
+    for name in names { seen[name] = true }
+    if seen->keys().length != names.length or names.length < workers {
+        throw "Incomplete or duplicate package list"
+    }
+    var groups: list<list<string>> = []
+    var loads: list<int> = []
+    for worker in 0..workers {
+        groups->push([])
+        loads->push(0)
+    }
+    let cost = fn(name) => name in times ? times[name] : 1
+    let ordered = names->sortBy(fn(name) => name)->sortBy(fn(name) => 0 - cost(name))
+    for name in ordered {
+        var lightest = 0
+        for worker in 1..workers {
+            if loads[worker] < loads[lightest] { lightest = worker }
+        }
+        groups[lightest]->push(name)
+        loads[lightest] = loads[lightest] + (cost(name) > 1 ? cost(name) : 1)
+    }
+    return groups
+}
+
+fn main(mode: string, worker: int, inventory: string, times: string, receipts: string = "") {
+    if worker < 0 or worker >= 4 => throw "Invalid worker"
+    let selected = plan(inventory->lines(), times->parseJson())[worker]
+    if mode == "plan" {
+        for name in selected { echo name }
+    } else if mode == "verify" {
+        var ran: list<string> = []
+        for line in receipts->lines() {
+            let at = line->split("\t")
+            if at.length < 2 => throw "Bad receipt: {line}"
+            ran->push(at->slice(1)->join("\t"))
+        }
+        if ran->sortBy(fn(name) => name) != selected->sortBy(fn(name) => name) {
+            throw "Windows package results differ from the assignment"
+        }
+        echo "Verified {selected.length} successful Windows package checks"
+    } else {
+        throw "Unknown command"
+    }
+}

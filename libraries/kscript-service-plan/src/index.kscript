@@ -59,8 +59,10 @@ fn secret(source: string): string => "/run/secrets/" + source
 
 // Redis and Meilisearch read a password from a settings file. The container
 // writes it in its own memory, so no command and no variable holds the value.
+// An empty password would leave the server open to all, so it does not start.
 fn withSettings(line: string, source: string, file: string, rest: string): list<string> {
-    return ["sh", "-c", "sed 's/[\\\\\"]/\\\\&/g;s/.*/" + line + "/;q' " + secret(source) + " > " + file + " && exec " + rest]
+    let given = "head -n 1 " + secret(source) + " | grep -q . && "
+    return ["sh", "-c", given + "sed 's/[\\\\\"]/\\\\&/g;s/.*/" + line + "/;q' " + secret(source) + " > " + file + " && exec " + rest]
 }
 
 // The health command is always an exec array of fixed text and a checked name.

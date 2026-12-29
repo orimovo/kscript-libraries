@@ -23,6 +23,10 @@ build_host() {
 }
 if [[ "${2:-}" == --build-only ]]; then
   build_host
+  if [[ ${CARGO_BUILD_TARGET:-} == x86_64-apple-darwin ]]; then
+    mkdir -p toolchain/target/debug
+    cp "toolchain/target/$CARGO_BUILD_TARGET/debug/kscript" toolchain/target/debug/
+  fi
   exit 0
 fi
 case "$RUNNER_OS" in
@@ -48,10 +52,17 @@ window="target-artifacts/kscript-desktop-$1$ext"
 chmod +x "$window"
 # Which files of a project an app takes. No window opens, so it needs no OpenGL.
 files_pid=""
-if [[ "$RUNNER_OS" == macOS && "${2:-}" == --prebuilt ]]; then
+msys=/c/msys64
+if [[ "${2:-}" == --prebuilt && ( "$RUNNER_OS" == macOS || "$RUNNER_OS" == Linux ||
+      ( "$RUNNER_OS" == Windows && -x "$msys/usr/bin/pacman.exe" ) ) ]]; then
   # This suite has a private KSCRIPT_HOME and opens no windows. Keep the
   # actual windows in sequence so they never compete for focus.
-  "${runner[@]}" -B tests/app_files.py "$cli" "$window" toolchain &
+  files_runner=("${runner[@]}")
+  if [[ "$RUNNER_OS" == Linux ]]; then
+    # A separate display avoids a startup race with the foreground Xvfb.
+    files_runner=(xvfb-run -a -n 170 -s "-screen 0 1280x1024x24 -noreset" python3)
+  fi
+  "${files_runner[@]}" -B tests/app_files.py "$cli" "$window" toolchain &
   files_pid=$!
   # Also reap it if a foreground command fails under set -e.
   trap 'wait "$files_pid" || true' EXIT
@@ -65,7 +76,6 @@ if [[ "$RUNNER_OS" == Windows ]]; then
     *-arm64) place=clangarm64; package=mingw-w64-clang-aarch64-mesa ;;
     *) place=ucrt64; package=mingw-w64-ucrt-x86_64-mesa ;;
   esac
-  msys=/c/msys64
   if [[ ! -x "$msys/usr/bin/pacman.exe" ]]; then
     echo "::warning::No window was opened: this computer has no OpenGL 2 and no MSYS2 to get it from"
     exit "$failed"

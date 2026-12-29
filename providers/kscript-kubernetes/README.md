@@ -78,3 +78,20 @@ Inside a [`kscript/run`](../../libraries/kscript-run/README.md) environment, `de
 A registration takes `variables: {REGION_NAME: "Europe"}` itself.
 
 A KScript program reads a variable only when its command allows the name. Write the command of the image as `command: ["/app/shop", "--serve", "--listen-public", "0.0.0.0:8080"]`, and the plan adds `--read-env NAME` for each of these names, at most 16. Without `command` the image starts as it is, so allow the names there.
+
+## Build and push in the same plan
+
+In a `kscript/run` environment, name what to build in place of the image. Add `kscript lib add kscript/server`, whose [build settings](../kscript-server/README.md) these are:
+
+```
+import "kscript/server" as images
+
+deploy(to: kubernetes(..., registry: images.Registry(),
+    build: images.Build(repository: "ghcr.io/acme/shop", base: BASE_PINNED_BY_DIGEST,
+        entry: "web.kscript", compiler: {version: "0.18.0", sha256: ZIP_SHA256})))
+```
+
+The plan builds the image with Docker, pushes it and then deploys the digest that the registry gave it. Run it with `--exec` for `docker` and `kubectl`, and grant each name in `passEnv`. `DEPLOY_ROOT` is the folder of your project and `DEPLOY_RELEASE` the tag. A rollback takes `image:`.
+
+
+`images.Registry()` logs in with `GHCR_USER` and `GHCR_TOKEN`. The cluster pulls with its own right: name a `pullSecret:` for a registry that is not open.

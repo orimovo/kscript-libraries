@@ -14,4 +14,6 @@ Set `port` to change the published port (default 5432). The `postgres` connectio
 
 The image must provide `pg_isready`. Data persists at `/var/lib/postgresql/data` in a named volume. Use a PostgreSQL 17-compatible image and volume layout. Initialization settings apply to an empty volume. Review existing users and rotate credentials separately for an existing installation.
 
+`settings` gives the lines of `kscript-services.json` for this server. On this machine that is `database`, where you write the password over `PASSWORD` or take it out and name a [password file](../../services/README.md#a-password-in-a-file). With `local: false` the address has no password, `databasePasswordFile` names the mounted file and `privateNetwork` is on.
+
 `deploy` checks the selected name and returns the Docker Compose arguments and input. No credentials are read and no process runs. For automatic discovery, copy the import and bare `environment { ... }` block to `environments/staging.kscript`. Omit `let target =` and the calls after the block. See the [shared contract](../../libraries/kscript-service-plan/README.md) for grants, loopback ports, network settings and test commands.

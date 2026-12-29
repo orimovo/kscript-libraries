@@ -154,6 +154,12 @@ let own = docker.destination(simple.setup->merge({name: "built", required: [], h
 assert(own.args == ["compose", "--project-name", "built", "--file", "-", "up", "--detach", "--build", "--wait"])
 assert(own.required == [docker.root])
 echo own.input
+// The project as it is: mounted read-only, not said to be production, and started again each time.
+let dev = docker.destination(simple.setup->merge({name: "dev", required: [], health: {}}), build: recipe, develop: true)
+assert(dev.args->last() == "--force-recreate" and dev.required == [docker.root])
+let worker: map = dev.input->parseJson().services.worker
+assert(worker.volumes == [{type: "bind", source: '${DEPLOY_ROOT:?required}', target: "/app/source", read_only: true}])
+assert(worker.tmpfs == ["/tmp", "/app/source/.secrets"] and not worker.environment->has("KSCRIPT_ENV") and worker.read_only)
 let secretFile = {image: image, ports: ["5432:5432"], user: "70:70", readOnly: true, temp: ["/run/store"], data: "/data",
     memory: "64m", variables: {NAME: "a$b"}, secretFiles: {STORE_PASSWORD_FILE: "STORE_PASSWORD"}, command: ["run", "$X"], ready: ["ask", "$Y"]}
 let beside = docker.destination(simple.setup->merge({name: "beside", health: {}, providers: ["store"],
@@ -179,6 +185,7 @@ assert(docker { name: "short", image: image, variables: {PLAIN: "x"} }.setup.var
         'docker { name: "other", image: image, setup: plan }',
         'docker.destination(plan, image: image, build: "FROM base")',
         'docker.destination(plan)',
+        'docker.destination(plan, image: image, develop: true)',
         'docker.destination(plan, build: "RUN id")',
         'docker { name: "production", image: image, setup: plan, port: 8090 }',
         'docker { name: "production", image: "acme/job:latest" }',

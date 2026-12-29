@@ -2,8 +2,9 @@ import "kscript/http" as http
 import "kscript/json" as json
 import "kscript/router" as router
 
-/// An API operation: method, path, name, summary and success status.
-export interface Operation { method: http.Method, path: string, name: string, summary: string, status: http.StatusCode }
+/// An API operation: method, path, name, summary and success status. A row of
+/// `routes.table()` also says what it takes and gives.
+export interface Operation { method: http.Method, path: string, name: string, summary: string, status: http.StatusCode, params?: list, body?: map?, response?: map? }
 /// A client request built for an operation: method, path, body, headers and expected status.
 export interface Request { method: http.Method, path: string, body: string, headers: list<list<string>>, status: http.StatusCode }
 
@@ -52,22 +53,38 @@ fn describe(op: Operation): string {
     if op.method != http.Method.HEAD and op.status != http.noContent { response += content }
     var result = json.quote(op.method->lower()) + ':{"operationId":' + json.quote(op.name)
     if op.summary != "" { result += ',"summary":' + json.quote(op.summary) }
-    if acceptsBody(op.method) { result += ',"requestBody":{"required":false' + content + '}' }
+    let row: map = op
+    let body = row->get("body", null)
+    if body != null {
+        result += ',"requestBody":{"required":true,"content":{"application/json":{"schema":' + body->toJson() + '}}}'
+    } else if not row->has("params") and acceptsBody(op.method) {
+        result += ',"requestBody":{"required":false' + content + '}'
+    }
+    let given = row->get("response", null)
+    if given != null and op.method != http.Method.HEAD and op.status != http.noContent {
+        response = '{"description":"Success","content":{' + json.quote(given.type) + ':{"schema":' + given.schema->toJson() + '}}'
+    }
+    let query = (row->get("params", []) ?? [])->filter(fn(p) => p.in == "query")
+    if query.length > 0 { result += ',"parameters":' + query->toJson() }
     return result + ',"responses":{"' + op.status->toString() + '":' + response + '}}}'
 }
 
 fn parameterName(part: string): string => part->slice(1, part->endsWith("*") ? part.length - 1 : part.length)
 
 // OpenAPI has no multi-segment parameter, so a `:name*` one says what it takes.
-fn parameter(part: string): string {
+fn parameter(part: string, typed: list): string {
+    let name = parameterName(part)
+    for p in typed {
+        if p.in == "path" and p.name == name { return p->toJson() }
+    }
     let note = part->endsWith("*") ? ',"description":"The remaining path segments separated by /. May be empty."' : ""
     return '{"name":' + json.quote(parameterName(part)) + ',"in":"path","required":true' + note + ',"schema":{"type":"string"}}'
 }
 
-fn pathItem(path: string, methods: list): string {
+fn pathItem(path: string, methods: list, typed: list): string {
     let segments = path->split("/")
     let parts = segments->map(fn(part) => part->startsWith(":") ? '{' + parameterName(part) + '}' : part)
-    let parameters = segments->filter(->startsWith(":"))->map(fn(part) => parameter(part))
+    let parameters = segments->filter(->startsWith(":"))->map(fn(part) => parameter(part, typed))
     var result = json.quote(parts->join("/")) + ':{'
     if parameters.length > 0 { result += '"parameters":[' + parameters->join(",") + '],' }
     return result + methods->join(",") + '}'
@@ -80,16 +97,74 @@ export fn document(operations: list, title: string, version: string): string {
     if version->trim() == "" or version.length > 64 => throw ApiContract "Expected a nonblank version of up to 64 characters"
     table(operations)
     var paths = {}
+    var typed = {}
     for op in operations {
         let methods = paths->get(op.path, [])
         paths = paths->set(op.path, methods->push(describe(op)))
+        let row: map = op
+        var known: list = typed->get(op.path, [])
+        for p in row->get("params", []) ?? [] { known = known->push(p) }
+        typed = typed->set(op.path, known)
     }
     var items = []
     for path, methods in paths {
-        items = items->push(pathItem(path, methods))
+        items = items->push(pathItem(path, methods, typed->get(path, [])))
     }
     let info = '{"title":' + json.quote(title) + ',"version":' + json.quote(version) + '}'
     return '{"openapi":"3.0.3","info":' + info + ',"paths":{' + items->join(",") + '}}'
+}
+
+// `get` and `/books/:id` give `get_books_id`.
+fn identified(method: string, path: string): string {
+    var name = method->lower()
+    for segment in path->split("/") {
+        var word = ""
+        for char in segment->chars() {
+            if "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"->contains(char) { word += char }
+        }
+        if word != "" { name += "_" + word }
+    }
+    return name
+}
+
+/// The document of the rows of `routes.table()`. A row without a name is
+/// called by its method and path, and `meta.summary` is its summary. Rows of
+/// HEAD and OPTIONS, and rows with `meta.hidden`, are left out.
+export fn fromRoutes(rows: list, title: string, version: string): string {
+    var operations = []
+    var seen = {}
+    for row in rows {
+        if row.method in ["HEAD", "OPTIONS"] or row.meta->get("hidden", false) == true { continue }
+        var name: string = row.name ?? identified(row.method, row.path)
+        // `any` and `match` give one handler several methods.
+        if seen->has(name) { name = "{name}_{row.method->lower()}" }
+        seen = seen->set(name, true)
+        let status = row.status in [200, 201, 202, 204] ? row.status : 200
+        var op = {method: row.method, path: row.path, name: name, summary: row.meta->get("summary", ""), status: status, params: row.params}
+        if row->has("body") { op = op->set("body", row.body) }
+        if row->has("response") { op = op->set("response", row.response) }
+        operations = operations->push(op)
+    }
+    return document(operations, title, version)
+}
+
+fn escaped(text: string): string => text->replace("&", "&amp;")->replace("<", "&lt;")->replace(">", "&gt;")->replace("\"", "&quot;")
+
+/// A page to read the API, from the rows of `routes.table()`:
+/// `return routes.html(openapi.page(routes.table(), "Shop"))`. It holds no
+/// script and no style. `meta.hidden` leaves a row out.
+export fn page(rows: list, title: string): string {
+    var out = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>{escaped(title)}</title><h1>{escaped(title)}</h1>"
+    for row in rows {
+        if row.method in ["HEAD", "OPTIONS"] or row.meta->get("hidden", false) == true { continue }
+        let summary: string = row.meta->get("summary", "")
+        out += "<details><summary><b>{row.method}</b> <code>{escaped(row.path)}</code> {escaped(summary)}</summary>"
+        for p in row.params { out += "<p>{escaped(p.name)} in {p.in}{p.required ? ", required" : ""}: <code>{escaped(p.schema->toJson())}</code></p>" }
+        if row->has("body") { out += "<p>Body: <code>{escaped(row.body->toJson())}</code></p>" }
+        if row->has("response") { out += "<p>Answer: {escaped(row.response.type)} <code>{escaped(row.response.schema->toJson())}</code></p>" }
+        out += "</details>"
+    }
+    return out
 }
 
 /// A client must address the same operation with exactly the supplied

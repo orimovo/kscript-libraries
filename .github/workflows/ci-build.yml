@@ -1,0 +1,45 @@
+name: Reusable - Library builds
+on:
+  workflow_call:
+    inputs:
+      packages:
+        required: true
+        type: string
+    # One output for each library with a build, for `catalog` to compare.
+    outputs:
+      files-chrome:
+        value: ${{ jobs.library.outputs.files-chrome }}
+      files-ide:
+        value: ${{ jobs.library.outputs.files-ide }}
+permissions:
+  contents: read
+jobs:
+  library:
+    outputs:
+      files-chrome: ${{ steps.digests.outputs.files-chrome }}
+      files-ide: ${{ steps.digests.outputs.files-ide }}
+    strategy:
+      fail-fast: false
+      matrix:
+        library: ${{ fromJSON(inputs.packages) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/build-library
+        with:
+          library: ${{ matrix.library }}
+      - id: digests
+        shell: bash
+        env:
+          PACKAGE_SLUG: ${{ matrix.library }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/kscript-library-$PACKAGE_SLUG"
+          {
+            echo "files-$PACKAGE_SLUG<<END"
+            find . -type f -printf '%P\0' | xargs -0 sha256sum | sed "s|  |  library-$PACKAGE_SLUG/|"
+            echo END
+          } >> "$GITHUB_OUTPUT"

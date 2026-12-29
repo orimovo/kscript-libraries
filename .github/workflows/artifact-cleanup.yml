@@ -6,15 +6,25 @@ on:
 permissions: {}
 jobs:
   cleanup:
+    # Only a run of this repository, on the default branch, that has ended.
+    if: >-
+      github.event_name == 'workflow_run' && github.event.action == 'completed' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      github.event.workflow_run.head_repository.id == github.event.repository.id
     permissions:
       actions: write
       pull-requests: read
-    uses: orimovo/scurry/.github/workflows/cleanup.yml@v0.3.0-beta.3
-    with:
-      dry-run: false
-      preflight-workflow: prebuild.yml
-      closed-workflow: cancel-closed.yml
-      groups: 'libraries.yml: mac-packages services'
-      artifacts: |
-        libraries.yml: desktop-host-macos-x64-{sha} host-linux-x64-{sha}
-        branch.yml: service-tests-{n}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: orimovo/scurry/cleanup@9e1c2862bc0db7e69091be9f5dbde11504c6bd0a # v0.3.0-beta.11
+        with:
+          dry-run: false
+          merged-workflow: libraries.yml
+          preflight-workflow: prebuild.yml
+          closed-workflow: cancel-closed.yml
+          groups: 'libraries.yml: mac-packages services'
+          artifacts: |
+            libraries.yml: desktop-host-macos-x64-{sha} host-linux-x64-{sha}
+            libraries.yml: intel-test-{n} intel-window-tests-{n}
+            branch.yml: service-tests-{n}

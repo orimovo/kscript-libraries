@@ -7,6 +7,7 @@ Each part runs on the VM, as a built program and as a native build.
 """
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import re
@@ -162,25 +163,32 @@ def run(kscript, root):
     app.lock()
     app.cli("check")
     app.build()
-    native = app.build("--native", name="native-")
-    production = {"KSCRIPT_ENV": "prod"}
-    for name, command in (("the VM", app.vm("--dev")), ("two workers", app.vm("--workers", "2")), ("a built program", app.alone()),
-                          ("a native build", app.alone(exe=native))):
-        with app.running(command, **production) as site:
+
+    def verify(name, command):
+        with app.running(command, KSCRIPT_ENV="prod") as site:
             if command[0] == kscript:
                 site.until("Serving")
             log(site, name)
         print(f"Verified the log of {name}", flush=True)
-    with app.running(app.vm("--dev")) as site:
-        developing(site)
-    print("Verified the page of a failure", flush=True)
+
+    # The native output has its own path. Keep the project and locks unchanged
+    # until the compiler has finished, and propagate any build failure.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        native = pool.submit(app.build, "--native", name="native-")
+        verify("the VM", app.vm("--dev"))
+        verify("two workers", app.vm("--workers", "2"))
+        verify("a built program", app.alone())
+        with app.running(app.vm("--dev")) as site:
+            developing(site)
+        print("Verified the page of a failure", flush=True)
+        verify("a native build", app.alone(exe=native.result()))
 
     app.settings = {"http": {"log": "requests"}}
     app.manifest()
     app.lock()
     app.build()
     for name, command in (("the VM", app.vm()), ("a built program", app.alone())):
-        with app.running(command, **production) as site:
+        with app.running(command, KSCRIPT_ENV="prod") as site:
             if command[0] == kscript:
                 site.until("Serving")
             requests(site, name)

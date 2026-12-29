@@ -99,6 +99,121 @@ export fn replaceText(name: string, text: string) { hostReplace(name, text) }
 /// Adds text at the end of a file, or creates it. Needs `--edit`.
 export fn appendText(name: string, text: string) { hostAppend(name, text) }
 
+/// `keep` or `maxBytes` of `appendRotating` is below 1.
+export error RotationLimit { value: int }
+
+/// `appendRotating` cannot rotate safely. `code` is `folders` when `--read` and
+/// `--edit` do not give the same folder, or `listing` when the folder holds more
+/// than one listing can, so old files cannot be found.
+export error RotationRefused { code: string }
+
+/// As `appendText`, and first starts a new file when you say so: when `text`
+/// would take it past `maxBytes`, or with `daily` when its last change was on an
+/// earlier day in UTC. The old file is named `name.rotated-20261224T090312121Z`
+/// after that change, and `keep` files of that shape stay. No other file is
+/// renamed or deleted. Needs `--read` and `--edit`.
+export fn appendRotating(name: string, text: string, maxBytes?: int, daily: bool = false, keep: int = 7) {
+    if keep < 1 => throw RotationLimit "keep is at least 1" {value: keep}
+    let most = maxBytes ?? 9000000000000000
+    if most < 1 => throw RotationLimit "maxBytes is at least 1" {value: most}
+    let file: Info? = hostStat(name)
+    if file == null { sameFolder(name) }
+    if file != null and not file.folder and file.size > 0 {
+        let full = file.size + text->toBytes().length > most
+        let written = file.changed->divFloor(86400000)
+        let older = daily and (hostClock()->divFloor(86400000)) > written
+        if full or older {
+            sameFolder(name)
+            // Another worker can have moved it first. The text is added all the same.
+            try {
+                rotate(name, file.changed, keep)
+            } catch err {
+                let code = err->has("code") ? "{err.code}" : ""
+                if code != "KS_FILE_MISSING" and code != "KS_EXISTS" => throw err
+            }
+        }
+    }
+    hostAppend(name, text)
+}
+
+// The size is read under `--read` and the files are changed under `--edit`. A
+// file of its own, made under the one and looked for under the other, shows that
+// both are one folder. Nothing else is made or changed when they are not.
+fn sameFolder(name: string) {
+    let probe = "{name}.probe-{"0x" + hostRandom(8)}"
+    hostAppend(probe, "")
+    let seen = hostStat(probe) != null
+    hostDelete(probe, false)
+    if not seen {
+        throw RotationRefused "--read and --edit must give the same folder" {code: "folders"}
+    }
+}
+
+// The time `at` in UTC as the number that stands in a rotated name:
+// year, month, day, hour, minute, second and milliseconds, 17 digits.
+fn stampOf(at: int): int {
+    let epoch: datetime = "1970-01-01T00:00:00Z"
+    let second = "{epoch + 1s * at->divFloor(1000)}"->replace("-", "")->replace(":", "")->replace("T", "")->replace("Z", "")
+    let rest = "{1000 + at - 1000 * at->divFloor(1000)}"->slice(1)
+    return "{second}{rest}"->toInt(0)
+}
+
+fn rotatedName(name: string, stamp: int): string {
+    let digits = "{stamp}"
+    return "{name}.rotated-{digits->slice(0, 8)}T{digits->slice(8)}Z"
+}
+
+// Whether this is a name that `rotatedName` gives the file `base`, exactly.
+fn rotatedFrom(name: string, base: string): bool {
+    let mark = "{base}.rotated-"
+    if not name->startsWith(mark) => return false
+    let stamp = name->slice(mark.length)->chars()
+    if stamp.length != 19 => return false
+    for index in 0..19 {
+        if index == 8 or index == 18 {
+            if stamp[index] != (index == 8 ? "T" : "Z") => return false
+        } else if stamp[index] not in "0123456789" => return false
+    }
+    return true
+}
+
+// Renames the file and deletes the oldest of the rotated ones beyond `keep`.
+fn rotate(name: string, changed: int, keep: int) {
+    // `audit:app.log` is in a further folder, `logs/app.log` in a folder below.
+    let colon = name->split(":")
+    let root = colon.length > 1 ? "{colon[0]}:" : ""
+    let parts = name->slice(root.length)->split("/")
+    let base = parts[parts.length - 1]
+    let below = name->slice(root.length, name.length - base.length - (parts.length > 1 ? 1 : 0))
+    let folder: Listing = hostList(root + below, false)
+    // Old files that are not listed would stay for ever.
+    if folder.more {
+        throw RotationRefused "This folder holds too many files to find the old ones. Give the log a folder of its own" {code: "listing"}
+    }
+    var old: list<string> = []
+    for item in folder.items {
+        let found = item.name->split("/")->last()->split(":")->last()
+        if not item.folder and rotatedFrom(found, base) { old->push(found) }
+    }
+    // The names differ in the time alone, so their order is the order of age.
+    let sorted = old->sortBy(fn(item: string) => item)
+    // The new name sorts after all of them. Two changes can have one time, and a
+    // name that was freed must not be taken again.
+    var stamp = stampOf(changed)
+    if sorted.length > 0 {
+        let newest = sorted[sorted.length - 1]->slice(base.length + 9)->replace("T", "")->replace("Z", "")->toInt(0)
+        if stamp <= newest { stamp = newest + 1 }
+    }
+    while hostStat(rotatedName(name, stamp)) != null { stamp += 1 }
+    hostMove(name, rotatedName(name, stamp))
+
+    // The new one is one of those that stay.
+    let before = below == "" ? root : "{root}{below}/"
+    for index in 0..sorted.length + 1 - keep {
+        hostDelete(before + sorted[index], false)
+    }
+}
+
 /// The bytes of a file, such as a picture, or a part of it. The part begins at
 /// `from` and holds `length` bytes, or what is left. It is empty behind the end.
 export fn readBytes(name: string, from: int = 0, length?: int): bytes => hostReadBytes(name, from, length)
@@ -125,6 +240,13 @@ export fn exists(name: string): bool => hostStat(name) != null
 export fn info(name: string): Info? {
     let found: Info? = hostStat(name)
     return found
+}
+
+/// When what has this name was made, in milliseconds since 1970 as `changed`
+/// is. Null for a free name, and where the disk does not keep that time.
+export fn created(name: string): int? {
+    let at: int? = hostCreated(name)
+    return at
 }
 
 // Whether `text` starts with `part` at a place. `?` is any one character.

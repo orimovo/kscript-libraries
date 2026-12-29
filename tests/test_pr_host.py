@@ -1,5 +1,7 @@
 """Check local Preflight inputs, archive installation and the queue fallback."""
+import hashlib
 import io
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -7,15 +9,60 @@ import sys
 import tarfile
 import tempfile
 import unittest
+import zipfile
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import pr_host
+import package_rust
+from ci_groups import matrix
+from preflight_groups import CALLER, PACKAGE, groups
 from scurry_packages import bundle, install
 
 
 class Hosts(unittest.TestCase):
+    def test_package_host_installs_only_the_pinned_native_toolchain(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(package_rust.subprocess, "run") as install:
+            pin, output = Path(tmp, "rust-toolchain.toml"), Path(tmp, "env")
+            package_rust.setup(pin, output)
+            pin.write_text('[toolchain]\nchannel = "nightly"\n')
+            package_rust.setup(pin, output)
+            install.assert_not_called()
+            self.assertFalse(output.exists())
+            pin.write_text('[toolchain]\nchannel = "1.95.0"\ncomponents = ["rustfmt", "clippy"]\n'
+                           'targets = ["aarch64-apple-darwin", "x86_64-unknown-linux-musl"]\n')
+            output.write_text("OTHER=1\n")
+            package_rust.setup(pin, output)
+            install.assert_called_once_with(["rustup", "toolchain", "install", "1.95.0", "--profile",
+                                             "minimal", "--no-self-update"], check=True)
+            self.assertEqual(output.read_text(), "OTHER=1\nRUSTUP_TOOLCHAIN=1.95.0\n")
+        workflows = ROOT / ".github/workflows"
+        prepare = PACKAGE.split("\n  native:")[0]
+        full = (workflows / "libraries.yml").read_text()
+        self.assertLess(prepare.index("tools/package_rust.py"), prepare.index("Swatinem/rust-cache"))
+        self.assertLess(full.index("tools/package_rust.py"), full.index("      - &compiler-key"))
+        self.assertEqual(full.count("- *package-rust\n      - *compiler-key"), 2)
+        windows = matrix("libraries")
+        self.assertLess(windows.index("tools/package_rust.py"), windows.index("id: compiler-key"))
+        self.assertIn("unset RUSTUP_TOOLCHAIN", windows)
+
+    def test_external_compiler_inputs_are_for_binaries_only(self):
+        def key(*paths):
+            listing = b"100644 blob aa\tsrc/main.rs\0" + b"".join(
+                b"100644 blob bb\t" + path + b"\0" for path in paths)
+            with patch.object(pr_host.subprocess, "check_output", return_value=listing):
+                return pr_host.compiler_inputs()
+        self.assertEqual(key(), key(b"tests/it.rs", b".github/workflows/ci.yml",
+                                    b"tools/test.py", b"progress/day.md", b"site/index.html"))
+        for path in (b"build.rs", b"src/lib.rs", b"Cargo.lock", b".cargo/config.toml",
+                     b"docs/language.md", b"examples/main.kscript", b"tools.rs", b"new/file"):
+            self.assertNotEqual(key(), key(path), path)
+        for mode in (b"120000", b"160000"):
+            with patch.object(pr_host.subprocess, "check_output",
+                              side_effect=[mode + b" blob cc\tsrc/link\0", b"full-commit"]):
+                self.assertEqual(pr_host.compiler_inputs(), b"full-commit")
+
     def test_compiler_and_toolchain_changes_always_miss(self):
         def key(compiler=b"sha", rust=b"rustc", cargo=b"cargo", profile="packages"):
             with patch.object(pr_host.subprocess, "check_output", side_effect=[compiler, rust, cargo]) as run:
@@ -39,6 +86,16 @@ class Hosts(unittest.TestCase):
         with patch.dict(os.environ, RUSTFLAGS="-C target-cpu=native"):
             self.assertNotEqual(key(), before)
 
+    def test_intel_desktop_key_distinguishes_apple_silicon_builds_and_sdk(self):
+        def key(sdk):
+            with patch.object(pr_host.subprocess, "check_output", side_effect=[b"sha", b"rustc", b"cargo", b"xcode", sdk]):
+                return pr_host.compiler_key("desktop")
+        with patch.dict(os.environ, clear=True):
+            native = key(b"1")
+            os.environ["CARGO_BUILD_TARGET"] = "x86_64-apple-darwin"
+            self.assertNotEqual(native, key(b"1"))
+            self.assertNotEqual(key(b"1"), key(b"2"))
+
     def test_every_profile_requires_exactly_its_executables(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -61,10 +118,99 @@ class Hosts(unittest.TestCase):
             self.assertEqual(pr_host.executables("packages", True),
                              {"kscript.exe", "kscript-fmt.exe", "kscript-css.exe"})
 
+    def test_cost_cache_distinguishes_compiler_and_runner_image(self):
+        with patch.dict(os.environ, ImageVersion="v1", RUNNER_OS="Linux", RUNNER_ARCH="X64"), \
+                patch.object(pr_host, "compiler_key", return_value="cost-inputs") as key:
+            first = pr_host.cost_name(ROOT)
+            key.assert_called_once_with("cost")
+            key.return_value = "different-compiler"
+            self.assertNotEqual(first, pr_host.cost_name(ROOT))
+            key.return_value = "cost-inputs"
+            os.environ["ImageVersion"] = "v2"
+            self.assertNotEqual(first, pr_host.cost_name(ROOT))
+
+    def test_cost_cache_requires_a_successful_hosted_main_push_and_upload_receipt(self):
+        origin = dict(head_branch="main", id=12, repository_id=1, head_repository_id=1, head_sha="commit")
+        artifact = dict(name="bundle", expired=False, id=40, workflow_run=origin, size_in_bytes=500)
+        run = dict(head_sha="commit", id=12, event="push", head_branch="main", status="completed",
+                   conclusion="success", path=".github/workflows/libraries.yml", run_attempt=1,
+                   repository={"id": 1}, head_repository={"id": 1})
+        job = dict(id=90, name="cost", run_id=12, run_attempt=1, head_sha="commit", conclusion="success",
+                   runner_group_id=0, runner_group_name="GitHub Actions")
+        job["steps"] = [dict(name=name, conclusion="success") for name in
+                        ("Build kscript as it is released", "Upload locally compiled cost host",
+                         "Record cost host receipt")]
+        pages = {"artifacts?name=bundle&per_page=10": {"artifacts": [artifact]}, "runs/12": run,
+                 "runs/12/attempts/1/jobs?per_page=100": {"jobs": [job], "total_count": 1}}
+        def get(endpoint):
+            if endpoint == "jobs/90/logs":
+                return b"2026-12-28T12:00:00.000Z Stored bundle artifact 40\n"
+            return json.dumps(pages[endpoint])
+        self.assertEqual(pr_host.cost_artifact("bundle", 1, get), artifact)
+        for target, field, invalid in [
+                (origin, "head_repository_id", 2), (run, "event", "pull_request"),
+                (run, "head_branch", "feature"), (run, "head_sha", "other"),
+                (run, "conclusion", "failure"), (run, "path", ".github/workflows/other.yml"),
+                (job["steps"][1], "conclusion", "skipped"), (job, "runner_group_id", 1), (job, "run_attempt", 2), (job, "conclusion", "failure"),
+                (artifact, "id", 4), (artifact, "size_in_bytes", pr_host.MAX_SIZE + 1)]:
+            with self.subTest(field=field), patch.dict(target, {field: invalid}), self.assertRaises(ValueError):
+                pr_host.cost_artifact("bundle", 1, get)
+
+    def test_cost_archive_rejects_wrong_digest_or_unexpected_member_before_install(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name in pr_host.executables("cost"):
+                executable = root / name
+                executable.write_bytes(b"fixture")
+                executable.chmod(0o755)
+            bundle(root / "host.tar", root)
+            path, dest = root / "cost.zip", root / "dest"
+            for member in ("../cost-host.tar", "cost-host.tar"):
+                with zipfile.ZipFile(path, "w") as output:
+                    output.write(root / "host.tar", member)
+                item = dict(size_in_bytes=path.stat().st_size, digest="wrong")
+                with self.assertRaises(ValueError):
+                    pr_host.unpack_cost(path, item, dest)
+                item["digest"] = "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
+                if member.startswith(".."):
+                    with self.assertRaises(ValueError):
+                        pr_host.unpack_cost(path, item, dest)
+                    self.assertFalse(dest.exists())
+            pr_host.unpack_cost(path, item, dest)
+            self.assertEqual({f.name for f in dest.iterdir()}, pr_host.executables("cost"))
+
+    def test_malformed_cost_download_falls_back_without_partial_install(self):
+        data = b"not a zip file"
+        item = dict(id=42, size_in_bytes=len(data), digest="sha256:" + hashlib.sha256(data).hexdigest())
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, GITHUB_REPOSITORY_ID="1"), \
+                patch.object(pr_host, "cost_name", return_value="key"), \
+                patch.object(pr_host, "cost_artifact", return_value=item), \
+                patch.object(pr_host, "request", side_effect=lambda url, stream: stream.write(data)), \
+                patch("sys.stdout", new_callable=io.StringIO) as output, \
+                patch("sys.stderr", new_callable=io.StringIO) as error:
+            destination = Path(folder, "release")
+            pr_host.restore_cost(destination)
+            self.assertFalse(destination.exists())
+            self.assertEqual(output.getvalue(), "")
+            self.assertIn("Building locally", error.getvalue())
+
+    def test_only_local_main_release_builds_seed_cost_cache(self):
+        cost = (ROOT / ".github/workflows/libraries.yml").read_text().split("\n  cost:\n")[1].split("\n  ci-ok:")[0]
+        self.assertIn("COST_CACHE_MAIN: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}", cost)
+        self.assertIn("if: env.COST_CACHE_MAIN == 'true' && steps.local-cost.outcome == 'success'", cost)
+        self.assertIn("steps.install.outputs.installed != 'true' && steps.saved-cost.outputs.installed != 'true'", cost)
+        self.assertLess(cost.index("cost-export"), cost.index("tools/deployed.py"))
+        self.assertEqual(CALLER.count("actions: read"), 1)
+        self.assertLess(PACKAGE.index("restore-cost"), PACKAGE.index("Swatinem/rust-cache"))
+        self.assertIn("matrix.profile == 'cost' && steps.saved-cost.outputs.installed != 'true'", PACKAGE)
+
     def test_deployed_checks_need_the_full_release_build(self):
-        source = (ROOT / ".github/workflows/prebuild.yml").read_text()
+        source = PACKAGE
         full = (ROOT / ".github/workflows/libraries.yml").read_text().split("\n  cost:\n")[1].split("\n  versions:")[0]
         self.assertIn("SCURRY_HOST_PROFILE: cost", full)
+        self.assertIn("matrix.profile == 'cost' && 'libraries-cost'", source)
+        self.assertIn("shared-key: libraries-cost", full)
+        self.assertIn("save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}", full)
         self.assertIn("if: steps.install.outputs.installed != 'true'", full)
         for step in ("KSCRIPT_FAST_TARGET: x86_64-unknown-linux-musl", "rustup target add x86_64-unknown-linux-musl",
                      "cargo build --locked --release --features host,mcp,fmt,lsp,debug,ide,fast-build --bins"):
@@ -128,8 +274,59 @@ class Hosts(unittest.TestCase):
                     pr_host.stage(archive, dest, "desktop")
                 self.assertEqual(list(dest.parent.iterdir()), [])
 
+    def test_grouped_preflight_keeps_all_hosts_and_pr_guards(self):
+        self.assertCountEqual([(group, runner, platform) for group, runner, platform, _, _ in groups()], [
+            ("linux-x64", "ubuntu-24.04", "linux-x64"),
+            ("linux-arm64", "ubuntu-24.04-arm", "linux-arm64"),
+            ("macos-arm64", "macos-15", "macos-arm64"),
+            ("intel", "macos-15-intel", "macos-x64"),
+            ("windows-x64", "windows-2022", "windows-x64"),
+            ("windows-arm64", "windows-11-arm", "windows-arm64")])
+        self.assertCountEqual([(runner, profile) for _, runner, _, profiles, _ in groups() for profile in profiles],
+                              [(runner, "desktop") for runner in ("ubuntu-24.04", "ubuntu-24.04-arm", "macos-15",
+                                                                  "macos-15-intel", "windows-2022", "windows-11-arm")]
+                              + [(runner, "packages") for runner in ("ubuntu-24.04", "macos-15", "windows-2022")]
+                              + [("ubuntu-24.04", "cost")])
+        self.assertEqual(CALLER.count("uses: ./.github/workflows/prebuild-package.yml"), 6)
+        self.assertIn("if: &same-repo github.event.pull_request.head.repo.id == github.event.repository.id", CALLER)
+        self.assertEqual(CALLER.count("if: *same-repo"), 6)
+        self.assertIn("cancel-in-progress: true", CALLER)
+        self.assertIn("github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main'", PACKAGE)
+        self.assertIn("if: *eligible", PACKAGE)
+        self.assertEqual(PACKAGE.count("ref: ${{ github.event.pull_request.head.sha }}"), 2)
+        self.assertEqual(PACKAGE.count("fail-fast: false"), 2)
+        self.assertIn("profile: ${{ fromJSON(inputs.hosts) }}", PACKAGE)
+        self.assertIn("role: ${{ fromJSON(inputs.native) }}", PACKAGE)
+        self.assertNotIn("needs:", PACKAGE)
+        self.assertNotIn(": write", CALLER + PACKAGE)
+
+    def test_one_verified_compiler_per_preflight_even_when_main_moves(self):
+        discover, *groups = CALLER.split("\n  package-")
+        self.assertIn("if: &same-repo", discover)
+        self.assertIn("ref: ${{ github.event.pull_request.head.sha }}", discover)
+        self.assertIn("fetch-depth: 0", discover)
+        self.assertIn("persist-credentials: false", discover)
+        self.assertEqual(CALLER.count("tools/compilers.py gate"), 1)
+        self.assertIn("compiler_pin: ${{ steps.pin.outputs.artifact-id }}", discover)
+        self.assertIn("uses: ./.github/actions/share-compiler", discover)
+        self.assertIn("sha: ${{ steps.compiler.outputs.sha }}", discover)
+        for group in groups:
+            self.assertEqual(group.count("needs:"), 1)
+            self.assertIn("needs: discover", group)
+            self.assertIn("compiler_pin: ${{ needs.discover.outputs.compiler_pin }}", group)
+        host, native = PACKAGE.split("\n  native:\n")
+        self.assertNotIn("tools/compilers.py gate", PACKAGE)
+        self.assertNotIn("compiler_pin", native)
+        self.assertNotIn("repository: orimovo/kscript-lang", PACKAGE)
+        self.assertIn("uses: ./.github/actions/compiler-pin", host)
+        self.assertIn("artifact-id: ${{ inputs.compiler_pin }}", host)
+        check = host.index("tools/compilers.py checkout")
+        self.assertLess(host.index("artifact-id:"), check)
+        self.assertLess(check, host.index("tools/pr_host.py restore-cost"))
+        self.assertLess(check, host.index("cargo build --locked"))
+
     def test_same_build_flags_and_no_privileged_consumer(self):
-        source = (ROOT / ".github/workflows/prebuild.yml").read_text()
+        source = PACKAGE
         full = (ROOT / ".github/workflows/libraries.yml").read_text()
         self.assertNotIn(": write", source)
         self.assertIn("github.event.pull_request.head.repo.id == github.event.repository.id", source)
@@ -139,20 +336,25 @@ class Hosts(unittest.TestCase):
                      "run: cargo build --locked --release --features host,"):
             line, = [s.strip() for s in package.splitlines() if step in s]
             self.assertEqual(full.count(line), 1)
+            self.assertEqual(matrix("libraries").count(line), 1)
+        self.assertIn("run-name: Scurry PR ${{ github.event.pull_request.number }} at ${{ github.sha }}", CALLER)
+        self.assertEqual(full.count("preflight-merged: true"), 1)
+        self.assertIn("preflight-merged: true", full.split("      - &reuse-host")[1].split("      - &install-host")[0])
+        self.assertNotIn("preflight-merged:", full.split("  host:\n")[0])
         self.assertIn("preflight: save", source)
         self.assertIn("preflight: restore", full)
         self.assertIn("github.ref != 'refs/heads/main' && inputs.compiler == '' && !inputs.stable_editor", full)
         self.assertNotIn("reuse-host", full.split("\n  tag:\n")[1])
         self.assertIn("steps.reuse.outputs.preflight-hit == 'true'", full)
-        for runner in ["ubuntu-24.04", "ubuntu-24.04-arm", "macos-15", "macos-15-intel",
-                       "windows-2022", "windows-11-arm"]:
-            self.assertIn(f"os: {runner}, profile: desktop", source)
-        for runner in ["ubuntu-24.04", "macos-15", "windows-2022"]:
-            self.assertIn(f"os: {runner}, profile: packages", source)
-        self.assertEqual(full.count("*reuse-host"), 5)
-        self.assertEqual(full.count("*package-build"), 2)
-        self.assertEqual(full.count("SCURRY_HOST_PROFILE: desktop"), 2)
-        self.assertIn("steps.install.outputs.installed == 'true' && '--prebuilt'", full)
+        self.assertEqual(full.count("*reuse-host"), 3)
+        for name in ("libraries", "desktop"):
+            self.assertEqual(matrix(name).count("preflight-merged: true"), 1)
+            self.assertIn("steps.reuse.outputs.preflight-hit == 'true'", matrix(name))
+            self.assertIn("inputs.compiler == '' && !inputs.stable_editor && inputs.release_sha == ''", matrix(name))
+        self.assertEqual(full.count("*package-build"), 1)
+        self.assertEqual(full.count("SCURRY_HOST_PROFILE: desktop"), 1)
+        self.assertIn("SCURRY_HOST_PROFILE: desktop", matrix("desktop"))
+        self.assertIn("steps.install.outputs.installed == 'true' && '--prebuilt'", matrix("desktop"))
         self.assertIn("if: steps.install.outputs.installed != 'true'\n        run: bash tools/test_windows.sh macos-x64 --build-only", full)
         self.assertIn("*install-host\n      - *host-cache\n      - *package-build", full)
 

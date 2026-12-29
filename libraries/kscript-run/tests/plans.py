@@ -45,14 +45,14 @@ def test(cli, root):
 
     good = example(PACKAGE) + '''
 assert(staging->missing([]) == ["DATABASE_PASSWORD"])
-assert(local.settings.database.connections.main.host == "127.0.0.1")
-assert(staging.settings.database.connections.main.host == "mysql")
+assert(local.settings.database == "mysql://app:PASSWORD@127.0.0.1:3306/local" and not local.settings->has("privateNetwork"))
+assert(staging.settings.database == "mysql://app@mysql:3306/staging" and staging.settings.privateNetwork)
 assert(launch.services.postgres.variables.POSTGRES_DB == "shop" and launch.services.postgres.image == environment.postgresImage)
 assert(site->provide(environment.mailpit).services.mailpit.ports == ["1025:1025", "8025:8025"])
 assert(environment.plan("staging", ready).required == ["DEPLOY_ROOT"])
 assert(base.entry == "" and base.kind == "script" and base.port == 0 and base.runtime == "host")
 assert(local.port == 8080 and local.settings.mail.mailers.mailpit.port == 1025 and staging.health.path == "/up")
-assert(staging.settings.database.connections.main.database == "staging")
+assert(staging.settings.databasePasswordFile == "/run/secrets/DATABASE_PASSWORD")
 assert(staging.providers == ["mysql"] and not staging.settings->has("mail"))
 assert(staging->without([environment.mySql]).required == [])
 let explicit = local->env(set: {MODE: "debug"}, require: ["MODE", "TOKEN", "TOKEN"], file: ".env.local")
@@ -65,6 +65,12 @@ assert(second.settings.app == {debug: false, title: "Shop"} and first.settings.a
 assert(second.before == ["first", "second"] and second.after == ["stop"])
 let job = second->run(as: environment.Process.service, name: "sync", args: ["one"], reload: true)
 assert(job.health == {} and job.port == 0 and job.restart == "on-failure")
+// A written restart: is told apart from the default of a kind, and is inherited.
+assert(not job->has("restartSaid"))
+let kept = job->run(restart: "on-failure")
+assert(kept.restartSaid == true and kept->run(port: null).restartSaid == true)
+assert(environment.block("job", kept).restartSaid == true)
+assert(kept->run(as: environment.Process.script).restartSaid == false)
 assert(job.serviceName == "sync" and job.reload and job.args == ["one"])
 let changed = job->provide([environment.mailpit, environment.mySql, environment.mySql])
 assert(changed.providers == ["mailpit", "mysql"])
@@ -78,6 +84,8 @@ assert(custom.services.db == {
     ready: ["probe", "--quiet"], data: "/db/data", memory: "128m", readOnly: true, secretFiles: {DB_KEY_FILE: "DB_KEY"},
     user: "70:70", temp: ["/run/db"]
 })
+let set = site->service("web", image, files: {"/etc/web/web.conf": "conf/web.conf"}, entrypoint: ["web", "-g"])
+assert(set.services.web == {image: image, entrypoint: ["web", "-g"], files: {"/etc/web/web.conf": "conf/web.conf"}})
 let managed = custom->provide([environment.mySql], images: {mysql: image})
 let inherited = environment.block("test-app", managed)
 assert(inherited.services.mysql.variables.MYSQL_DATABASE == "test_app")
@@ -88,7 +96,7 @@ assert(inherited->without([environment.mySql]).services == custom.services)
 assert(inherited->provide([environment.mySql], external: true).services == custom.services)
 let own = site->provide([environment.postgres, environment.redis], images: {postgres: image}, database: "shop")
 assert(own.services.postgres.image == image and own.services.redis.image == environment.redisImage)
-assert(own.services.postgres.variables.POSTGRES_DB == "shop" and own.settings.database.connections.main.database == "shop")
+assert(own.services.postgres.variables.POSTGRES_DB == "shop" and own.settings.database == "postgres://app:PASSWORD@127.0.0.1:5432/shop")
 assert(environment.block("other", own).services.postgres.variables.POSTGRES_DB == "shop")
 let mixed = first->steps(before: [["tool", "two words"], "last"], after: [["stop"]])
 assert(mixed.before == ["first", ["tool", "two words"], "last"] and mixed.after == [["stop"]])
@@ -113,16 +121,16 @@ echo "checked"
     for slug in [*DATA, *OTHERS]:
         source = 'import "kscript/run" as setup\n'
         if slug in DATA:
-            # The providers name a password after the database, and an environment names it once.
-            same = f'assert(defaults.settings == environment.settings(target))\nassert(defaults->run(in: setup.docker).settings == environment.settings(target, local: false))\n'
-            SAME = "" if slug in ("mysql", "mariadb", "postgres") else same
+            # The provider and kscript/run give the same lines of kscript-services.json. Each names its
+            # own database and password variable.
+            SAME = ""
             if slug in ("redis-provider", "valkey"):
-                # The provider gives the lines of kscript-services.json and kscript/run gives settings of the
-                # application. Both have to reach the same server with the same password variable.
-                SAME = '''assert("{environment.settings(target).redis}"->contains("@{defaults.settings.redis.connections.main.host}:{defaults.settings.redis.connections.main.port}"))
-assert("{environment.settings(target, local: false).redis}"->contains("@{defaults->run(in: setup.docker).settings.redis.connections.main.host}:6379"))
-assert(environment.deploy("staging", target).required == [defaults.settings.redis.connections.main.password.env])
+                SAME = '''assert("{environment.settings(target).redis}"->contains(defaults.settings.redis->after("://")))
+assert("{environment.settings(target, local: false).redis}"->contains(defaults->run(in: setup.docker).settings.redis->after("://")))
+assert(defaults->run(in: setup.docker).settings.redisPasswordFile == "/run/secrets/{environment.deploy("staging", target).required[0]}")
 '''
+            if slug in ("meilisearch", "rustfs"):
+                SAME = 'assert(defaults->run(in: setup.docker).settings == environment.settings(target, local: false))\n'
             source += f'''import "kscript/{slug}" as environment
 let image = "registry.example.org/team/db@sha256:" + "a"->repeat(64)
 let target = environment.block("staging", image)
@@ -180,6 +188,13 @@ assert(setup.plan("staging", ready) == request)
         'base->provide(environment.postgres, database: "Shop")', 'base->provide(environment.postgres, database: "")',
         'base->provide(environment.postgres, database: "a b")', 'base->provide(environment.postgres, database: "1a")',
         'site->service("db", image, command: [""])',
+        'site->service("db", image, entrypoint: ["-c"])',
+        'site->service("db", image, files: {"web.conf": "web.conf"})',
+        'site->service("db", image, files: {"/run/secrets/x": "web.conf"})',
+        'site->service("db", image, files: {"/etc/a:b": "web.conf"})',
+        'site->service("db", image, files: {"/etc/x": ".env"})', 'site->service("db", image, files: {"/etc/x": "conf/.secrets"})',
+        'site->service("db", image, files: {"/etc/x": "../x"})', 'site->service("db", image, files: {"/etc/x": "/etc/passwd"})',
+        'site->service("db", image, files: {"/etc/x": "a b"})', 'site->service("db", image, files: {"/etc/x": 1})',
         'site->service("db", image, ready: ["--privileged"])',
         'base->steps(before: [" "])', 'base->steps(after: [[]])',
         'base->steps(before: [["tool", 1]])', 'base->steps(after: [1])',
@@ -209,7 +224,10 @@ assert(setup.plan("staging", ready) == request)
               'let apply = {program: "kubectl", args: kube->push("apply", "--filename")->push("-"), input: "x", required: ["KUBECONFIG"]}\n'
               'let read = kube->push("get", "secret")->push("shop-secrets", "--allow-missing-template-keys=false")\n'
               "let names = look->set(\"args\", read->push('--output=go-template={{if .data.A_1}}{{end}}{{if .data.B}}{{end}}'))\n")
-    entry.write_text(example(PACKAGE) + "\n" + shell + '\nlet several = {steps: [push, copy, ssh, look, names, apply]}\n'
+    shell += ('let fly = {program: "flyctl", args: ["deploy", "--app", "shop-postgres", "--config", "/dev/stdin", "--image", "registry.example.org/a/b:1", '
+              '"--strategy", "immediate", "--wait-timeout", "120s", "--no-public-ips"], input: "x", '
+              'required: ["FLY_API_TOKEN", "FLY_CONFIG_DIR"]}\n')
+    entry.write_text(example(PACKAGE) + "\n" + shell + '\nlet several = {steps: [push, copy, ssh, look, names, apply, fly]}\n'
                      'assert(environment.plan("staging", staging->deploy(to: several)) == several)\necho "checked"\n', encoding="utf-8")
     invoke("lock")
     assert invoke("run")["output"] == "checked"
@@ -235,6 +253,14 @@ assert(setup.plan("staging", ready) == request)
             "x{{if .data.A}}{{end}}", "{{if .data.a b}}{{end}}", "{{range .data}}{{.}}{{end}}")],
         step('look->set("args", read->push("--output=name"))'),
         step('look->set("args", kube->push("get", "secret")->push("shop-secrets", "--output=name")->push("--output=name"))'),
+        # A step of Fly deploys without a public address, with Fly's two variables and nothing else.
+        step('fly->set("args", ["deploy", "--app", "shop-postgres", "--no-public-ips"])'),
+        step('fly->set("args", fly.args->filter(fn(arg) => arg != "--no-public-ips"))'),
+        step('fly->set("args", fly.args->push("--yes"))'),
+        step('fly->set("args", fly.args->map(fn(arg) => arg == "/dev/stdin" ? "fly.toml" : arg))'),
+        step('fly->set("args", fly.args->map(fn(arg) => arg == "deploy" ? "destroy" : arg))'),
+        step('fly->set("required", [])'), step('fly->set("required", ["FLY_API_TOKEN", "FLY_CONFIG_DIR", "HOME"])'),
+        step('fly->set("digest", "out")'), step('fly->set("values", ["HOME"])'),
     ]
     for call in bad_steps:
         entry.write_text(example(PACKAGE) + "\n" + shell + "\necho " + call + "\n", encoding="utf-8")

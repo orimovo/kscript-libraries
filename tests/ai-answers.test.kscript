@@ -1,0 +1,42 @@
+import "kscript/ai" as ai
+import "kscript/test" as test
+
+ai Ticket { summary: string }
+ai Look(about: "Looks up one order") {
+    id: int
+    fn run(input: Look): string => "order {input.id}"
+}
+
+fn testAnswers() {
+    ai.fake([])
+    test.replace(ai.answers, fn(asked: ai.Asked): any {
+        let last = asked.messages->last()?.content ?? ""
+        if last == "order 7" => return "Found it"
+        if last == "Where is it?" => return ai.calls(Look, {id: 7})
+        if asked.shape == "Ticket" => return {summary: last}
+        if last == "Busy?" => return ai.fails("overloaded")
+        return "About {last}"
+    })
+    assert(ai.ask("tea").text == "About tea")
+    assert(ai.ask("milk").text == "About milk")
+    assert(Ticket->answer("Broken").summary == "Broken")
+    assert(ai.ask("Where is it?", tools: [Look]).text == "Found it")
+    var code = ""
+    try {
+        let value = ai.ask("Busy?", retries: 0)
+    } catch ai.AiError as err { code = err.code }
+    assert(code == "overloaded")
+    assert(test.calls(ai.answers).length == 6)
+    assert(ai.asked()->map(fn(one) => one.messages[0].content) == ["tea", "milk", "Broken", "Where is it?", "Where is it?", "Busy?"])
+}
+
+fn testNullLeavesTheList() {
+    ai.fake(["From the list"])
+    test.replace(ai.answers, fn(asked: ai.Asked): any => null)
+    assert(ai.ask("Hi").text == "From the list")
+}
+
+fn testTheNextCaseHasNoFunction() {
+    ai.fake(["Plain"])
+    assert(ai.ask("Hi").text == "Plain")
+}

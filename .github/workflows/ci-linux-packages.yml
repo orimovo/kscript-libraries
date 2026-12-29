@@ -1,0 +1,80 @@
+name: Reusable - Linux packages
+on:
+  workflow_call:
+    inputs:
+      host_sha:
+        required: true
+        type: string
+      compiler_pin:
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+jobs:
+  suite:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { suite: packages }
+          - { suite: browsers, runtime: vm }
+          - { suite: browsers, runtime: built }
+    env:
+      KSCRIPT_CATALOG: ${{ github.workspace }}/target/catalog/kscript-libraries-v1.json
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/compiler-pin
+        with:
+          artifact-id: ${{ inputs.compiler_pin }}
+      - name: Verify and check out the discovered compiler
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HOST_SHA: ${{ inputs.host_sha }}
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B tools/compilers.py checkout
+      # The one dependency has a fixed version and runs no install script.
+      - name: Install the three browsers
+        if: matrix.suite == 'browsers'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash tools/browser_worker.sh prepare
+      - uses: orimovo/scurry/wait-artifacts@9e1c2862bc0db7e69091be9f5dbde11504c6bd0a # v0.3.0-beta.11
+        with:
+          timeout: 1200
+          names: |
+            library-catalog
+            host-linux-x64-${{ inputs.host_sha }}
+          producers: |
+            catalog
+            host
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: library-catalog
+          path: target/catalog
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: host-linux-x64-${{ inputs.host_sha }}
+          path: toolchain/target/release
+      - run: chmod +x toolchain/target/release/kscript*
+      - name: Test packages on VM and standalone executables
+        if: matrix.suite == 'packages'
+        shell: bash
+        env:
+          PYTHONUTF8: "1"
+        run: bash tools/test_packages.sh toolchain/target/release/kscript
+      - name: Test live components in three browsers on ${{ matrix.runtime }}
+        if: matrix.suite == 'browsers'
+        shell: bash
+        env:
+          BROWSERS: chromium,firefox,webkit
+          RUNTIME: ${{ matrix.runtime }}
+        run: |
+          set -euo pipefail
+          bash tools/browser_worker.sh run tests/live.py toolchain/target/release/kscript --browser-only --runtime "$RUNTIME"

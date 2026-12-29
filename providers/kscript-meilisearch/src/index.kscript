@@ -19,11 +19,9 @@ export fn block(
 
 export fn settings(target: Environment, local: bool = true): map {
     let index = checked(target)
-    let port = index.port
-    let url = local ? "http://127.0.0.1:{port}" : "http://meilisearch:7700"
-    var search = {driver: "meilisearch", url: url, key: {env: index.keyEnv}}
-    if index.prefix != "" { search = search->set("prefix", index.prefix) }
-    return {search: search}
+    if local { return {origins: ["http://127.0.0.1:{index.port}"]} }
+    // Beside the program the server is asked by name, which needs a private network.
+    return {origins: ["http://meilisearch:7700"], privateNetwork: true}
 }
 
 export fn deploy(name: string, target: Environment): map {

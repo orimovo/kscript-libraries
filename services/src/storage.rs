@@ -4,6 +4,7 @@
 mod adopt;
 mod log;
 mod migrations;
+mod mysql;
 mod open;
 pub(crate) mod pg;
 mod sqlite;
@@ -76,6 +77,7 @@ enum Backend {
     Closed(String),
     Sqlite(sqlite::Sqlite),
     Postgres(Box<pg::Postgres>),
+    Mysql(Box<mysql::Mysql>),
 }
 
 impl Storage {
@@ -86,9 +88,11 @@ impl Storage {
 
     /// As the host marks the provider of `kscript db`.
     #[cfg(test)]
-    fn by_operator(&mut self) {
-        if let Backend::Sqlite(db) = &mut self.backend {
-            db.operator = true;
+    pub(super) fn by_operator(&mut self) {
+        match &mut self.backend {
+            Backend::Sqlite(db) => db.operator = true,
+            Backend::Postgres(db) => db.operator = true,
+            _ => (),
         }
     }
 
@@ -120,6 +124,8 @@ impl Storage {
     fn backend(url: &str, ca: Option<&str>, private: bool) -> Result<Backend> {
         let backend = if url.starts_with("postgres://") || url.starts_with("postgresql://") {
             Backend::Postgres(Box::new(pg::Postgres::open(url, ca, private)?))
+        } else if url.starts_with("mysql://") || url.starts_with("mariadb://") {
+            Backend::Mysql(Box::new(mysql::Mysql::open(url, ca, private)?))
         } else if ca.is_none() && Path::new(url).is_absolute() {
             match sqlite::Sqlite::open(url) {
                 Ok(db) => Backend::Sqlite(db),
@@ -159,6 +165,7 @@ impl Storage {
                 Backend::Closed(_) => (),
                 Backend::Sqlite(db) => open.end(db, open::EXPIRED),
                 Backend::Postgres(db) => open.end(&mut **db, open::EXPIRED),
+                Backend::Mysql(db) => open.end(&mut **db, open::EXPIRED),
             }
         }
     }
@@ -211,6 +218,7 @@ impl Storage {
                     Backend::Closed(_) => Err(adopt::FOREIGN),
                     Backend::Sqlite(db) => Open::control(&mut self.open, db, step),
                     Backend::Postgres(db) => Open::control(&mut self.open, &mut **db, step),
+                    Backend::Mysql(db) => Open::control(&mut self.open, &mut **db, step),
                 };
             }
             Request::Adopt(_) => return Err("adopted"),
@@ -239,6 +247,11 @@ impl Storage {
                     let result = db.run(request, flight.map(Arc::as_ref), Some(open.until));
                     open.settle(&mut **db, result)
                 }
+                Backend::Mysql(db) => {
+                    open.check(&mut **db)?;
+                    let result = db.run(request, flight.map(Arc::as_ref), Some(open.until));
+                    open.settle(&mut **db, result)
+                }
             };
         }
         match &mut self.backend {
@@ -248,6 +261,7 @@ impl Storage {
                 None => db.run(request),
             },
             Backend::Postgres(db) => db.run(request, flight.map(Arc::as_ref), None),
+            Backend::Mysql(db) => db.run(request, flight.map(Arc::as_ref), None),
         }
     }
 
@@ -259,6 +273,7 @@ impl Storage {
             Backend::Postgres(db) => {
                 ["postgres", if db.target.local { "local" } else { "remote" }]
             }
+            Backend::Mysql(db) => ["mysql", if db.local() { "local" } else { "remote" }],
         };
         let Some(op) = fields.first() else {
             return reply;
@@ -346,6 +361,7 @@ mod said {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Value<'a> {
     Null,
     Text(&'a str),
@@ -442,6 +458,11 @@ impl Rows {
 
 trait Driver {
     fn execute(&mut self, text: &str, args: &[Value<'_>]) -> Result<u64>;
+    /// Whether a change of tables can be taken back. MySQL saves each at once,
+    /// so what has to be refused is refused before it runs.
+    fn undoable(&self) -> bool {
+        true
+    }
     fn query(&mut self, text: &str, args: &[Value<'_>]) -> Result<Rows>;
     /// A write that yields rows. Callers run it inside a transaction.
     fn returning(&mut self, text: &str, args: &[Value<'_>]) -> Result<Rows>;
@@ -562,14 +583,74 @@ fn sql<'a>(source: &'a str, allowed: &[&str]) -> Result<&'a str> {
     checked(text, allowed, false)
 }
 
-/// A statement of a migration. The body of a trigger has `;` inside. Only
-/// SQLite runs one, and it refuses text after the first statement.
+/// Whether the text begins with these words.
+fn begins(text: &str, words: &[&str]) -> bool {
+    let mut found = text.split_ascii_whitespace();
+    words
+        .iter()
+        .all(|word| found.next().is_some_and(|w| w.eq_ignore_ascii_case(word)))
+}
+
+/// The next word of a statement as the server reads it, where a comment is a
+/// space. Empty where something else comes.
+fn next_word(text: &str) -> (&str, &str) {
+    let space = |c: char| c.is_ascii_whitespace() || c == '\x0b';
+    let mut rest = text.trim_start_matches(space);
+    loop {
+        if let Some(comment) = rest.strip_prefix("--") {
+            let end = comment.find(['\n', '\r']).unwrap_or(comment.len());
+            rest = comment[end..].trim_start_matches(space);
+        } else if rest.starts_with("/*") {
+            // PostgreSQL counts one comment inside another.
+            let (mut deep, mut at) = (0_u32, 0);
+            let bytes = rest.as_bytes();
+            while at < bytes.len() {
+                match bytes.get(at..at + 2) {
+                    Some(b"/*") => (deep, at) = (deep + 1, at + 2),
+                    Some(b"*/") => (deep, at) = (deep - 1, at + 2),
+                    _ => at += 1,
+                }
+                if deep == 0 {
+                    break;
+                }
+            }
+            rest = rest.get(at..).unwrap_or("").trim_start_matches(space);
+        } else {
+            break;
+        }
+    }
+    let end = rest
+        .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .unwrap_or(rest.len());
+    rest.split_at(end)
+}
+
+/// Whether the statement makes a function or a procedure.
+fn creates_routine(text: &str) -> bool {
+    let (create, rest) = next_word(text);
+    let (mut kind, rest) = next_word(rest);
+    if kind.eq_ignore_ascii_case("OR") {
+        kind = next_word(next_word(rest).1).0;
+    }
+    create.eq_ignore_ascii_case("CREATE")
+        && ["FUNCTION", "PROCEDURE"]
+            .iter()
+            .any(|routine| kind.eq_ignore_ascii_case(routine))
+}
+
+/// A function that may have `;` in its body: `OR REPLACE`, so that a fresh
+/// start can make it again, as it drops no function.
+fn makes_function(text: &str) -> bool {
+    begins(text, &["CREATE", "OR", "REPLACE", "FUNCTION"])
+}
+
+/// A statement of a migration. The bodies of a trigger of SQLite and of a
+/// function of PostgreSQL have `;` inside. Each database runs one statement of
+/// a text and no more.
 fn step<'a>(source: &'a str, allowed: &[&str]) -> Result<&'a str> {
-    let mut words = source.split_ascii_whitespace();
-    let trigger = words.next().is_some_and(|w| w.eq_ignore_ascii_case("CREATE"))
-        && words.next().is_some_and(|w| w.eq_ignore_ascii_case("TRIGGER"));
+    let body = begins(source, &["CREATE", "TRIGGER"]) || makes_function(source);
     let text = source.trim().strip_suffix(';').unwrap_or(source.trim());
-    checked(text, allowed, trigger)
+    checked(text, allowed, body)
 }
 
 fn checked<'a>(text: &'a str, allowed: &[&str], body: bool) -> Result<&'a str> {

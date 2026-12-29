@@ -93,7 +93,7 @@ def forms(address, most):
 def held_back(address):
     def exchange(expect, body=b"text=held"):
         with socket.create_connection(address, timeout=10) as client:
-            client.sendall(b"POST /notes HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/x-www-form-urlencoded\r\n"
+            client.sendall(b"POST /notes HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/x-www-form-urlencoded\r\n"
                            b"Content-Length: %d\r\nExpect: %s\r\n\r\n" % (len(body), expect))
             got = b""
             if expect.lower() == b"100-continue":
@@ -116,7 +116,7 @@ def held_back(address):
 def chunks(address):
     def exchange(more, body):
         with socket.create_connection(address, timeout=10) as client:
-            client.sendall(b"POST /notes HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/x-www-form-urlencoded\r\n"
+            client.sendall(b"POST /notes HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/x-www-form-urlencoded\r\n"
                            b"Transfer-Encoding: chunked\r\n" + more + b"\r\n" + body)
             got = b""
             while chunk := client.recv(65536):

@@ -201,7 +201,7 @@ function registerCommands(vscode, context, { executable, execFile, activeFile, f
         { cwd, windowsHide: true, timeout: 15000 });
       output = JSON.parse(result.stdout).result;
     } catch (error) {
-      if (![2, 3].includes(error.code) || !error.stdout) throw error;
+      if (![1, 2, 3].includes(error.code) || !error.stdout) throw error;
       output = JSON.parse(error.stdout);
     }
     if (checked !== request || !current(folder)) return;

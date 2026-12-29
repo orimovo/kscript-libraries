@@ -28,6 +28,7 @@ A script you run yourself needs no flag for this.
 | `askEmail(question, default, again)` | An `email` |
 | `askAs(question, read, default, again)` | Any type, see below |
 | `password(question)` | A `hidden string`. It is not shown while it is typed |
+| `key(question)` | The next key, without waiting for Enter. Null when input is no terminal |
 | `confirm(question, default, again)` | True for `y` or `yes`, false for `n` or `no` |
 | `choose(question, options, default)` | One option of a numbered menu |
 | `chooseMany(question, options, default, min = 0)` | A list of options, for an answer such as `1, 3` |
@@ -117,6 +118,7 @@ terminal.print(terminal.lines([title, terminal.lines(steps)]))
 | `print(text)` | Prints it |
 | `printError(text)` | Prints it on standard error, apart from the result of the script |
 | `width()` | How many characters fit on a line. 80 when that is not known |
+| `progress(done, total, label)` | A bar with the share that is done, redrawn on one line of a terminal. Start with `done: 0` |
 | `text.shown`, `text.plain` | The text with and without its colours. Write `plain` to a file or a log |
 
 Colours: `black`, `red`, `green`, `yellow`, `blue`, `magenta`, `cyan`, `white`, `grey`.

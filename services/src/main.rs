@@ -2,11 +2,15 @@
 //! per worker. No listener, environment credentials or script-selected paths.
 #![forbid(unsafe_code)]
 mod ai;
+#[cfg(any(windows, test))]
+mod acl;
+mod address;
 mod bucket;
 mod client;
 mod desktop;
 mod flight;
 mod identity;
+mod idp;
 mod jobs;
 #[cfg(test)]
 mod lab;
@@ -52,6 +56,8 @@ const HELD: &str = "held";
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields, default)]
 struct Config {
+    /// Each address of a server below may be a variable instead. See `address`.
+    #[serde(deserialize_with = "address::optional")]
     database: Option<String>,
     /// The file with the password that `database` leaves out.
     #[serde(rename = "databasePasswordFile")]
@@ -65,7 +71,24 @@ struct Config {
     /// Beside the program, not a setting.
     #[serde(skip)]
     database_log: String,
+    #[serde(deserialize_with = "address::optional")]
     identity: Option<String>,
+    /// For an `identity` on a PostgreSQL server: the file with the password
+    /// that its address leaves out, the authority of its certificate, and a
+    /// name that keeps the stores of several sites apart.
+    #[serde(rename = "identityPasswordFile")]
+    identity_password_file: Option<String>,
+    #[serde(rename = "identityCa")]
+    identity_ca: Option<String>,
+    #[serde(rename = "identityName")]
+    identity_name: Option<String>,
+    /// A Redis or Valkey server for the sessions of `identity`.
+    #[serde(rename = "identitySessions", deserialize_with = "address::optional")]
+    identity_sessions: Option<String>,
+    #[serde(rename = "identitySessionsCa")]
+    identity_sessions_ca: Option<String>,
+    #[serde(rename = "identitySessionsPasswordFile")]
+    identity_sessions_password_file: Option<String>,
     /// The shortest new password, 8 to 15. Only this file sets it.
     #[serde(rename = "passwordMinimum")]
     password_minimum: Option<usize>,
@@ -97,6 +120,7 @@ struct Config {
     tokens: Option<identity::TokenLimits>,
     #[serde(deserialize_with = "object")]
     passkeys: Option<identity::PasskeySettings>,
+    #[serde(deserialize_with = "address::optional")]
     jobs: Option<String>,
     #[serde(rename = "jobsPasswordFile")]
     jobs_password_file: Option<String>,
@@ -110,18 +134,25 @@ struct Config {
     redis: Option<redis::Settings>,
     #[serde(rename = "redisPasswordFile")]
     redis_password_file: Option<String>,
+    /// The variables that the host passes to this program. It reads the list
+    /// from this file itself: see `redis::Settings::address`.
+    #[serde(rename = "passVariables")]
+    pass_variables: Vec<String>,
     /// Further connections, by the name a program says. See `named`.
     #[serde(deserialize_with = "object")]
-    databases: Option<BTreeMap<String, String>>,
+    databases: Option<BTreeMap<String, address::Address>>,
     #[serde(rename = "redisNamed", deserialize_with = "object")]
-    redis_named: Option<BTreeMap<String, String>>,
+    redis_named: Option<BTreeMap<String, address::Address>>,
     #[serde(rename = "jobsNamed", deserialize_with = "object")]
-    jobs_named: Option<BTreeMap<String, String>>,
+    jobs_named: Option<BTreeMap<String, address::Address>>,
     #[serde(rename = "privateNetwork")]
     private_network: bool,
     crypto: bool,
     desktop: Option<desktop::Desktop>,
     oidc: Option<oidc::Settings>,
+    /// Off unless given: signs people of the identity store in to other apps.
+    #[serde(rename = "oidcProvider")]
+    oidc_provider: Option<idp::Settings>,
     origins: Vec<String>,
     /// Off by default. Only this file turns it on, never a program or a
     /// package.
@@ -181,6 +212,7 @@ struct Services {
     buckets: Option<bucket::Buckets>,
     later: client::Later,
     oidc: Option<oidc::Oidc>,
+    idp: Option<idp::Provider>,
     mail: mail::Mail,
     ai: ai::Ai,
     tasks: tasks::Tasks,
@@ -226,8 +258,78 @@ fn config(path: &Path) -> Result<Config, &'static str> {
     Ok(settings)
 }
 
+/// The two mistakes of a first setup, which the program is told. A provider
+/// that only ends leaves it with no reason at all.
+fn unready(path: &Path) -> Option<&'static str> {
+    match path.symlink_metadata() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Some("settings_missing"),
+        Err(_) => None,
+        Ok(meta) => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                if meta.is_file() && meta.mode() & 0o077 != 0 {
+                    return Some("settings_open");
+                }
+            }
+            #[cfg(not(unix))]
+            let _ = meta;
+            None
+        }
+    }
+}
+
+/// Nothing is read or opened. Every request is told what is wrong with the
+/// settings, and nothing else. Once that is put right this ends without an
+/// answer, so the host starts a provider that reads them.
+fn refuse(mut input: impl Read, mut output: impl Write, path: &Path) -> Result<(), &'static str> {
+    let mut intake = flight::Intake::saying(Vec::new());
+    while let Some((fields, data)) = wire::read(&mut input)? {
+        // Looked at each time: the file may have been made or closed since.
+        let Some(why) = unready(path) else {
+            break;
+        };
+        let reply = match intake.accept(fields, data) {
+            flight::Job::Answer(reply) | flight::Job::Stop(reply) => reply,
+            _ => Err(why),
+        };
+        wire::write(&mut output, reply.map(|values| (values, None)))?;
+    }
+    Ok(())
+}
+
 impl Services {
     fn open(mut c: Config) -> Result<Self, &'static str> {
+        let read = |name: &str| std::env::var(name).ok();
+        if let Some(redis) = &mut c.redis {
+            redis.address(&c.pass_variables, read)?;
+        }
+        // The settings name a variable, and only then is it read.
+        for (url, kinds) in [
+            (c.database.as_mut(), address::DATABASE),
+            (c.identity.as_mut(), address::POSTGRES),
+            (c.identity_sessions.as_mut(), address::REDIS),
+            (c.jobs.as_mut(), address::STORE),
+            (
+                c.shared.as_mut().and_then(|shared| shared.url.as_mut()),
+                address::STORE,
+            ),
+        ] {
+            if let Some(url) = url {
+                address::resolve(url, kinds, &c.pass_variables, read)?;
+            }
+        }
+        let resolved = |map: Option<BTreeMap<String, address::Address>>, kinds| {
+            let mut found = BTreeMap::new();
+            for (name, address::Address(mut url)) in map.unwrap_or_default() {
+                address::resolve(&mut url, kinds, &c.pass_variables, read)?;
+                found.insert(name, url);
+            }
+            Ok::<_, &'static str>(found)
+        };
+        let databases = resolved(c.databases.take(), address::DATABASE)?;
+        let redis_named = resolved(c.redis_named.take(), address::REDIS)?;
+        let jobs_named = resolved(c.jobs_named.take(), address::STORE)?;
         // From here on an address has its password, wherever it was written.
         for (setting, url, file) in [
             (
@@ -239,6 +341,16 @@ impl Services {
                 "jobsPasswordFile",
                 c.jobs.as_mut(),
                 c.jobs_password_file.take(),
+            ),
+            (
+                "identityPasswordFile",
+                c.identity.as_mut(),
+                c.identity_password_file.take(),
+            ),
+            (
+                "identitySessionsPasswordFile",
+                c.identity_sessions.as_mut(),
+                c.identity_sessions_password_file.take(),
             ),
             (
                 "redisPasswordFile",
@@ -262,15 +374,29 @@ impl Services {
         if accounts && c.identity.is_none() {
             return Err("configuration");
         }
+        if (c.identity_ca.is_some()
+            || c.identity_name.is_some()
+            || c.identity_sessions.is_some())
+            && c.identity.is_none()
+        {
+            return Err("configuration");
+        }
+        if c.identity_sessions_ca.is_some() && c.identity_sessions.is_none() {
+            return Err("configuration");
+        }
+        // Scripts of the application reach every key of their user.
+        if let (Some(redis), Some(sessions)) = (&c.redis, &c.identity_sessions)
+            && redis.scripts()
+            && redis::same(&redis.url, sessions)
+        {
+            return Err("configuration");
+        }
         if c.database_ca.is_some() && c.database.is_none() {
             return Err("configuration");
         }
         if (c.jobs_ca.is_some() || c.jobs_name.is_some()) && c.jobs.is_none() {
             return Err("configuration");
         }
-        let databases = c.databases.take().unwrap_or_default();
-        let redis_named = c.redis_named.take().unwrap_or_default();
-        let jobs_named = c.jobs_named.take().unwrap_or_default();
         named::settled(&databases)?;
         named::settled(&redis_named)?;
         named::settled(&jobs_named)?;
@@ -278,7 +404,11 @@ impl Services {
         // provider keeps for itself.
         let shared = c.shared.as_ref();
         for database in c.database.iter().chain(databases.values()) {
-            if [c.jobs.as_ref(), shared.and_then(|s| s.url.as_ref())]
+            if [
+                c.identity.as_ref(),
+                c.jobs.as_ref(),
+                shared.and_then(|s| s.url.as_ref()),
+            ]
                 .into_iter()
                 .flatten()
                 .chain(jobs_named.values())
@@ -334,10 +464,14 @@ impl Services {
             true if c.database.is_none() => return Err("configuration"),
             true => Some(storage::Log::open(c.database_log.into())?),
         };
+        // `allowPlainHttp` of the application. The host alone sets this name.
+        let plain: Vec<String> = std::env::var("KSCRIPT_ALLOW_PLAIN_HTTP")
+            .map(|listed| listed.lines().map(str::to_owned).collect())
+            .unwrap_or_default();
         let client = if c.origins.is_empty() && !c.any_public_origin && c.proxy.is_none() {
             None
         } else {
-            let mut client = client::Client::open(&c.origins)?;
+            let mut client = client::Client::open_in(&c.origins, c.private_network, &plain)?;
             if let Some(address) = &c.proxy {
                 client = client.through(address, sign_in)?;
             }
@@ -381,9 +515,16 @@ impl Services {
         };
         let identity = c
             .identity
-            .as_deref()
-            .map(|path| {
-                identity::Identity::open(path, c.auth_throttle.unwrap_or_default())?
+            .map(|url| {
+                let place = identity::Place {
+                    url,
+                    ca: c.identity_ca,
+                    name: c.identity_name,
+                    private: c.private_network,
+                    sessions: c.identity_sessions,
+                    sessions_ca: c.identity_sessions_ca,
+                };
+                identity::Identity::open_at(place, c.auth_throttle.unwrap_or_default())?
                     .with_recovery_outbox(c.recovery_outbox.as_deref())?
                     .with_accounts(c.accounts, account_mail, c.codes)?
                     .with_passkeys(c.passkeys)?
@@ -398,15 +539,26 @@ impl Services {
             }
             _ => None,
         };
-        let notices = notices(c.password_minimum);
+        let notices = notices(c.password_minimum, c.oidc_provider.as_ref());
+        let idp = match (c.oidc_provider, &identity) {
+            (Some(settings), Some(identity)) => {
+                Some(idp::Provider::open(settings, identity.connection())?)
+            }
+            (Some(_), None) => return Err("configuration"),
+            (None, _) => None,
+        };
         Ok(Self {
             notices,
             databases,
             redis_named,
             jobs_named,
-            buckets: c.buckets.map(bucket::Buckets::open).transpose()?,
+            buckets: c
+                .buckets
+                .map(|buckets| bucket::Buckets::open(buckets, c.private_network, &plain))
+                .transpose()?,
             identity,
             oidc,
+            idp,
             mail,
             ai,
             later,
@@ -463,6 +615,13 @@ impl Services {
             _ => args,
         };
         match named.first().map(String::as_str) {
+            Some("crypto.sha256Bytes") if named.len() == 1 => {
+                if !self.crypto {
+                    return Err("denied");
+                }
+                let data = data.ok_or("input")?;
+                return Ok((vec![identity::digest_bytes(&data)], None));
+            }
             Some("http.requestBytes") => {
                 self.outside("http.requestBytes")?;
                 return self.client.as_mut().ok_or("denied")?.bytes(
@@ -547,10 +706,34 @@ impl Services {
         }
         match domain {
             "desktop" => self.desktop.as_ref().ok_or("denied")?.call(args),
-            "auth" => self.identity.as_mut().ok_or("denied")?.call(args),
+            "auth" => {
+                // The provider's apps are asked before an account goes.
+                // Any other shape of the call is refused by the deletion itself.
+                if let (Some(idp), [op, secret, proof, password]) = (&self.idp, args)
+                    && op == "auth.deleteAccount"
+                {
+                    let identity = self.identity.as_mut().ok_or("denied")?;
+                    // Who asks is proved first, so a wrong password calls no app.
+                    idp::before_deletion(identity, secret, proof, password)?;
+                    idp.may_delete(identity.connection(), secret, proof)?;
+                }
+                self.identity.as_mut().ok_or("denied")?.call(args)
+            }
+            // These end in the sessions of the identity store.
+            "oidc"
+                if ["oidc.signIn", "oidc.connect", "oidc.links", "oidc.disconnect"]
+                    .contains(&args[0].as_str()) =>
+            {
+                let oidc = self.oidc.as_mut().ok_or("denied")?;
+                self.identity.as_mut().ok_or("denied")?.outside(oidc, args)
+            }
             "oidc" => self.oidc.as_mut().ok_or("denied")?.call(
                 args,
-                self.identity.as_mut().ok_or("denied")?.connection_mut(),
+                self.identity.as_ref().ok_or("denied")?.connection(),
+            ),
+            "idp" => self.idp.as_mut().ok_or("denied")?.call(
+                args,
+                self.identity.as_ref().ok_or("denied")?.connection(),
             ),
             "crypto" if self.crypto => identity::crypto(args),
             "queue" if matches!(args, [op] if op == "queue.held" || op == "queue.holding") => {
@@ -576,6 +759,8 @@ impl Services {
 fn read(fields: &[String]) -> Result<&[String], &'static str> {
     let listed = match fields {
         [op, ..] if op == "sql.query" || op == "http.wait" => true,
+        // The same read of a further database.
+        [op, _, inner, ..] if op == "sql.on" => inner == "sql.query",
         [op, method, rest @ ..]
             if ["http.request", "http.requestBytes", "http.start"].contains(&op.as_str()) =>
         {
@@ -648,6 +833,7 @@ fn serve(
         };
         wire::write(&mut output, job?.run(services))?;
         if services.database.as_ref().is_some_and(|db| db.lost())
+            || services.identity.as_ref().is_some_and(|store| store.lost())
             || services.jobs.as_ref().is_some_and(|jobs| jobs.lost())
             || services.shared.as_ref().is_some_and(|state| state.lost())
             || services.databases.values().any(|db| db.lost())
@@ -687,10 +873,11 @@ fn check(services: &mut Services, mut output: impl Write) -> Result<(), &'static
 }
 
 /// The lines for the start log of a site.
-fn notices(password_minimum: Option<usize>) -> Vec<String> {
+fn notices(password_minimum: Option<usize>, provider: Option<&idp::Settings>) -> Vec<String> {
     password_minimum
         .map(|minimum| format!("passwordMinimum is {minimum}. The default is 15."))
         .into_iter()
+        .chain(provider.into_iter().flat_map(idp::Settings::exposed_keys))
         .collect()
 }
 
@@ -719,7 +906,8 @@ fn start(
     if let Ok(Some((fields, data))) = wire::read(&mut kept)
         && fields.first().is_some_and(|op| op == "features")
         && let flight::Job::Answer(reply) =
-            flight::Intake::saying(notices(settings.password_minimum)).accept(fields, data)
+            flight::Intake::saying(notices(settings.password_minimum, settings.oidc_provider.as_ref()))
+                .accept(fields, data)
     {
         wire::write(&mut output, reply.map(|values| (values, None)))?;
         kept.1.clear();
@@ -731,14 +919,22 @@ fn start(
 
 fn run() -> Result<(), &'static str> {
     let mut args = std::env::args_os().skip(1);
-    let checks = match (args.next(), args.next()) {
-        (None, _) => false,
-        (Some(word), None) if word == "check" => true,
+    let checks = match (args.next(), args.next(), args.next()) {
+        (None, ..) => false,
+        (Some(word), None, _) if word == "check" => true,
+        // A signing key for `oidcProvider`. Only its `kid` is printed.
+        (Some(word), Some(file), None) if word == "new-key" => {
+            println!("{}", idp::keys::create(file.to_str().ok_or("arguments")?)?);
+            return Ok(());
+        }
         _ => return Err("arguments"),
     };
     let path = std::env::current_exe()
         .map_err(|_| "configuration")?
         .with_file_name("kscript-services.json");
+    if !checks && unready(&path).is_some() {
+        return refuse(io::stdin(), io::stdout().lock(), &path);
+    }
     let mut settings = config(&path)?;
     let beside = |name| path.with_file_name(name).display().to_string();
     let state = &mut settings.state;
@@ -746,7 +942,7 @@ fn run() -> Result<(), &'static str> {
     let visits = &mut settings.visits;
     visits.get_or_insert_with(|| beside("kscript-services-visits.sqlite"));
     settings.database_log = beside("kscript-services-database.log");
-    for notice in notices(settings.password_minimum) {
+    for notice in notices(settings.password_minimum, settings.oidc_provider.as_ref()) {
         eprintln!("KScript service: {notice}");
     }
     if checks {

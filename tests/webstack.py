@@ -68,7 +68,10 @@ def programs(kscript, root, name, dependencies, port=None):
     exe = root / ("app-" + name + SUFFIX)
     run([kscript, "build", "main.test.kscript", "--out", exe, "--locked"], app)
     for command, cwd, flags in [([kscript, "run", "main.test.kscript"], app, ["--locked"]), ([exe], root, [])]:
-        run([*command, *flags], cwd, "KS_GRANT")
+        denied = subprocess.run([*command, *flags], cwd=cwd, capture_output=True, timeout=120)
+        # A built site started with no right may say how to start it.
+        assert denied.returncode and any(words in denied.stdout + denied.stderr
+                                         for words in (b"KS_GRANT", b"Start it with --serve")), denied
         yield command, cwd, flags
 
 

@@ -95,16 +95,10 @@ fn a_routed_frame_reaches_only_its_own_kind() {
         assert!(ask(&mut services, frame).is_err(), "{frame:?}");
     }
     assert_eq!(rows(&place), [0, 0]);
-    // A mark for a read is not taken in front of a route.
-    let read = [
-        "read",
-        "sql.on",
-        "reports",
-        "sql.query",
-        "SELECT 1 AS one",
-        "0",
-    ];
-    assert_eq!(ask(&mut services, &read), Err("read_only"));
+    // In front of a further database, a mark for a read admits a query only.
+    let write = ["read", "sql.on", "reports", "sql.execute", WRITE, "0"];
+    assert_eq!(ask(&mut services, &write), Err("read_only"));
+    assert_eq!(rows(&place), [0, 0]);
 }
 
 #[test]

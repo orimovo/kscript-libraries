@@ -4,23 +4,28 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
+import zipfile
 
 
 def read(*args):
     return subprocess.check_output(args, text=True).strip()
 
 
-def key(role, platform):
+def key(role, platform, *, target=None):
     # Scurry also binds the entire tracked tree (includes both workflows,
     # dependencies, build scripts and Debian image digest) and hosted image.
-    inputs = [role, platform, str(Path.cwd()), read("rustc", "-vV"), read("cargo", "-Vv"),
-              {k: v for k, v in os.environ.items() if k.startswith((
-                  "RUSTFLAGS", "RUSTC", "CARGO_PROFILE_", "CARGO_TARGET_", "CARGO_BUILD_",
-                  "CARGO_ENCODED_RUSTFLAGS", "MACOSX_DEPLOYMENT_TARGET", "SDKROOT", "CC", "CFLAGS"))}]
+    flags = {k: v for k, v in os.environ.items() if k.startswith((
+        "RUSTFLAGS", "RUSTC", "CARGO_PROFILE_", "CARGO_TARGET_", "CARGO_BUILD_",
+        "CARGO_ENCODED_RUSTFLAGS", "MACOSX_DEPLOYMENT_TARGET", "SDKROOT", "CC", "CFLAGS"))}
+    if target is not None:
+        flags["CARGO_BUILD_TARGET"] = target
+    inputs = [role, platform, str(Path.cwd()), read("rustc", "-vV"), read("cargo", "-Vv"), flags]
     if platform.startswith("macos-"):
         inputs += [read("xcodebuild", "-version"), read("xcrun", "--show-sdk-version")]
     elif platform.startswith("windows-"):
@@ -32,6 +37,98 @@ def key(role, platform):
     else:
         inputs.append(read("cc", "--version"))
     return "native-" + hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
+
+
+# Branch builds can look up both Preflight keys on a single Apple Silicon
+# runner. On main, the Apple Silicon test worker handles both test keys.
+TEST_ROLES = {"build": "test", "window": "window-tests"}
+
+
+def ci_keys(role, platform, *, merged=False):
+    if merged and role != "test":
+        raise ValueError("Only companion tests can reuse merged native bundles")
+    if platform == "macos-x64" and role in TEST_ROLES.values():
+        return {"receive": "true"}
+    result = {"key": key(role, platform)}
+    if merged and platform == "macos-arm64":
+        # Recreate the same target fingerprint as intel_target.sh without
+        # retargeting this worker or installing the cross toolchain.
+        result["test-role"] = "test"
+        result["harness"] = key("test", "macos-x64", target="x86_64-apple-darwin")
+    if (platform == "macos-x64" and role in TEST_ROLES
+            and os.environ.get("CARGO_BUILD_TARGET") == "x86_64-apple-darwin"):
+        result["test-role"] = TEST_ROLES[role]
+        result["harness"] = key(TEST_ROLES[role], platform)
+    return result
+
+
+def receive(role, platform):
+    if platform != "macos-x64" or role not in TEST_ROLES.values() or os.environ["RUNNER_ARCH"] != "X64":
+        raise ValueError("Expected an Intel test worker")
+    token = os.environ.pop("GH_TOKEN")
+    run = int(os.environ["GITHUB_RUN_ID"])
+    name = f"intel-{role}-{int(os.environ['GITHUB_RUN_ATTEMPT'])}"
+    base = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions"
+    gh = ["gh", "api", "--hostname", "github.com", "--allow-escape-sequences"]
+    api_env = dict(os.environ, GH_TOKEN=token)
+    # A queued Apple Silicon relay can start after its Intel worker. Extend
+    # the wait once on main only if the first attempt still has a producer.
+    start = time.monotonic()
+    extended = False
+    while (elapsed := time.monotonic() - start) < 90:
+        if elapsed >= 45 and not extended:
+            if (role != "test" or os.environ["GITHUB_RUN_ATTEMPT"] != "1"
+                    or os.environ.get("GITHUB_REF") != "refs/heads/main"):
+                return False
+        page = json.loads(subprocess.check_output(
+            gh + [f"{base}/runs/{run}/artifacts?name={name}"], timeout=10, env=api_env))
+        if page["total_count"]:
+            break
+        if elapsed >= 45 and not extended:
+            jobs = json.loads(subprocess.check_output(
+                gh + [f"{base}/runs/{run}/attempts/1/jobs?per_page=100"], timeout=10, env=api_env))
+            relay = "companions / companions (macos-15, macos-arm64, test)"
+            if not any(j["name"] == relay and j["status"] == "in_progress" for j in jobs["jobs"]):
+                return False
+            extended = True
+        time.sleep(4)
+    else:
+        return False
+    item, = page["artifacts"]
+    origin = item["workflow_run"]
+    limit = 400 * 1024 * 1024
+    if (page["total_count"] != 1 or item["name"] != name or item["expired"] or origin["id"] != run
+            or origin["head_sha"] != os.environ["GITHUB_SHA"]
+            or origin["repository_id"] != origin["head_repository_id"]
+            or origin["repository_id"] != int(os.environ["GITHUB_REPOSITORY_ID"])
+            or not 0 < item["size_in_bytes"] <= limit):
+        return False
+    with tempfile.TemporaryDirectory(dir=".") as tmp:
+        root = Path(tmp)
+        path = root / "download.zip"
+        with path.open("xb") as output:
+            subprocess.run(gh + [f"{base}/artifacts/{int(item['id'])}/zip"], env=api_env,
+                           stdout=output, timeout=30, check=True)
+        with path.open("rb") as source:
+            if (path.stat().st_size != item["size_in_bytes"]
+                    or item["digest"] != "sha256:" + hashlib.file_digest(source, "sha256").hexdigest()):
+                return False
+        archive = root / "intel-harness.tar"
+        with zipfile.ZipFile(path) as bundle:
+            entry, = bundle.infolist()
+            if (entry.orig_filename != archive.name or not 0 < entry.file_size <= limit
+                    or stat.S_IFMT(entry.external_attr >> 16) not in (0, stat.S_IFREG)):
+                return False
+            with bundle.open(entry) as source, archive.open("xb") as output:
+                shutil.copyfileobj(source, output)
+        tests = files(role, platform)
+        staged = root / "tests"
+        install(archive, tests, staged)
+        if any(read("lipo", "-archs", str(staged / test)) != "x86_64" for test in tests):
+            return False
+        staged.rename("prebuilt-native")
+        print(f"Installed {name} from this workflow attempt.")
+        return True
 
 
 # Cargo runs doctests separately. Only the three libtest harnesses transfer.
@@ -144,21 +241,36 @@ if __name__ == "__main__":
     role, platform = os.environ["NATIVE_ROLE"], os.environ["PLATFORM"]
     if command == "key":
         print("key=" + key(role, platform))
+    elif command == "ci-key":
+        merged = os.environ.get("GITHUB_REF") == "refs/heads/main"
+        for name, value in ci_keys(role, platform, merged=merged).items():
+            print(f"{name}={value}")
+    elif command == "receive":
+        if not receive(role, platform):
+            raise SystemExit("No compatible Intel harness from this attempt")
     elif command == "compile-desktop":
         compile_desktop()
     elif command == "check-desktop":
         manifest = ["--manifest-path", "desktop/Cargo.toml"]
-        subprocess.run(["cargo", "clippy", "--locked", "--all-targets", *manifest, "--", "-D", "warnings"],
-                       check=True)
+        lint = ["cargo", "clippy", "--locked", "--all-targets", *manifest, "--", "-D", "warnings"]
         tests = ["cargo", "test", "--locked", "--no-fail-fast", *manifest]
         if os.environ.get("NATIVE_MODE") == "restored":
-            # Match Cargo's package cwd and --no-fail-fast, including doctests.
-            results = [subprocess.run([str(Path("prebuilt-native", name).resolve())], cwd="desktop").returncode
-                       for name in DESKTOP_TESTS.values()]
-            results.append(subprocess.run(tests + ["--doc"]).returncode)
+            # The prebuilt harnesses never touch Cargo's target directory.
+            # Keep them sequential for window focus while Cargo checks the source.
+            from concurrent.futures import ThreadPoolExecutor
+
+            def check_source():
+                return [subprocess.run(command).returncode for command in (lint, tests + ["--doc"])]
+
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                checked = pool.submit(check_source)
+                results = [subprocess.run([str(Path("prebuilt-native", name).resolve())], cwd="desktop").returncode
+                           for name in DESKTOP_TESTS.values()]
+                results.extend(checked.result())
             if any(results):
                 raise SystemExit("Intel desktop tests failed")
         else:
+            subprocess.run(lint, check=True)
             subprocess.run(tests, check=True)
     elif command == "compile-tests":
         compile_tests(sys.argv[2], ".exe" if platform.startswith("windows-") else "")

@@ -57,6 +57,8 @@ struct Task {
     ended: Option<Reply>,
     stop: Arc<Stop>,
     until: Instant,
+    /// The caller will not come back, so its answer is not kept.
+    left: bool,
 }
 
 #[derive(Default)]
@@ -71,6 +73,17 @@ impl Tasks {
         limit: Duration,
         work: impl FnOnce(&Stop) -> Reply + Send + 'static,
     ) -> Reply {
+        self.start_waiting(limit, LONGEST_WAIT, work)
+    }
+
+    /// As `start`, and answers `running` after `first` when the caller has
+    /// less time than `LONGEST_WAIT`.
+    pub(crate) fn start_waiting(
+        &mut self,
+        limit: Duration,
+        first: Duration,
+        work: impl FnOnce(&Stop) -> Reply + Send + 'static,
+    ) -> Reply {
         let now = Instant::now();
         self.0.retain(|_, task| now < task.until + KEEP);
         for task in self.0.values_mut().filter(|task| task.ended.is_none()) {
@@ -80,6 +93,7 @@ impl Tasks {
                 Err(mpsc::TryRecvError::Disconnected) => Some(Err("unavailable")),
             };
         }
+        self.0.retain(|_, task| !task.left || task.ended.is_none());
         let running = self.0.values().filter(|task| task.ended.is_none()).count();
         if running >= MAX_RUNNING || self.0.len() >= MAX_KEPT {
             return Err("busy");
@@ -102,9 +116,10 @@ impl Tasks {
                 ended,
                 stop,
                 until,
+                left: false,
             },
         );
-        self.wait(&id, LONGEST_WAIT)
+        self.wait(&id, first.min(LONGEST_WAIT))
     }
 
     fn wait(&mut self, id: &str, longest: Duration) -> Reply {
@@ -136,6 +151,12 @@ impl Tasks {
                 let longest = LONGEST_WAIT.as_millis() as i64;
                 let millis = bound(millis, 0, longest)? as u64;
                 self.wait(id, Duration::from_millis(millis))
+            }
+            // It goes on, and counts while it runs. Nobody asks how it ended.
+            [op, id] if op == "task.leave" => {
+                let task = self.0.get_mut(id).ok_or("not_running")?;
+                task.left = true;
+                Ok(vec![])
             }
             [op, id] if op == "task.cancel" => {
                 let task = self.0.get(id).ok_or("not_running")?;
@@ -234,6 +255,7 @@ mod tests {
                 ended,
                 stop,
                 until,
+                left: false,
             };
             tasks.0.insert(id.clone(), task);
             ids.push((id, send));
@@ -254,9 +276,34 @@ mod tests {
             ended,
             stop,
             until,
+            left: false,
         };
         tasks.0.insert("another".into(), task);
         assert!(one(&mut tasks).is_ok());
         assert_eq!(ask(&mut tasks, &["task.wait", id, "0"]).unwrap(), ["over"]);
+    }
+
+    #[test]
+    fn what_nobody_comes_back_for_is_not_kept() {
+        let mut tasks = Tasks::default();
+        for _ in 0..MAX_KEPT + 1 {
+            let (go, wait) = mpsc::channel::<()>();
+            let started = tasks
+                .start_waiting(Duration::from_secs(60), Duration::ZERO, move |_| {
+                    let _ = wait.recv();
+                    Ok(vec![])
+                })
+                .unwrap();
+            let none: Vec<String> = vec![];
+            assert_eq!(ask(&mut tasks, &["task.leave", &started[1]]).unwrap(), none);
+            go.send(()).unwrap();
+            // It still counts while it runs.
+            while tasks.0[&started[1]].done.try_recv().is_err() {
+                thread::yield_now();
+            }
+            tasks.0.get_mut(&started[1]).unwrap().ended = Some(Ok(vec![]));
+        }
+        assert!(tasks.0.len() <= 1);
+        assert_eq!(ask(&mut tasks, &["task.leave", "x"]), Err("not_running"));
     }
 }

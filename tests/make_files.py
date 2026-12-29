@@ -386,7 +386,7 @@ def libraries(cli, provider, work):
     """A project without the packages: named with their rights, added only when told."""
     catalogue = work / "catalogue.json"
     if not os.environ.get("KSCRIPT_CATALOG"):
-        print("Skipped: set KSCRIPT_CATALOG to try a project without the packages")
+        print("::warning title=Skipped test::Skipped: set KSCRIPT_CATALOG to try a project without the packages")
         return
     newer.catalogue(catalogue)
     os.environ["KSCRIPT_CATALOG"] = str(catalogue)
@@ -410,7 +410,7 @@ def libraries(cli, provider, work):
 def questions(cli, provider, work):
     """At a terminal the command asks for the name and the fields."""
     if os.name == "nt":
-        print("Skipped: the questions need a POSIX terminal")
+        print("::warning title=Skipped test::Skipped: the questions need a POSIX terminal")
         return
     import pty
     import select
@@ -668,7 +668,7 @@ def main():
         (work / "probe/kscript.json").write_text('{"schemaVersion": 1, "dependencies": {}}', encoding="utf-8")
         probe = subprocess.run([cli, "make", "type", "Card", "a:int", "--json"], cwd=work / "probe", capture_output=True)
         if probe.returncode != 0:
-            print("Skipped: kscript make with fields needs the next KScript release")
+            print("::warning title=Skipped test::Skipped: kscript make with fields needs the next KScript release")
             return
         chosen = [named(args.postgres, args.quick)[args.only]] if args.only else parts(args.postgres, args.quick).values()
         for part in chosen:

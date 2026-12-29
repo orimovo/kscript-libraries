@@ -9,7 +9,7 @@ use crate::{
     mail::{self, Mailer},
     state::State,
 };
-use rusqlite::{Connection, params};
+use crate::identity::db::params;
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -125,14 +125,15 @@ impl Store {
     }
 
     fn sql(&self, sql: &str) {
-        let db = Connection::open(self.file()).unwrap();
-        db.busy_timeout(Duration::from_secs(3)).unwrap();
-        db.execute_batch(sql).unwrap();
+        let db = crate::identity::testing::raw(self.file());
+        db.batch(sql).unwrap();
     }
 
     fn count(&self, table: &str) -> i64 {
-        Connection::open(self.file())
-            .unwrap()
+        if let Some(found) = crate::identity::testing::count(self.file(), table) {
+            return found;
+        }
+        crate::identity::testing::raw(self.file())
             .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
             .unwrap()
     }
@@ -211,6 +212,14 @@ fn register(auth: &mut Identity, email: &str) -> Vec<String> {
 
 #[test]
 fn a_file_of_the_released_provider_keeps_its_accounts_and_credentials() {
+    // Changes session rows. `kept_sessions` covers the same in Redis.
+    if crate::identity::testing::sessions() {
+        return;
+    }
+    // A store on a server starts empty, so there is no older one.
+    if crate::identity::testing::server().is_some() {
+        return;
+    }
     let store = Store::new();
     let known: Value = serde_json::from_str(include_str!("fixtures/identity/rc16.json")).unwrap();
     let text = |name: &str| known[name].as_str().unwrap().to_owned();
@@ -232,11 +241,12 @@ fn a_file_of_the_released_provider_keeps_its_accounts_and_credentials() {
          UPDATE password_resets SET expires_at=unixepoch()+600;",
     );
     let hashes = || -> Vec<String> {
-        Connection::open(store.file())
+        crate::identity::testing::raw(store.file())
+            .query("SELECT id||address||subject||password_hash FROM users ORDER BY id", [])
             .unwrap()
-            .prepare("SELECT id||address||subject||password_hash FROM users ORDER BY id")
-            .and_then(|mut q| q.query_map([], |r| r.get(0))?.collect())
-            .unwrap()
+            .iter()
+            .map(|row| row.get(0).unwrap())
+            .collect()
     };
     let before = hashes();
     for _ in 0..2 {
@@ -381,13 +391,16 @@ fn an_account_keeps_a_name_and_facts() {
 
 #[test]
 fn a_session_ends_after_a_quiet_time_and_at_its_fixed_end() {
+    // Changes session rows. `kept_sessions` covers the same in Redis.
+    if crate::identity::testing::sessions() {
+        return;
+    }
     let store = Store::new();
     let mut auth = store.plain();
     register(&mut auth, JO);
     let session = sign_in(&mut auth, JO, phrase(), "300");
     let seen = || -> f64 {
-        Connection::open(store.file())
-            .unwrap()
+        crate::identity::testing::raw(store.file())
             .query_row(
                 "SELECT unixepoch('subsec')-seen_at FROM browsers",
                 [],
@@ -431,8 +444,7 @@ fn a_session_ends_after_a_quiet_time_and_at_its_fixed_end() {
     // Without a quiet limit a session is never written to.
     let session = sign_in(&mut auth, JO, phrase(), "");
     signed(&mut auth, &session.0);
-    let quiet: bool = Connection::open(store.file())
-        .unwrap()
+    let quiet: bool = crate::identity::testing::raw(store.file())
         .query_row("SELECT seen_at IS NULL FROM browsers", [], |r| r.get(0))
         .unwrap();
     assert!(quiet);
@@ -510,14 +522,16 @@ fn powers_over_accounts_need_the_key_and_the_operator() {
         ),
     ];
     let state = || -> Vec<String> {
-        Connection::open(store.file())
-            .unwrap()
-            .prepare(
-                "SELECT address||password_hash||name||facts||coalesce(verified_at,'') FROM users
+        crate::identity::testing::raw(store.file())
+            .query(
+                "SELECT address||password_hash||name||facts||coalesce(CAST(verified_at AS TEXT),'') FROM users
                  UNION ALL SELECT digest FROM browsers",
+                [],
             )
-            .and_then(|mut q| q.query_map([], |r| r.get(0))?.collect())
             .unwrap()
+            .iter()
+            .map(|row| row.get(0).unwrap())
+            .collect()
     };
     let before = state();
     let frame = |key: &str, args: &[&str]| -> Vec<String> {
@@ -877,8 +891,10 @@ fn a_mailed_code_signs_in_once_in_the_browser_that_asked() {
     assert_eq!(mails[0]["link"], json!(link));
     assert!(mails[0]["text"].as_str().unwrap().contains(&link));
     // Only its digest is stored.
-    let raw = fs::read(store.file()).unwrap();
-    assert!(!raw.windows(64).any(|w| w == code.as_bytes()));
+    if crate::identity::testing::server().is_none() {
+        let raw = fs::read(store.file()).unwrap();
+        assert!(!raw.windows(64).any(|w| w == code.as_bytes()));
+    }
 
     let redeem = |auth: &mut Identity, session: &(String, String), code: &str| {
         post(
@@ -984,6 +1000,11 @@ fn the_first_mailed_sign_in_ends_what_a_stranger_prepared() {
     )
     .unwrap();
     let prepared = store.code("change-address-v1");
+    // And connects an account of another service that they hold.
+    store.sql(
+        "INSERT INTO outside_links(user_id,issuer,subject,created_at)
+         SELECT id,'https://elsewhere.example','stranger',0 FROM users",
+    );
     let owner = guest(&mut auth);
     post(&mut auth, "auth.requestCode", &owner, &["signIn", JO]).unwrap();
     let code = store.code("sign-in-v1");
@@ -997,6 +1018,7 @@ fn the_first_mailed_sign_in_ends_what_a_stranger_prepared() {
     let view = call(&mut auth, &["auth.browser", &opened[0], "v2"]).unwrap();
     assert_eq!(view[1..4], made[..3]);
     assert_ne!(view[8], "");
+    assert_eq!(store.count("outside_links"), 0);
     assert_eq!(
         call(&mut auth, &["auth.browser", &stranger.0]),
         Err("credentials")
@@ -1303,6 +1325,10 @@ fn a_deleted_account_leaves_nothing_behind() {
 
 #[test]
 fn an_account_without_a_password_needs_a_recent_sign_in() {
+    // Changes session rows. `kept_sessions` covers the same in Redis.
+    if crate::identity::testing::sessions() {
+        return;
+    }
     let store = Store::new();
     let mut auth = store.all();
     let made = app(&store, &mut auth, "create", &[JO, "", "Jo", "{}", "1"]).unwrap();
@@ -1383,8 +1409,7 @@ fn an_import_keeps_older_hashes_and_numbers_only_when_asked() {
     let store = Store::new();
     let mut auth = store.all();
     let hash_of = |email: &str| -> String {
-        Connection::open(store.file())
-            .unwrap()
+        crate::identity::testing::raw(store.file())
             .query_row(
                 "SELECT password_hash FROM users WHERE address=?1",
                 [email],
@@ -1506,8 +1531,7 @@ fn a_bcrypt_hash_is_kept_only_on_request_and_replaced_at_the_first_sign_in() {
     let store = Store::new();
     let mut auth = store.all();
     let hash_of = |email: &str| -> String {
-        Connection::open(store.file())
-            .unwrap()
+        crate::identity::testing::raw(store.file())
             .query_row(
                 "SELECT password_hash FROM users WHERE address=?1",
                 [email],
@@ -1905,14 +1929,26 @@ fn forty_callers(checks: i64) {
     // where callers reach the database one after another.
     kept(&store, &mut auth, JO, &made_by_bcrypt(10, phrase()));
     // Records the most turns that were ever held.
-    store.sql(
-        "CREATE TABLE held(turns INTEGER NOT NULL);
-         CREATE TRIGGER held_turns AFTER INSERT ON auth_attempts WHEN NEW.digest='turn'
-         BEGIN INSERT INTO held SELECT count(*) FROM auth_attempts WHERE digest='turn'; END",
-    );
+    store.sql(match crate::identity::testing::server() {
+        None => {
+            "CREATE TABLE held(turns INTEGER NOT NULL);
+             CREATE TRIGGER held_turns AFTER INSERT ON auth_attempts WHEN NEW.digest='turn'
+             BEGIN INSERT INTO held SELECT count(*) FROM auth_attempts WHERE digest='turn'; END"
+        }
+        Some(_) => {
+            "CREATE TABLE held(turns bigint NOT NULL);
+             CREATE FUNCTION held_turns() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+                 IF NEW.digest='turn' THEN
+                     INSERT INTO held SELECT count(*) FROM auth_attempts WHERE digest='turn';
+                 END IF;
+                 RETURN NEW;
+             END $$;
+             CREATE TRIGGER held_turns AFTER INSERT ON auth_attempts
+                 FOR EACH ROW EXECUTE FUNCTION held_turns()"
+        }
+    });
     let most = || -> i64 {
-        Connection::open(store.file())
-            .unwrap()
+        crate::identity::testing::raw(store.file())
             .query_row("SELECT max(turns) FROM held", [], |r| r.get(0))
             .unwrap()
     };
@@ -1984,12 +2020,12 @@ fn a_turn_that_cannot_be_asked_for_is_busy_and_not_counted() {
     let store = Store::new();
     let mut auth = store.all();
     kept(&store, &mut auth, JO, &made_by_bcrypt(4, phrase()));
-    let writer = Connection::open(store.file()).unwrap();
+    let writer = crate::identity::testing::raw(store.file());
     // Longer than the provider waits for the database.
-    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let held = writer.write().unwrap();
     let sign = |auth: &mut Identity| call(auth, &["auth.login", JO, phrase(), "60"]).map(|_| ());
     assert_eq!(sign(&mut auth), Err("busy"));
-    writer.execute_batch("ROLLBACK").unwrap();
+    drop(held);
     assert_eq!(store.count("auth_attempts"), 0);
     assert_eq!(sign(&mut auth), Ok(()));
 }
@@ -2104,8 +2140,7 @@ fn a_bcrypt_password_over_72_bytes_is_reset_and_never_taken_over() {
         call(&mut auth, &["auth.login", JO, &long, "60"]),
         Err("credentials")
     );
-    let stored: String = Connection::open(store.file())
-        .unwrap()
+    let stored: String = crate::identity::testing::raw(store.file())
         .query_row("SELECT password_hash FROM users", [], |r| r.get(0))
         .unwrap();
     assert_eq!(stored, old);
@@ -2121,20 +2156,38 @@ fn the_second_of_two_first_sign_ins_at_once_asks_again() {
     let store = Store::new();
     let mut auth = store.all();
     let old = made_elsewhere(argon2::Algorithm::Argon2id, 65_536, 4, phrase());
+    // Every check takes a turn for as long as any old hash is held.
     kept(&store, &mut auth, JO, &old);
     let mut second = store.all();
-    let sign = |auth: &mut Identity| call(auth, &["auth.login", JO, phrase(), "60"]).map(|_| ());
-    std::thread::scope(|scope| {
-        let first = scope.spawn(move || sign(&mut auth));
-        // The second asks while the first is being checked.
-        while store.count("auth_attempts WHERE digest='turn'") == 0 {
-            assert!(!first.is_finished());
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        assert_eq!(sign(&mut second), Err("busy"));
-        assert_eq!(first.join().unwrap(), Ok(()));
+    let sign = |auth: &mut Identity, email: &str| {
+        call(auth, &["auth.login", email, phrase(), "60"]).map(|_| ())
+    };
+    // Nothing outside can hold a check still, and a quick one can end before
+    // the second has asked. So two sign in at once until they did overlap.
+    let asked_again = (0..20).any(|attempt| {
+        let email = format!("first{attempt}@site.test");
+        kept(&store, &mut auth, &email, &old);
+        let (first, answer) = std::thread::scope(|scope| {
+            let first = scope.spawn(|| sign(&mut auth, &email));
+            // The second asks while the first is being checked.
+            while store.count("auth_attempts WHERE digest='turn'") == 0 && !first.is_finished() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let asking = scope.spawn(|| sign(&mut second, &email));
+            // A limit that holds only sometimes would let both be checked here.
+            while !asking.is_finished() {
+                assert!(store.count("auth_attempts WHERE digest='turn'") <= 1);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            (first.join().unwrap(), asking.join().unwrap())
+        });
+        assert_eq!(first, Ok(()));
+        // Let in only where the first had given its turn back.
+        assert!(matches!(answer, Ok(()) | Err("busy")), "{answer:?}");
+        answer == Err("busy")
     });
-    assert_eq!(sign(&mut second), Ok(()));
+    assert!(asked_again);
+    assert_eq!(sign(&mut second, JO), Ok(()));
 }
 
 #[test]
@@ -2512,6 +2565,10 @@ fn the_provider_sends_and_tries_again() {
 
 #[test]
 fn an_interrupted_upgrade_is_finished() {
+    // Only a file has upgrades.
+    if crate::identity::testing::server().is_some() {
+        return;
+    }
     let store = Store::new();
     let mut auth = store.plain();
     let made = register(&mut auth, JO);
@@ -2523,13 +2580,16 @@ fn an_interrupted_upgrade_is_finished() {
         call(&mut auth, &["auth.user", &login[1], "v2"]).unwrap(),
         made
     );
-    let db = Connection::open(store.file()).unwrap();
+    let db = crate::identity::testing::raw(store.file());
     let version: i64 = db
         .query_row("PRAGMA user_version", params![], |r| r.get(0))
         .unwrap();
     assert_eq!(version, 1);
 }
 
+#[path = "feed_service.rs"]
+mod feed;
+#[cfg(test)]
 #[path = "sessions_service.rs"]
 mod sessions;
 

@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "name": "kscript/schedule",
   "kind": "library",
-  "version": "0.1.0-rc.8",
+  "version": "0.1.0-rc.9",
   "kscript": ">0.18.0-rc.1",
   "menu": {"schedule": {"summary": "Run the scheduled tasks of schedule.kscript", "group": "Development"}},
   "exports": { ".": "src/index.kscript" },

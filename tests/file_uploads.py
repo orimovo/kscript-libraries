@@ -139,6 +139,9 @@ def form(*parts, mark="----WebKitFormBoundaryx7", end=b"--\r\n"):
 def post(address, target, body, kind="multipart/form-data; boundary=----WebKitFormBoundaryx7", headers=None, sends=None):
     """Sends all of the body, or its first bytes, and reads the reply."""
     lines = [f"POST {target} HTTP/1.1", "Host: localhost", f"Content-Length: {len(body)}"]
+    # Full uploads read through EOF. Leave deliberate partial requests alone.
+    if sends is None:
+        lines.append("Connection: close")
     lines += [f"Content-Type: {kind}"] if kind else []
     lines += [f"{k}: {v}" for k, v in (headers or {}).items()]
     with socket.create_connection(address, timeout=60) as stream:
@@ -305,9 +308,9 @@ def crowded(address):
     sent = form(text("title", "t"), file("photo", "a.png", PNG + bytes(1_500_000)))
     head = f"POST /albums HTTP/1.1\r\nHost: localhost\r\nContent-Type: multipart/form-data; boundary=----WebKitFormBoundaryx7\r\nContent-Length: {len(sent)}\r\n\r\n"
 
-    def until(wanted):
+    def until(wanted, seconds=30):
         """The host sees a connection come or go a moment later, and later on a busy runner."""
-        end = time.monotonic() + 30
+        end = time.monotonic() + seconds
         while True:
             status, fields, _ = post(address, "/albums", sent)
             if status == wanted:
@@ -316,15 +319,29 @@ def crowded(address):
                 raise AssertionError(status)
             time.sleep(0.05)
 
-    waiting = []
-    try:
-        for _ in range(12):
-            waiting.append(socket.create_connection(address, timeout=60))
-            waiting[-1].sendall(head.encode())
-        assert b"retry-after:" in until(503)
-    finally:
-        for stream in waiting:
-            stream.close()
+    def full():
+        """Whether one more was asked to come again while others wait."""
+        waiting = []
+        try:
+            for _ in range(12):
+                waiting.append(socket.create_connection(address, timeout=60))
+                waiting[-1].sendall(head.encode())
+            # The host cuts off a form that sends nothing for five seconds, which
+            # frees its place, so ask for less long than that.
+            assert b"retry-after:" in until(503, 4)
+            return True
+        except AssertionError as error:
+            if error.args != (200,):
+                raise
+            return False
+        finally:
+            for stream in waiting:
+                stream.close()
+
+    # A busy runner can spend those five seconds elsewhere: begin again then.
+    end = time.monotonic() + 30
+    while not full():
+        assert time.monotonic() < end, "one more was never asked to come again"
     until(200)
 
 

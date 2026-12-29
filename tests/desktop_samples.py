@@ -226,7 +226,7 @@ def main():
             real(kscript, app, window)
             print("desktop samples open")
         if os.name != "posix":
-            print("the rest skipped: the stand-in is a script with a #! line")
+            print("::warning title=Skipped test::the rest skipped: the stand-in is a script with a #! line")
             return
         samples(kscript, app)
         print("desktop samples ok")

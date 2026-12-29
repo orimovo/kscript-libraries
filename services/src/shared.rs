@@ -37,6 +37,7 @@ const MAX_EVICTIONS: i64 = 8_192;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Config {
     pub path: Option<String>,
+    #[serde(default, deserialize_with = "crate::address::optional")]
     pub url: Option<String>,
     /// The file with the password that `url` leaves out.
     pub password_file: Option<String>,

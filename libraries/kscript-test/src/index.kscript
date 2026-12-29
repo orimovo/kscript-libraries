@@ -15,6 +15,18 @@ export fn near(actual: float, expected: float, tolerance: float) {
     if tolerance < 0.0 => throw TestFailure "Tolerance cannot be negative"
     if actual < expected - tolerance or actual > expected + tolerance => throw TestFailure(message: "Value outside tolerance", expected: expected, actual: actual)
 }
+/// Fail the test unless the pattern is found in the text. Anchor it with `^` and `$` for the whole text.
+export fn matches(actual: string, pattern: regex) { if not actual->matches(pattern) => throw TestFailure(message: "Expected the pattern", expected: pattern.pattern, actual: actual) }
+/// Fail the test unless the list has this many items.
+export fn length(actual: list, expected: int) { if actual.length != expected => throw TestFailure(message: "Expected a list of another length", expected: expected, actual: actual.length) }
+/// Fail the test unless the item is in the list.
+export fn has(actual: list, item: any) { if item not in actual => throw TestFailure(message: "Expected item", expected: item, actual: actual) }
+/// Fail the test unless the function throws a failure of this type.
+export fn fails(run: fn(), type: string) {
+    var thrown: string? = null
+    try { run() } catch { thrown = err.type }
+    if thrown != type => throw TestFailure(message: "Expected a failure", expected: type, actual: thrown)
+}
 /// Leave this test out and count it as skipped, with the reason why.
 export fn skip(reason: string) { throw TestSkipped(message: reason) }
 
@@ -85,3 +97,28 @@ export fn exec(built: string, input: string = "", args: list<string> = []): Done
 
 /// Runs a command of KScript, such as `check`. It takes no flag that gives a right.
 export fn cli(words: list<string>, input: string = "", folder: string? = null, env: map? = null): Done => hostTestCli(words, input, {folder: folder, env: env})
+
+/// A socket to the site that `server` started. When the site refused, `id` is
+/// null and `status` is what it answered.
+export struct Socket { id: int?, status: int? }
+
+/// What the site sent: a `text` or `bytes`, or `close` with its code and `reason`.
+export struct Message { text: string?, bytes: bytes?, close: int?, reason: string? }
+
+/// Opens a socket route by its path. `headers` are whole lines, such as
+/// `"Cookie: session=abc"`.
+export fn socket(path: string, headers: list<string> = []): Socket {
+    let reply = hostTestSocket({op: "open", path: path, headers: headers})
+    return Socket(id: reply->get("socket", null), status: reply->get("status", null))
+}
+
+export fn send(socket: Socket, text: string) { let sent = hostTestSocket({op: "send", socket: socket.id, text: text}) }
+
+/// The next message or close, or null when none came in time.
+export fn receive(socket: Socket, within: duration = 5s): Message? {
+    let got = hostTestSocket({op: "receive", socket: socket.id, within: within})
+    if got == null => return null
+    return Message(text: got->get("text", null), bytes: got->get("bytes", null), close: got->get("close", null), reason: got->get("reason", null))
+}
+
+export fn close(socket: Socket, code: int = 1000) { let closed = hostTestSocket({op: "close", socket: socket.id, code: code}) }

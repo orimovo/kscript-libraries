@@ -298,3 +298,16 @@ A redirect status (301, 302, 303, 307 or 308) requires `location:`, and any othe
 This HTTP listener sends no Strict-Transport-Security header by itself. Add it to [`headers`](#for-every-answer) once your whole site uses HTTPS.
 
 For browser authentication, pass the session helper's entire cookie value as `setCookie:`. The adapter accepts only the host-only `__Host-kscript` cookie, with a lowercase 64-character hexadecimal ID, path `/`, a lifetime of 1 to 2,592,000 seconds, `Secure`, `HttpOnly` and `SameSite=Lax` or `Strict`. With `"http": {"sessionSameSite": ["Strict"]}` in the root manifest, the adapter sends `Strict` for this cookie and for `__Host-oidc-session`. Deletion requires an empty ID and zero lifetime. `setCookie:` accepts no extra attributes. Use `cookies:` for other cookies. Serve the public endpoint over HTTPS.
+
+`"http": {"sessionCookie": ["shop"]}` in the root manifest has the browser hold the sign-in cookie as `__Host-shop`. The adapter renames it as it arrives and leaves, so a program and `kscript/auth` still see `__Host-kscript`, and a cookie that a browser sends under that name counts for nothing. `cookies:` cannot set either name. ⚠️ A new name signs every browser out, but the sessions stay valid at the provider until they end. ⚠️ [kscript/socket](../kscript-socket/README.md) reads its headers itself and renames nothing: there the cookie keeps the name the browser has, so `kscript/auth` finds nobody signed in. It needs a compiler that [takes the key](https://github.com/orimovo/kscript-lang/blob/main/docs/security.md#serving-http).
+
+## Your own 500 page, and file versions
+
+| Do | How |
+| --- | --- |
+| Show your page when something fails | `"http": {"errorPage": "errors/500.html"}` in kscript.json. It is read when the program is compiled, up to 64KB. It may load styles and pictures of the site, and runs no script |
+| Let browsers keep a public file for a year | `http.assetUrl("site.css")` gives `/static/site.css?v=…` |
+| Cache an answer for one person | `->withHeader("Cache-Control", "private, max-age=60")` needs no declaring |
+
+`http.servePage(request, "site/")` serves a folder of pages below `--public`: `/about` is `site/about.html` and `/people/7` is `site/people/[id].html`. In routes, return `routes.pages(request, "site/")` from a `get("/:path*", …)`.
+

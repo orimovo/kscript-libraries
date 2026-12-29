@@ -31,7 +31,7 @@ from compiler_range import satisfies
 PACKAGES = {p.name: p for tree in ("libraries", "providers") for p in (ROOT / tree).glob("kscript-*")}
 # Make a disappeared fence or a new example that needs a fixture visible in CI.
 INVENTORY = {
-    "ai": 5,
+    "ai": 6,
     "api-app": 0,
     "auth": 11,
     "backups": 1,
@@ -55,7 +55,7 @@ INVENTORY = {
     "desktop": 3,
     "desktop-app": 0,
     "dev": 0,
-    "docker": 3,
+    "docker": 4,
     "docs": 0,
     "docs-site": 1,
     "document": 9,
@@ -64,7 +64,7 @@ INVENTORY = {
     "graph": 6,
     "html": 2,
     "http": 4,
-    "i18n": 4,
+    "i18n": 5,
     "ide": 0,
     "invoice": 2,
     "io": 8,
@@ -84,14 +84,15 @@ INVENTORY = {
     "mcp": 0,
     "meilisearch": 1,
     "middleware": 1,
-    "migration": 6,
+    "migration": 7,
     "money": 2,
     "mysql": 1,
     "net": 1,
     "nginx": 1,
     "oidc": 0,
+    "oidc-provider": 0,
     "openapi": 2,
-    "orm": 12,
+    "orm": 13,
     "pdf": 4,
     "policy": 1,
     "postgres": 1,
@@ -103,7 +104,8 @@ INVENTORY = {
     "redis": 2,
     "redis-provider": 1,
     "release": 2,
-    "report": 2,
+    "report": 4,
+    "retry": 1,
     "router": 1,
     "rooms": 1,
     "routes": 12,
@@ -128,6 +130,7 @@ INVENTORY = {
     "test": 1,
     "test-app": 2,
     "timezone": 2,
+    "unicode": 1,
     "units": 1,
     "url": 3,
     "valkey": 1,
@@ -339,7 +342,7 @@ def exercise(cli, version, ahead, service, root, case, code, first):
     entry = "main.kscript"
     if case in {"test:1", "chrome:1"}:
         entry = "math.test.kscript" if case == "test:1" else "chrome.test.kscript"
-    elif case in ("ai:5", "mail:5", "sql:4", "log:2", "random:2"):
+    elif case in ("ai:5", "ai:6", "mail:5", "sql:4", "log:2", "random:2"):
         entry = "asserts.test.kscript"
     elif case in {"auth:1", "html:1", "release:1", "web:2"}:
         # Compile the original excerpt as application code first. Only the
@@ -348,13 +351,16 @@ def exercise(cli, version, ahead, service, root, case, code, first):
         entry = "probe.test.kscript"
     grants = []
     # A file of kscript db is no program: it asks for nothing.
-    if case.startswith(("ai:", "crypto:", "event:", "queue:", "schedule:", "session:", "shared:", "sql:", "orm:", "mail:", "database:2", "database:3")) or case in ("component:9", "job:1", "job:2", "migration:6", "routes:8"):
+    if case.startswith(("ai:", "crypto:", "event:", "queue:", "schedule:", "session:", "shared:", "sql:", "orm:", "mail:", "database:2", "database:3")) or case in ("component:9", "job:1", "job:2", "migration:7", "routes:8"):
         db = app / "data.sqlite"
         config = {"database": str(db)}
         if case.startswith(("ai:", "session:")) or case == "component:9":
             config = {}
         if case.startswith("crypto:"):
             config = {"crypto": True}
+        # A hashed field is made by the provider.
+        if case.startswith("orm:") and "(hashed)" in code:
+            config["crypto"] = True
         if case.startswith(("event:", "queue:", "job:", "mail:", "schedule:")):
             config = {"jobs": str(db)}
         if case.startswith("mail:"):
@@ -391,7 +397,22 @@ def exercise(cli, version, ahead, service, root, case, code, first):
         for name in ("git", "sort"):
             grants += ["--exec", f"{name}={Path(shutil.which(name)).resolve()}"]
         grants += ["--read", app]
-    if case == "report:2":
+    if case == "i18n:5":
+        folder = app / "translations"
+        folder.mkdir()
+        (folder / "messages.json").write_text('{"en": {"hi": "Hello"}}', encoding="utf-8")
+        grants = ["--read", app]
+    # The mail target, with a provider that only logs mail.
+    if case in ("report:2", "report:3"):
+        mail = {"from": {"email": "shop@shop.test"}, "errors": {"to": ["ops@shop.test"]}}
+        (root / "kscript-services.json").write_text(json.dumps({"mail": mail}), encoding="utf-8")
+        grants = ["--service", service]
+    if case == "report:3":
+        (app / "logs").mkdir()
+        (app / "logs/app.log").write_text(
+            '{"time":"2026-05-01T09:12:03.000Z","level":"error","message":"not saved"}\n', encoding="utf-8")
+        grants += ["--read", app / "logs", "--edit", app / "logs"]
+    if case == "report:4":
         (app / "logs").mkdir()
         grants = ["--edit", app / "logs"]
     if case in SAVES:
@@ -437,8 +458,9 @@ def exercise(cli, version, ahead, service, root, case, code, first):
         # The catalogue under test names no window program, and nobody gave one.
         run("run", entry, "--locked", denied=("KS_WINDOW" if case.startswith("desktop:") else "KS_GRANT",))
         print(f"Checked {case} and verified grant denial ({NEEDS_HOST[case]})")
-    elif case in {"test:1", "chrome:1", "log:2", "random:2"}:
-        run("test", entry)
+    elif case in {"ai:6", "test:1", "chrome:1", "log:2", "random:2"}:
+        # ai:6 puts a function in place of the answers, so it needs the service.
+        run("test", entry, *(grants if case == "ai:6" else []))
     elif case == "web:2":
         run("test", entry)
     elif case.startswith(("http:", "web:", "website:", "routes:", "session:")) or case in ("auth:3", "auth:4", "component:1", "component:2", "component:3", "component:4", "component:5", "component:6", "component:7", "component:9", "pdf:2", "word:2", "style:2"):
@@ -630,6 +652,8 @@ def exercise(cli, version, ahead, service, root, case, code, first):
             assert (folder / name).read_text(encoding="utf-8") == expected
         if case in ("pdf:1", "pdf:4"):
             assert [path.read_bytes()[:5] for path in data.glob("*.pdf")] == [b"%PDF-"]
+        if case == "report:3":
+            assert (app / "logs/sent.txt").read_text(encoding="utf-8") == "1"
         if case in SAVES:
             assert {path.name: path.read_bytes()[:2] for path in data.iterdir()} == SAVES[case]
         if case == "io:2":

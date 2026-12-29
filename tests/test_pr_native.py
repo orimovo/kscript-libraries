@@ -1,7 +1,10 @@
 """Preflight transfers executables while native assertions stay in the gate."""
+import hashlib
 import io
+import zipfile
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -13,9 +16,61 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import pr_native
+from ci_groups import matrix
+from preflight_groups import PACKAGE, groups
 
 
 class Native(unittest.TestCase):
+    def test_window_source_timestamps(self):
+        import intel_cache
+        import stat
+        from types import SimpleNamespace
+
+        with tempfile.TemporaryDirectory() as temp, patch.object(intel_cache, "identity", return_value="key"):
+            source = Path(temp).resolve() / "app.rs"
+            source.write_text("fn main() {}")
+            listing = b"100644 blob 0\t" + os.fsencode(source) + b"\0"
+            with patch.object(subprocess, "check_output", return_value=listing):
+                intel_cache.prepare("window", "key")
+                self.assertEqual(source.stat().st_mtime, 946684800)
+                real = Path.lstat
+                def junction(path):
+                    if path == source.parent:
+                        return SimpleNamespace(st_mode=stat.S_IFDIR, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
+                    return real(path)
+                with patch.object(Path, "lstat", junction), patch.object(os, "utime") as change:
+                    with self.assertRaises(ValueError):
+                        intel_cache.prepare("window", "key")
+                    change.assert_not_called()
+                with patch.object(Path, "lstat", return_value=SimpleNamespace(st_mode=stat.S_IFREG, st_nlink=2)), \
+                        patch.object(os, "utime") as change:
+                    with self.assertRaises(ValueError):
+                        intel_cache.prepare("window", "key")
+                    change.assert_not_called()
+
+    def test_companion_producers_and_consumers_pair_every_profile(self):
+        prebuild = PACKAGE.split("\n  native:\n")[1]
+        workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
+        full = matrix("companions")
+        pairs = [(os_name, platform, role)
+                 for os_name, platform in (("ubuntu-24.04-arm", "linux-arm64"), ("macos-15", "macos-arm64"),
+                                           ("macos-15-intel", "macos-x64"), ("windows-2022", "windows-x64"),
+                                           ("windows-11-arm", "windows-arm64")) for role in ("build", "test")]
+        self.assertCountEqual(re.findall(r"os: ([^,]+), platform: ([^,]+), task: (\w+) }", full), pairs)
+        producers = [(runner, platform, role) for _, runner, platform, _, roles in groups() for role in roles]
+        companions = pairs + [("ubuntu-24.04", "linux-x64", task) for task in ("build", "test")]
+        windows = [(runner, platform, "window") for runner, platform, role in companions if role == "build"]
+        self.assertCountEqual(producers, companions + windows + [("macos-15-intel", "macos-x64", "window-tests")])
+        for _, platform, _ in pairs:
+            self.assertCountEqual(pr_native.files("build", platform) + pr_native.files("test", platform),
+                                  pr_native.files("all", platform))
+        # shared-key supersedes key in rust-cache. Match the names written by the main jobs.
+        self.assertIn("format('{0}-companions', inputs.platform)", prebuild)
+        self.assertIn("'linux-x64-companion-linux'", prebuild)
+        self.assertIn("if: matrix.task != 'test'\n        uses: actions/upload-artifact@", full)
+        self.assertIn("companions", workflow.split("\n  tag:\n")[1].split("needs:")[1].splitlines()[0])
+        self.assertIn("companions (macos-15-intel, macos-x64, build)", workflow.split("\n  programs:\n")[1])
+
     def test_role_platform_flags_and_sdk_bound(self):
         with patch.object(pr_native, "read", return_value="version") as read:
             key = pr_native.key("test", "macos-x64")
@@ -25,6 +80,205 @@ class Native(unittest.TestCase):
                 self.assertNotEqual(key, pr_native.key("test", "macos-x64"))
             read.side_effect = lambda *args: "other SDK" if args[0] == "xcrun" else "version"
             self.assertNotEqual(key, pr_native.key("test", "macos-x64"))
+
+    @unittest.skipIf(sys.platform == "win32", "Apple Silicon stand-in")
+    def test_cross_producers_stage_only_x64_outputs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            env = dict(os.environ, PLATFORM="macos-x64", RUNNER_ARCH="ARM64", RUNNER_OS="macOS",
+                       GITHUB_ENV=str(root / "env"), PATH=f"{root}:/usr/bin:/bin")
+            rustup = root / "rustup"
+            rustup.write_text('#!/bin/sh\n[ "$*" = "target add x86_64-apple-darwin" ]\n')
+            rustup.chmod(0o755)
+            def run(tool, *args):
+                subprocess.run(["bash", ROOT / "tools" / tool, *args], env=env, cwd=root, check=True, timeout=10)
+            run("intel_target.sh")
+            self.assertEqual((root / "env").read_text(), "CARGO_BUILD_TARGET=x86_64-apple-darwin\n")
+            env["CARGO_BUILD_TARGET"] = "x86_64-apple-darwin"
+            cargo = root / "cargo"
+            cargo.write_text('#!/bin/sh\n[ "$1" = build ] && [ "$CARGO_BUILD_TARGET" = x86_64-apple-darwin ]\n')
+            cargo.chmod(0o755)
+            for tool in ("services", "registry", "window", "toolchain"):
+                base = root / ("toolchain/target" if tool == "toolchain" else f"target/{tool}")
+                profile = "debug" if tool == "toolchain" else "release"
+                name = {"window": "kscript-desktop", "toolchain": "kscript"}.get(tool, "kscript-" + tool)
+                for target, content in [("", "arm"), ("x86_64-apple-darwin", "intel")]:
+                    path = base / target / profile / name
+                    path.parent.mkdir(parents=True)
+                    path.write_text(content)
+            run("companions.sh", "build")
+            run("window_program.sh", "macos-x64", "--build-only")
+            run("test_windows.sh", "macos-x64", "--build-only")
+            for tool in ("services", "registry", "desktop"):
+                self.assertEqual((root / f"target-artifacts/kscript-{tool}-macos-x64").read_text(), "intel")
+            self.assertEqual((root / "toolchain/target/debug/kscript").read_text(), "intel")
+
+    def test_cross_harness_keys_bind_owner_and_target(self):
+        with patch.object(pr_native, "read", return_value="version"), patch.dict(os.environ, clear=True):
+            native = pr_native.ci_keys("build", "macos-x64")
+            self.assertEqual(set(native), {"key"})
+            os.environ["CARGO_BUILD_TARGET"] = "x86_64-apple-darwin"
+            for owner, test in (("build", "test"), ("window", "window-tests")):
+                keys = pr_native.ci_keys(owner, "macos-x64")
+                self.assertEqual(keys["test-role"], test)
+                self.assertEqual(keys["harness"], pr_native.key(test, "macos-x64"))
+                self.assertNotEqual(keys["harness"], keys["key"])
+                self.assertNotEqual(keys["key"], native["key"])
+                self.assertEqual(pr_native.ci_keys(test, "macos-x64"), {"receive": "true"})
+            self.assertEqual(set(pr_native.ci_keys("test", "linux-x64")), {"key"})
+
+    def test_merged_companions_relay_only_release_test_harnesses(self):
+        full = matrix("companions")
+        guards = full.split("- id: native-key")[1].split("shell: bash")[0]
+        self.assertIn("github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.task == 'test'", guards)
+        self.assertIn("inputs.compiler == '' && !inputs.stable_editor && inputs.release_sha == ''", guards)
+        self.assertEqual(full.count("preflight-merged: ${{ github.ref == 'refs/heads/main' && matrix.task == 'test' }}"), 2)
+        with patch.object(pr_native, "read", return_value="version"), patch.dict(os.environ, clear=True):
+            arm = pr_native.key("test", "macos-arm64")
+            with patch.dict(os.environ, CARGO_BUILD_TARGET="x86_64-apple-darwin"):
+                intel = pr_native.key("test", "macos-x64")
+            # Only the test worker may relay. Its own build must still target ARM.
+            self.assertEqual(pr_native.ci_keys("test", "macos-arm64", merged=True),
+                             {"key": arm, "test-role": "test", "harness": intel})
+            self.assertNotIn("CARGO_BUILD_TARGET", os.environ)
+            self.assertEqual(pr_native.ci_keys("test", "macos-arm64"), {"key": arm})
+            self.assertEqual(pr_native.ci_keys("test", "macos-x64", merged=True), {"receive": "true"})
+            self.assertEqual(pr_native.ci_keys("test", "linux-arm64", merged=True),
+                             {"key": pr_native.key("test", "linux-arm64")})
+            for role in ("build", "all", "window", "window-tests"):
+                with self.assertRaises(ValueError):
+                    pr_native.ci_keys(role, "macos-arm64", merged=True)
+
+    def test_intel_handoff_is_attempt_scoped_complete_and_x64_only(self):
+        env = dict(GITHUB_RUN_ID="70", GITHUB_RUN_ATTEMPT="3", GITHUB_REPOSITORY="example/repo", RUNNER_ARCH="X64",
+                   GITHUB_SHA="head", GITHUB_REPOSITORY_ID="5", GH_TOKEN="fixture")
+        for role in ("test", "window-tests"):
+            tests = pr_native.files(role, "macos-x64")
+            def metadata(command, **kwargs):
+                self.assertEqual(command[-1], f"repos/example/repo/actions/runs/70/artifacts?name=intel-{role}-3")
+                self.assertEqual(kwargs["env"]["GH_TOKEN"], "fixture")
+                origin = dict(id=69 if case == "run" else 70, head_sha="head", repository_id=5, head_repository_id=5)
+                digest = "sha256:" + hashlib.sha256(data).hexdigest()
+                item = dict(id=9, name=f"intel-{role}-2" if case == "attempt" else f"intel-{role}-3",
+                            digest="other" if case == "digest" else digest, expired=False, workflow_run=origin,
+                            size_in_bytes=len(data) + int(case == "size"))
+                return json.dumps(dict(total_count=1, artifacts=[item]))
+            def download(command, **kwargs):
+                self.assertEqual(command[-1], "repos/example/repo/actions/artifacts/9/zip")
+                self.assertEqual(kwargs["env"]["GH_TOKEN"], "fixture")
+                kwargs["stdout"].write(data)
+            def arch(*args):
+                self.assertNotIn("GH_TOKEN", os.environ)
+                return "arm64" if case == "wrong arch" else "x86_64"
+            for case in ("ok", "run", "attempt", "digest", "size", "miss", "partial", "wrong arch"):
+                tar, outer = io.BytesIO(), io.BytesIO()
+                with tarfile.open(fileobj=tar, mode="w") as archive:
+                    for test in tests[:-1] if case == "partial" else tests:
+                        item = tarfile.TarInfo(test)
+                        item.size = 1
+                        archive.addfile(item, io.BytesIO(b"x"))
+                with zipfile.ZipFile(outer, "w") as bundle:
+                    bundle.writestr("intel-harness.miss" if case == "miss" else "intel-harness.tar", tar.getvalue())
+                data = outer.getvalue()
+                with self.subTest(role=role, case=case), tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, env), \
+                        patch.object(pr_native.subprocess, "check_output", side_effect=metadata), \
+                        patch.object(pr_native.subprocess, "run", side_effect=download), \
+                        patch.object(pr_native, "read", side_effect=arch):
+                    cwd = Path.cwd()
+                    os.chdir(tmp)
+                    try:
+                        if case == "partial":
+                            with self.assertRaises(ValueError):
+                                pr_native.receive(role, "macos-x64")
+                        else:
+                            self.assertEqual(pr_native.receive(role, "macos-x64"), case == "ok")
+                        dest = Path("prebuilt-native")
+                        self.assertEqual(dest.exists(), case == "ok")
+                        if case == "ok":
+                            self.assertCountEqual([f.name for f in dest.iterdir()], tests)
+                    finally:
+                        os.chdir(cwd)
+        with patch.dict(os.environ, env), patch.object(pr_native.time, "monotonic", side_effect=[0, 46]):
+            self.assertFalse(pr_native.receive("test", "macos-x64"))
+        with self.assertRaises(ValueError):
+            pr_native.receive("build", "macos-x64")
+
+    def test_first_attempt_allows_a_late_intel_relay_but_stays_bounded(self):
+        env = dict(GITHUB_RUN_ID="70", GITHUB_RUN_ATTEMPT="1", GITHUB_REPOSITORY="example/repo",
+                   RUNNER_ARCH="X64", GITHUB_REF="refs/heads/main", GH_TOKEN="fixture")
+        for status, calls in (("in_progress", 3), ("completed", 2), ("queued", 2)):
+            jobs = {"jobs": [{"name": "companions / companions (macos-15, macos-arm64, test)", "status": status}]}
+            with patch.dict(os.environ, env), patch.object(pr_native.time, "monotonic", side_effect=[0, 48, 52, 91]), \
+                    patch.object(pr_native.time, "sleep"), patch.object(pr_native.subprocess, "check_output",
+                    side_effect=['{"total_count":0}', json.dumps(jobs), '{"total_count":0}']) as poll:
+                self.assertFalse(pr_native.receive("test", "macos-x64"))
+                self.assertEqual(poll.call_count, calls)
+                self.assertIn("/attempts/1/jobs?", poll.call_args_list[1].args[0][-1])
+
+    def test_native_release_target_cache_is_separate_from_pr_transfers(self):
+        desktop = matrix("desktop")
+        self.assertIn("WINDOW_ROLE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main'", desktop)
+        self.assertIn("if: env.WINDOW_ROLE == 'window'", desktop)
+        self.assertEqual(desktop.count("path: target/window/release"), 2)
+        self.assertLess(desktop.index("tools/window_program.sh"), desktop.index("actions/cache/save@"))
+        self.assertLess(desktop.index("actions/cache/save@"), desktop.index("uses: ./.github/actions/compiler-pin"))
+        companions = matrix("companions")
+        self.assertIn("github.event_name == 'push' && github.ref == 'refs/heads/main' && 'build'", companions)
+        for job in (companions, desktop):
+            self.assertIn("MATCHED_KEY:", job)
+            self.assertNotIn("restore-keys:", job)
+
+    @unittest.skipIf(sys.platform == "win32", "Bash test harness")
+    def test_window_hit_moves_checks_exactly_once_and_requires_both_results(self):
+        workflow = matrix("desktop")
+        self.assertIn("runner.os != 'Linux' && (steps.native-install.outputs.mode == 'restored' || "
+                      "steps.window-target.outputs.cache-hit == 'true')", " ".join(workflow.split()))
+        self.assertIn('echo "WINDOW_BUILD_MODE=--build-only" >> "$GITHUB_ENV"', workflow)
+        build = workflow.split("run: bash tools/window_program.sh ", 1)[1].splitlines()[0]
+        gui = workflow.split("name: Open windows, and pack and open an app", 1)[1].split("run: |", 1)[1]
+        gui = gui.replace("${{ steps.install.outputs.installed == 'true' && '--prebuilt' || '' }}", "--prebuilt")
+        with tempfile.TemporaryDirectory() as tmp:
+            tools = Path(tmp, "tools")
+            tools.mkdir()
+            (tools / "window_program.sh").write_text(
+                'if [[ "$2" != --check-only ]]; then echo build >> ran; fi\n'
+                'if [[ "$2" != --build-only ]]; then echo checks >> ran; exit "$CHECK_CODE"; fi\n')
+            (tools / "test_windows.sh").write_text('echo gui >> ran; exit "$GUI_CODE"\n')
+            for mode in ("", "--build-only"):
+                for check, gui_status in ((0, 0), (0, 2), (3, 0)):
+                    env = dict(os.environ, PLATFORM="windows-arm64", WINDOW_BUILD_MODE=mode,
+                               CHECK_CODE=str(check), GUI_CODE=str(gui_status))
+                    ran = Path(tmp, "ran")
+                    ran.write_text("")
+                    result = subprocess.run(["bash", "-eu", "-c", "bash tools/window_program.sh " + build + "\n" + gui],
+                                            cwd=tmp, env=env, timeout=10)
+                    self.assertEqual(result.returncode, check or gui_status)
+                    expected = ["build", "checks"] + (["gui"] if mode or not check else [])
+                    self.assertCountEqual(ran.read_text().splitlines(), expected)
+
+    def test_preflight_pairs_exclude_only_progress_notes(self):
+        keys = 0
+        for path in (ROOT / ".github/workflows").glob("*.yml"):
+            lines = path.read_text(encoding="utf-8").splitlines()
+            for i, line in enumerate(lines):
+                if line.strip().startswith("preflight-key:"):
+                    self.assertEqual(lines[i + 1].strip(), "preflight-noninputs: progress", path)
+                    keys += 1
+        self.assertGreaterEqual(keys, 10)
+
+    def test_cross_harnesses_are_sent_before_optional_program_builds(self):
+        source = PACKAGE
+        self.assertIn("inputs.platform == 'macos-x64' && 'macos-15' || inputs.os", source)
+        self.assertIn("runs-on: *builder", source)
+        self.assertEqual(source.count("run: bash tools/intel_target.sh"), 2)
+        workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
+        self.assertIn("intel-${{ steps.native-key.outputs.test-role }}-${{ github.run_attempt }}", workflow)
+        companions = matrix("companions")
+        send = "name: intel-${{ steps.native-key.outputs.test-role }}-${{ github.run_attempt }}"
+        self.assertLess(companions.index(send), companions.index("preflight-path: native.tar"))
+        window = workflow.split("\n  desktop-intel-window:\n")[1].split("\n  desktop-intel-tests:\n")[0]
+        self.assertLess(window.index(send), window.index("bash tools/window_program.sh"))
+        self.assertIn("steps.native-key.outputs.receive == 'true'", workflow)
 
     def test_new_targets_cannot_be_silently_omitted(self):
         target = dict(name="kscript-services", kind=["bin"])
@@ -76,14 +330,16 @@ class Native(unittest.TestCase):
                                         cwd=root, env=env, capture_output=True, timeout=10)
                 self.assertEqual(result.returncode == 0, fail in ("", "local"))
                 ran = (root / "ran").read_text().splitlines()
-                self.assertIn("clippy --locked --all-targets", ran[0])
+                cargo_runs = [line for line in ran if line not in tools]
+                self.assertEqual(len(cargo_runs), 2)
+                self.assertIn("clippy --locked --all-targets", cargo_runs[0])
                 if fail == "local":
                     self.assertEqual(len(ran), 2)
                     self.assertIn("test --locked --no-fail-fast", ran[1])
                     self.assertNotIn("--doc", ran[1])
-                elif fail != "clippy":
-                    self.assertEqual(ran[1:-1], tools)
-                    self.assertIn("--doc", ran[-1])
+                else:
+                    self.assertEqual([line for line in ran if line in tools], tools)
+                    self.assertIn("--doc", cargo_runs[1])
                 (root / "ran").unlink()
 
     def test_install_is_complete_or_absent(self):
@@ -106,15 +362,24 @@ class Native(unittest.TestCase):
                 self.assertFalse(dest.exists())
             self.assertFalse((Path(directory) / "extra").exists())
 
-    def test_release_and_main_always_build_locally(self):
+    def test_release_and_main_always_build_shipping_binaries_locally(self):
         full = (ROOT / ".github/workflows/libraries.yml").read_text()
         key = full.split("      - &native-key\n")[1].split("      - &native-reuse")[0]
         for guard in ("refs/heads/mergify/merge-queue/", "github.ref != 'refs/heads/main'",
                       "!inputs.stable_editor", "inputs.release_sha == ''", "inputs.compiler == ''"):
             self.assertIn(guard, key)
         self.assertNotIn("native-reuse", full.split("\n  tag:\n")[1])
-        self.assertEqual(full.count("      - *native-install"), 5)
-        self.assertNotIn(": write", (ROOT / ".github/workflows/prebuild.yml").read_text())
+        self.assertEqual(full.count("      - *native-install"), 3)
+        for name in ("companions", "desktop"):
+            consumer = matrix(name).split("- id: native-key")[1].split("\n      - ", 1)[0].split("\n      # ", 1)[0]
+            expected = key.split("id: native-key")[1].strip()
+            if name == "companions":
+                expected = expected.replace("if: >-\n", "if: >-\n"
+                    "          (github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.task == 'test' &&\n"
+                    "           inputs.compiler == '' && !inputs.stable_editor && inputs.release_sha == '') ||\n")
+            self.assertEqual(expected, consumer.strip())
+            self.assertIn("tools/pr_native.py", matrix(name).split("- id: native-install")[1])
+        self.assertNotIn(": write", PACKAGE)
 
     @unittest.skipIf(sys.platform == "win32", "POSIX stand-in for Windows test executables")
     def test_restored_tests_run_with_isolation_and_fail_closed(self):
@@ -133,7 +398,9 @@ if [ "${PWD##*/}" = "$FAIL" ]; then exit 8; fi
             for fail in ("", "services", "registry"):
                 env = dict(os.environ, PLATFORM="windows-arm64", RUNNER_OS="Windows",
                            NATIVE_MODE="restored", FAIL=fail, PATH="/usr/bin:/bin")
-                result = subprocess.run(["bash", ROOT / "tools/companions.sh"], env=env, cwd=root,
+                script = ROOT / "tools/companions.sh"
+                subprocess.run(["bash", script, "build"], env=env, cwd=root, check=True, timeout=10)
+                result = subprocess.run(["bash", script, "test"], env=env, cwd=root,
                                         capture_output=True, timeout=10)
                 self.assertEqual(result.returncode, 8 if fail else 0)
                 if not fail:

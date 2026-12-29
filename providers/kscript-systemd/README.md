@@ -57,6 +57,38 @@ Grant the deployment account only noninteractive `/usr/bin/sudo` access to `/usr
 
 The receiver serializes changes and attempts to restore the previous release if activation or health checks fail. On a first failure it attempts to stop the service. Inspect remote state after a timeout or failed recovery. `secrets` lists approved variable names, generated once as random hex values in a private `.secret` file. Keep that list stable across releases. The receiver rejects unexpected names in the existing file. Values stay on the server.
 
+## Services beside the application
+
+With `deploy(to: systemd(..))` in an environment block, what `provide(..)` names runs on the server too, each as a container with a unit of its own. The server needs Docker 28 or newer. Name every password that a service uses in `secrets:`, such as `secrets: ["DATABASE_PASSWORD"]`, so that the server makes it.
+
+Add the `services` of the request to the policy as they are, after you have read them. `--print-unit` then prints the unit of each service too, under its file name. Install and enable them all, pull each image with `docker pull`, and let the deployment account run `sudo -n /usr/bin/systemctl start` for each service unit.
+
+| | |
+| --- | --- |
+| What a unit holds | Names only. It calls the receiver, which reads the policy that root owns |
+| Secrets | Files in `/run`, readable by the user of the container. None stands in a unit, a command or a variable |
+| Network | One of the application's own, `<unit>-private`, which the receiver makes. No other container is on it |
+| Ports | On `127.0.0.1` of the server only |
+| Data | A Docker volume `<unit>-<service>-data`. ⚠️ No backup is made of it |
+| Containers | No root user, no capabilities, a read-only image unless the service says otherwise. At most 1024 processes and 30 MB of log each |
+| A change of a service | Change the policy, then restart its unit. ⚠️ That restarts your application too. A deployment starts what does not run and restarts no service |
+
+⚠️ No password changes by itself, see below. ⚠️ Whoever may use Docker on the server can do anything there, so give it to no other account.
+
+## Change the database password
+
+`action: "rotate"` gives the one PostgreSQL, MySQL or MariaDB beside the application a new `DATABASE_PASSWORD`. A deployment never does. It takes no `release`, and it needs `health:` on a page that asks the database, because that page decides whether the new password stays.
+
+`--print-unit` prints one more unit, `<unit>.password.service`. Install it, and let the deployment account run `sudo -n /usr/bin/systemctl start` for it. It runs as root and changes the password inside the database. The database is not restarted, and your application is, once.
+
+Connections that are already open stay open. After a password has leaked, restart the unit of the database as well, which restarts your application too. Whoever holds the deployment key can ask for this change, and with it for the restart of your application.
+
+The server keeps the old password until the application is healthy with the new one. When it is not, the old one comes back, in the database too, and the request fails.
+
+⚠️ A change that stops half way, for instance when the server restarts, leaves `.secret.next` in the folder. Until you run `rotate` again, your application may not reach its database, and a deployment or rollback is refused. Running it again puts both on the same password first, then changes it.
+
+The other passwords do not change this way, the root password of MySQL and MariaDB included.
+
 ## Variables with a value of their own
 
 `variables: ["DATABASE_URL"]` names what you give the server yourself. Add the same list to the policy, and write the values as root in `/etc/kscript/systemd/staging.env`, with mode 0600:

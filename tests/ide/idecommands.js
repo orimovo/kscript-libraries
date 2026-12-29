@@ -217,6 +217,8 @@ async function exercise() {
   fs.writeFileSync(child.fsPath, 'export fn known(): int => missing');
   await command('check');
   assert.equal(diagnostics.get(child.fsPath)[0].code, 'KS_NAME');
+  // Newer CLIs also check unreferenced files. Fix the child before isolating the entry error.
+  fs.writeFileSync(child.fsPath, 'export fn known(): int => 1');
   const invalid = 'echo "🧭"; echo missing';
   fs.writeFileSync(source.fsPath, invalid);
   await command('check');

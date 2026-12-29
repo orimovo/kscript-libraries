@@ -29,12 +29,15 @@ Follow the [SQL setup](../kscript-sql/README.md) first, and give the program ser
 | In the block | Meaning |
 | --- | --- |
 | `id: orm.Id` | The database numbers the row. `create` takes no ID and gives the row back with it |
+| `id: orm.Uuid` | You give the key, a uuid in small letters, to `create`. `Country.Id` then links to the model as it does for `orm.Id`. ⚠️ Needs a KScript release later than 0.18.0 |
+| `code: orm.Code` with `key: "code"` | The same for a code or another text, 1 to 191 characters. ⚠️ Needs a KScript release later than 0.20.0 |
 | `int`, `float`, `bool`, `string`, `email`, `uuid`, `slug` | A column. A type of your own, or an enum of text, works too |
 | `money`, `handle`, `ip`, `cidr`, `mac`, `semver`, `hex`, `port`, `duration` | See [money and other types](#money-and-other-types) |
 | `price: float?` | May be null |
 | `pages: int = 100` | Used when you leave the field out |
 | `name: string(unique)` | No two rows with the same value |
 | `secret: hidden string` | Read as a hidden value: never in output, logs or JSON |
+| `password: hidden string(hashed)` | [Kept as a hash](#hashed-fields), never as the text |
 | `author_id: Author.Id` | The ID of an author. The table gets a foreign key |
 | `rule starts < ends` | Checked before anything is saved |
 
@@ -54,6 +57,80 @@ An address stays as it was typed, and every other letter case is the same addres
 | Order, `distinct`, `countBy` | As written: the two spellings stand apart |
 
 The table name is the model name in snake case and plural: `BlogPost` is `blog_posts`, `Category` is `categories`. Write `orm Shelf(table: "shelves")` for another one. A key of your own is `key: "code"` in the header, and then `create` takes it.
+
+A key can be several columns, named in the header. `find`, `update` and `delete` then take them by name:
+
+```text
+orm Stock(key: ["shop", "item"]) { shop: string, item: int, count: int }
+
+Stock->find({shop: "north", item: 7})
+```
+
+A key of several columns has 2 to 4 of them, each a number or a text. The model has no `orm.Id`, no relations and no `claim`, and no other model links to it.
+
+## A further database
+
+A model is in the database of `database` unless its header names one of [`databases`](../kscript-sql/README.md#another-database), which `kscript.json` lists:
+
+```text
+orm Sale(database: "reports") { id: orm.Id, total: int }
+```
+
+| | |
+| --- | --- |
+| Reads and writes | Every verb goes there, also in a `parallel` entry |
+| The name | Written as text in the header, and listed: else the program does not build |
+| Relations and references | Between models of one database only: `ModelError` |
+| Table names | Still unique over all models of the program |
+| ⚠️ `->atomic()` | Not there. A call in an atomic function throws `InTransaction` |
+| ⚠️ MySQL and MariaDB | `claim` and writes that need a transaction for their row throw `ModelError` |
+| ⚠️ One of several models | A field such as `Post.Id \| Video.Id` is for the database of `database` |
+| Needs | A KScript after 0.18.0 and the services of its release |
+
+Test: [named_model.py](../../tests/named_model.py).
+
+## Hashed fields
+
+```kscript
+import "kscript/orm" as orm
+import "kscript/database" as database
+import "kscript/crypto" as crypto
+
+type Password with [string] { min: 12, max: 200 }
+orm Member { id: orm.Id, name: string, password: hidden Password(hashed) }
+database.migrate([database.tables([Member])])
+
+let ann = Member->create(name: "ann", password: "correct horse battery")
+echo crypto.verifyPassword("correct horse battery", ann.password->reveal())
+```
+
+It prints `true`. The column holds an Argon2id hash. The service makes it, so `kscript-services.json` needs `"crypto": true`. Without it the write throws `Unavailable` and saves nothing. The program also needs `kscript/crypto`, with service access, to check a password.
+
+| | |
+| --- | --- |
+| `create`, `update`, `updateAll`, `claim`, `fake` | Hash what you give |
+| `save` | Never writes the field. A record with a new value throws `ModelError` with code `hashed_field`: use `update` |
+| `save` of a record with `null` there | Leaves the stored hash. `update(id, password: null)` clears it |
+| A value that already is such a hash | Refused with `Validation`, code `hashed` |
+| `where`, `findBy` | `null` only. Read the row, then `crypto.verifyPassword` |
+| `unique`, `unique:`, `index:`, a default, a rule of the model | Refused |
+| The type of the field | Checks what you give. A record holds the hash, so a type that refuses one is refused: a `max` below 128, a `pattern`, a list or case folding |
+| ⚠️ `trim` | The hash is of the trimmed text. Trim before you verify |
+| `creating` and `saving` hooks | See the text as given |
+| Longer than 1,024 bytes, or empty | Refused with `Validation`, code `rule` |
+
+**What `hashed` protects:** someone who reads the table, a backup of it or a record does not read the password.
+
+**What it does not:**
+
+| | |
+| --- | --- |
+| A weak password | The hash can be guessed at by someone who has it. Ask for a length |
+| The text before it is hashed | Your program, its hooks and the request still hold it. Do not log it |
+| Written SQL | `sql.execute`, a seeder in SQL or another program can store anything |
+| Rows from before the flag | Stay as they are. Set each with `update`: `save` refuses a row that holds no hash |
+| Guessing at your sign-in | Nothing here counts attempts. For accounts use [kscript/auth](../kscript-auth/README.md) |
+| A value you must read back | A hash cannot be turned back. It is no place for an API key |
 
 ## Money and other types
 
@@ -124,6 +201,19 @@ It prints `[early]` and `unique`.
 | `index: ["voter", ["poll_id", "voter"]]` | An index to read by, on one field or several |
 
 `database.tables` and `kscript db make` write both. ⚠️ Taking one out of the model leaves it in the database.
+
+Models that share fields through an interface can share their rules too, as an `orm.Shared`:
+
+```text
+interface Slugged { slug: string, section: string = "a" }
+
+fn slugged(): orm.Shared => orm.Shared(unique: ["slug"], index: ["section"], saving: shout)
+
+orm Book(shared: slugged()) with [Slugged] { id: orm.Id, title: string }
+orm Film(shared: slugged()) with [Slugged] { id: orm.Id }
+```
+
+`orm.Shared` takes `unique:`, `index:` and the hooks of a header. `shared:` takes one or a list, and adds to what the header says. A hook that is given twice is refused. A step on the rows of every model is a function with `self: orm.Model`.
 
 ## Owned rows
 
@@ -373,6 +463,8 @@ A condition is made of these. The compiler refuses any other.
 | Compare | `==` `!=` `<` `<=` `>` `>=` `in` `not in` |
 | Text | `->startsWith(x)`, `->endsWith(x)`, `->contains(x)`, each with `ignoreCase` |
 | Join | `and`, `or`, `not`, brackets, or a second `->where(…)` |
+| Two fields | `.sold > .stock`, of the same kind. Not money, hidden, a list or a map. ⚠️ Needs a KScript release later than 0.18.0 |
+| Worked out | On the left: `->lower()` and `->trim()` on a text, `??` for a value that is missing, and `+`, `-`, `*`, `/` on numbers, as in `.title->trim()->lower() == "sea"`, `(.price ?? 0.0) < 9.0` or `.sold * 2 > 10`. Not on a hidden field, money, a list or a map. No pattern. `/` gives a float, as in the language, and a divisor of zero leaves the side null. ⚠️ Division needs a KScript release later than 0.20.0, the rest one later than 0.18.0 |
 
 | Rule | |
 | --- | --- |
@@ -380,12 +472,22 @@ A condition is made of these. The compiler refuses any other.
 | Values never become SQL | Each one is a bound parameter. A field name comes from the model only |
 | Null | A row without a price matches `.price == null`, `.price != 5` and `not (.price > 9)`, and never `<` or `>` |
 | An empty list | `.id in []` matches nothing |
+| Two fields that are null | Are equal. A null has no order, so `.sold > .stock` leaves such a row out and `not (..)` takes it |
 | Nothing named | `where({})` and `findBy({})` throw. They never mean every row |
 | A column that no migration made | Throws on both databases |
-| `ignoreCase` | Folds the letters A to Z only |
+| `ignoreCase` | Folds the letters A to Z only, and so does `->lower()` in a condition |
+| A worked out side that is null | Passes no test, so `not (..)` takes the row |
 | The character `\u0000` | A text may not hold it, on either database |
 | Limits | 64 tests, 8 levels of brackets, 200 values in a list, 256 values together |
 | ⚠️ Text order | `orderBy` sorts text as the database does. SQLite puts capitals first. `<` and `>` in a condition compare by character code on both |
+
+Name a step of your own with a function that takes `self: Book.Query`, and return `Book.Query` so that the next call follows. ⚠️ This needs a KScript release later than 0.18.0:
+
+```text
+fn novels(self: Book.Query): Book.Query => self->where(.genre == "novel")
+
+Book->novels()->orderBy(.title)->rows(10)
+```
 
 ## Many rows, groups and counts
 
@@ -476,7 +578,7 @@ It prints `2` and `3`.
 | Many callers | No two get the same row. PostgreSQL skips rows that another caller holds, so nobody waits |
 | `orderBy` | Says which rows are taken first. The rows come back in no fixed order |
 | `where` | Needed. ⚠️ Change a field that it reads, or the next call takes the same rows |
-| Read, then decide | For a change that depends on what you read, use `->atomic()` of [kscript/sql](../kscript-sql/README.md#read-decide-and-write-as-one-change) |
+| Read, then decide | For a change that depends on what you read, use `->atomic()` of [kscript/sql](../kscript-sql/README.md#read-decide-and-write-as-one-change). ⚠️ Without it another caller can write between your read and your write, and is overwritten |
 | Jobs | For work that needs retries and waits, use [kscript/queue](../kscript-queue/README.md) |
 
 ## Search by words
@@ -620,9 +722,18 @@ It is stored in the columns `target_type` and `target_id`. ⚠️ One column can
 | `page(20)`, `orm.relatedRows` | `rows(20)`. Gone: a relation has no such limit |
 | `orm.model("books", {…})->find(7)` | An `orm Book { … }` block. `orm.model` only has `schema` |
 
-MySQL and MariaDB are not supported: `kscript-services` has no driver for them.
-
 Tested on SQLite and PostgreSQL 17 with `python3 -B tests/storage.py KSCRIPT SERVICES --entry storage-NAME.test.kscript` for `everyday`, `where`, `relations`, `many`, `targets`, `tables`, `model`, `plans`, `queries`, `fields`, `search` and `fake`. `python3 -B tests/orm_queries.py KSCRIPT SERVICES` counts the queries.
+
+## MySQL and MariaDB
+
+The same models work on a `mysql://` or `mariadb://` [database](../kscript-sql/README.md#mysql-and-mariadb). Needs `kscript-services` 0.1.0-rc.48. What differs:
+
+- `create`, `update` and `claim` write and then read the row back as one `atomic` change, as neither server returns every row it writes.
+- A unique email field ignores letter case by the way its column compares, so every comparison of it does, [by Unicode rules](../kscript-migration/README.md#what-ignorecase-takes-as-equal).
+- `ignoreCase` in a condition folds A to Z, as elsewhere.
+- An owner of `ownedBy` is compared byte for byte, whatever the collation of the table.
+- A sum too large for an `int` throws `Unavailable`, as elsewhere. A `rule` of a field that a deleted row changes or removes is checked by the model and not by the table.
+- A statement that changes tables is saved at once: see [what a failed migration leaves](../kscript-sql/README.md#mysql-and-mariadb).
 
 ## Made-up records
 
