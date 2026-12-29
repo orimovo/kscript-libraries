@@ -1,11 +1,11 @@
-// Place the slowest service checks first on the lightest of six Linux runners.
-//   bash tools/kscript_tool.sh service_parts "$(cat tools/service_times.txt)" --serverSeconds 172
+// Place the slowest service checks first on the lightest of twelve Linux runners.
+//   bash tools/kscript_tool.sh service_parts "$(cat tools/service_times.txt)" --serverSeconds 70
 // The word is the recorded seconds, `SECONDS NAME` a line. Only test_services.sh
 // selects the checks to run. Prints `WORKER NAME` for each.
 
 fn main(times: string, serverSeconds: int = 0) {
     if serverSeconds < 0 => throw "Negative server duration"
-    let workers = 6
+    let workers = 12
     var costs: map = {}
     var groups: map = {}
     for line in times->lines() {
@@ -22,8 +22,10 @@ fn main(times: string, serverSeconds: int = 0) {
     }
     var loads: list<int> = []
     for worker in 0..workers { loads->push(0) }
-    // Only the first runner also provisions and tests MySQL and MariaDB.
+    // Only the first two runners also provision MySQL and MariaDB, and each
+    // tests half of what runs on them.
     loads[0] = serverSeconds
+    loads[1] = serverSeconds
     var assigned: map = {}
     // The sort is stable: equal costs stay in the order of their names.
     let ordered = costs->keys()->sortBy(fn(key) => key)->sortBy(fn(key) => 0 - costs[key])
