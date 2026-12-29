@@ -707,7 +707,8 @@ jobs:
           config-file: .scurry/packages.yml
 
   mac-package-shards:
-    needs: discover
+    # The host produces the Scurry plan shared by all four macOS workers.
+    needs: [discover, mac-package-host]
     permissions:
       contents: read
       actions: read
@@ -811,7 +812,8 @@ jobs:
           python3 -B examples/relay/check.py toolchain/target/release/kscript target/native/kscript-services-linux-x64
 
   service-shards:
-    needs: discover
+    # Prepare Redis on the fourteen workers while the companion finishes.
+    needs: [discover, host]
     permissions:
       actions: read
       contents: read

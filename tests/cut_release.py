@@ -77,6 +77,9 @@ class Preview(unittest.TestCase):
             plan(self.root, "1.0.0")
 
 
+SHARD_HOSTS = {"service-shards": "host", "mac-package-shards": "mac-package-host"}
+
+
 class Workflow(unittest.TestCase):
     def test_hands_over_to_the_only_publisher(self):
         cut = (ROOT / ".github/workflows/cut-release.yml").read_text()
@@ -141,7 +144,11 @@ class Workflow(unittest.TestCase):
                     self.assertIn("library: ${{ fromJSON(inputs.packages) }}", worker)
                 else:
                     self.assertNotIn("    if:", caller)
-                self.assertEqual("needs: discover" in caller, name != "companions")
+                expected = set() if name == "companions" else {"discover"}
+                if name in SHARD_HOSTS:
+                    expected.add(SHARD_HOSTS[name])
+                needs = re.findall(r"(?m)^    needs: (.+)$", caller)
+                self.assertEqual(set(re.findall(r"[\w-]+", " ".join(needs))), expected)
         self.assertCountEqual(re.findall(r"os: ([^,]+), platform: ([^ ]+) }", matrix("desktop")), [
             ("ubuntu-24.04", "linux-x64"), ("ubuntu-24.04-arm", "linux-arm64"),
             ("macos-15", "macos-arm64"), ("windows-2022", "windows-x64"), ("windows-11-arm", "windows-arm64")])
@@ -279,7 +286,7 @@ class Workflow(unittest.TestCase):
                        "KSCRIPT_TEST_MYSQL: mysql://", "KSCRIPT_TEST_MYSQL84: mysql://"):
             self.assertIn(wanted, servers)
         shards = matrix("service-shards")
-        self.assertIn("needs: discover", job("service-shards"))
+        self.assertIn("needs: [discover, host]", job("service-shards"))
         for item in ("tools/compilers.py checkout", "name: native-linux-x64", "name: host-linux-x64-"):
             self.assertIn(item, shards)
         self.assertIn("name: native-linux-x64", job("service-relay"))
@@ -354,7 +361,7 @@ class Workflow(unittest.TestCase):
         self.assertIn("repository: orimovo/kscript-lang", job("mac-package-host"))
         self.assertIn("tools/compilers.py checkout", job("mac-package-shards"))
         self.assertIn("name: library-catalog", job("mac-package-shards"))
-        self.assertIn("needs: discover", workflow_jobs(workflow)["mac-package-shards"])
+        self.assertIn("needs: [discover, mac-package-host]", workflow_jobs(workflow)["mac-package-shards"])
         for name, role in (("mac-package-host", "producer"), ("mac-package-shards", "worker"),
                            ("mac-packages", "verify")):
             runner = "ubuntu-24.04" if role == "verify" else "macos-15"
@@ -863,7 +870,8 @@ class Released(unittest.TestCase):
                 code = matrix(job) if job in GROUPS else self.jobs[job]
                 if job in GROUPS:
                     transfers = [(n.replace(sha, "${{ inputs.host_sha }}"), p) for n, p in transfers]
-                self.assertEqual(self.needs(job), {"discover"})
+                expected = {"discover", SHARD_HOSTS[job]} if job in SHARD_HOSTS else {"discover"}
+                self.assertEqual(self.needs(job), expected)
                 setup, waiting = code.split("uses: orimovo/scurry/wait-artifacts@", 1)
                 self.assertIn(prepare, setup)
                 self.assertNotIn("download-artifact", setup)
