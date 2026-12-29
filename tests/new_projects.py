@@ -642,10 +642,8 @@ def production(install):
     assert project.run(*line, status=1)["code"] == "KS_LOCAL_SERVICE"
     count("refusals")
     values.unlink()
-    # Refused before anything was made or migrated. A compiler of kscript-lang#827
-    # leaves the file that its `lock` commands take turns with, and nothing else.
-    left = [path.name for path in made.iterdir()] if made.exists() else []
-    assert left in ([], ["locking"]), left
+    # Refused before anything was made or migrated.
+    assert not made.exists()
     with serving([str(install.cli), *line], project.root, install.env) as (address, _):
         notes(address, "Milk", False)
         count("servers")
