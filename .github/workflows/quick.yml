@@ -27,6 +27,7 @@ jobs:
       - run: python3 -B examples/relay/test_clock.py
       - run: python3 -B tests/test_package_schedule.py
       - run: python3 -B tests/test_library_examples.py
+      - run: python3 -B tests/test_service_touched.py
       - run: python3 -B tests/api_check.py
       - run: python3 -B tools/api_check.py
       - run: python3 -B tests/builds.py
@@ -71,6 +72,41 @@ jobs:
         run: cargo build --locked --features host,debug,ide,mcp,fast-build --bin kscript
       - name: Run the package tests and documentation examples
         run: python3 -B tests/library_examples.py toolchain/target/debug/kscript
+
+  # The service tests take seven runners, so only a pull request that touches
+  # what they test starts them. The merge queue runs them for every change.
+  touched:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    outputs:
+      services: ${{ steps.touched.outputs.services }}
+      compiler: ${{ steps.compiler.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: touched
+        run: |
+          set -euo pipefail
+          # The checkout is the merge commit, so its first parent is the base.
+          changed=$(git diff --name-only --no-renames HEAD^1 HEAD)
+          answer=$(python3 -B tools/service_touched.py <<< "$changed")
+          echo "services=$answer" >> "$GITHUB_OUTPUT"
+          echo "Service tests: $answer" | tee -a "$GITHUB_STEP_SUMMARY"
+      - id: compiler
+        if: steps.touched.outputs.services == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B tools/compilers.py gate >> "$GITHUB_OUTPUT"
+
+  service-tests:
+    needs: touched
+    if: needs.touched.outputs.services == 'true'
+    uses: ./.github/workflows/branch-services.yml
+    with:
+      compiler: ${{ needs.touched.outputs.compiler }}
+      carry_on: true
 
   # Entry to the queue only. A skipped or cancelled prerequisite cannot pass.
   ci-quick:

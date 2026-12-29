@@ -208,6 +208,22 @@ fn testTypedNodesAndBlocks() {
     assert(graph.path(net, "a", "c", by: .distance)?.edges?.length == 2)
 }
 
+fn testTypedDocblock() {
+    // What the compiler does for a block given to a typed graph: take the parts, check them, build the graph.
+    let parsed = graph.docblock("a -> b: distance 3, toll\nb -> c: distance 4\nd")
+    let parts = graph.docblockParts(parsed)
+    let nodes: list<string> = parts[0]
+    let roads: list<Road> = parts[1]
+    let net: graph.Graph<string, Road> = graph.docblockOf(parsed, nodes, roads)
+    assert(net.nodes == ["a", "b", "c", "d"])
+    assert(graph.path(net, "a", "c")?.steps == 2 and graph.path(net, "c", "a") == null)
+    assert(graph.edges(net)->map(.distance) == [3, 4])
+    // A weight that the edge type cannot hold is refused, not dropped.
+    let weighted = graph.docblock("a -> b (2): distance 3, toll")
+    let held: list<Road> = graph.docblockParts(weighted)[1]
+    assert(failure(fn() => graph.docblockOf(weighted, ["a", "b"], held)) != null)
+}
+
 fn testNodesOfAnyKind() {
     let net = graph.fromEdges([[{row: 0, column: 1}, 1.5], [1.5, true], [true, 1], [1, 1.0], [1.0, "1"], [{name: "x", tags: [1]}, "1"]])
     assert(net.nodes.length == 7)

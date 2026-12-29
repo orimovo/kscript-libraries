@@ -77,7 +77,7 @@ def check(cli, root):
     plan = run("deploy", "--env", "staging", "--plan")
     assert [step["program"] for step in plan["steps"]] == ["docker", "docker", "docker", "docker", "ssh"]
     if "exec" not in plan:
-        print("Skipped execution: this compiler does not run plans with several steps yet.")
+        print("::warning title=Skipped test::Skipped execution: this compiler does not run plans with several steps yet.")
         return
     assert plan["exec"] == ["docker", "ssh"] and set(plan["passEnv"]) == {*VALUES, "DEPLOY_ROOT"}
     grants = []

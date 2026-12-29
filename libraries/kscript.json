@@ -33,6 +33,7 @@
     "kscript/service": { "path": "kscript-service" },
     "kscript/sql": { "path": "kscript-sql", "service": true },
     "kscript/terminal": { "path": "kscript-terminal" },
+    "kscript/unicode": { "path": "kscript-unicode" },
     "kscript/units": { "path": "kscript-units" },
     "kscript/view": { "path": "kscript-view" },
     "kscript/web": { "path": "kscript-web" },

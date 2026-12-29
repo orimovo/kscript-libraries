@@ -269,6 +269,7 @@ It does not change package versions. Bump them in a pull request. The KScript re
 | [kscript/url](libraries/kscript-url/README.md) | Check and tidy web addresses, domain names and paths | None |
 | [kscript/country](libraries/kscript-country/README.md) | Countries, languages and telephone numbers | None |
 | [kscript/color](libraries/kscript-color/README.md) | Read, mix and write colours, and test their contrast | None |
+| [kscript/unicode](libraries/kscript-unicode/README.md) | Unicode forms NFD, NFKD and NFKC | None |
 | [kscript/units](libraries/kscript-units/README.md) | Convert between units of length, mass, volume and more | None |
 | [kscript/timezone](libraries/kscript-timezone/README.md) | Offsets of every IANA time zone from 2000 to 2040, and cron lines that follow summer time | None |
 | [kscript/csv](libraries/kscript-csv/README.md) | CSV reading and writing with quoted fields and a choice of separator | None |
