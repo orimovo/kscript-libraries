@@ -25,6 +25,9 @@ queue_rules:
 
 merge_queue:
   max_parallel_checks: 2
+  # A pull request never merges on a later one's check alone. Mergify accepts
+  # this until 2027-03-31. Set max_parallel_checks back to 1 when it goes.
+  skip_intermediate_results: false
 
 # Stricter than the shared rule: a green pull request does not land by itself.
 # It lands once somebody has read it and set the label, or with `@mergifyio queue`.

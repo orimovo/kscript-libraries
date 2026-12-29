@@ -890,7 +890,11 @@ class QueueTests(unittest.TestCase):
         self.assertIn("branch_protection_injection_mode: merge", queue)
         self.assertIn("check-success=@github-actions/ci-quick", queue)
         self.assertIn("check-success=@github-actions/ci-ok", merge)
-        self.assertIn("max_parallel_checks: 1", merge)
+        self.assertIn("max_parallel_checks: 2", merge)
+        # Each pull request's own check must pass, also with a later one beside it.
+        self.assertIn("skip_intermediate_results: false", merge)
+        self.assertIn("batch_size: 1\n", merge)
+        self.assertIn("max_checks_retries: 0\n", merge)
         self.assertIn("label=ready-to-land", merge)
         self.assertIn("queue_branch_prefix: mergify/merge-queue/", merge)
         workflows = ROOT / ".github/workflows"
