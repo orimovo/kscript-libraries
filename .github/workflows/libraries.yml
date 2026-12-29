@@ -99,6 +99,7 @@ jobs:
     timeout-minutes: 3
     outputs:
       channel: ${{ steps.bundle.outputs.channel }}
+      files: ${{ steps.digests.outputs.files }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -109,6 +110,12 @@ jobs:
         with:
           pattern: library-*
           path: target/builds
+      - name: Require each build to be the files that its job made
+        env:
+          LISTED: |
+            ${{ needs.build.outputs.files-chrome }}
+            ${{ needs.build.outputs.files-ide }}
+        run: bash tools/same_files.sh target/builds
       # Keep unrelated release candidates off the stable installer channel.
       # This maintenance release uses the prior stable web lock and adapter.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -128,6 +135,17 @@ jobs:
         run: |
           channel=$(python3 -B tools/catalog.py --editor target/builds/library-ide/kscript-ide.vsix --builds target/builds --tag "catalog/$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" --compiler "$COMPILER_VERSION" --output target/catalog)
           echo "channel=$channel" >> "$GITHUB_OUTPUT"
+      # What goes on to `programs`, which compares it.
+      - id: digests
+        shell: bash
+        working-directory: target/catalog
+        run: |
+          set -euo pipefail
+          {
+            echo "files<<END"
+            sha256sum *
+            echo END
+          } >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: library-catalog
@@ -618,6 +636,10 @@ jobs:
         with:
           name: library-catalog
           path: target/catalog
+      - name: Require the catalogue that its job made
+        env:
+          LISTED: ${{ needs.catalog.outputs.files }}
+        run: bash tools/same_files.sh target/catalog
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           pattern: native-*
