@@ -57,7 +57,7 @@ jobs:
           fi
       - id: reuse
         if: steps.compiler-key.outputs.key != ''
-        uses: orimovo/scurry@latest
+        uses: orimovo/scurry@9e1c2862bc0db7e69091be9f5dbde11504c6bd0a # v0.3.0-beta.11
         with:
           role: preflight
           preflight: restore
@@ -89,7 +89,7 @@ jobs:
           CARGO_PROFILE_RELEASE_LTO: 'off'
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
         run: cargo build --locked --release --features host,debug,ide,mcp,fast-build --bins
-      - uses: orimovo/scurry/wait-artifacts@latest
+      - uses: orimovo/scurry/wait-artifacts@9e1c2862bc0db7e69091be9f5dbde11504c6bd0a # v0.3.0-beta.11
         with:
           timeout: 1200
           names: |
