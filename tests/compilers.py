@@ -9,6 +9,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import compilers
@@ -323,19 +325,47 @@ def job(workflow, name):
 
 class Workflows(unittest.TestCase):
     def test_a_job_with_an_unreleased_compiler_gets_no_key_and_no_write_token(self):
-        seen = 0
-        for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
-            text = path.read_text()
-            head, _, body = text.partition("\njobs:\n")
-            for name in re.findall(r"(?m)^  ([\w-]+):$", body):
-                block = job(path.stem, name)
-                if "repository: orimovo/kscript-lang" not in block and "tools/compilers.py checkout" not in block:
-                    continue
-                seen += 1
-                with self.subTest(workflow=path.stem, job=name):
-                    for refused in (": write", "write-all", "secrets.", "environment:"):
-                        self.assertNotIn(refused, head + block)
-        self.assertGreater(seen, 5)
+        # Parsed, so that a shared block or permission counts where it is used.
+        workflows = {path.name: yaml.safe_load(path.read_text(encoding="utf-8"))
+                     for path in (ROOT / ".github/workflows").glob("*.yml")}
+        jobs = {(file, name): body for file, spec in workflows.items() for name, body in spec["jobs"].items()}
+
+        def takes_the_compiler(body):
+            text = json.dumps(body)
+            # Its sources, or a host that another job built from them.
+            return ("orimovo/kscript-lang" in text or "tools/compilers.py checkout" in text or any(
+                "download-artifact" in step.get("uses", "")
+                and re.search("host-linux-x64-|desktop-host-", json.dumps(step.get("with", {})))
+                for step in body.get("steps", [])))
+
+        found = {key for key, body in jobs.items() if takes_the_compiler(body)}
+        # A caller's rights reach the jobs of the workflow that it calls.
+        while True:
+            files = {file for file, _ in found}
+            callers = {key for key, body in jobs.items()
+                       if body.get("uses", "").removeprefix("./.github/workflows/") in files}
+            if callers <= found:
+                break
+            found |= callers
+        self.assertLessEqual({("libraries.yml", "host"), ("libraries.yml", "desktop-intel"),
+                              ("libraries.yml", "service-relay"), ("quick.yml", "tests")}, found)
+        for publisher in ("catalog", "programs", "tag", "publish"):
+            self.assertNotIn(("libraries.yml", publisher), found)
+        for file, name in sorted(found):
+            body, spec = jobs[file, name], workflows[file]
+            with self.subTest(workflow=file, job=name):
+                # Without either, the repository's own setting would decide.
+                rights = body.get("permissions", spec.get("permissions"))
+                if rights is None:
+                    # A called workflow without its own takes those of the callers, checked here too.
+                    self.assertTrue(any(other.get("uses") == f"./.github/workflows/{file}" and key in found
+                                        for key, other in jobs.items()))
+                else:
+                    self.assertIsInstance(rights, dict)
+                    self.assertNotIn("write", rights.values())
+                self.assertNotIn("environment", body)
+                self.assertNotIn("secrets", body)
+                self.assertNotIn("secrets.", json.dumps([body, spec.get("env")]))
 
     def test_the_publisher_records_the_tested_compiler(self):
         catalog = job("libraries", "catalog")
