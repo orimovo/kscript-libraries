@@ -69,6 +69,30 @@ class Choice(unittest.TestCase):
         with self.assertRaises(ValueError):
             compilers.resolve("gate", "", self.root, [], lambda *args: "v1.0.0")
 
+    def test_a_marker_left_in_a_tree_changes_nothing(self):
+        for text in ("0.17.0 orm needs the new date type", "soon why", ""):
+            (self.root / "needs-newer-kscript.txt").write_text(text)
+            with self.subTest(text):
+                self.assertEqual(self.resolve("gate")["ref"], "heads/main")
+                self.assertEqual(self.resolve("other")["ref"], "tags/v0.17.0")
+
+    def test_the_next_release_moves_the_report_and_not_the_deciding_commit(self):
+        self.releases.append("v0.18.0")
+        self.assertEqual(self.resolve("gate"), dict(sha="2" * 40, version="0.18.0", ref="heads/main"))
+        self.assertEqual(self.resolve("other"), dict(sha="3" * 40, version="0.18.0", ref="tags/v0.18.0"))
+
+    def test_an_unreachable_main_is_refused_and_never_replaced_by_the_release(self):
+        def unreachable(*args):
+            if args[0] == "api" and args[1].endswith("/commits/heads/main"):
+                raise subprocess.CalledProcessError(1, "gh")
+            return self.ask(*args)
+
+        with self.assertRaises(subprocess.CalledProcessError):
+            compilers.resolve("gate", "", self.root, [], unreachable)
+        # A worker does not take the release's commit instead.
+        with self.assertRaises(subprocess.CalledProcessError):
+            compilers.verify_pin(SHA["tags/v0.17.0"], "refs/heads/main", "push", {}, self.root, unreachable)
+
     def test_a_branch_asked_for_replaces_the_commit_that_is_tested(self):
         SHA["feat/x"] = "4" * 40
         self.addCleanup(SHA.pop, "feat/x")
@@ -245,11 +269,13 @@ class Choice(unittest.TestCase):
             with self.assertRaises(ValueError):
                 compilers.verify_pin("6" * 40, ref, "push", {"inputs": {"compiler": "test"}}, self.root, self.ask)
 
-    def test_worker_accepts_main_or_a_proven_ancestor_without_advancing(self):
-        self.assertEqual(self.verify("2" * 40), "2" * 40)
-        for pin in ("main", "a" * 39, "b" * 40 + "\n", "A" * 40):
+    def test_worker_refuses_what_main_does_not_hold(self):
+        for pin in ("main", "a" * 39, "b" * 40 + "\n", "A" * 40, SHA["tags/v0.18.0"]):
             with self.subTest(pin=pin), self.assertRaises(ValueError):
                 self.verify(pin)
+
+    def test_worker_accepts_main_or_a_proven_ancestor_without_advancing(self):
+        self.assertEqual(self.verify("2" * 40), "2" * 40)
         pin = "4" * 40
         proof = dict(status="ahead", base_commit={"sha": pin}, merge_base_commit={"sha": pin})
         self.assertEqual(self.verify(pin, compare=proof), pin)
