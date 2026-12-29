@@ -33,7 +33,7 @@ if [[ -n "${KSCRIPT_TEST_CARRY_ON:-}" ]]; then list_failed=$(mktemp); fi
 
 list_plan=""
 case "${KSCRIPT_TEST_PART:-}" in
-  [1-6]) list_plan=$(bash tools/kscript_tool.sh service_parts "$(cat tools/service_times.txt)") ;;
+  [1-6]) list_plan=$(bash tools/kscript_tool.sh service_parts "$(cat tools/service_times.txt)" --serverSeconds 172) ;;
   "" | deaths | generators | queues | rest) ;;
   *) echo "KSCRIPT_TEST_PART is 1-6, deaths, generators, queues or rest, not ${KSCRIPT_TEST_PART}" >&2; exit 2 ;;
 esac
