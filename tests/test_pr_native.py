@@ -358,6 +358,36 @@ exit "$GUI_CODE"
                             after = ["gui"] if system == "Linux" else ["test", "gui"]
                             self.assertCountEqual(actual[len(before) + 1:], after)
 
+    @unittest.skipIf(sys.platform == "win32", "Bash test harness")
+    def test_windows_arm_lint_and_mesa_overlap_and_both_gate_the_wait(self):
+        step = matrix("desktop").split("name: Check the toolkit", 1)[1].split("      - uses:", 1)[0]
+        setup = step.split("run: |", 1)[1]
+        for lint, mesa in ((0, 0), (7, 0), (0, 8), (7, 8)):
+            with self.subTest(lint=lint, mesa=mesa), tempfile.TemporaryDirectory() as tmp:
+                tools = Path(tmp, "tools")
+                tools.mkdir()
+                for script, option, other, status in (
+                    ("window_program", "--lint-only", "--prepare", lint),
+                    ("test_windows", "--prepare", "--lint-only", mesa),
+                ):
+                    (tools / f"{script}.sh").write_text(f"""
+[[ "$2" == {option} ]] || exit 9
+echo "$2" >> ran
+for i in {{1..100}}; do
+  if grep -qx -- {other} ran; then echo done >> ran; exit {status}; fi
+  sleep 0.02
+done
+exit 10
+""")
+                env = dict(PATH="/usr/bin:/bin", PLATFORM="windows-arm64", RUNNER_OS="Windows")
+                result = subprocess.run(["bash", "-eu", "-c", setup + "\necho wait >> ran"],
+                                        cwd=tmp, env=env, timeout=10)
+                self.assertEqual(result.returncode, lint or mesa)
+                actual = Path(tmp, "ran").read_text().splitlines()
+                if not (lint or mesa):
+                    self.assertEqual(actual.pop(), "wait")
+                self.assertCountEqual(actual, ["--lint-only", "--prepare", "done", "done"])
+
     def test_preflight_pairs_exclude_only_progress_notes(self):
         keys = 0
         for path in (ROOT / ".github/workflows").glob("*.yml"):
