@@ -24,6 +24,12 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
+      - name: Restore the pinned KScript release archive
+        id: pinned-tool
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: target/pinned-kscript/*.zip
+          key: macos-arm64-tools-${{ hashFiles('tools/kscript_tool.sh') }}
       - uses: ./.github/actions/compiler-pin
         with:
           artifact-id: ${{ inputs.compiler_pin }}
@@ -50,3 +56,11 @@ jobs:
           config-file: .scurry/packages.yml
           index: ${{ matrix.worker }}
           timeout: '1200'
+      - name: Cache the verified KScript release archive
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          steps.pinned-tool.outputs.cache-hit != 'true' && hashFiles('target/pinned-kscript/*.zip') != ''
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: target/pinned-kscript/*.zip
+          key: ${{ steps.pinned-tool.outputs.cache-primary-key }}

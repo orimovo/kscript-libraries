@@ -390,6 +390,10 @@ The [dispatch test](tests/provider_dispatch.py) checks all 17 providers together
 
 A reviewer sets `ready-to-land` or comments `@mergifyio queue`. The [Mergify queue](.mergify.yml) takes one candidate at a time after GitHub Actions `ci-quick` passes. A push under `mergify/merge-queue/` starts every platform and service check. Only `ci-ok` on the candidate allows the queue to merge. PRs changing the policy run both stages because Mergify uses the policy on main. Tags and publication still wait for a successful full run on main.
 
+On a single-parent push to main, Scurry can reuse a successful Preflight build only if the PR head, tested merge and pushed commit have identical trees. The parent must match the previous main and the PR base. Ambiguous PRs, changed inputs and missing evidence cause a local build. Every test still runs.
+
+When Mergify closes an unmerged queue draft, Scurry checks the live draft and run again before cancelling the original CI push for its exact branch and commit. Reopened drafts, replacements, reruns and merged drafts are left alone. A state change between the final read and GitHub accepting cancellation remains possible.
+
 ### Temporary test artifacts
 
 After successful CI, [cleanup](.github/workflows/artifact-cleanup.yml) removes only the named test transfers from that run. To repeat a successful suite, rerun all jobs together. Failed suites keep transfers until expiry for retries. Timing reports, diagnostics, release files and dependency caches are outside cleanup.

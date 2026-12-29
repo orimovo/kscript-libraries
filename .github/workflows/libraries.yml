@@ -311,6 +311,7 @@ jobs:
           preflight: restore
           preflight-early: true
           preflight-merged: ${{ github.ref == 'refs/heads/main' }}
+          preflight-single-parent: true
           preflight-path: native.tar
           preflight-key: ${{ steps.native-key.outputs.key }}
           preflight-noninputs: progress
@@ -384,6 +385,7 @@ jobs:
           preflight: restore
           preflight-early: true
           preflight-merged: true
+          preflight-single-parent: true
           preflight-key: ${{ steps.compiler-key.outputs.key }}
           preflight-noninputs: progress
           preflight-path: test-host.tar
@@ -629,6 +631,7 @@ jobs:
           preflight: restore
           preflight-early: true
           preflight-merged: true
+          preflight-single-parent: true
           preflight-path: intel-harness.tar
           preflight-key: ${{ steps.test-key.outputs.key }}
           preflight-noninputs: progress
