@@ -354,7 +354,8 @@ class Hosts(unittest.TestCase):
         self.assertEqual(full.count("*package-build"), 1)
         self.assertEqual(full.count("SCURRY_HOST_PROFILE: desktop"), 1)
         self.assertIn("SCURRY_HOST_PROFILE: desktop", matrix("desktop"))
-        self.assertIn("steps.install.outputs.installed == 'true' && '--prebuilt'", matrix("desktop"))
+        self.assertIn("if: steps.install.outputs.installed != 'true'\n        run: bash tools/test_windows.sh", matrix("desktop"))
+        self.assertIn('bash tools/test_windows.sh "$PLATFORM" --prebuilt', matrix("desktop"))
         self.assertIn("if: steps.install.outputs.installed != 'true'\n        run: bash tools/test_windows.sh macos-x64 --build-only", full)
         self.assertIn("*install-host\n      - *host-cache\n      - *package-build", full)
 

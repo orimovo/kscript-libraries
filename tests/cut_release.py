@@ -203,7 +203,14 @@ class Workflow(unittest.TestCase):
             branch_checks = called(job, branch=True) if job in ("services", "desktop") else branch
             # Branch tests always build their own host before the same desktop suite.
             section = section.replace(" ${{ steps.install.outputs.installed == 'true' && '--prebuilt' || '' }}", "")
-            # Only a non-Linux hit moves the toolkit checks to the application step.
+            # The split workers perform the same build and tests as the single
+            # branch command, which invokes build_host without --prebuilt.
+            if job == "desktop":
+                for mode in ("--build-only", "--prebuilt"):
+                    command = 'bash tools/test_windows.sh "$PLATFORM"'
+                    self.assertIn(command + " " + mode, section)
+                    section = section.replace(command + " " + mode, command)
+            # Non-Linux workers run the toolkit checks in the application job.
             section = section.replace(' "${WINDOW_BUILD_MODE:-}"', "")
             section = section.replace('bash tools/window_program.sh "$PLATFORM" --check-only) &', '')
             commands = set(re.findall(r"(?:cargo (?:test|build|clippy)|bash tools/\w+\.sh) .*?(?= - | \(| \w+: | \|\| |$)", section))
@@ -825,8 +832,9 @@ class Released(unittest.TestCase):
         for body in (self.jobs["desktop-intel-window"], matrix("companions")):
             self.assertIn("github.ref != 'refs/heads/main' && !inputs.stable_editor && !inputs.release_sha && 'macos-15'", body)
         self.assertIn("matrix.task == 'build' && github.ref", matrix("companions"))
-        self.assertIn("shared-key: ${{ env.WINDOW_CACHE }}", matrix("desktop"))
-        self.assertIn("WINDOW_CACHE: macos-x64-window-desktop", self.jobs["desktop-intel-window"])
+        self.assertNotIn("Swatinem/rust-cache@", self.jobs["desktop-intel-window"])
+        self.assertIn("Swatinem/rust-cache@", self.jobs["desktop-intel-tests"])
+        self.assertIn("workspaces: desktop", self.jobs["desktop-intel-tests"])
         self.assertIn("bash tools/window_program.sh", self.jobs["desktop-intel-window"])
         self.assertIn("name: native-desktop-${{ env.PLATFORM }}", self.jobs["desktop-intel-window"])
         for name in ("desktop-intel-host", "desktop-intel"):

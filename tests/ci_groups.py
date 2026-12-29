@@ -26,7 +26,14 @@ def called(name, branch=False):
 
 
 def matrix(name):
-    (job_id, body), = jobs(called(name)).items()
+    entries = jobs(called(name))
+    if name == "desktop":
+        # Keep policy checks over the complete reusable workflow. The two jobs
+        # share one platform matrix, with no dependency on each other.
+        if list(entries) != ["desktop", "applications"]:
+            raise ValueError("Expected the desktop producer and its application checks")
+        return entries["desktop"] + "\n" + entries["applications"]
+    (job_id, body), = entries.items()
     if job_id != GROUPS[name]:
         raise ValueError(f"Unexpected job in {name}")
     return body

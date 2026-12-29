@@ -40,7 +40,7 @@ jobs:
       windows-x64: ${{ steps.digests.outputs.windows-x64 }}
     strategy:
       fail-fast: false
-      matrix:
+      matrix: &platforms
         include:
           - { os: ubuntu-24.04, platform: linux-x64 }
           - { os: ubuntu-24.04-arm, platform: linux-arm64 }
@@ -49,18 +49,21 @@ jobs:
           - { os: windows-11-arm, platform: windows-arm64 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
-    env:
+    env: &window-mode
+      WINDOW_BUILD_MODE: ${{ !startsWith(matrix.platform, 'linux-') && '--build-only' || '' }}
+      SCURRY_HOST_PROFILE: desktop
       NATIVE_ROLE: window
       WINDOW_ROLE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && !startsWith(matrix.platform, 'linux-') && 'window' || '' }}
-      SCURRY_HOST_PROFILE: desktop
       RUSTUP_TOOLCHAIN: 1.95.0
       PLATFORM: ${{ matrix.platform }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - &desktop-checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 2
           persist-credentials: false
-      - run: rustup toolchain install 1.95.0 --profile minimal --component clippy
+      - &desktop-rust
+        run: rustup toolchain install 1.95.0 --profile minimal --component clippy
       - id: native-key
         if: >-
           (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/mergify/merge-queue/')) ||
@@ -92,15 +95,15 @@ jobs:
           else
             echo "Invalid native bundle. Building locally."
           fi
-      - if: env.PLATFORM != 'macos-x64' || steps.native-install.outputs.mode != 'restored'
+      # Linux runs its toolkit checks in this job before the Debian build.
+      - if: runner.os == 'Linux'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ env.PLATFORM }}
-          shared-key: ${{ env.WINDOW_CACHE }}
-          workspaces: ${{ env.WINDOW_WORKSPACES || 'desktop' }}
-          save-if: false  # This job also runs a restored compiler.
-      # The dependency cache above covers desktop/target. The optimized
-      # release link uses target/window, independent of Clippy and tests.
+          shared-key: desktop
+          workspaces: desktop
+          save-if: false
+      # The shipping target has its own exact cache, separate from tests.
       - id: window-key
         if: env.WINDOW_ROLE == 'window'
         shell: bash
@@ -120,13 +123,7 @@ jobs:
           MATCHED_KEY: ${{ steps.window-target.outputs.cache-matched-key }}
           EXACT_KEY: ${{ steps.window-key.outputs.key }}
         run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B tools/intel_cache.py prepare
-      # Share one decision between the build and the mandatory toolkit checks.
-      - if: >-
-          runner.os != 'Linux' &&
-          (steps.native-install.outputs.mode == 'restored' || steps.window-target.outputs.cache-hit == 'true')
-        shell: bash
-        run: echo "WINDOW_BUILD_MODE=--build-only" >> "$GITHUB_ENV"
-      - name: Test and build the window program
+      - name: Build the window program and check the Linux toolkit
         shell: bash
         env:
           NATIVE_MODE: ${{ steps.native-install.outputs.mode }}
@@ -148,12 +145,32 @@ jobs:
           name: native-desktop-${{ env.PLATFORM }}
           path: target-artifacts
           if-no-files-found: error
-      # Save before downloading or executing any test host.
+      # This job never downloads or executes a test compiler.
       - if: steps.window-key.outputs.key != '' && steps.window-target.outputs.cache-hit != 'true'
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25
         with:
           path: target/window/release
           key: ${{ steps.window-key.outputs.key }}
+
+  # Warm the pinned compiler while the shipping program is being built.
+  # Each worker waits only for the binary from its own platform.
+  applications:
+    strategy:
+      fail-fast: false
+      matrix: *platforms
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    env: *window-mode
+    steps:
+      - *desktop-checkout
+      - *desktop-rust
+      - if: runner.os != 'Linux'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ env.PLATFORM }}
+          shared-key: desktop
+          workspaces: desktop
+          save-if: false
       - uses: ./.github/actions/compiler-pin
         with:
           artifact-id: ${{ inputs.compiler_pin }}
@@ -204,6 +221,19 @@ jobs:
           workspaces: toolchain -> target
           cache-bin: 'false'
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - if: steps.install.outputs.installed != 'true'
+        run: bash tools/test_windows.sh "$PLATFORM" --build-only
+        shell: bash
+        env: *compiler-env
+      - uses: orimovo/scurry/wait-artifacts@9e1c2862bc0db7e69091be9f5dbde11504c6bd0a # v0.3.0-beta.11
+        with:
+          timeout: 1800
+          names: native-desktop-${{ env.PLATFORM }}
+          producers: desktop (${{ matrix.os }}, ${{ matrix.platform }})
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: native-desktop-${{ env.PLATFORM }}
+          path: target-artifacts
       - name: Open windows, and pack and open an app
         shell: bash
         env: *compiler-env
@@ -215,6 +245,6 @@ jobs:
             checks=$!
           fi
           status=0
-          bash tools/test_windows.sh "$PLATFORM" ${{ steps.install.outputs.installed == 'true' && '--prebuilt' || '' }} || status=$?
+          bash tools/test_windows.sh "$PLATFORM" --prebuilt || status=$?
           if [[ -n "${checks:-}" ]]; then wait "$checks" || status=$?; fi
           exit "$status"
