@@ -16,7 +16,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import pr_native
-from ci_groups import matrix
+from ci_groups import called, jobs, matrix
 from preflight_groups import PACKAGE, groups
 
 
@@ -221,7 +221,25 @@ class Native(unittest.TestCase):
         self.assertIn("if: env.WINDOW_ROLE == 'window'", desktop)
         self.assertEqual(desktop.count("path: target/window/release"), 2)
         self.assertLess(desktop.index("tools/window_program.sh"), desktop.index("actions/cache/save@"))
-        self.assertLess(desktop.index("actions/cache/save@"), desktop.index("uses: ./.github/actions/compiler-pin"))
+        producer, worker = jobs(called("desktop")).values()
+        self.assertNotIn("compiler-pin", producer)
+        self.assertNotIn("preflight-merged:", producer)
+        self.assertNotIn("actions/cache/save@", worker)
+        self.assertNotIn("upload-artifact@", worker)
+        self.assertIn("matrix: &platforms", producer)
+        self.assertIn("matrix: *platforms", worker)
+        self.assertNotIn("needs:", worker)
+        artifact = "native-desktop-${{ env.PLATFORM }}"
+        self.assertIn("name: " + artifact, producer)
+        self.assertIn("names: " + artifact, worker)
+        self.assertIn("producers: desktop (${{ matrix.os }}, ${{ matrix.platform }})", worker)
+        self.assertIn("name: " + artifact, worker)
+        self.assertLess(worker.index("compiler-pin"), worker.index("tools/compilers.py checkout"))
+        self.assertLess(worker.index("tools/compilers.py checkout"), worker.index("tools/pr_host.py install"))
+        self.assertLess(worker.index("tools/pr_host.py install"), worker.index("--build-only"))
+        self.assertLess(worker.index("--build-only"), worker.index("wait-artifacts@"))
+        self.assertLess(worker.index("wait-artifacts@"), worker.index("actions/download-artifact@"))
+        self.assertLess(worker.index("actions/download-artifact@"), worker.index("tools/test_windows.sh \"$PLATFORM\" --prebuilt"))
         companions = matrix("companions")
         self.assertIn("github.event_name == 'push' && github.ref == 'refs/heads/main' && 'build'", companions)
         for job in (companions, desktop):
@@ -229,14 +247,12 @@ class Native(unittest.TestCase):
             self.assertNotIn("restore-keys:", job)
 
     @unittest.skipIf(sys.platform == "win32", "Bash test harness")
-    def test_window_hit_moves_checks_exactly_once_and_requires_both_results(self):
+    def test_window_checks_run_exactly_once_and_require_both_results(self):
         workflow = matrix("desktop")
-        self.assertIn("runner.os != 'Linux' && (steps.native-install.outputs.mode == 'restored' || "
-                      "steps.window-target.outputs.cache-hit == 'true')", " ".join(workflow.split()))
-        self.assertIn('echo "WINDOW_BUILD_MODE=--build-only" >> "$GITHUB_ENV"', workflow)
+        self.assertIn("WINDOW_BUILD_MODE: ${{ !startsWith(matrix.platform, 'linux-') && '--build-only' || '' }}", workflow)
+        self.assertEqual(workflow.count("env: *window-mode"), 1)
         build = workflow.split("run: bash tools/window_program.sh ", 1)[1].splitlines()[0]
         gui = workflow.split("name: Open windows, and pack and open an app", 1)[1].split("run: |", 1)[1]
-        gui = gui.replace("${{ steps.install.outputs.installed == 'true' && '--prebuilt' || '' }}", "--prebuilt")
         with tempfile.TemporaryDirectory() as tmp:
             tools = Path(tmp, "tools")
             tools.mkdir()

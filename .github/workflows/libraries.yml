@@ -394,10 +394,6 @@ jobs:
       PLATFORM: macos-x64
       INTEL_ROLE: window
       INTEL_TARGETS: ${{ github.ref != 'refs/heads/main' && !inputs.stable_editor && !inputs.release_sha && 'target/window/x86_64-apple-darwin/release' || 'target/window/release' }}
-      # Retain the Intel release dependencies as well as the test build.
-      # Include the old desktop job ID to reuse its main-branch cache.
-      WINDOW_CACHE: macos-x64-window-desktop
-      WINDOW_WORKSPACES: "desktop\ndesktop -> ../target/window"
     steps:
       - &desktop-checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -431,13 +427,8 @@ jobs:
           retention-days: 1
       - *native-reuse
       - *native-install
-      - if: env.PLATFORM != 'macos-x64' || steps.native-install.outputs.mode != 'restored'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: ${{ env.PLATFORM }}
-          shared-key: ${{ env.WINDOW_CACHE }}
-          workspaces: ${{ env.WINDOW_WORKSPACES || 'desktop' }}
-          save-if: false  # This job also runs a restored compiler.
+      # This runner only links the release program. The test job owns
+      # desktop/target and never writes to the exact release target cache.
       - id: intel-key
         if: env.INTEL_ROLE != '' && steps.native-install.outputs.mode != 'restored'
         shell: bash
@@ -506,7 +497,7 @@ jobs:
           # Reuse the populated main-branch cache for Clippy and doctests.
           key: macos-x64
           shared-key: macos-x64-window-desktop
-          workspaces: "desktop\ndesktop -> ../target/window"
+          workspaces: desktop
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - *native-key
       - *native-reuse
