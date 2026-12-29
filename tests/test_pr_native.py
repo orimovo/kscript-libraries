@@ -21,6 +21,53 @@ from preflight_groups import PACKAGE, groups
 
 
 class Native(unittest.TestCase):
+    def test_intel_harness_skips_only_reviewed_python_drivers(self):
+        import intel_cache
+
+        with tempfile.TemporaryDirectory() as temp:
+            original = Path.cwd()
+            os.chdir(temp)
+            try:
+                def git(*args):
+                    return subprocess.check_output(["git", "-c", "user.name=Test",
+                                                    "-c", "user.email=test@example.invalid",
+                                                    "-c", "commit.gpgsign=false", *args])
+
+                def commit(path, text):
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(text)
+                    git("add", str(path))
+                    git("commit", "-qm", "fixture")
+                    return intel_cache.identity("test")
+
+                git("init", "-q")
+                read = intel_cache.read
+
+                def tools(*args):
+                    return read(*args) if args[0] == "git" else "toolchain"
+
+                with patch.object(intel_cache, "read", tools), \
+                        patch.dict(os.environ, RUNNER_ARCH="X64"):
+                    rust = Path("services/src/main.rs")
+                    driver = Path("tests/passkeys.py")
+                    commit(rust, "fn main() {}")
+                    source = git("ls-tree", "-r", "HEAD", "--", "services").rstrip()
+                    reviewed = hashlib.sha256(source).hexdigest()
+                    with patch.object(intel_cache, "TEST_RECIPE", reviewed):
+                        first = commit(driver, "old")
+                        self.assertEqual(first, commit(driver, "new"))
+                        timestamp = driver.stat().st_mtime_ns
+                        intel_cache.prepare("test", first)
+                        self.assertEqual(driver.stat().st_mtime_ns, timestamp)
+                        self.assertEqual(rust.stat().st_mtime, 946684800)
+                        fixture = commit(Path("tests/fixtures/rc16.sqlite"), "data")
+                        self.assertNotEqual(first, fixture)
+                        unknown = commit(Path("tests/service.rs"), 'include_bytes!("passkeys.py");')
+                        self.assertNotEqual(fixture, unknown)
+                        self.assertNotEqual(unknown, commit(driver, "new input"))
+            finally:
+                os.chdir(original)
+
     def test_window_source_timestamps(self):
         import intel_cache
         import stat
@@ -334,7 +381,10 @@ class Native(unittest.TestCase):
         producer, worker = jobs(called("desktop")).values()
         self.assertNotIn("rust-cache@", producer)
         self.assertNotIn("-desktop-tests", producer)
+        self.assertNotIn("CARGO_PROFILE_DEV_DEBUG", producer)
         cache = worker.split("compiler-pin", 1)[0]
+        self.assertIn("if: runner.os == 'Windows'", cache)
+        self.assertLess(cache.index("CARGO_PROFILE_DEV_DEBUG=0"), cache.index("Swatinem/rust-cache@"))
         self.assertIn("shared-key: ${{ env.PLATFORM }}-desktop-tests\n          workspaces: desktop", cache)
         self.assertIn("cache-bin: 'false'", cache)
         self.assertIn("save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}", cache)
@@ -387,6 +437,12 @@ class Native(unittest.TestCase):
             cargo = Path(tmp, "cargo")
             cargo.write_text("""#!/bin/sh
 echo "$1" >> ran
+if [ "$RUNNER_OS" = Windows ]; then
+  [ "$CARGO_PROFILE_DEV_DEBUG" = 0 ] || exit 11
+else
+  [ -z "$CARGO_PROFILE_DEV_DEBUG" ] || exit 12
+fi
+[ -z "$CARGO_HOME" ] || exit 13
 if [ "$1" = clippy ]; then exit "$LINT_CODE"; fi
 exit "$CHECK_CODE"
 """)
@@ -401,15 +457,24 @@ exit "$GUI_CODE"
                 for failure in ("", "lint", "prep", "check", "gui"):
                     env = dict(PATH=f"{tmp}:/usr/bin:/bin", PLATFORM="sample", RUNNER_OS=system,
                                CHECK_CODE="0", GUI_CODE="0", LINT_CODE="0", PREP_CODE="0")
+                    if system == "Windows":
+                        env["CARGO_PROFILE_DEV_DEBUG"] = "0"
                     if failure:
                         env[failure.upper() + "_CODE"] = "7"
                     ran = Path(tmp, "ran")
                     ran.write_text("")
-                    script = setup + "\necho wait >> ran\n" + gui
+                    script = setup + "\necho wait >> ran\nexport CARGO_HOME=compiler CARGO_PROFILE_DEV_DEBUG=0\n" + gui
                     result = subprocess.run(["bash", "-eu", "-c", script], cwd=tmp, env=env, timeout=10)
                     self.assertEqual(result.returncode, 7 if failure else 0)
                     actual = ran.read_text().splitlines()
-                    if failure == "lint":
+                    if system == "Windows":
+                        self.assertCountEqual(actual[:2], ["clippy", "prepare"])
+                        if failure in ("lint", "prep"):
+                            self.assertEqual(len(actual), 2)
+                        else:
+                            self.assertEqual(actual[2], "wait")
+                            self.assertCountEqual(actual[3:], ["test", "gui"])
+                    elif failure == "lint":
                         self.assertEqual(actual, ["clippy"])
                     elif system == "Linux" and failure == "check":
                         self.assertEqual(actual, ["clippy", "test"])
@@ -423,7 +488,12 @@ exit "$GUI_CODE"
                             self.assertCountEqual(actual[len(before) + 1:], after)
 
     @unittest.skipIf(sys.platform == "win32", "Bash test harness")
-    def test_windows_arm_lint_and_mesa_overlap_and_both_gate_the_wait(self):
+    def test_windows_lint_and_mesa_overlap_and_both_gate_the_wait(self):
+        for platform in ("windows-arm64", "windows-x64"):
+            with self.subTest(platform=platform):
+                self.check_windows_overlap(platform)
+
+    def check_windows_overlap(self, platform):
         step = matrix("desktop").split("name: Check the toolkit", 1)[1].split("      - uses:", 1)[0]
         setup = step.split("run: |", 1)[1]
         for lint, mesa in ((0, 0), (7, 0), (0, 8), (7, 8)):
@@ -443,7 +513,7 @@ for i in {{1..100}}; do
 done
 exit 10
 """)
-                env = dict(PATH="/usr/bin:/bin", PLATFORM="windows-arm64", RUNNER_OS="Windows")
+                env = dict(PATH="/usr/bin:/bin", PLATFORM=platform, RUNNER_OS="Windows")
                 result = subprocess.run(["bash", "-eu", "-c", setup + "\necho wait >> ran"],
                                         cwd=tmp, env=env, timeout=10)
                 self.assertEqual(result.returncode, lint or mesa)

@@ -1008,6 +1008,10 @@ jobs:
   # shards have none, and pass these over.
   typed-servers:
     needs: discover
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [first, second]
     permissions:
       actions: read
       contents: read
@@ -1052,7 +1056,7 @@ jobs:
       - run: |
           chmod +x toolchain/target/release/kscript*
           chmod 700 target/native/kscript-services-linux-x64
-          bash tools/test_servers.sh toolchain/target/release/kscript target/native/kscript-services-linux-x64
+          bash tools/test_servers.sh toolchain/target/release/kscript target/native/kscript-services-linux-x64 "${{ matrix.part }}"
         env:
           KSCRIPT_TEST_MYSQL: mysql://app:disposable@127.0.0.1:3306/app
           KSCRIPT_TEST_MYSQL84: mysql://app:disposable@127.0.0.1:3307/app

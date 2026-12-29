@@ -169,14 +169,28 @@ if [[ "$PLATFORM" == linux-x64 && ${NATIVE_MODE:-} != save ]]; then
     # Accounts and sessions, each store of a test in a schema of its own.
     "$pgbin/createdb" -h "$pg" -p 54329 -U kscript identity
     KSCRIPT_TEST_IDENTITY="postgresql://kscript:disposable@127.0.0.1:54329/identity" \
-      "${stores[@]}" identity:: oidc:: | tee target/pg-identity-test.log
-    grep -F "test result: ok." target/pg-identity-test.log
+      "${stores[@]}" identity:: | tee target/pg-identity-test.log
+    grep -E 'test result: ok\. [1-9][0-9]* passed;' target/pg-identity-test.log
+  }
+
+  postgres_jobs() {
+    # Keep both transports in order on their own database.
     "$pgbin/createdb" -h "$pg" -p 54329 -U kscript jobs
     KSCRIPT_TEST_POSTGRES="postgresql://kscript:disposable@127.0.0.1:54329/jobs" \
       "${stores[@]}" jobs:: shared::
     KSCRIPT_TEST_POSTGRES="postgresql://kscript:disposable@localhost:54329/jobs?sslmode=require" \
       KSCRIPT_TEST_POSTGRES_CA="$pg/ca.pem" \
       "${stores[@]}" jobs:: shared::
+  }
+
+  oidc_checks() {
+    # Every step-up case opens fresh stores under the same database-wide
+    # citext lock. Keep these cases serial and away from the identity suite.
+    # Libtest filters are substrings. A match in both runs in identity only.
+    "$pgbin/createdb" -h "$pg" -p 54329 -U kscript oidc
+    KSCRIPT_TEST_IDENTITY="postgresql://kscript:disposable@127.0.0.1:54329/oidc" \
+      "${stores[@]}" oidc:: --skip identity:: --test-threads 1 | tee target/pg-oidc-test.log
+    grep -E 'test result: ok\. [1-9][0-9]* passed;' target/pg-oidc-test.log
   }
 
   mysql_checks() {
@@ -188,16 +202,19 @@ if [[ "$PLATFORM" == linux-x64 && ${NATIVE_MODE:-} != save ]]; then
     fi
   }
 
-  # One worker per store. Start the two identity suites at opposite ends
-  # of their respective lists and reap every worker before stopping Postgres.
+  # One worker per database. Reap every worker before stopping Postgres.
   postgres_checks &
   pg_pid=$!
+  postgres_jobs &
+  jobs_pid=$!
+  oidc_checks &
+  oidc_pid=$!
   redis_checks &
   redis_pid=$!
   mysql_checks &
   mysql_pid=$!
   status=0
-  for pid in "$pg_pid" "$redis_pid" "$mysql_pid"; do
+  for pid in "$pg_pid" "$jobs_pid" "$oidc_pid" "$redis_pid" "$mysql_pid"; do
     wait "$pid" || status=$?
   done
   exit "$status"
