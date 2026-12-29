@@ -248,6 +248,41 @@ def twin_chains(app):
         assert app.counts()["later"] == (0, 0, 0, 0)
 
 
+def environments(app):
+    """Each environment has a provider folder of its own, with the service program and its
+    settings. The same program then keeps other connections and other failed jobs, and the
+    worker of an environment takes the queues in the order that its command names."""
+    app.project(True, "staging")
+    staging = app.service
+    other = app.work / "production"
+    other.mkdir(mode=0o700)
+    production = Path(shutil.copy2(staging, other / staging.name))
+    config = other / app.config.name
+    config.touch(mode=0o600)
+    config.write_text(json.dumps({"jobs": str(app.work / "production-main.db"),
+                                  "jobsNamed": {"slow": str(app.work / "production-slow.db")}}), encoding="utf-8")
+
+    app.run("add", 0)
+    assert app.work_once(1) == [("Resize", 1, 1, "failed")]
+    app.run("add")
+    app.run("give", 1)
+    assert app.counts()["reading"] == (1, 0, 0, 1) and app.counts()["later"][0] == 1
+
+    app.service = production
+    assert app.counts()["reading"] == (0, 0, 0, 0) and app.counts()["later"][0] == 0
+    assert not app.queue("failed")["jobs"]
+    for order in (["later", "reading"], ["reading", "later"]):
+        app.run("give", 2)
+        app.run("add", 3)
+        names = ",".join(name.title() for name in order)
+        done = app.kscript("worker", "once", "--queue", names, "--json")
+        assert [json.loads(line)["queue"] for line in done.split("\n") if line.startswith("{")] == order, done
+
+    app.service = staging
+    assert app.counts()["reading"] == (1, 0, 0, 1) and app.counts()["later"][0] == 1
+    assert [row["queue"] for row in app.queue("failed")["jobs"]] == ["reading"]
+
+
 def refused(app):
     app.project(False, "three")
     source = (app.app / "main.kscript").read_text(encoding="utf-8")
@@ -269,6 +304,7 @@ def main():
         methods(app)
         both_stores(app)
         twin_chains(app)
+        environments(app)
         refused(app)
     print("queue connection checks passed")
 

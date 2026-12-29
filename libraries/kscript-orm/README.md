@@ -30,6 +30,7 @@ Follow the [SQL setup](../kscript-sql/README.md) first, and give the program ser
 | --- | --- |
 | `id: orm.Id` | The database numbers the row. `create` takes no ID and gives the row back with it |
 | `id: orm.Uuid` | You give the key, a uuid in small letters, to `create`. `Country.Id` then links to the model as it does for `orm.Id`. ⚠️ Needs a KScript release later than 0.18.0 |
+| `code: orm.Code` with `key: "code"` | The same for a code or another text, 1 to 191 characters. ⚠️ Needs a KScript release later than 0.20.0 |
 | `int`, `float`, `bool`, `string`, `email`, `uuid`, `slug` | A column. A type of your own, or an enum of text, works too |
 | `money`, `handle`, `ip`, `cidr`, `mac`, `semver`, `hex`, `port`, `duration` | See [money and other types](#money-and-other-types) |
 | `price: float?` | May be null |
@@ -463,7 +464,7 @@ A condition is made of these. The compiler refuses any other.
 | Text | `->startsWith(x)`, `->endsWith(x)`, `->contains(x)`, each with `ignoreCase` |
 | Join | `and`, `or`, `not`, brackets, or a second `->where(…)` |
 | Two fields | `.sold > .stock`, of the same kind. Not money, hidden, a list or a map. ⚠️ Needs a KScript release later than 0.18.0 |
-| Worked out | On the left: `->lower()` and `->trim()` on a text, `??` for a value that is missing, and `+`, `-`, `*` on numbers, as in `.title->trim()->lower() == "sea"`, `(.price ?? 0.0) < 9.0` or `.sold * 2 > 10`. Not on a hidden field, money, a list or a map. No division and no pattern. ⚠️ Needs a KScript release later than 0.18.0 |
+| Worked out | On the left: `->lower()` and `->trim()` on a text, `??` for a value that is missing, and `+`, `-`, `*`, `/` on numbers, as in `.title->trim()->lower() == "sea"`, `(.price ?? 0.0) < 9.0` or `.sold * 2 > 10`. Not on a hidden field, money, a list or a map. No pattern. `/` gives a float, as in the language, and a divisor of zero leaves the side null. ⚠️ Division needs a KScript release later than 0.20.0, the rest one later than 0.18.0 |
 
 | Rule | |
 | --- | --- |
