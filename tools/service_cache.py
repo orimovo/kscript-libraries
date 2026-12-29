@@ -22,7 +22,11 @@ SETTINGS = (".cargo", "rust-toolchain", "rust-toolchain.toml")
 # The commands and the flags of the build are in these.
 RECIPE = (".github/actions/service-binaries/action.yml", "tools/service_cache.py")
 FLAGS = ("RUSTFLAGS", "RUSTC", "CARGO_PROFILE_", "CARGO_BUILD_", "CARGO_ENCODED_RUSTFLAGS",
-         "CC", "CXX", "CFLAGS", "LDFLAGS", "KSCRIPT_")
+         "CC", "CXX", "CFLAGS", "LDFLAGS", "KSCRIPT_", "CARGO_TARGET_")
+# Says where something is, and changes no program. Only a job that tests sets the
+# catalogue, so with it in the key a pull request would never find main's cache.
+# The action sets the target folder itself, after the keys are made.
+UNKEYED = {"KSCRIPT_CATALOG", "CARGO_TARGET_DIR"}
 
 
 def output(root, *args):
@@ -38,7 +42,7 @@ def keys(root=ROOT, env=os.environ, run=output):
         raise ValueError("No lock file of the services")
     shared = [compiler, str(root), env["ImageOS"], env["ImageVersion"], env["RUNNER_ARCH"],
               run(root, "git", "ls-tree", "-r", "HEAD", "--", *SETTINGS),
-              sorted((k, v) for k, v in env.items() if k.startswith(FLAGS)),
+              sorted((k, v) for k, v in env.items() if k.startswith(FLAGS) and k not in UNKEYED),
               [hashlib.sha256((root / path).read_bytes()).hexdigest() for path in RECIPE]]
 
     def key(name, *inputs):

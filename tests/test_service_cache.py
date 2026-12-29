@@ -38,6 +38,16 @@ class Keys(unittest.TestCase):
         self.assertEqual(first["host"], keys(services="2")["host"])
         self.assertNotEqual(first["host"], keys(rust="2")["host"])
 
+    def test_the_job_that_fills_mains_cache_and_a_pull_request_make_the_same_keys(self):
+        first = keys()
+        for unkeyed in ("KSCRIPT_CATALOG", "CARGO_TARGET_DIR"):
+            self.assertEqual(first, keys(env=dict(ENV, **{unkeyed: "/elsewhere"})), unkeyed)
+        for keyed in ("KSCRIPT_CATALOGUE_PUBLIC_KEY", "KSCRIPT_FAST_TARGET",
+                      "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER"):
+            changed = keys(env=dict(ENV, **{keyed: "other"}))
+            self.assertNotEqual(first["host"], changed["host"], keyed)
+            self.assertNotEqual(first["native"], changed["native"], keyed)
+
     def test_an_unknown_input_gives_no_key(self):
         for broken in ({"compiler": "main"}, {"compiler": ""}, {"lock": False}):
             with self.subTest(broken), self.assertRaises(ValueError):
