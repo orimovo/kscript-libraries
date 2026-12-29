@@ -11,7 +11,6 @@ import subprocess
 import sys
 import tempfile
 
-from locks import holds_no_rights
 from static_files import fetch, listening
 
 LIBRARIES = Path(__file__).resolve().parents[1] / "libraries"
@@ -138,16 +137,14 @@ def check(address, data):
     assert status == 503 and b"more" not in body, (status, body)
 
 
-def refused(address, later):
+def refused(address):
     """Nothing outside the folder, and no script shown as a page."""
     names = ["%2E%2E%2Fsecret.txt", "c%3A%5Cx"]
     if os.name == "posix":
         names += ["link.txt", "hard.txt"]
     for name in names:
         status, _, body = fetch(address, f"/stored/{name}")
-        # kscript-lang#827 finds a second name only as it sends, so it says 503.
-        refusals = (503,) if later and name == "hard.txt" else (400, 404, 500)
-        assert status in refusals and b"secret" not in body, (name, status, body)
+        assert status in (400, 404, 500) and b"secret" not in body, (name, status, body)
     for name in ("svg", "html", "xml", "js", "zip", "docx", "exe"):
         assert fetch(address, f"/shown/a.{name}")[0] == 500, name
 
@@ -208,11 +205,9 @@ def main():
             with listening(command, app) as address:
                 check(address, data)
         # The server logs a request for a link and one that would show a script.
-        # A 503 is not counted as a failed request.
-        later = holds_no_rights(app)
-        failures = 7 + ((1 if later else 2) if os.name == "posix" else 0)
+        failures = 7 + (2 if os.name == "posix" else 0)
         with listening([kscript, "serve", "main.kscript", "--port", "0", *grants, "--locked"], app, failures) as address:
-            refused(address, later)
+            refused(address)
         # Without --read there is no file to choose.
         with listening([kscript, "serve", "main.kscript", "--port", "0", "--locked"], app, 1) as address:
             assert fetch(address, "/stored/note.txt")[0] == 500
