@@ -23,10 +23,13 @@ def executables(profile, windows=os.name == "nt"):
     return {name + (".exe" if windows else "") for name in names}
 
 
-# Reviewed at kscript-lang 5962d6df. The root pin selects a runtime
+# Reviewed at kscript-lang 5962d6df and with the packed copy host. The root pin selects a runtime
 # catalogue. Re-review the build scripts, manifests and Rust embeds before
-# refreshing this digest. On any uncertainty the pin stays in the key.
-PIN_RECIPE = "cbc9053bfba173323475bda9ab05606921786f7f6244af8d6ea193e9e0ff3b49"
+# adding a digest. On any uncertainty the pin stays in the key.
+PIN_RECIPES = {
+    "cbc9053bfba173323475bda9ab05606921786f7f6244af8d6ea193e9e0ff3b49",
+    "ecd5f1d8ce66f66b2a0d95fb808e0238da4ddecc4bcc482a5c3daede72004d8b",
+}
 
 
 def runtime_pin(entries):
@@ -43,7 +46,7 @@ def runtime_pin(entries):
     recipe = b"\0".join(entry for path, entry in entries.items()
                         if path in reviewed or path.startswith(b".cargo/") or
                         path.rsplit(b"/", 1)[-1] in (b"build.rs", b"Cargo.toml", b"Cargo.lock"))
-    return hashlib.sha256(recipe).hexdigest() == PIN_RECIPE
+    return hashlib.sha256(recipe).hexdigest() in PIN_RECIPES
 
 
 def compiler_inputs():

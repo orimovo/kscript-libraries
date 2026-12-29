@@ -4,6 +4,8 @@ workers: 3
 slots: 2
 exclusive: [tests/failure_log.py]
 history: .scurry/packages.json
+# The Linux verifier saves timing samples for the Apple Silicon planner.
+history-platform: macOS-ARM64
 history-key: libraries-macos-packages-v1
 build: python3 -B tools/scurry_packages.py bundle
 discover: python3 -B tools/scurry_packages.py list

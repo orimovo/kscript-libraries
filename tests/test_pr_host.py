@@ -75,7 +75,7 @@ class Hosts(unittest.TestCase):
                 return pr_host.compiler_inputs()
 
         reviewed = hashlib.sha256(b"\0".join(recipe)).hexdigest()
-        with patch.object(pr_host, "PIN_RECIPE", reviewed):
+        with patch.object(pr_host, "PIN_RECIPES", {"unrelated", reviewed}):
             self.assertEqual(key(b"01"), key(b"02"))
             self.assertNotEqual(key(b"01"), key(b""))
             self.assertNotEqual(key(b"01", mode=b"100755"), key(b"02", mode=b"100755"))

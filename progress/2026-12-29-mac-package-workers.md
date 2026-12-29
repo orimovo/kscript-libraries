@@ -20,3 +20,15 @@ and `python3 -B tests/cut_release.py` with PyYAML installed. All 82 tests
 passed locally, including selected command and receipt checks. The service
 list fixture needs access to the pinned KScript download. Actionlint passed
 on the worker workflow.
+
+Scurry beta.17 lets the Linux verifier and Apple Silicon producer use one
+timing history. Only verified durations cross that boundary. The first
+run uses the checked-in times. The hosted cross-platform smoke test
+restored all three samples in [Scurry CI](https://github.com/orimovo/scurry/actions/runs/52545824954).
+
+The [Language copy host change](https://github.com/orimovo/kscript-lang/commit/12a58f82c7c1a5e7f8fe82bf38240152188dcaba)
+updates two of 36 reviewed compiler inputs, build.rs and src/backend.rs.
+Neither reads the runtime catalogue pin. Both audited recipes can omit
+that pin, but the actual source bytes still distinguish their binaries.
+Every unknown recipe includes the pin. The host tests passed for both
+an approved digest and changes to embedded inputs.

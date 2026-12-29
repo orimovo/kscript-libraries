@@ -99,6 +99,7 @@ class Schedule(unittest.TestCase):
 
         config = yaml.safe_load((ROOT / ".scurry/packages.yml").read_text())
         self.assertEqual(config["workers"], 3)
+        self.assertEqual(config["history-platform"], "macOS-ARM64")
         self.assertEqual(config["slots"], 2)
         self.assertEqual(config["exclusive"], ["tests/failure_log.py"])
         with tempfile.TemporaryDirectory() as folder:
