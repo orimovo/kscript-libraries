@@ -8,6 +8,7 @@ mod client;
 mod desktop;
 mod flight;
 mod identity;
+mod idp;
 mod jobs;
 #[cfg(test)]
 mod lab;
@@ -146,6 +147,9 @@ struct Config {
     crypto: bool,
     desktop: Option<desktop::Desktop>,
     oidc: Option<oidc::Settings>,
+    /// Off unless given: signs people of the identity store in to other apps.
+    #[serde(rename = "oidcProvider")]
+    oidc_provider: Option<idp::Settings>,
     origins: Vec<String>,
     /// Off by default. Only this file turns it on, never a program or a
     /// package.
@@ -205,6 +209,7 @@ struct Services {
     buckets: Option<bucket::Buckets>,
     later: client::Later,
     oidc: Option<oidc::Oidc>,
+    idp: Option<idp::Provider>,
     mail: mail::Mail,
     ai: ai::Ai,
     tasks: tasks::Tasks,
@@ -531,6 +536,13 @@ impl Services {
             }
             _ => None,
         };
+        let idp = match (c.oidc_provider, &identity) {
+            (Some(settings), Some(identity)) => {
+                Some(idp::Provider::open(settings, identity.connection())?)
+            }
+            (Some(_), None) => return Err("configuration"),
+            (None, _) => None,
+        };
         let notices = notices(c.password_minimum);
         Ok(Self {
             notices,
@@ -543,6 +555,7 @@ impl Services {
                 .transpose()?,
             identity,
             oidc,
+            idp,
             mail,
             ai,
             later,
@@ -690,7 +703,19 @@ impl Services {
         }
         match domain {
             "desktop" => self.desktop.as_ref().ok_or("denied")?.call(args),
-            "auth" => self.identity.as_mut().ok_or("denied")?.call(args),
+            "auth" => {
+                // The provider's apps are asked before an account goes.
+                // Any other shape of the call is refused by the deletion itself.
+                if let (Some(idp), [op, secret, proof, password]) = (&self.idp, args)
+                    && op == "auth.deleteAccount"
+                {
+                    let identity = self.identity.as_mut().ok_or("denied")?;
+                    // Who asks is proved first, so a wrong password calls no app.
+                    idp::before_deletion(identity, secret, proof, password)?;
+                    idp.may_delete(identity.connection(), secret, proof)?;
+                }
+                self.identity.as_mut().ok_or("denied")?.call(args)
+            }
             // These end in the sessions of the identity store.
             "oidc"
                 if ["oidc.signIn", "oidc.connect", "oidc.links", "oidc.disconnect"]
@@ -700,6 +725,10 @@ impl Services {
                 self.identity.as_mut().ok_or("denied")?.outside(oidc, args)
             }
             "oidc" => self.oidc.as_mut().ok_or("denied")?.call(
+                args,
+                self.identity.as_ref().ok_or("denied")?.connection(),
+            ),
+            "idp" => self.idp.as_mut().ok_or("denied")?.call(
                 args,
                 self.identity.as_ref().ok_or("denied")?.connection(),
             ),
@@ -727,6 +756,8 @@ impl Services {
 fn read(fields: &[String]) -> Result<&[String], &'static str> {
     let listed = match fields {
         [op, ..] if op == "sql.query" || op == "http.wait" => true,
+        // The same read of a further database.
+        [op, _, inner, ..] if op == "sql.on" => inner == "sql.query",
         [op, method, rest @ ..]
             if ["http.request", "http.requestBytes", "http.start"].contains(&op.as_str()) =>
         {
@@ -883,9 +914,14 @@ fn start(
 
 fn run() -> Result<(), &'static str> {
     let mut args = std::env::args_os().skip(1);
-    let checks = match (args.next(), args.next()) {
-        (None, _) => false,
-        (Some(word), None) if word == "check" => true,
+    let checks = match (args.next(), args.next(), args.next()) {
+        (None, ..) => false,
+        (Some(word), None, _) if word == "check" => true,
+        // A signing key for `oidcProvider`. Only its `kid` is printed.
+        (Some(word), Some(file), None) if word == "new-key" => {
+            println!("{}", idp::keys::create(file.to_str().ok_or("arguments")?)?);
+            return Ok(());
+        }
         _ => return Err("arguments"),
     };
     let path = std::env::current_exe()

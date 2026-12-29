@@ -48,6 +48,8 @@ The block name is free. Columns are `id`, `string(name, length: 255)`, `text`, `
 
 Without `down()`, the plan reverses `create`, `table` additions, and renames in the opposite order. A migration that drops data must say how to go back. Dropped data cannot be restored.
 
+A migration of [a further database](../kscript-database/README.md#a-further-database) says so in its header: `export migration addSales(database: "reports") { .. }`.
+
 ## MySQL and MariaDB
 
 `plan(list, "mysql")` renders for both, and `kscript db` uses it for a `mysql://` or `mariadb://` database. Needs `kscript-services` 0.1.0-rc.46. What differs:

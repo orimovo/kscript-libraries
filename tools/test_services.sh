@@ -31,6 +31,8 @@ python3 -B providers/kscript-server/tests/stack.py "$cli"
 images=0
 if [[ -n "${KSCRIPT_SERVICE_LIST:-}" ]] || command -v docker > /dev/null; then
   python3 -B tests/real_images.py "$cli" "$service" || images=$?
+else
+  echo "::warning title=Skipped test::tests/real_images.py needs Docker" >&2
 fi
 python3 -B tests/deploy_steps.py "$cli"
 python3 -B tests/destinations.py "$cli"
@@ -91,12 +93,14 @@ python3 -B tests/orm_queries.py "$cli" "$service"
 if [[ -n "${KSCRIPT_SERVICE_LIST:-}" ]] || command -v docker > /dev/null; then
   python3 -B tests/search_server.py "$cli" "$service" --real
 else
+  echo "::warning title=Skipped test::the real image part of tests/search_server.py needs Docker" >&2
   python3 -B tests/search_server.py "$cli" "$service"
 fi
 python3 -B tests/form_asks.py "$cli" "$service"
 python3 -B tests/migration.py "$cli" "$service"
 python3 -B tests/database_command.py "$cli" "$service"
 python3 -B tests/named_database.py "$cli" "$service"
+python3 -B tests/named_model.py "$cli" "$service"
 postgres=$KSCRIPT_TEST_POSTGRES
 unset KSCRIPT_TEST_POSTGRES
 # Each generator has a temporary home. Only make_files uses our PostgreSQL
@@ -137,6 +141,8 @@ python3 -B tests/passkeys.py "$cli" "$service"
 python3 -B tests/make_auth.py "$cli" "$service"
 python3 -B tests/visits.py "$cli" "$service"
 python3 -B tests/oidc.py "$cli" "$service"
+python3 -B tests/oidc_provider.py "$cli" "$service"
+python3 -B tests/oidc_provider_denied.py "$cli" "$service"
 python3 -B tests/portable.py "$cli"
 python3 -B tests/openapi.py "$cli" "$service"
 python3 -B tests/client_files.py "$cli" "$service"

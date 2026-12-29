@@ -22,6 +22,18 @@ PACKAGES = ("database", "migration", "orm", "sql")
 CALLS = {
     "migration.modifyCheck.condition": 'migration.block("m")->modifyCheck({})',
     "migration.statement.text": 'migration.block("m")->statement({})',
+    # A further database's name, which data must not pick.
+    "database.migrate.database": "database.migrate(database: {})",
+    "database.rollback.database": "database.rollback(database: {})",
+    "database.status.database": "database.status(database: {})",
+    "migration.block.database": 'migration.block("m", database: {})',
+    "orm.block.database": 'orm.block("m", table: "m", database: {})',
+    "sql.change.database": 'sql.change("up", [], database: {})',
+    "sql.dialectOf.name": "sql.dialectOf({})",
+    "sql.migrate.database": "sql.migrate([], database: {})",
+    "sql.rollback.database": "sql.rollback([], database: {})",
+    "sql.status.database": "sql.status([], database: {})",
+    "sql.verify.database": "sql.verify([], database: {})",
     "orm.fromSql.text": "Book->fromSql({})",
     "sql.execute.text": "sql.execute({})",
     "sql.executeReturning.text": "sql.executeReturning({})",
@@ -154,7 +166,7 @@ def check(cli, work):
     def codes(line):
         (work / "app.kscript").write_text(
             'import "kscript/migration" as migration\nimport "kscript/sql" as sql\nimport "kscript/service" as service\n'
-            'import "kscript/orm" as orm\norm Book { id: orm.Id }\n'
+            'import "kscript/orm" as orm\nimport "kscript/database" as database\norm Book { id: orm.Id }\n'
             f'let built = "x"->repeat(2)\n{line}\n', encoding="utf-8")
         proc = subprocess.run([cli, "check", "app.kscript"], cwd=work, capture_output=True,
                               text=True, timeout=120)
@@ -164,7 +176,7 @@ def check(cli, work):
 
     for name, call in CALLS.items():
         # `sql.on` takes the name of a database, which has to be listed.
-        written = '"reports"' if name == "sql.on.name" else '"SELECT 1"'
+        written = '"reports"' if name == "sql.on.name" or name.endswith((".database", ".dialectOf.name")) else '"SELECT 1"'
         assert codes("let taken = " + call.format(written)) == [], name
         assert codes("let taken = " + call.format("built")) == ["KS_SQL"], name
     # Nor as a value, nor as a statement that was put together by hand.

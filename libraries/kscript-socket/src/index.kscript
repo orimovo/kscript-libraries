@@ -157,9 +157,11 @@ export fn send(socket: int, text: string): bool => hostSocket({op: "send", socke
 export fn sendTo(name: string, text: string): bool => hostSocket({op: "send", name: name, text: text})->get("ok", false)
 
 // Codes: 1000, 1008, 1009 or 4000 to 4999.
-export fn close(socket: int, code: int = 1000): bool => hostSocket({op: "close", socket: socket, code: code})->get("ok", false)
-export fn closeTo(name: string, code: int = 1000): bool => hostSocket({op: "close", name: name, code: code})->get("ok", false)
-export fn closeAll(label: string, code: int = 1000): int => hostSocket({op: "closeAll", label: label, code: code})->get("count", 0)
+// `reason` is a short text that the other side gets with the code, at most 123
+// bytes; a longer one is refused by the host.
+export fn close(socket: int, code: int = 1000, reason: string = ""): bool => hostSocket({op: "close", socket: socket, code: code, reason: reason})->get("ok", false)
+export fn closeTo(name: string, code: int = 1000, reason: string = ""): bool => hostSocket({op: "close", name: name, code: code, reason: reason})->get("ok", false)
+export fn closeAll(label: string, code: int = 1000, reason: string = ""): int => hostSocket({op: "closeAll", label: label, code: code, reason: reason})->get("count", 0)
 
 // Timers fire as one `timer` event with `socket` and `key`. A socket has at
 // most 4. A key is 1 to 128 of letters, digits and . _ : - /; a delay is 100

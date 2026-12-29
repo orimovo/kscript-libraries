@@ -97,6 +97,14 @@ A variable needs no type. Written out, the first type is that of the nodes and t
 
 To type a block, read its edges as records: `let listed: list<Road> = graph.edges(graph.docblock(text))`.
 
+## Typed blocks
+
+A block given to a typed graph is checked and converted: `let roads: graph.Graph<City, Road> = ` followed by a `graph` block. `kscript check` reports a node or edge that does not fit on its line, and an editor completes node names and edge value names. Nodes and edges get the checks a parsed value gets, so every field of `Road` is written on every edge and text never becomes a number. A number in brackets needs a field `weight` in `Road`.
+
+This needs a KScript release newer than 0.19.0. That and older releases report that `Graph<any, map>` is not the typed graph; use `fromRecords` there.
+
+`kscript check` of a KScript release newer than 0.19.0 also reports, with the line, a block that mixes `--` and `->`, a weight bracket left open, an edge with one end and another arrow. It does not look at the values after `:`.
+
 ## Routes
 
 A route has `nodes`, `edges`, `steps` and `cost`. No route is `null`, and a node reaches itself in 0 steps.

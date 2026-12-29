@@ -23,13 +23,16 @@ macro_rules! live {
     };
 }
 
-mod accounts;
+pub(crate) mod accounts;
 mod codes;
 pub(crate) mod db;
 mod guests;
 mod hashes;
 mod kept;
 mod keys;
+#[cfg(all(test, unix))]
+pub(crate) use keys::from_base64url;
+pub(crate) use keys::{Es256, base64url, es256};
 mod mailer;
 mod outside;
 mod passkeys;
@@ -164,11 +167,11 @@ fn is_token(value: &str) -> bool {
 
 // Browser secrets are random, private HttpOnly values. Only their digest is
 // persisted. The form token has a distinct domain from the database lookup.
-fn csrf(secret: &str) -> String {
+pub(crate) fn csrf(secret: &str) -> String {
     digest(&format!("kscript.auth.csrf.v1\0{secret}"))
 }
 
-fn proof(secret: &str, submitted: &str) -> Result<(), &'static str> {
+pub(crate) fn proof(secret: &str, submitted: &str) -> Result<(), &'static str> {
     if is_token(secret) && is_token(submitted) && digest(&csrf(secret)) == digest(submitted) {
         Ok(())
     } else {
@@ -325,7 +328,7 @@ pub(super) fn bound(text: &str, min: i64, max: i64) -> Result<i64, &'static str>
     Ok(value)
 }
 
-pub(super) fn token() -> Result<String, &'static str> {
+pub(crate) fn token() -> Result<String, &'static str> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|_| "random")?;
     let mut output = String::with_capacity(64);
@@ -336,7 +339,7 @@ pub(super) fn token() -> Result<String, &'static str> {
     Ok(output)
 }
 
-pub(super) fn digest(value: &str) -> String {
+pub(crate) fn digest(value: &str) -> String {
     format!("{:x}", Sha256::digest(value.as_bytes()))
 }
 

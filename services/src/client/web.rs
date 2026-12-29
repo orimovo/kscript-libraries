@@ -12,7 +12,7 @@ use std::{
 
 /// Whether a request to an unlisted origin may go to this address: a public
 /// one that is not this machine's own.
-pub(super) fn reachable(address: IpAddr) -> bool {
+pub(crate) fn reachable(address: IpAddr) -> bool {
     public(address) && !own(address)
 }
 
@@ -93,7 +93,7 @@ pub(super) fn refused(error: &reqwest::Error) -> bool {
 }
 
 /// The resolver of requests to unlisted origins.
-pub(super) struct Public(pub(super) fn(IpAddr) -> bool);
+pub(crate) struct Public(pub(crate) fn(IpAddr) -> bool);
 
 impl Resolve for Public {
     fn resolve(&self, name: Name) -> Resolving {

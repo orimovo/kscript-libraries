@@ -2,6 +2,8 @@
 /// a plan runs, once the database dialect is known.
 export interface Migration {
     name: string
+    // A further database of the header: `migration addSales(database: "reports")`.
+    database?: string
     side: string
     inside: bool
     group: string
@@ -36,11 +38,12 @@ fn quoted(name: string): string {
 }
 
 /// Start an empty migration with the given name. Steps are recorded as data.
-export fn block(name: string): Migration {
-    return {
+export fn block(name: string, database: written string? = null): Migration {
+    let item: Migration = {
         name: name, side: "up", inside: false, group: "", target: "",
         columns: [], up: [], down: [], explicit: false
     }
+    return database == null ? item : item->set("database", database)
 }
 
 fn record(self: Migration, op: map): Migration {

@@ -130,6 +130,26 @@ fn a_mark_admits_only_listed_reads() {
 }
 
 #[test]
+fn of_a_further_database_only_a_query_is_a_read() {
+    let marked = |frame: &[&str]| {
+        let fields: Vec<String> = frame.iter().map(|field| (*field).to_owned()).collect();
+        read(&fields).map(|_| ())
+    };
+    assert_eq!(marked(&["sql.on", "reports", "sql.query", "SELECT 1", "0"]), Ok(()));
+    for frame in [
+        &["sql.on", "reports", "sql.execute", "x", "0"][..],
+        &["sql.on", "reports", "sql.executeReturning", "x", "0"],
+        &["sql.on", "reports", "sql.transaction", "x", "0"],
+        &["sql.on", "reports", "sql.migrate"],
+        &["sql.on", "reports"],
+        &["sql.on", "sql.query"],
+        &["redis.on", "reports", "redis.get", "x"],
+    ] {
+        assert_eq!(marked(frame), Err("read_only"), "{frame:?}");
+    }
+}
+
+#[test]
 fn a_mark_grants_nothing() {
     let mut services = Services::open(Config::default()).unwrap();
     for frame in [

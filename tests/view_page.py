@@ -213,7 +213,7 @@ def main(cli):
         known = run(cli, work, "lock", "probe.kscript")
         if known.returncode:
             assert json.loads(known.stdout)["diagnostics"][0]["code"] == "KS_VIEW", known.stdout
-            print("Skipped <k:page>: this compiler does not have it")
+            print("::warning title=Skipped test::Skipped <k:page>: this compiler does not have it")
             return
         check_tag(both(cli, root, work, "tag", TAG))
         print("<k:page> wrote the document on the locked VM and standalone")

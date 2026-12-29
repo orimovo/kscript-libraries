@@ -587,11 +587,12 @@ Update the provider before `kscript/auth` 0.1.0-rc.10. The new library throws wi
 
 ## Reads marked by the host
 
-A frame may start with the field `read` (from 0.1.0-rc.15). The mark asks the provider to refuse writes. A script can send it too, so it is not trusted and grants nothing.
+A frame may start with the field `read` (from 0.1.0-rc.15). The mark asks the provider to refuse writes. It is not trusted and grants nothing. A KScript after 0.19.0 refuses a program that writes it.
 
 | Marked operation | Check |
 | --- | --- |
 | `sql.query` | One SELECT. PostgreSQL runs it in a `READ ONLY` transaction that is always rolled back. SQLite runs it only if the prepared statement is read-only, with a fixed function list |
+| `sql.on`, a name, `sql.query` | The same, on that [further database](#further-connections). No other operation behind `sql.on` |
 | `http.request` or `http.requestBytes` with `GET` or `HEAD` | The usual origin, header and size checks. A method override header such as `X-HTTP-Method-Override` is `read_only` |
 | Anything else, including a second mark | `read_only`, before any store or connection is used |
 
