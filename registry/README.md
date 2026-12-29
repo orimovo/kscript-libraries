@@ -2,6 +2,8 @@
 
 `kscript-registry` is a standalone offline command. It reads local files and never runs the catalogue, VSIX or native binaries. The signed index covers the exact bytes of the catalogue, VSIX, `kscript-rights-v1.json` (the rights of the first-party packages, from [`libraries/rights.json`](../libraries/rights.json)) and optional platform binaries.
 
+⚠️ A `kscript-registry` from before `kscript-rights-v1.json` refuses a release that lists it, also with `catalogue` as the last argument. Update the verifier. A release from a signer of that age has no list of rights.
+
 **Trust setup is explicit.** Obtain the verifier through a trusted software distribution or check its SHA-256 against an independently authenticated pin **before** running it. Provision the publisher's Ed25519 public key and the expected channel and release tag through your trusted release policy. Neither a checksum from the same download nor an unverified copy of the verifier establishes that trust. There is no built-in production key.
 
 The KScript installers do not call this command. A released developer CLI carries the public key and checks the same signature itself: it refuses an unsigned catalogue, and setup refuses a lower signed tag than the installed one. Releases before signing began have no signature, and this command rejects them.

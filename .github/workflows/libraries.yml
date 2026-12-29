@@ -1391,6 +1391,23 @@ jobs:
             # Never replace a later stable catalogue with the maintenance base.
             test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = catalog/11.1
           fi
+          # The list of rights goes out only under the signature. A signer from before
+          # the list leaves it out, which must not happen again after a release had it.
+          rights=()
+          listed='.sha256 | has("kscript-rights-v1.json")'
+          if jq -e "$listed" kscript-registry-v1.json >/dev/null; then
+            rights=(kscript-rights-v1.json)
+          else
+            gh release download "catalog/$previous" --pattern kscript-registry-v1.json --output "$RUNNER_TEMP/previous-index"
+            status=0
+            jq -e "$listed" "$RUNNER_TEMP/previous-index" >/dev/null || status=$?
+            if [[ $status != 1 ]]; then
+              echo "catalog/$previous has a signed list of rights and this signer leaves it out. Check KSCRIPT_REGISTRY_SIGNER_TAG." >&2
+              exit 1
+            fi
+            sed -i '/  kscript-rights-v1[.]json$/d' SHA256SUMS
+            echo "::warning::The signer does not sign the list of rights, so this release has none."
+          fi
           tag="catalog/$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
           shopt -s nullglob
           archives=(library-*.zip)
@@ -1404,4 +1421,4 @@ jobs:
           gh release create "$tag" --verify-tag "${flags[@]}" \
             --title "KScript libraries $tag" \
             --notes "Libraries, extension and optional prebuilt tools from $GITHUB_SHA. Signed with Ed25519: verify with your independently pinned publisher key." \
-            kscript-libraries-v1.json kscript-ide.vsix kscript-rights-v1.json SHA256SUMS kscript-services-* kscript-registry-* kscript-desktop-* "${archives[@]}"
+            kscript-libraries-v1.json kscript-ide.vsix "${rights[@]}" SHA256SUMS kscript-services-* kscript-registry-* kscript-desktop-* "${archives[@]}"
