@@ -71,6 +71,7 @@
 2 tests/storage.py --entry storage-changes.test.kscript
 1 tests/storage.py --entry storage-checked.test.kscript
 1 tests/storage.py --entry storage-claim.test.kscript --nested-loops
+1 tests/storage.py --entry storage-code.test.kscript
 1 tests/storage.py --entry storage-dates.test.kscript
 1 tests/storage.py --entry storage-email.test.kscript
 2 tests/storage.py --entry storage-everyday.test.kscript
