@@ -220,6 +220,13 @@ export fn connectedApps(request: http.Request): list<ConnectedApp>? {
     return found
 }
 
+/// A plain page that asks before `disconnectApp`, with the warning a person
+/// needs first. Its form posts `app` and `csrf` to `action`. Serve it as HTML.
+export fn disconnectPage(app: ConnectedApp, csrf: string, action: string): string {
+    let name = escaped(app.name)
+    return "<!doctype html><meta charset=\"utf-8\"><title>Disconnect</title><h1>Disconnect " + name + "?</h1><p>A subscription that is still running at " + name + " is not checked, and " + name + " is not told if you delete your account later.</p><form method=\"post\" action=\"" + escaped(action) + "\"><input type=\"hidden\" name=\"app\" value=\"" + escaped(app.id) + "\"><input type=\"hidden\" name=\"csrf\" value=\"" + escaped(csrf) + "\"><button>Disconnect</button></form>"
+}
+
 // The fields of a form that this site's own page posted, or null.
 fn posted(request: http.Request, origin: string): map? {
     let headers = request.headers
