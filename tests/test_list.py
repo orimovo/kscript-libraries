@@ -206,9 +206,16 @@ python3 -B tests/worker_deaths.py"""
     def test_scurry_inventory_covers_the_service_list_and_all_generator_cases(self):
         sys.path.insert(0, str(HELPER.parent))
         self.addCleanup(sys.path.pop, 0)
-        from scurry_services import inventory
+        from unittest.mock import patch
+        from scurry_services import inventory, run_shard
         root = HELPER.parent.parent
         names = set(inventory())
+        # Check real discovered commands as well as synthetic assignments.
+        with patch.dict(os.environ, STABLE_EDITOR="false"), \
+                patch("scurry_services.execute", side_effect=lambda group: dict.fromkeys(group, 1)) as run:
+            self.assertEqual(set(run_shard(sorted(names))), names)
+        self.assertEqual(run.call_count, 2)
+        self.assertCountEqual([name for call in run.call_args_list for name in call.args[0]], names)
         # The historical timings pin the 99 original commands, including all
         # storage entries. New checks are discovered without a timing sample.
         seed = json.loads((root / ".scurry/services.json").read_text())
