@@ -254,10 +254,23 @@ class Workflow(unittest.TestCase):
         self.assertIn("fail-fast: false", shards)
         for name, role in (("versions", "producer"), ("service-shards", "worker"), ("services", "verify")):
             body = shards if name == "service-shards" else job(name)
-            self.assertIn("uses: orimovo/scurry@latest", body)
+            self.assertRegex(body, r"uses: orimovo/scurry@[0-9a-f]{40}\b")
             self.assertIn(f"role: {role}", body)
             self.assertIn("config-file: .scurry/services.yml", body)
             self.assertNotIn("continue-on-error", body)
+
+    def test_scurry_is_one_full_commit_everywhere(self):
+        refs = []
+        for path in (ROOT / ".github").rglob("*.y*ml"):
+            text = path.read_text(encoding="utf-8")
+            refs += re.findall(r"uses:\s*orimovo/scurry[\w./-]*@(\S+)", text)
+            refs += re.findall(r"repository: orimovo/scurry\n\s+ref: (\S+)", text)
+            self.assertEqual(text.count("repository: orimovo/scurry\n"),
+                             len(re.findall(r"repository: orimovo/scurry\n\s+ref: ", text)), path)
+            # A reusable workflow loads actions of its own, by whatever it names.
+            self.assertNotIn("orimovo/scurry/.github/", text, path)
+        self.assertEqual(len(set(refs)), 1, refs)
+        self.assertRegex(refs[0], r"\A[0-9a-f]{40}\Z")
 
     def test_released_and_virtual_relay_are_required(self):
         workflow = (ROOT / ".github/workflows/libraries.yml").read_text()

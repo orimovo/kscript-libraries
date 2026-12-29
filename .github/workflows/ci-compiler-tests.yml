@@ -36,7 +36,7 @@ jobs:
           shared-key: compiler-tests
           workspaces: toolchain -> target
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-      - uses: orimovo/scurry/wait-artifacts@latest
+      - uses: orimovo/scurry/wait-artifacts@9e1c2862bc0db7e69091be9f5dbde11504c6bd0a # v0.3.0-beta.11
         with:
           timeout: 1200
           names: |

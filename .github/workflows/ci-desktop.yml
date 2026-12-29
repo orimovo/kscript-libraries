@@ -73,7 +73,7 @@ jobs:
           fi
       - id: native
         if: steps.native-key.outputs.key != ''
-        uses: orimovo/scurry@latest
+        uses: orimovo/scurry@9e1c2862bc0db7e69091be9f5dbde11504c6bd0a # v0.3.0-beta.11
         with:
           role: preflight
           preflight: restore
@@ -174,7 +174,7 @@ jobs:
           fi
       - id: reuse
         if: steps.compiler-key.outputs.key != ''
-        uses: orimovo/scurry@latest
+        uses: orimovo/scurry@9e1c2862bc0db7e69091be9f5dbde11504c6bd0a # v0.3.0-beta.11
         with:
           role: preflight
           preflight: restore
