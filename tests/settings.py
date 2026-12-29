@@ -194,7 +194,8 @@ def check(kscript, app):
     # Only the reviewed source has the operations of the host.
     entry = app / PACKAGE.name / "src/index.kscript"
     entry.write_bytes(entry.read_bytes() + b"\n")
-    assert problem([kscript, "check", "main.kscript", "--json"], app)["code"] == "KS_LOCK_DRIFT"
+    # With --locked: a compiler of kscript-lang#827 takes a change without it.
+    assert problem([kscript, "check", "main.kscript", "--locked", "--json"], app)["code"] == "KS_LOCK_DRIFT"
     (app / "kscript.lock").unlink()
     assert problem([kscript, "check", "main.kscript", "--json"], app)["code"] == "KS_CATALOG_INCOMPATIBLE"
 
