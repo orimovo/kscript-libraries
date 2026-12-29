@@ -23,19 +23,22 @@ def executables(profile, windows=os.name == "nt"):
     return {name + (".exe" if windows else "") for name in names}
 
 
-# Reviewed at kscript-lang 5962d6df and with the packed copy host. The root pin selects a runtime
-# catalogue. Re-review the build scripts, manifests and Rust embeds before
-# adding a digest. On any uncertainty the pin stays in the key.
+# Reviewed at kscript-lang 4996fac2 and with the packed copy host. Recheck
+# the build scripts, manifests and Rust embeds before adding a digest.
+# The root pin selects a runtime catalogue. The planning notes are not
+# chapters of the embedded guide.
+PLANNING_NOTES = (b"PROGRESS.md", b"SCRATCHPAD.md", b"SUGGESTIONS.md")
 PIN_RECIPES = {
     "cbc9053bfba173323475bda9ab05606921786f7f6244af8d6ea193e9e0ff3b49",
     "ecd5f1d8ce66f66b2a0d95fb808e0238da4ddecc4bcc482a5c3daede72004d8b",
 }
 
 
-def runtime_pin(entries):
+def reviewed_recipe(entries):
+    names = "|".join(re.escape(path.decode("ascii")) for path in PLANNING_NOTES)
     try:
         sources = subprocess.check_output([
-            "git", "grep", "-lzwE", r"include(_str|_bytes)?|catalogue\.json",
+            "git", "grep", "-lzwE", r"include(_str|_bytes)?|catalogue\.json|" + names,
             "HEAD", "--", "*.rs", "src", "image", "meter", ":!tests/**", ":!tools/**",
         ], cwd="toolchain", timeout=10)
     except (OSError, subprocess.SubprocessError):
@@ -59,8 +62,11 @@ def compiler_inputs():
         return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd="toolchain")
     entries = {entry.partition(b"\t")[2]: entry for entry in listing.split(b"\0") if entry}
     pin = b"catalogue.json"
-    if entries.get(pin, b"").startswith(b"100644 blob ") and runtime_pin(entries):
+    if entries.get(pin, b"").startswith(b"100644 blob ") and reviewed_recipe(entries):
         entries[pin] = b"100644 runtime-pin\tcatalogue.json"
+        for path in PLANNING_NOTES:
+            if entries.get(path, b"").startswith(b"100644 blob "):
+                entries[path] = b"100644 planning-note\t" + path
     return b"\0".join(entry for path, entry in entries.items() if not path.startswith(ignored))
 
 
