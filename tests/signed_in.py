@@ -26,6 +26,7 @@ from urllib.parse import urlencode
 
 from browser_auth import configure
 from failure_log import entry
+from locks import holds_no_rights
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -431,7 +432,9 @@ def main(cli, provider, root):
     shop = Project(cli, root / "shop", {"http": {"origin": SITE}, "environments": environments})
     shop.lock()
     lock = (shop.work / "kscript.lock").read_text(encoding="utf-8")
-    assert SITE in lock and STAGING in lock
+    # A lock of the new form holds the digest of kscript.json and not what it names.
+    if not holds_no_rights(shop.work):
+        assert SITE in lock and STAGING in lock
     for command, site in ((shop.vm(), SITE), (shop.built(), SITE), (shop.vm("staging"), STAGING), (shop.built("staging"), STAGING),
                           (shop.built("local"), SITE)):
         serve(command, shop, lambda address, _: on_the_site(address, site, token, database))

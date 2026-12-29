@@ -10,6 +10,8 @@ import socket
 import subprocess
 import tempfile
 
+from locks import committed
+
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "libraries" / "kscript-providers"
@@ -61,6 +63,7 @@ def check(kscript, root):
             assert proc.returncode == 0 and proc.stdout.decode() == expected + "\n", proc
 
     # Verify the committed development lock and the application's production boundary.
+    committed(kscript, planner, "lock", ENTRY, "--env", "local", env=env, name="kscript.dev.lock")
     graph = cli("tree", ENTRY, "--why", NAME, "--env", "local", "--locked")
     assert graph["effectiveGrants"] == [] and graph["origin"] == "local", graph
     cli("run", ENTRY, "--env", "prod", "--locked", error="KS_IMPORT")

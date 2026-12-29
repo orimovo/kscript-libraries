@@ -6,11 +6,14 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 
 
 EXAMPLE = Path(__file__).resolve().parent
 LIBRARIES = EXAMPLE.parents[1] / "libraries"
+sys.path.insert(0, str(EXAMPLE.parents[1] / "tests"))
+from locks import committed  # noqa: E402
 
 
 def check(kscript, root):
@@ -30,6 +33,7 @@ def check(kscript, root):
     for name in ("kscript-docker", "kscript-providers"):
         source = LIBRARIES.parent / "providers" if name == "kscript-docker" else LIBRARIES
         shutil.copytree(source / name, app / "libraries" / name)
+    committed(kscript, app, "lock", "environments.kscript", env=env, name="kscript.dev.lock")
     for package in ("kscript/docker", "kscript/providers"):
         graph = cli("tree", "environments.kscript", "--why", package, "--locked")
         assert graph["origin"] == "local" and graph["effectiveGrants"] == [], graph
