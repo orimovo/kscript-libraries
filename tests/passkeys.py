@@ -339,8 +339,15 @@ def kept_secret(cli, provider, root, work):
             told = "\n".join(lines())
         held = dict(place.sql("SELECT address, facts FROM users"))
         assert {key: json.loads(value) for key, value in held.items()} == {"plain@example.test": {"plan": "free"}, "none@example.test": {}}
-        for path in [*place.root.glob("identity*"), *place.outbox.iterdir()]:
-            assert b"sesame" not in path.read_bytes() and b"pincode" not in path.read_bytes()
+        # The write-ahead log first: what SQLite takes out of it is then in the database, which is read after.
+        for path in [*sorted(place.root.glob("identity*"), reverse=True), *place.outbox.iterdir()]:
+            try:
+                data = path.read_bytes()
+            except FileNotFoundError:
+                # The log and its index go when the last connection closes.
+                assert path.name.endswith(("-wal", "-shm")), path
+                continue
+            assert b"sesame" not in data and b"pincode" not in data, path
         assert "sesame" not in told and "pincode" not in told
 
 
