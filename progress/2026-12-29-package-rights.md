@@ -13,3 +13,5 @@
 ⚠️ The release job signs with a pinned earlier `kscript-registry`, which lists only the names that it knows. The new file is signed once a release holds the new signer and an administrator has moved `KSCRIPT_REGISTRY_SIGNER_TAG` and `KSCRIPT_REGISTRY_SIGNER_SHA256` to it.
 
 Checks: `tests/catalog.py`, `tests/registry.py` (the new file is signed, and a changed or missing one is refused) and `tests/rights.py` with KScript main and #827. Not run: a release.
+
+The release job uploads the list only when the signed index names it, and refuses to leave it out after a release that had it.
