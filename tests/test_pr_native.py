@@ -215,6 +215,13 @@ class Native(unittest.TestCase):
                 self.assertEqual(poll.call_count, calls)
                 self.assertIn("/attempts/1/jobs?", poll.call_args_list[1].args[0][-1])
 
+    def test_desktop_runners_restore_the_original_platform_dependency_cache(self):
+        for job, body in jobs(called("desktop")).items():
+            with self.subTest(job):
+                # shared-key overrides key and the job ID, it does not append them.
+                self.assertIn("shared-key: ${{ env.PLATFORM }}-desktop\n          workspaces: desktop", body)
+                self.assertNotIn("shared-key: desktop\n", body)
+
     def test_native_release_target_cache_is_separate_from_pr_transfers(self):
         desktop = matrix("desktop")
         self.assertIn("WINDOW_ROLE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main'", desktop)

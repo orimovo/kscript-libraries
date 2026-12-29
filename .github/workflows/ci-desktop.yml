@@ -99,8 +99,8 @@ jobs:
       - if: runner.os == 'Linux'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: ${{ env.PLATFORM }}
-          shared-key: desktop
+          # Match the original platform key plus the desktop job ID.
+          shared-key: ${{ env.PLATFORM }}-desktop
           workspaces: desktop
           save-if: false
       # The shipping target has its own exact cache, separate from tests.
@@ -167,8 +167,8 @@ jobs:
       - if: runner.os != 'Linux'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: ${{ env.PLATFORM }}
-          shared-key: desktop
+          # Match the original platform key plus the desktop job ID.
+          shared-key: ${{ env.PLATFORM }}-desktop
           workspaces: desktop
           save-if: false
       - uses: ./.github/actions/compiler-pin
