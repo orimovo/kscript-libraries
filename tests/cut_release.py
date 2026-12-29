@@ -304,26 +304,36 @@ class Workflow(unittest.TestCase):
         self.assertIn("fail-fast: false", shards)
         for name, role in (("versions", "producer"), ("service-shards", "worker"), ("services", "verify")):
             body = shards if name == "service-shards" else job(name)
-            self.assertRegex(body, r"uses: orimovo/scurry@[0-9a-f]{40}\b")
+            self.assertIn("uses: orimovo/scurry@latest", body)
             self.assertIn(f"role: {role}", body)
             self.assertIn("config-file: .scurry/services.yml", body)
             self.assertNotIn("continue-on-error", body)
 
-    def test_scurry_is_one_full_commit_everywhere(self):
-        # Every line that names Scurry has one of two plain shapes, so a quoted
-        # or otherwise written reference fails here rather than passing unseen.
-        refs = set()
+    def assert_scurry_latest(self, text, path):
+        # Require plain references, including subactions and checkout refs.
+        lines = text.splitlines() + [""]
+        for number, line in enumerate(lines):
+            if "orimovo/scurry" not in line.lower():
+                continue
+            if re.fullmatch(r"\s*repository: orimovo/scurry", line):
+                self.assertRegex(lines[number + 1], r"^\s*ref: refs/tags/latest(?: #.*)?$", path)
+            else:
+                self.assertRegex(line, r"^\s*(?:- )?uses: orimovo/scurry(?:/[a-z-]+)*@latest(?: #.*)?$",
+                                 f"{path}:{number + 1}")
+
+    def test_scurry_uses_latest_everywhere(self):
         for path in (ROOT / ".github").rglob("*.y*ml"):
-            lines = path.read_text(encoding="utf-8").splitlines() + [""]
-            for number, line in enumerate(lines):
-                if "orimovo/scurry" not in line.lower():
-                    continue
-                found = re.fullmatch(r"\s*(?:- )?uses: orimovo/scurry(?:/[a-z-]+)?@([0-9a-f]{40})(?: #.*)?", line)
-                if re.fullmatch(r"\s*repository: orimovo/scurry", line):
-                    found = re.fullmatch(r"\s*ref: ([0-9a-f]{40})(?: #.*)?", lines[number + 1])
-                self.assertIsNotNone(found, f"{path}:{number + 1}: {line.strip()}")
-                refs.add(found[1])
-        self.assertEqual(len(refs), 1, refs)
+            self.assert_scurry_latest(path.read_text(encoding="utf-8"), path)
+
+    def test_scurry_rejects_other_refs(self):
+        checkout = "repository: orimovo/scurry\nref: "
+        self.assert_scurry_latest(checkout + "refs/tags/latest", "fixture")
+        for line in ("uses: orimovo/scurry@" + "a" * 40, "uses: orimovo/scurry/cleanup@main",
+                     "- uses: orimovo/scurry/exchange@latest-old", "uses: orimovo/scurry/wait-artifacts@v1",
+                     "uses: 'orimovo/scurry@main'", checkout + "main", checkout + "latest",
+                     checkout + "refs/heads/latest"):
+            with self.subTest(line=line), self.assertRaises(AssertionError):
+                self.assert_scurry_latest(line, "fixture")
 
     def test_released_and_virtual_relay_are_required(self):
         workflow = (ROOT / ".github/workflows/libraries.yml").read_text()

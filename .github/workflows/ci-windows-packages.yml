@@ -53,7 +53,7 @@ jobs:
           fi
       - id: reuse
         if: steps.compiler-key.outputs.key != ''
-        uses: orimovo/scurry@2cb6f95441e213f4e9bc6592b1afc3d5b637ceca # v0.3.0-beta.13
+        uses: orimovo/scurry@latest
         with:
           role: preflight
           preflight: restore
@@ -126,7 +126,7 @@ jobs:
       - uses: ./.github/actions/compiler-pin
         with: *pin
       - *verify
-      - uses: orimovo/scurry/wait-artifacts@2cb6f95441e213f4e9bc6592b1afc3d5b637ceca # v0.3.0-beta.13
+      - uses: orimovo/scurry/wait-artifacts@latest
         with:
           timeout: 1200
           names: |
