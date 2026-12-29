@@ -1,6 +1,7 @@
 use super::*;
 use crate::identity::{Identity, testing};
-use std::{cell::RefCell, fs, path::PathBuf};
+use crate::idp::tests::Root;
+use std::{cell::RefCell, fs};
 
 const ISSUER: &str = "https://id.example.test";
 const APPS: [App<'static>; 2] = [
@@ -21,15 +22,6 @@ const APPS: [App<'static>; 2] = [
         trusted: false,
     },
 ];
-
-/// The folder of a test, removed when dropped.
-struct Root(PathBuf);
-
-impl Drop for Root {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
-    }
-}
 
 struct Store {
     identity: Identity,
