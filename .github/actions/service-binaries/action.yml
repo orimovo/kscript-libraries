@@ -1,0 +1,79 @@
+name: Build or restore the service test programs
+description: >-
+  The compiler host and kscript-services, from a cache with an exact key or built
+  here. Only for tests. A job that publishes never uses this. Needs the compiler
+  checkout in toolchain/.
+inputs:
+  save:
+    description: Save what this job built
+    required: true
+  lookup-only:
+    description: Only fill the cache, and download nothing that it already has
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - id: key
+      shell: bash
+      run: python3 -B tools/service_cache.py >> "$GITHUB_OUTPUT"
+    # No restore-keys: a program of other sources must never be tested.
+    - id: host
+      uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
+      with:
+        path: |
+          toolchain/target/release/kscript
+          toolchain/target/release/kscript-fmt
+          toolchain/target/release/kscript-css
+        key: ${{ steps.key.outputs.host }}
+        lookup-only: ${{ inputs.lookup-only }}
+    - id: native
+      uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
+      with:
+        path: target/native/release/kscript-services
+        key: ${{ steps.key.outputs.native }}
+        lookup-only: ${{ inputs.lookup-only }}
+    - if: steps.host.outputs.cache-hit != 'true'
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        shared-key: libraries-no-lto
+        workspaces: toolchain -> target
+        save-if: false
+    # After rust-cache: a partial cache restore empties target/.
+    # Keep the host flags inside the subshell. Services use their own release profile.
+    - name: Build what the cache does not have
+      if: steps.host.outputs.cache-hit != 'true' || steps.native.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        CARGO_TARGET_DIR: ${{ github.workspace }}/target/native
+        HOST_HIT: ${{ steps.host.outputs.cache-hit }}
+        NATIVE_HIT: ${{ steps.native.outputs.cache-hit }}
+      run: |
+        set -euo pipefail
+        host=
+        if [[ "$HOST_HIT" != true ]]; then
+          (
+            cd toolchain
+            unset CARGO_TARGET_DIR
+            export CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+            cargo build --locked --release --features host,debug,ide,mcp,fast-build --bins
+          ) & host=$!
+        fi
+        if [[ "$NATIVE_HIT" != true ]]; then
+          rustup toolchain install 1.91.1 --profile minimal
+          cargo +1.91.1 build --locked --release --manifest-path services/Cargo.toml
+        fi
+        if [[ -n "$host" ]]; then wait "$host"; fi
+    # Before any test runs, so that a test cannot change what is saved.
+    - if: inputs.save == 'true' && steps.host.outputs.cache-hit != 'true'
+      uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25
+      with:
+        path: |
+          toolchain/target/release/kscript
+          toolchain/target/release/kscript-fmt
+          toolchain/target/release/kscript-css
+        key: ${{ steps.key.outputs.host }}
+    - if: inputs.save == 'true' && steps.native.outputs.cache-hit != 'true'
+      uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25
+      with:
+        path: target/native/release/kscript-services
+        key: ${{ steps.key.outputs.native }}

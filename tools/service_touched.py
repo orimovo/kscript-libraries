@@ -17,7 +17,7 @@ FOLDERS = ("services/", "providers/", "examples/", "tests/")
 FILES = {".github/workflows/quick.yml", ".github/workflows/branch-services.yml", "tools/test_services.sh",
          "tools/test_servers.sh", "tools/test_list.sh", "tools/service_parts.kscript", "tools/service_times.txt",
          "tools/builds.py", "tools/catalog.py",
-         "tools/pull_images.py"}
+         ".github/actions/service-binaries/action.yml", "tools/service_cache.py", "tools/pull_images.py"}
 
 
 def libraries(root=ROOT):
