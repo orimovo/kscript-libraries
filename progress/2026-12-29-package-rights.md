@@ -6,6 +6,9 @@
 | --- | --- |
 | `service`, `listen` | `lib add` asks for it. `tests/rights.py` fails when the file and the compiler differ |
 | `write`, `edit` | A download reaches the call. `tests/rights.py` compiles one with and without the right |
+| `handlers` | The package calls a function of the program: `bucket` and `client` (the pieces of an upload), `console` (`step`), `database` (a seeder), `job` (`handle`), `queue` (`work`), `schedule` (`call`). `tests/rights.py` compiles one that reads a file, with and without the right |
+
+`kscript/worker` needs no `handlers`: `job` calls the handler.
 
 ⚠️ The release job signs with a pinned earlier `kscript-registry`, which lists only the names that it knows. The new file is signed once a release holds the new signer and an administrator has moved `KSCRIPT_REGISTRY_SIGNER_TAG` and `KSCRIPT_REGISTRY_SIGNER_SHA256` to it.
 

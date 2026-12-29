@@ -41,7 +41,7 @@ CATALOG = "kscript-libraries-v1.json"
 EDITOR = "kscript-ide.vsix"
 RIGHTS = "kscript-rights-v1.json"
 # What a line of a project's kscript.json can hand to a package.
-DELEGATIONS = re.compile("service|listen|write|edit|handlers|(database|host):[A-Za-z0-9_:-]+")
+DELEGATIONS = re.compile("service|listen|write|edit|handlers")
 MAX_CATALOG = 4 * 1024 * 1024
 MAX_EDITOR = 131072
 

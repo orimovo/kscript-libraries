@@ -1,13 +1,14 @@
 """libraries/rights.json against what the compiler asks of each package.
 
 Needs KSCRIPT_CATALOG. `lib add` says which packages need `service` or
-`listen`. `write` and `edit` are asked for only where a program reaches the call,
-so each has a program here that does.
+`listen`. `write`, `edit` and `handlers` are asked for only where a program reaches
+the call, so each has a program here that does.
 """
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -25,6 +26,47 @@ PROGRAMS = {
         'let done = client.download("https://example.org/a", "file")\n',
     ("kscript/client", "edit"): 'import "kscript/client" as client\n'
         'let done = client.downloadOver("https://example.org/a", "file")\n',
+    # `handlers`: the library calls a function of the program, and that function reads a file.
+    ("kscript/bucket", "handlers"): 'import "kscript/bucket" as bucket\n'
+        'import "kscript/io" as io\n'
+        'let pieces = fn(start: int): bytes => io.readBytes("a")\n'
+        'let done = bucket.open("a")->upload("key", pieces)\n',
+    ("kscript/client", "handlers"): 'import "kscript/client" as client\n'
+        'import "kscript/http" as http\n'
+        'import "kscript/io" as io\n'
+        'let pieces = fn(start: int): bytes => io.readBytes("a")\n'
+        'let done = client.upload(http.Method.POST, "https://example.org/a", pieces)\n',
+    ("kscript/console", "handlers"): 'import "kscript/console" as console\n'
+        'import "kscript/io" as io\n'
+        'let done = console.step("read", fn(): int => io.readText("a").length)\n',
+    ("kscript/database", "handlers"): 'import "kscript/database" as database\n'
+        'for name in database.seed() { echo name }\n',
+    ("kscript/job", "handlers"): 'import "kscript/job" as job\n'
+        'import "kscript/queue" as queue\n'
+        'import "kscript/worker" as worker\n'
+        'import "kscript/io" as io\n'
+        'queue Reading {}\n'
+        'job Plan(queues: [Reading]) {\n'
+        '    title: string\n'
+        '    fn handle(item: Plan): bool { return io.readText(item.title) != "" }\n'
+        '}\n'
+        'let done = worker(queue: Reading, jobs: [Plan], maxIdlePolls: 1) {}\n',
+    ("kscript/queue", "handlers"): 'import "kscript/queue" as queue\n'
+        'import "kscript/io" as io\n'
+        'queue Reading {}\n'
+        'let read = fn(payload: string): queue.Answer => {ok: io.readText(payload) != "", code: ""}\n'
+        'let done = Reading->work(read, maxIdlePolls: 1)\n',
+    ("kscript/schedule", "handlers"): 'import "kscript/schedule" as schedule\n'
+        'import "kscript/io" as io\n'
+        'fn clean() { let text = io.readText("a") }\n'
+        'for line in schedule.runDue([schedule.call("clean", clean, cron: "0 1 * * *")]) { echo line.name }\n',
+}
+# The other files of a program.
+FILES = {
+    ("kscript/database", "handlers"): {"database/seeders/1_a.kscript":
+        'import "kscript/database" as seeder\n'
+        'import "kscript/io" as io\n'
+        'export seeder a { fn run() { let text = io.readText("a") } }\n'},
 }
 
 
@@ -62,25 +104,31 @@ def check(cli, work):
     for (name, right), program in PROGRAMS.items():
         app = work / f"{name.removeprefix('kscript/')}-{right}"
         app.mkdir()
-        code, reply = run(cli, app, env, "lib", "add", name)
-        assert code == 0, reply
+        files = FILES.get((name, right), {})
+        for package in sorted(set(re.findall(r'import "(kscript/[a-z-]+)"', program + "".join(files.values())))):
+            code, reply = run(cli, app, env, "lib", "add", package)
+            assert code == 0, reply
+        for file, text in files.items():
+            (app / file).parent.mkdir(parents=True, exist_ok=True)
+            (app / file).write_text(text, encoding="utf-8")
         path = app / "kscript.json"
         manifest = json.loads(path.read_text(encoding="utf-8"))
-        line = manifest["dependencies"][name]
-        line["service"] = True
-        for wanted in (False, True):
-            if wanted:
-                line[right] = True
+        for package, line in manifest["dependencies"].items():
+            line.update({wanted: True for wanted in DECLARED.get(package, ()) if wanted in ("service", "listen")})
+        for granted in (False, True):
+            if granted:
+                manifest["dependencies"][name][right] = True
             path.write_text(json.dumps(manifest), encoding="utf-8")
             (app / "main.kscript").write_text(program, encoding="utf-8")
             code, reply = run(cli, app, env, "lib", "get")
             assert code == 0, reply
             # `lock` compiles the program, and every compiler asks the rights then.
             code, reply = run(cli, app, env, "lock", "main.kscript")
-            if wanted:
+            if granted:
                 assert code == 0, (name, right, reply)
             else:
-                assert code != 0 and reply["diagnostics"][0]["code"] == "KS_GRANT", (name, right, reply)
+                first = reply["diagnostics"][0] if code != 0 else {}
+                assert (first.get("code"), first.get("needs"), first.get("package")) == ("KS_GRANT", [right], name), (name, right, reply)
     print(f"Rights: {len(slugs)} packages, {len(DECLARED)} with rights")
 
 
