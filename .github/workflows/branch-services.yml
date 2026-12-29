@@ -125,6 +125,10 @@ jobs:
           name: service-tests-${{ needs.service-build.outputs.attempt }}
       # The download loses execute permissions. test_services.sh sets the service's.
       - run: chmod +x toolchain/target/release/kscript*
+      # Before the tests, so that no test waits for a download of its own.
+      - uses: ./.github/actions/apt
+        with:
+          package: redis-server
       - name: Test the packaged service and an application with a private PostgreSQL socket
         env:
           KSCRIPT_TEST_PART: ${{ matrix.part }}

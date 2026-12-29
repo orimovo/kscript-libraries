@@ -1,7 +1,8 @@
 extends: mergify-config
 
-# Override the shared default by name. No in-place or speculative merges.
-# Only the full workflow on the queue commit can supply the merge check.
+# Override the shared default by name. No in-place merges. Up to two queued
+# pull requests are checked at once, the second speculatively on top of the first.
+# Only the full workflow on a queue commit can supply the merge check.
 queue_rules:
   - name: default
     branch_protection_injection_mode: merge
@@ -23,7 +24,7 @@ queue_rules:
     max_checks_retries: 0
 
 merge_queue:
-  max_parallel_checks: 1
+  max_parallel_checks: 2
 
 # Stricter than the shared rule: a green pull request does not land by itself.
 # It lands once somebody has read it and set the label, or with `@mergifyio queue`.
