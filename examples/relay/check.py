@@ -10,6 +10,7 @@ scaled by default. --real-time and --virtual-time keep the original limits.
 import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import http.client
 from http.server import ThreadingHTTPServer
 import json
@@ -569,6 +570,21 @@ def cases(run, pool, pair_seconds, idle_seconds, clock=None):
         virtual_idle(clock, run, (idle_side, idle_other), active)
 
 
+@contextmanager
+def shown(server, name):
+    """Print what the server wrote when a case fails: a status alone does not say why."""
+    try:
+        yield
+    except BaseException:
+        server.kill()
+        try:
+            written = server.communicate(timeout=8)[1]
+        except subprocess.TimeoutExpired as waited:
+            written = waited.stderr or b""
+        print(f"--- what the {name} server wrote\n{written[-8000:].decode(errors='replace')}", file=sys.stderr, flush=True)
+        raise
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cli", type=Path)
@@ -666,7 +682,7 @@ def main():
             with listening([cli, "serve", "main.kscript", "--port", "0", "--service", signing,
                             "--workers", "2", "--locked"], signer) as (_, keys), \
                     listening([*served, "--service", executable, *flags], app, socket_clock=args.virtual_time) as (server, address):
-                with ThreadPoolExecutor(1) as pool:
+                with ThreadPoolExecutor(1) as pool, shown(server, name):
                     cases(Run(address, keys, idp), pool, pair, idle, server if args.virtual_time else None)
             print(f"relay: {name} passed", flush=True)
 
