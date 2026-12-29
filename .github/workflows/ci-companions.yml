@@ -198,7 +198,7 @@ jobs:
 
       # Execute the same files as programs on the read-only Intel test worker.
       - if: &intel-test matrix.platform == 'macos-x64' && matrix.task == 'test'
-        uses: orimovo/scurry/wait-artifacts@cad158ecf17882cbeb1d6317bec6bf77b60ed153 # v0.3.0-beta.12
+        uses: orimovo/scurry/wait-artifacts@2cb6f95441e213f4e9bc6592b1afc3d5b637ceca # v0.3.0-beta.13
         with:
           timeout: 1200
           names: native-macos-x64
