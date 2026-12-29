@@ -22,6 +22,8 @@ mundy = { version = "0.2.3", default-features = false, features = ["accent-color
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10.9"
+# Which way a text reads. The patched toolkit has it already.
+unicode-bidi = { version = "0.3.18", default-features = false, features = ["std", "hardcoded-data"] }
 
 # The menu bars of macOS and Windows. Its own window toolkit is not needed.
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
@@ -49,3 +51,7 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = "symbols"
+
+# The toolkit does not order right-to-left text. See vendor/epaint/KSCRIPT.md.
+[patch.crates-io]
+epaint = { path = "vendor/epaint" }
