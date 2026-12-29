@@ -12,7 +12,7 @@ permissions:
   contents: read
 
 jobs:
-  # Compile once for all six service jobs. Keep the compiler checkout at
+  # Compile at most once for all service jobs. Keep the compiler checkout at
   # the same commit even if its branch moves while this run is in progress.
   service-build:
     runs-on: ubuntu-24.04
@@ -34,12 +34,6 @@ jobs:
           persist-credentials: false
       - id: compiler
         run: echo "commit=$(git -C toolchain rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: libraries-no-lto
-          workspaces: toolchain -> target
-          save-if: false
-      # After rust-cache: a partial cache restore empties target/.
       - name: Build the catalogue
         run: |
           set -euo pipefail
@@ -49,21 +43,10 @@ jobs:
           python3 -B tools/catalog.py --editor target/builds/library-ide/kscript-ide.vsix --builds target/builds \
             --tag "catalog/$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" --output target/catalog \
             --compiler "$(python3 -c 'import tomllib; print(tomllib.load(open("toolchain/Cargo.toml","rb"))["package"]["version"])')"
-      # Keep the host flags inside the subshell. Services use their own release profile.
-      - name: Build the host and the native service
-        env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/target/native
-        run: |
-          set -euo pipefail
-          (
-            cd toolchain
-            unset CARGO_TARGET_DIR
-            export CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
-            cargo build --locked --release --features host,debug,ide,mcp,fast-build --bins
-          ) & host=$!
-          rustup toolchain install 1.91.1 --profile minimal
-          cargo +1.91.1 build --locked --release --manifest-path services/Cargo.toml
-          wait "$host"
+      # A run by hand can name any compiler. It saves nothing.
+      - uses: ./.github/actions/service-binaries
+        with:
+          save: ${{ github.event_name != 'workflow_dispatch' }}
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: service-tests-${{ github.run_attempt }}
@@ -80,16 +63,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5, 6]
+        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
       KSCRIPT_CATALOG: ${{ github.workspace }}/target/catalog/kscript-libraries-v1.json
       KSCRIPT_TEST_CARRY_ON: ${{ inputs.carry_on && '1' || '' }}
-    # MariaDB and MySQL for the first part only: without an image no server starts.
+    # MariaDB and MySQL for the first two parts, which each run half of
+    # tools/test_servers.sh: without an image no server starts.
     services:
       mariadb:
-        image: ${{ matrix.part == 1 && 'mariadb:11.8@sha256:2b25eed044d8a905fc485627cd479a424b44561ae5f5a39b63cc3e89edbb20d8' || '' }}
+        image: ${{ matrix.part <= 2 && 'mariadb:11.8@sha256:2b25eed044d8a905fc485627cd479a424b44561ae5f5a39b63cc3e89edbb20d8' || '' }}
         env:
           MARIADB_ROOT_PASSWORD: disposable
           MARIADB_DATABASE: app
@@ -100,7 +84,7 @@ jobs:
           --health-cmd "healthcheck.sh --connect --innodb_initialized"
           --health-interval 2s --health-retries 60
       mysql:
-        image: ${{ matrix.part == 1 && 'mysql:8.4@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea' || '' }}
+        image: ${{ matrix.part <= 2 && 'mysql:8.4@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea' || '' }}
         env:
           MYSQL_ROOT_PASSWORD: disposable
           MYSQL_DATABASE: app
@@ -128,6 +112,7 @@ jobs:
       - name: Test the packaged service and an application with a private PostgreSQL socket
         env:
           KSCRIPT_TEST_PART: ${{ matrix.part }}
-          KSCRIPT_TEST_MYSQL: ${{ matrix.part == 1 && 'mysql://app:disposable@127.0.0.1:3306/app' || '' }}
-          KSCRIPT_TEST_MYSQL84: ${{ matrix.part == 1 && 'mysql://app:disposable@127.0.0.1:3307/app' || '' }}
+          KSCRIPT_TEST_MYSQL: ${{ matrix.part <= 2 && 'mysql://app:disposable@127.0.0.1:3306/app' || '' }}
+          KSCRIPT_TEST_MYSQL84: ${{ matrix.part <= 2 && 'mysql://app:disposable@127.0.0.1:3307/app' || '' }}
+          KSCRIPT_TEST_SERVERS: ${{ matrix.part == 1 && 'first' || matrix.part == 2 && 'second' || '' }}
         run: bash tools/test_services.sh toolchain/target/release/kscript target/native/release/kscript-services

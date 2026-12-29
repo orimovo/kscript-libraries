@@ -198,6 +198,6 @@ if ! parallel_part queues; then readme_examples; fi
 python3 -B tests/delivery.py "$cli" "$service"
 python3 -B tests/window.py "$cli" "$service"
 if [[ -n "${mysql:-}${mysql84:-}" ]]; then
-  KSCRIPT_TEST_MYSQL="${mysql:-}" KSCRIPT_TEST_MYSQL84="${mysql84:-}" command bash tools/test_servers.sh "$cli" "$service"
+  KSCRIPT_TEST_MYSQL="${mysql:-}" KSCRIPT_TEST_MYSQL84="${mysql84:-}" command bash tools/test_servers.sh "$cli" "$service" "${KSCRIPT_TEST_SERVERS:-all}"
 fi
 exit "$images"

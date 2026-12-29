@@ -1,0 +1,37 @@
+name: Service test programs
+# A pull request can read a cache of main, never one of another pull request.
+# This fills main's with the programs that the service tests of a pull request
+# run. libraries.yml, which publishes, does not read it.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: service-cache
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - id: compiler
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B tools/compilers.py gate >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: orimovo/kscript-lang
+          ref: ${{ steps.compiler.outputs.sha }}
+          path: toolchain
+          persist-credentials: false
+      - uses: ./.github/actions/service-binaries
+        with:
+          save: true
+          lookup-only: true

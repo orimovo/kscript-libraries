@@ -33,9 +33,9 @@ if [[ -n "${KSCRIPT_TEST_CARRY_ON:-}" ]]; then list_failed=$(mktemp); fi
 
 list_plan=""
 case "${KSCRIPT_TEST_PART:-}" in
-  [1-6]) list_plan=$(bash tools/kscript_tool.sh service_parts "$(cat tools/service_times.txt)" --serverSeconds 172) ;;
+  [1-9] | 1[0-2]) list_plan=$(bash tools/kscript_tool.sh service_parts "$(cat tools/service_times.txt)" --serverSeconds 70) ;;
   "" | deaths | generators | queues | rest) ;;
-  *) echo "KSCRIPT_TEST_PART is 1-6, deaths, generators, queues or rest, not ${KSCRIPT_TEST_PART}" >&2; exit 2 ;;
+  *) echo "KSCRIPT_TEST_PART is 1-12, deaths, generators, queues or rest, not ${KSCRIPT_TEST_PART}" >&2; exit 2 ;;
 esac
 
 # kscript-lang's tools/ecosystem.py has a `python3` of its own. It stays in use.

@@ -110,9 +110,12 @@ class Schedule(unittest.TestCase):
         action = (HELPER.parents[1] / ".github/actions/apt/action.yml").read_text()
         self.assertIn("sudo systemctl stop redis-server", action)
 
-    def test_service_plan_accounts_for_the_first_workers_databases(self):
-        rows = ["10 a", "9 b", "8 c", "7 d", "6 e", "5 f"]
-        self.assertEqual(plan(rows, "--serverSeconds", "7"), {"a": 2, "b": 3, "c": 4, "d": 5, "e": 6, "f": 6})
+    def test_service_plan_accounts_for_the_two_database_workers(self):
+        rows = [f"{seconds} {name}" for seconds, name in zip(range(20, 9, -1), "abcdefghijk")]
+        later = {name: worker for worker, name in enumerate("abcdefghij", 3)}
+        # Workers 1 and 2 start loaded, and stay the lightest until that is more.
+        self.assertEqual(plan(rows, "--serverSeconds", "7"), {**later, "k": 1})
+        self.assertEqual(plan(rows, "--serverSeconds", "30"), {**later, "k": 12})
         self.assertEqual(plan(rows, "--serverSeconds", "0"), plan(rows))
         with self.assertRaises(ValueError):
             plan(rows, "--serverSeconds", "-1")
@@ -121,7 +124,7 @@ class Schedule(unittest.TestCase):
         rows = ["5 tests/real_images.py", "5 tests/search_server.py --real",
                 "8 b", "8 a", "7 c", "3 d", "2 e", "1 f"]
         expected = {"tests/real_images.py": 1, "tests/search_server.py --real": 1,
-                    "a": 2, "b": 3, "c": 4, "d": 5, "e": 6, "f": 6}
+                    "a": 2, "b": 3, "c": 4, "d": 5, "e": 6, "f": 7}
         self.assertEqual(plan(rows), expected)
         self.assertEqual(plan(reversed(rows)), expected)
         with self.assertRaises(ValueError):
