@@ -1,5 +1,6 @@
 #![expect(clippy::unwrap_used)] // TODO(emilk): remove unwraps
 
+use super::bidi;
 use alloc::sync::Arc;
 use core::{iter, ops::Range};
 
@@ -25,6 +26,11 @@ use super::{
     font_face::{FontFace, GlyphInfo, ShapedGlyph},
     glyph_atlas::{GlyphAllocation, OutlineGlyph, RasterGlyphAllocation},
 };
+
+// Added by KScript: the parts of this file for right-to-left text.
+#[path = "bidi_layout.rs"]
+mod bidi_layout;
+use bidi_layout::{extras, layout_rtl_run};
 
 // ----------------------------------------------------------------------------
 
@@ -76,6 +82,13 @@ struct Paragraph {
     ///
     /// See [`LayoutSection::wrap_indent`].
     pub wrap_indent: f32,
+
+    /// The paragraph reads from the right.
+    pub rtl: bool,
+
+    /// Glyphs that a right-to-left shaper made beyond one for each character,
+    /// each with the glyph it belongs to.
+    pub extra: Vec<(usize, Glyph)>,
 }
 
 impl Paragraph {
@@ -86,6 +99,8 @@ impl Paragraph {
             glyphs: vec![],
             empty_paragraph_height: 0.0,
             wrap_indent: 0.0,
+            rtl: false,
+            extra: Vec::new(),
         }
     }
 }
@@ -116,6 +131,7 @@ pub(crate) fn layout(fonts: &mut FontsImpl, pixels_per_point: f32, job: Arc<Layo
 
     // For most of this we ignore the y coordinate:
 
+    let bidi = bidi::resolve(&job.text);
     let mut paragraphs = vec![Paragraph::from_section_index(0)];
     {
         let mut shape_buffer = fonts.take_shape_buffer();
@@ -127,6 +143,7 @@ pub(crate) fn layout(fonts: &mut FontsImpl, pixels_per_point: f32, job: Arc<Layo
                 &job,
                 section_index as u32,
                 section,
+                bidi.as_ref(),
                 &mut paragraphs,
             );
         }
@@ -144,6 +161,14 @@ pub(crate) fn layout(fonts: &mut FontsImpl, pixels_per_point: f32, job: Arc<Layo
         replace_last_glyph_with_overflow_character(fonts, pixels_per_point, &job, last_row);
         if let Some(last) = last_row.glyphs.last() {
             last_row.size.x = last.max_x();
+        }
+        let last = last_row.glyphs.len().saturating_sub(1);
+        last_row.extra.retain(|(owner, _)| *owner < last);
+    }
+
+    if bidi.is_some() {
+        for placed_row in &mut rows {
+            bidi::reorder(Arc::make_mut(&mut placed_row.row));
         }
     }
 
@@ -181,6 +206,8 @@ struct ShapingContext {
     font_metrics: StyledMetrics,
     is_first_glyph_in_section: bool,
     prev_cluster: Option<u32>,
+    /// The embedding level of the run being laid out.
+    level: u8,
 }
 
 impl ShapingContext {
@@ -206,6 +233,7 @@ impl ShapingContext {
             is_color,
             section_index: self.section_index,
             first_vertex: 0,
+            level: self.level,
         }
     }
 }
@@ -220,6 +248,12 @@ struct TextRun {
 
     /// Byte range within the section text.
     byte_range: ByteRange,
+
+    /// Embedding level. Odd levels read from the right.
+    level: u8,
+
+    /// The script of a right-to-left run.
+    script: Option<bidi::Script>,
 
     /// Set if a priority [`GlyphRasterizer`](crate::text::GlyphRasterizer) rendered this run.
     ///
@@ -315,58 +349,7 @@ fn layout_shaped_run(
             if is_combining_mark(chr) || !is_new_cluster {
                 continue;
             }
-
-            let cluster_text = run_text
-                .get(cluster as usize..)
-                .and_then(|text| {
-                    unicode_segmentation::UnicodeSegmentation::graphemes(text, true).next()
-                })
-                .unwrap_or_default();
-
-            if let Some(raster) = fonts.rasterize_cluster(
-                FontPriority::Lowest,
-                ctx.family,
-                cluster_text,
-                ctx.pixels_per_point,
-                ctx.font_size,
-            ) {
-                raster_glyph(ctx, paragraph, chr, &raster, face_metrics)
-            } else {
-                // Use the fallback font face (not run.font_key which returned NOTDEF).
-                let fallback_key = fonts.resolve_face(ctx.family, chr);
-                let fallback_metrics = fonts
-                    .face(fallback_key)
-                    .map(|face| {
-                        face.styled_metrics(
-                            ctx.pixels_per_point,
-                            ctx.font_size,
-                            &Default::default(),
-                        )
-                    })
-                    .unwrap_or_default();
-                let (_, glyph_info) = fonts.glyph_info(ctx.family, chr, &fallback_metrics);
-
-                // The shaper had no glyph, but the face may still resolve the character
-                // (e.g. `\t` and thin spaces become a space with a custom advance).
-                // Only a genuine `.notdef` is a missing glyph.
-                if glyph_info.id == Some(skrifa::GlyphId::NOTDEF) {
-                    fonts.on_missing_glyph(ctx.family, cluster_text);
-                }
-                let advance_width_px =
-                    glyph_info.advance_width_unscaled.0 * fallback_metrics.px_scale_factor;
-                let OutlineGlyph { allocation, x_px } = allocate_glyph_info(
-                    fonts,
-                    fallback_key,
-                    &fallback_metrics,
-                    glyph_info,
-                    paragraph.cursor_x_px,
-                    chr,
-                );
-
-                paragraph.cursor_x_px += advance_width_px;
-
-                ctx.glyph(chr, x_px, advance_width_px, &fallback_metrics, allocation)
-            }
+            missing_glyph(fonts, run_text, cluster, chr, face_metrics, ctx, paragraph)
         } else {
             let OutlineGlyph {
                 allocation: mut glyph_alloc,
@@ -403,6 +386,69 @@ fn layout_shaped_run(
             cluster_glyph_count,
             face_metrics,
         );
+    }
+}
+
+/// The glyph for a cluster that the shaper could not map.
+fn missing_glyph(
+    fonts: &mut FontsImpl,
+    run_text: &str,
+    cluster: u32,
+    chr: char,
+    face_metrics: &StyledMetrics,
+    ctx: &ShapingContext,
+    paragraph: &mut Paragraph,
+) -> Glyph {
+    let cluster_text = run_text
+        .get(cluster as usize..)
+        .and_then(|text| {
+            unicode_segmentation::UnicodeSegmentation::graphemes(text, true).next()
+        })
+        .unwrap_or_default();
+
+    if let Some(raster) = fonts.rasterize_cluster(
+        FontPriority::Lowest,
+        ctx.family,
+        cluster_text,
+        ctx.pixels_per_point,
+        ctx.font_size,
+    ) {
+        raster_glyph(ctx, paragraph, chr, &raster, face_metrics)
+    } else {
+        // Use the fallback font face (not run.font_key which returned NOTDEF).
+        let fallback_key = fonts.resolve_face(ctx.family, chr);
+        let fallback_metrics = fonts
+            .face(fallback_key)
+            .map(|face| {
+                face.styled_metrics(
+                    ctx.pixels_per_point,
+                    ctx.font_size,
+                    &Default::default(),
+                )
+            })
+            .unwrap_or_default();
+        let (_, glyph_info) = fonts.glyph_info(ctx.family, chr, &fallback_metrics);
+
+        // The shaper had no glyph, but the face may still resolve the character
+        // (e.g. `\t` and thin spaces become a space with a custom advance).
+        // Only a genuine `.notdef` is a missing glyph.
+        if glyph_info.id == Some(skrifa::GlyphId::NOTDEF) {
+            fonts.on_missing_glyph(ctx.family, cluster_text);
+        }
+        let advance_width_px =
+            glyph_info.advance_width_unscaled.0 * fallback_metrics.px_scale_factor;
+        let OutlineGlyph { allocation, x_px } = allocate_glyph_info(
+            fonts,
+            fallback_key,
+            &fallback_metrics,
+            glyph_info,
+            paragraph.cursor_x_px,
+            chr,
+        );
+
+        paragraph.cursor_x_px += advance_width_px;
+
+        ctx.glyph(chr, x_px, advance_width_px, &fallback_metrics, allocation)
     }
 }
 
@@ -526,6 +572,7 @@ fn layout_section(
     job: &LayoutJob,
     section_index: u32,
     section: &LayoutSection,
+    bidi: Option<&unicode_bidi::BidiInfo<'_>>,
     out_paragraphs: &mut Vec<Paragraph>,
 ) {
     let LayoutSection {
@@ -563,6 +610,7 @@ fn layout_section(
         font_metrics,
         is_first_glyph_in_section: paragraph.glyphs.is_empty(),
         prev_cluster: None,
+        level: 0,
     };
     let mut runs = Vec::new();
 
@@ -579,11 +627,18 @@ fn layout_section(
             continue;
         }
 
-        segment_into_runs(fonts, &ctx, segment, &mut runs);
+        // Where the segment starts in the whole text. It is a slice of it.
+        let offset = segment.as_ptr() as usize - job.text.as_ptr() as usize;
+        let levels = bidi.map(|info| &info.levels[offset..offset + segment.len()]);
+        if let Some(info) = bidi {
+            paragraph.rtl = bidi::paragraph_is_rtl(info, offset);
+        }
+        segment_into_runs(fonts, &ctx, segment, levels, &mut runs);
 
         let num_runs = runs.len();
         for (run_idx, run) in runs.iter().enumerate() {
             let run_text = &segment[run.byte_range.as_usize()];
+            ctx.level = run.level;
             if let Some(raster) = &run.raster {
                 layout_raster_run(&mut ctx, paragraph, run_text, raster);
                 continue;
@@ -608,9 +663,28 @@ fn layout_section(
                 flags |= harfrust::BufferFlags::END_OF_TEXT;
             }
 
-            shape_text(font_face, run_text, &format.coords, shape_buffer, flags);
+            let direction = bidi.map(|_| {
+                if run.level % 2 == 1 {
+                    harfrust::Direction::RightToLeft
+                } else {
+                    harfrust::Direction::LeftToRight
+                }
+            });
+            shape_text(
+                font_face,
+                run_text,
+                &format.coords,
+                shape_buffer,
+                flags,
+                direction,
+            );
 
-            layout_shaped_run(
+            let lay_out = if run.level % 2 == 1 {
+                layout_rtl_run
+            } else {
+                layout_shaped_run
+            };
+            lay_out(
                 fonts,
                 run,
                 run_text,
@@ -715,6 +789,8 @@ fn rows_from_paragraphs(
                     glyphs: vec![],
                     visuals: Default::default(),
                     size: vec2(0.0, paragraph.empty_paragraph_height),
+                    rtl: paragraph.rtl,
+                    extra: vec![],
                 }),
                 ends_with_newline: !is_last_paragraph,
             });
@@ -732,6 +808,8 @@ fn rows_from_paragraphs(
                         glyphs: paragraph.glyphs,
                         visuals: Default::default(),
                         size: vec2(paragraph_width, 0.0),
+                        rtl: paragraph.rtl,
+                        extra: paragraph.extra,
                     }),
                     ends_with_newline: !is_last_paragraph,
                 });
@@ -794,6 +872,8 @@ fn line_break(
                         glyphs: vec![],
                         visuals: Default::default(),
                         size: Vec2::ZERO,
+                        rtl: paragraph.rtl,
+                        extra: vec![],
                     }),
                     ends_with_newline: false,
                 });
@@ -820,6 +900,8 @@ fn line_break(
                         glyphs,
                         visuals: Default::default(),
                         size: vec2(paragraph_max_x, 0.0),
+                        rtl: paragraph.rtl,
+                        extra: extras(paragraph, row_start_idx..last_kept_index + 1, row_start_x),
                     }),
                     ends_with_newline: false,
                 });
@@ -865,6 +947,12 @@ fn line_break(
                     glyphs,
                     visuals: Default::default(),
                     size: vec2(paragraph_max_x - paragraph_min_x, 0.0),
+                    rtl: paragraph.rtl,
+                    extra: extras(
+                        paragraph,
+                        row_start_idx..paragraph.glyphs.len(),
+                        row_start_x + paragraph_min_x,
+                    ),
                 }),
                 ends_with_newline: false,
             });
@@ -981,6 +1069,7 @@ fn replace_last_glyph_with_overflow_character(
                 is_color: replacement_glyph_alloc.is_color,
                 section_index,
                 first_vertex: 0, // filled in later
+                level: u8::from(row.rtl),
             });
             return;
         }
@@ -1037,9 +1126,21 @@ fn halign_and_justify_row(
     let num_glyphs_in_range = glyph_range.1 - glyph_range.0;
     assert!(num_glyphs_in_range > 0, "Should have at least one glyph");
 
-    let original_min_x = row.glyphs[glyph_range.0].logical_rect().min.x;
-    let original_max_x = row.glyphs[glyph_range.1 - 1].logical_rect().max.x;
+    // The first and last character are not the leftmost and rightmost ones in
+    // right-to-left text.
+    let in_range = &row.glyphs[glyph_range.0..glyph_range.1];
+    let original_min_x = in_range
+        .iter()
+        .map(|g| g.logical_rect().min.x)
+        .fold(f32::MAX, f32::min);
+    let original_max_x = in_range
+        .iter()
+        .map(|g| g.logical_rect().max.x)
+        .fold(f32::MIN, f32::max);
     let original_width = original_max_x - original_min_x;
+
+    // Spreading letters apart would break joined ones.
+    let justify = justify && !row.is_bidi();
 
     let target_width = if justify && num_glyphs_in_range > 1 {
         wrap_width
@@ -1081,6 +1182,11 @@ fn halign_and_justify_row(
     placed_row.pos.x = point_scale.round_to_pixel(target_min_x);
     let mut translate_x = -original_min_x - extra_x_per_glyph * glyph_range.0 as f32;
 
+    for (owner, glyph) in &mut row.extra {
+        let spread = extra_x_per_glyph * *owner as f32;
+        glyph.pos.x = point_scale.round_to_pixel(glyph.pos.x + translate_x + spread);
+    }
+
     for glyph in &mut row.glyphs {
         glyph.pos.x += translate_x;
         glyph.pos.x = point_scale.round_to_pixel(glyph.pos.x);
@@ -1116,7 +1222,8 @@ fn galley_from_rows(
         max_row_height = point_scale.round_to_pixel(max_row_height);
 
         // Now position each glyph vertically:
-        for glyph in &mut row.glyphs {
+        let extra = row.extra.iter_mut().map(|(_, glyph)| glyph);
+        for glyph in row.glyphs.iter_mut().chain(extra) {
             let format = &job.sections[glyph.section_index as usize].format;
 
             // `font_ascent` is the ascent of the *primary* face, i.e. this row's
@@ -1161,7 +1268,8 @@ fn galley_from_rows(
         num_indices += row.visuals.mesh.indices.len();
 
         row.section_index_at_start = u32::MAX; // No longer in use.
-        for glyph in &mut row.glyphs {
+        let extra = row.extra.iter_mut().map(|(_, glyph)| glyph);
+        for glyph in row.glyphs.iter_mut().chain(extra) {
             glyph.section_index = u32::MAX; // No longer in use.
         }
     }
@@ -1352,56 +1460,63 @@ fn add_row_backgrounds(
 }
 
 fn tessellate_glyphs(point_scale: PointScale, job: &LayoutJob, row: &mut Row, mesh: &mut Mesh) {
-    for glyph in &mut row.glyphs {
+    for (index, glyph) in row.glyphs.iter_mut().enumerate() {
         glyph.first_vertex = mesh.vertices.len() as u32;
-        let uv_rect = glyph.uv_rect;
-        if !uv_rect.is_nothing() {
-            let mut left_top = glyph.pos + uv_rect.offset;
-            left_top.x = point_scale.round_to_pixel(left_top.x);
-            left_top.y = point_scale.round_to_pixel(left_top.y);
+        tessellate_glyph(point_scale, job, glyph, mesh);
+        for (_, extra) in row.extra.iter().filter(|(owner, _)| *owner == index) {
+            tessellate_glyph(point_scale, job, extra, mesh);
+        }
+    }
+}
 
-            let rect = Rect::from_min_max(left_top, left_top + uv_rect.size);
-            let uv = Rect::from_min_max(
-                pos2(uv_rect.min[0] as f32, uv_rect.min[1] as f32),
-                pos2(uv_rect.max[0] as f32, uv_rect.max[1] as f32),
-            );
+fn tessellate_glyph(point_scale: PointScale, job: &LayoutJob, glyph: &Glyph, mesh: &mut Mesh) {
+    let uv_rect = glyph.uv_rect;
+    if !uv_rect.is_nothing() {
+        let mut left_top = glyph.pos + uv_rect.offset;
+        left_top.x = point_scale.round_to_pixel(left_top.x);
+        left_top.y = point_scale.round_to_pixel(left_top.y);
 
-            let format = &job.sections[glyph.section_index as usize].format;
+        let rect = Rect::from_min_max(left_top, left_top + uv_rect.size);
+        let uv = Rect::from_min_max(
+            pos2(uv_rect.min[0] as f32, uv_rect.min[1] as f32),
+            pos2(uv_rect.max[0] as f32, uv_rect.max[1] as f32),
+        );
 
-            // Color glyphs (e.g. color emoji) are untinted by the tessellator,
-            // which is also where `Color32::PLACEHOLDER` and `override_text_color` are resolved.
-            let color = format.color;
+        let format = &job.sections[glyph.section_index as usize].format;
 
-            if format.italics {
-                let idx = mesh.vertices.len() as u32;
-                mesh.add_triangle(idx, idx + 1, idx + 2);
-                mesh.add_triangle(idx + 2, idx + 1, idx + 3);
+        // Color glyphs (e.g. color emoji) are untinted by the tessellator,
+        // which is also where `Color32::PLACEHOLDER` and `override_text_color` are resolved.
+        let color = format.color;
 
-                let top_offset = rect.height() * 0.25 * Vec2::X;
+        if format.italics {
+            let idx = mesh.vertices.len() as u32;
+            mesh.add_triangle(idx, idx + 1, idx + 2);
+            mesh.add_triangle(idx + 2, idx + 1, idx + 3);
 
-                mesh.vertices.push(Vertex {
-                    pos: rect.left_top() + top_offset,
-                    uv: uv.left_top(),
-                    color,
-                });
-                mesh.vertices.push(Vertex {
-                    pos: rect.right_top() + top_offset,
-                    uv: uv.right_top(),
-                    color,
-                });
-                mesh.vertices.push(Vertex {
-                    pos: rect.left_bottom(),
-                    uv: uv.left_bottom(),
-                    color,
-                });
-                mesh.vertices.push(Vertex {
-                    pos: rect.right_bottom(),
-                    uv: uv.right_bottom(),
-                    color,
-                });
-            } else {
-                mesh.add_rect_with_uv(rect, uv, color);
-            }
+            let top_offset = rect.height() * 0.25 * Vec2::X;
+
+            mesh.vertices.push(Vertex {
+                pos: rect.left_top() + top_offset,
+                uv: uv.left_top(),
+                color,
+            });
+            mesh.vertices.push(Vertex {
+                pos: rect.right_top() + top_offset,
+                uv: uv.right_top(),
+                color,
+            });
+            mesh.vertices.push(Vertex {
+                pos: rect.left_bottom(),
+                uv: uv.left_bottom(),
+                color,
+            });
+            mesh.vertices.push(Vertex {
+                pos: rect.right_bottom(),
+                uv: uv.right_bottom(),
+                color,
+            });
+        } else {
+            mesh.add_rect_with_uv(rect, uv, color);
         }
     }
 }
@@ -1575,6 +1690,7 @@ fn segment_into_runs(
     fonts: &mut FontsImpl,
     ctx: &ShapingContext,
     text: &str,
+    levels: Option<&[unicode_bidi::Level]>,
     out: &mut Vec<TextRun>,
 ) {
     use unicode_segmentation::UnicodeSegmentation as _;
@@ -1582,6 +1698,8 @@ fn segment_into_runs(
     out.clear();
 
     for (byte_offset, grapheme_str) in text.grapheme_indices(true) {
+        let level = levels.map_or(0, |levels| levels[byte_offset].number());
+        let script = levels.and_then(|_| bidi::script(grapheme_str));
         let byte_offset = ByteIndex(byte_offset);
         let byte_end = byte_offset + grapheme_str.len();
 
@@ -1595,6 +1713,8 @@ fn segment_into_runs(
             out.push(TextRun {
                 font_key: FontFaceKey::INVALID,
                 byte_range: byte_offset..byte_end,
+                level,
+                script: None,
                 raster: Some(raster),
             });
             continue;
@@ -1614,6 +1734,8 @@ fn segment_into_runs(
             out.push(TextRun {
                 font_key,
                 byte_range: byte_offset..byte_end,
+                level,
+                script: None,
                 raster: Some(raster),
             });
             continue;
@@ -1622,13 +1744,21 @@ fn segment_into_runs(
         if let Some(last_run) = out.last_mut()
             && last_run.raster.is_none()
             && last_run.font_key == font_key
+            && last_run.level == level
+            && (level % 2 == 0
+                || script.is_none()
+                || last_run.script.is_none()
+                || last_run.script == script)
         {
             last_run.byte_range.end = byte_end;
+            last_run.script = last_run.script.or(script);
             continue;
         }
         out.push(TextRun {
             font_key,
             byte_range: byte_offset..byte_end,
+            level,
+            script,
             raster: None,
         });
     }
@@ -1645,6 +1775,7 @@ fn shape_text(
     coords: &VariationCoords,
     buffer: &mut harfrust::Buffer,
     flags: harfrust::BufferFlags,
+    direction: Option<harfrust::Direction>,
 ) {
     let base_font = font_face.shaper_font();
     let tweak = font_face.tweak();
@@ -1661,6 +1792,9 @@ fn shape_text(
     buffer.set_flags(flags);
     buffer.push_str(text);
     buffer.guess_segment_properties();
+    if let Some(direction) = direction {
+        buffer.set_direction(direction);
+    }
 
     let shaper_font = harfrust::ShaperFont::new(font);
     if let Err(err) = harfrust::shape(&shaper_font, buffer, harfrust::ShapeOptions::new()) {

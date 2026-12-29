@@ -165,6 +165,12 @@ default-features = false
 [dependencies.smallvec]
 version = "1.16"
 
+# Added by KScript: the order of right-to-left text (see KSCRIPT.md).
+[dependencies.unicode-bidi]
+version = "0.3.18"
+features = ["std", "hardcoded-data"]
+default-features = false
+
 [dependencies.unicode-general-category]
 version = "1.1"
 

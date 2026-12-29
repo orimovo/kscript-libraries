@@ -307,6 +307,12 @@ fn line(ui: &Ui, text: &str, style: &Style, room: f32) -> Arc<egui::Galley> {
     ui.fonts_mut(|fonts| fonts.layout_job(job))
 }
 
+/// Is the first letter with a direction one of Arabic, Hebrew or another
+/// script that reads from the right?
+fn from_the_right(text: &str) -> bool {
+    unicode_bidi::get_base_direction(text) == unicode_bidi::Direction::Rtl
+}
+
 /// The space of a control, in the size it asks for or in the room it is given.
 fn space(at: Pos2, size: Vec2, room: Room) -> (Rect, Size) {
     let wide = room.fill.then_some(room.span).flatten();
@@ -581,7 +587,10 @@ impl View {
             crate::tree::Align::End => TextAlign::End,
             _ => TextAlign::Start,
         });
-        let align = own.or(style.shape.align);
+        // Text that reads from the right stands at the right, unless told else.
+        let align = own
+            .or(style.shape.align)
+            .or_else(|| from_the_right(&node.text).then_some(TextAlign::End));
         let pad = vec2(
             style.shape.padding_x.unwrap_or(0.0),
             style.shape.padding_y.unwrap_or(0.0),
@@ -798,7 +807,16 @@ impl View {
         let mut child = ui.new_child(UiBuilder::new().max_rect(inner));
         child.multiply_opacity(paint.opacity.unwrap_or(1.0));
         let before = self.sent;
-        let stand = match (shape.align, tall) {
+        let draft = self.draft(ui, place);
+        let typed = if draft.text.is_empty() {
+            &node.placeholder
+        } else {
+            &draft.text
+        };
+        let align = shape
+            .align
+            .or_else(|| from_the_right(typed).then_some(TextAlign::End));
+        let stand = match (align, tall) {
             (Some(TextAlign::Center), true) => Align2::CENTER_TOP,
             (Some(TextAlign::Center), false) => Align2::CENTER_CENTER,
             (Some(TextAlign::End), true) => Align2::RIGHT_TOP,
@@ -806,7 +824,6 @@ impl View {
             (_, true) => Align2::LEFT_TOP,
             (_, false) => Align2::LEFT_CENTER,
         };
-        let draft = self.draft(ui, place);
         let edit = if tall {
             TextEdit::multiline(&mut draft.text).desired_rows(rows)
         } else {

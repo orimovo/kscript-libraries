@@ -907,6 +907,12 @@ pub struct Row {
     /// Includes leading and trailing whitespace.
     pub size: Vec2,
 
+    /// The paragraph of this row reads from the right.
+    pub rtl: bool,
+
+    /// Glyphs beyond one for each character, each with the glyph it belongs to.
+    pub extra: Vec<(usize, Glyph)>,
+
     /// The mesh, ready to be rendered.
     pub visuals: RowVisuals,
 }
@@ -992,6 +998,9 @@ pub struct Glyph {
 
     /// Which is our first vertex in [`RowVisuals::mesh`].
     pub first_vertex: u32,
+
+    /// Embedding level of UAX #9. Odd levels read from the right.
+    pub level: u8,
 }
 
 impl Glyph {
@@ -1040,6 +1049,9 @@ impl Row {
     /// Closest char at the desired x coordinate in row-relative coordinates.
     /// Returns something in the range `[0, char_count_excluding_newline()]`.
     pub fn char_at(&self, desired_x: f32) -> CharIndex {
+        if self.is_bidi() {
+            return CharIndex(self.bidi_column_at(desired_x));
+        }
         for (i, glyph) in self.glyphs.iter().enumerate() {
             if desired_x < glyph.logical_rect().center().x {
                 return CharIndex(i);
@@ -1049,6 +1061,9 @@ impl Row {
     }
 
     pub fn x_offset(&self, column: CharIndex) -> f32 {
+        if self.is_bidi() {
+            return self.bidi_x_offset(column.0);
+        }
         if let Some(glyph) = self.glyphs.get(column.0) {
             glyph.pos.x
         } else {
@@ -1400,7 +1415,45 @@ impl Galley {
 /// ## Cursor positions
 impl Galley {
     #[expect(clippy::unused_self)]
+    /// The next place on screen in a row with right-to-left text. At the edge
+    /// of the row it goes on in the direction of the paragraph.
+    fn cursor_beside(&self, cursor: &CCursor, right: bool) -> Option<CCursor> {
+        let at = self.layout_from_cursor(*cursor);
+        let row = self.rows.get(at.row)?;
+        if !row.is_bidi() {
+            return None;
+        }
+        let start: usize = self.rows[..at.row]
+            .iter()
+            .map(|row| row.char_count_including_newline().0)
+            .sum();
+        let len = row.glyphs.len();
+        let cursor_at = |index: usize, prefer_next_row| CCursor {
+            index: CharIndex(index),
+            prefer_next_row,
+        };
+        if let Some(column) = row.column_beside(at.column.0.min(len), right) {
+            return Some(cursor_at(start + column, column < len));
+        }
+        Some(if right != row.rtl {
+            // Onwards in the text.
+            if at.row + 1 < self.rows.len() {
+                cursor_at(start + row.char_count_including_newline().0, true)
+            } else {
+                *cursor
+            }
+        } else if 0 < at.row {
+            let before = &self.rows[at.row - 1];
+            cursor_at(start - usize::from(before.ends_with_newline), false)
+        } else {
+            *cursor
+        })
+    }
+
     pub fn cursor_left_one_character(&self, cursor: &CCursor) -> CCursor {
+        if let Some(cursor) = self.cursor_beside(cursor, false) {
+            return cursor;
+        }
         if cursor.index == CharIndex::ZERO {
             Default::default()
         } else {
@@ -1412,6 +1465,9 @@ impl Galley {
     }
 
     pub fn cursor_right_one_character(&self, cursor: &CCursor) -> CCursor {
+        if let Some(cursor) = self.cursor_beside(cursor, true) {
+            return cursor;
+        }
         CCursor {
             index: (cursor.index + 1).min(self.end().index),
             prefer_next_row: true, // default to this when navigating. It is more often useful to put cursor at the beginning of a row than at the end.

@@ -188,6 +188,12 @@ A person can click or type just before the script draws again. Each event names 
 
 ⚠️ No field hides what is typed yet. A [hidden](https://github.com/orimovo/kscript-lang/blob/main/docs/language.md#hidden-fields) value never reaches a window by itself: it is refused until you call `reveal()`, and then shown as plain text.
 
+## Arabic, Hebrew and other text from the right
+
+Write it like any text. It is drawn in reading order, Arabic letters are joined, and numbers and Latin words inside it keep their direction. A `ui.text` or a field that starts with such a letter stands at the right, unless you give `align`. The computer needs a font with those letters.
+
+⚠️ The window itself is not mirrored: rows, check boxes and sliders stay left to right. In a field, a selection over both directions can highlight the wrong part, though copying gives the right text.
+
 ## The window itself
 
 ```kscript fragment
