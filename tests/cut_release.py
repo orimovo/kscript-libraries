@@ -489,8 +489,12 @@ class Workflow(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
         jobs = matrix("companions")
         intel = [line.strip() for line in jobs.splitlines() if "platform: macos-x64" in line]
-        self.assertEqual(intel, ["- { os: macos-15-intel, platform: macos-x64, task: " + task + " }"
-                                 for task in ("build", "test")])
+        self.assertEqual(intel, ["- { os: macos-15, platform: macos-x64, task: build }",
+                                 "- { os: macos-15-intel, platform: macos-x64, task: test }"])
+        self.assertIn("runs-on: ${{ matrix.os }}", jobs)
+        self.assertIn("producers: companions (macos-15, macos-x64, build)", jobs)
+        self.assertIn("name: native-macos-x64", jobs)
+        self.assertIn("tools/check_intel.py start", jobs)
         self.assertIn("fail-fast: false", jobs)
         self.assertIn("TASK: ${{ matrix.task || 'all' }}", jobs)
         self.assertIn('run: bash tools/companions.sh "$TASK"', jobs)
@@ -922,9 +926,11 @@ class Released(unittest.TestCase):
         for name in ("desktop-intel-window", "desktop-intel-host"):
             self.assertRegex(self.jobs[name], r"[&*]cross-intel")
             self.assertIn("PLATFORM: macos-x64", self.jobs[name])
-        for body in (self.jobs["desktop-intel-window"], matrix("companions")):
-            self.assertIn("github.ref != 'refs/heads/main' && !inputs.stable_editor && !inputs.release_sha && 'macos-15'", body)
-        self.assertIn("matrix.task == 'build' && github.ref", matrix("companions"))
+        self.assertIn("runs-on: macos-15\n", self.jobs["desktop-intel-window"])
+        self.assertIn("target/window/x86_64-apple-darwin/release", self.jobs["desktop-intel-window"])
+        for body, role in ((self.jobs["desktop-intel-window"], "window"), (matrix("companions"), "companions")):
+            self.assertLess(body.index("tools/intel_target.sh"), body.index("tools/check_intel.py " + role))
+            self.assertLess(body.index("tools/check_intel.py " + role), body.index("- id: digests"))
         self.assertNotIn("Swatinem/rust-cache@", self.jobs["desktop-intel-window"])
         self.assertIn("Swatinem/rust-cache@", self.jobs["desktop-intel-tests"])
         self.assertIn("workspaces: desktop", self.jobs["desktop-intel-tests"])

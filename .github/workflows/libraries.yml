@@ -396,20 +396,20 @@ jobs:
       stable_editor: ${{ inputs.stable_editor || false }}
       release_sha: ${{ inputs.release_sha || '' }}
 
-  # Keep publishable binaries native. The Intel GUI runner always receives
-  # the same window executable as programs, including on a cross-build.
+  # Cross-build on Apple Silicon. The native Intel GUI runner receives
+  # the same window executable as programs.
   desktop-intel-window:
     outputs:
       files: ${{ steps.digests.outputs.files }}
     permissions: *native-permissions
-    runs-on: ${{ github.ref != 'refs/heads/main' && !inputs.stable_editor && !inputs.release_sha && 'macos-15' || 'macos-15-intel' }}
+    runs-on: macos-15
     timeout-minutes: 40
     env:
       RUSTUP_TOOLCHAIN: 1.95.0
       NATIVE_ROLE: window
       PLATFORM: macos-x64
       INTEL_ROLE: window
-      INTEL_TARGETS: ${{ github.ref != 'refs/heads/main' && !inputs.stable_editor && !inputs.release_sha && 'target/window/x86_64-apple-darwin/release' || 'target/window/release' }}
+      INTEL_TARGETS: target/window/x86_64-apple-darwin/release
     steps:
       - &desktop-checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -477,6 +477,7 @@ jobs:
         with:
           path: ${{ env.INTEL_TARGETS }}
           key: ${{ steps.intel-key.outputs.key }}
+      - run: python3 -I tools/check_intel.py window
       # What this job built, for the publisher to compare before it signs.
       - id: digests
         shell: bash
@@ -599,6 +600,7 @@ jobs:
         with:
           name: native-desktop-macos-x64
           path: target-artifacts
+          digest-mismatch: error
       - run: bash tools/test_windows.sh macos-x64 --prebuilt
         env: *compiler-env
 
@@ -635,7 +637,7 @@ jobs:
           producers: |
             companions (ubuntu-24.04-arm, linux-arm64, build)
             companions (macos-15, macos-arm64, build)
-            companions (macos-15-intel, macos-x64, build)
+            companions (macos-15, macos-x64, build)
             companions (windows-2022, windows-x64, build)
             companions (windows-11-arm, windows-arm64, build)
             desktop (ubuntu-24.04, linux-x64)

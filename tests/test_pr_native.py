@@ -56,7 +56,9 @@ class Native(unittest.TestCase):
                  for os_name, platform in (("ubuntu-24.04-arm", "linux-arm64"), ("macos-15", "macos-arm64"),
                                            ("macos-15-intel", "macos-x64"), ("windows-2022", "windows-x64"),
                                            ("windows-11-arm", "windows-arm64")) for role in ("build", "test")]
-        self.assertCountEqual(re.findall(r"os: ([^,]+), platform: ([^,]+), task: (\w+) }", full), pairs)
+        targets = [("macos-15" if (platform, task) == ("macos-x64", "build") else runner, platform, task)
+                   for runner, platform, task in pairs]
+        self.assertCountEqual(re.findall(r"os: ([^,]+), platform: ([^,]+), task: (\w+) }", full), targets)
         producers = [(runner, platform, role) for _, runner, platform, _, roles in groups() for role in roles]
         companions = pairs + [("ubuntu-24.04", "linux-x64", task) for task in ("build", "test")]
         windows = [(runner, platform, "window") for runner, platform, role in companions if role == "build"]
@@ -69,7 +71,41 @@ class Native(unittest.TestCase):
         self.assertIn("'linux-x64-companion-linux'", prebuild)
         self.assertIn("if: matrix.task != 'test'\n        uses: actions/upload-artifact@", full)
         self.assertIn("companions", workflow.split("\n  tag:\n")[1].split("needs:")[1].splitlines()[0])
-        self.assertIn("companions (macos-15-intel, macos-x64, build)", workflow.split("\n  programs:\n")[1])
+        self.assertIn("companions (macos-15, macos-x64, build)", workflow.split("\n  programs:\n")[1])
+
+    def test_intel_programs_reject_the_wrong_slice_and_deployment_target(self):
+        import check_intel
+
+        for fields in ("cmd LC_VERSION_MIN_MACOSX\n version 10.12",
+                       "cmd LC_BUILD_VERSION\n platform MACOS\n minos 10.12"):
+            with patch.object(check_intel, "read", side_effect=["x86_64", fields]):
+                check_intel.verify("desktop")
+            for arch, info in (("arm64", fields), ("x86_64 arm64", fields),
+                               ("x86_64", fields.replace("10.12", "11.0")), ("x86_64", "")):
+                with patch.object(check_intel, "read", side_effect=[arch, info]), self.assertRaises(ValueError):
+                    check_intel.verify("services")
+        with patch.object(check_intel, "read", side_effect=["x86_64", fields.replace("MACOS", "IOS")]), \
+                self.assertRaises(ValueError):
+            check_intel.verify("registry")
+
+    @unittest.skipIf(sys.platform == "win32", "POSIX companion stand-ins")
+    def test_intel_starts_each_companion_and_requires_both_to_pass(self):
+        import check_intel
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for tool, option in (("services", "check"), ("registry", "--help")):
+                file = root / f"kscript-{tool}-macos-x64"
+                file.write_text('#!/bin/sh\n[ -f "$(dirname "$0")/kscript-services.json" ] || exit 17\n'
+                                f'[ "$1" = "{option}" ] && [ "$FAIL" != "{tool}" ]\n')
+            env = {"RUNNER_ARCH": "X64", "RUNNER_OS": "macOS"}
+            with patch.dict(os.environ, env | {"FAIL": ""}):
+                check_intel.start(root)
+            for tool in ("services", "registry"):
+                with patch.dict(os.environ, env | {"FAIL": tool}), self.assertRaises(subprocess.CalledProcessError):
+                    check_intel.start(root)
+            with patch.dict(os.environ, env | {"RUNNER_ARCH": "ARM64"}), self.assertRaises(ValueError):
+                check_intel.start(root)
 
     def test_role_platform_flags_and_sdk_bound(self):
         with patch.object(pr_native, "read", return_value="version") as read:
