@@ -18,7 +18,7 @@ The editor indexes open files by default. With preview extension 0.4.2 and a mat
 
 The KScript installer downloads the [latest stable library release](https://github.com/orimovo/kscript-libraries/releases/latest) for developer installations. It checks the catalogue and VSIX, then tests compatibility before replacing an installation. Run the installer again to update. Use `--libraries-tag catalog/NUMBER.ATTEMPT` to pin a published release. Air-gapped installations can use the native installer's prepackaged catalogue. The production profile omits both files.
 
-The CLI supplies bounded transport and compiler data. Opening a project cannot select replacement protocol handlers. The libraries are [tested and released on their own](#tested-and-released-on-their-own). A catalogue containing a prerelease package stays off the stable channel.
+The CLI supplies bounded transport and compiler data. Opening a project cannot select replacement protocol handlers. The libraries are [tested with KScript main](#tested-with-kscript-main). A catalogue containing a prerelease package stays off the stable channel.
 
 For the 0.2.0 editor maintenance release, the manual `stable_editor` workflow option rebuilds the stable 11.1 catalogue with just the new IDE and LSP packages. It checks the resulting channel and preserves the stable HTTP adapter and web lock. The normal push workflow continues to test and publish the complete preview catalogue. The maintenance job refuses to supersede a newer stable release.
 
@@ -135,7 +135,7 @@ Push the branch and read its run:
 | --- | --- | --- |
 | [Branch tests](.github/workflows/branch.yml) | Every push to a branch without an open PR, or `gh workflow run branch.yml --ref BRANCH` | Every check on Linux. A push uses the kscript-lang branch of the same name, or main when there is none. A run by hand uses main, or the branch in `-f compiler=BRANCH` |
 | [PR checks](.github/workflows/quick.yml) | Every PR update | Release and API checks, package tests and examples on Linux with the deciding compiler |
-| [KScript libraries](.github/workflows/libraries.yml) | Queue pushes, changes to the queue policy, merge groups, main, or `gh workflow run libraries.yml --ref BRANCH` | Linux, Windows, macOS and ARM64, with the [deciding KScript](#tested-and-released-on-their-own). Only its `ci-ok` lets a PR merge |
+| [KScript libraries](.github/workflows/libraries.yml) | Queue pushes, changes to the queue policy, merge groups, main, or `gh workflow run libraries.yml --ref BRANCH` | Linux, Windows, macOS and ARM64, with the [deciding KScript](#tested-with-kscript-main). Only its `ci-ok` lets a PR merge |
 | [Other KScript](.github/workflows/other-kscript.yml) | By hand, `gh workflow run other-kscript.yml --ref BRANCH`, and changes to the queue policy. A queue push stops at its first job when the PR checks cover the commit | The jobs of Branch tests with the other KScript. Runs every test, also after one failed. Stops nothing |
 
 `gh run list --branch BRANCH` finds a run and `gh run view RUN_ID --log-failed` shows what failed. An older branch needs these files first, so merge main into it. Both runs use the lists in [tools/test_packages.sh](tools/test_packages.sh) and [tools/test_services.sh](tools/test_services.sh). Add a new check there. On branches the service list runs in six jobs. [The planner](tools/service_parts.kscript) assigns the longest checks first using [recorded seconds](tools/service_times.txt). New checks run on worker 1 until a timing is recorded. Each run names every test with its time and ends with the ten slowest. Update the timings from the service jobs to rebalance the workers. Branch tests and Other KScript build the host, catalogue and native service once for all six jobs. Each job still starts its own stores.
@@ -221,20 +221,28 @@ Install [kscript/ide](libraries/kscript-ide/README.md) with `kscript lib add ksc
 
 Add [kscript/test](libraries/kscript-test/README.md) to an application with `kscript lib add kscript/test`. Use `kscript test` for recursive discovery or `kscript test path/to/math.test.kscript` to run a single file. Each named case runs with fresh VM state.
 
-## Tested and released on their own
+## Tested with KScript main
 
-A change here needs no new KScript and no change to its `catalogue.json`.
+A change here needs no new KScript release and no change to its `catalogue.json`. It is tested with the latest [kscript-lang](https://github.com/orimovo/kscript-lang) main.
 
 | KScript | Red there | Run |
 | --- | --- | --- |
-| The newest release | Stops the change: no `ci-ok`, no version tag, no catalogue | KScript libraries |
-| kscript-lang main | Stops nothing. It goes to the compiler's owner | Other KScript |
+| kscript-lang main | Stops the change: no `ci-ok`, no version tag, no catalogue | KScript libraries |
+| The newest release | Stops nothing. It is a report | Other KScript |
 
-A change that needs something only main has, such as the second half of a language change, writes `needs-newer-kscript.txt`: one line with the newest release and the reason, for example `0.17.0 orm needs the new date type`. Then main decides and the release is only reported on. The next release ends that: the line counts no more, and the file can go.
+The catalogue records the commit that it was tested with, as `testedCompiler`.
 
-⚠️ The file covers the whole repository. While it counts, every change that is red with that release, for any reason, still gets version tags and a catalogue. No KScript fetches a newer catalogue by itself: each release names its own by tag. Before one does, a catalogue must say which KScript it passed with.
+⚠️ A catalogue can hold libraries that need more than the newest release has. A released KScript keeps the catalogue that its own release names, so it changes nothing by itself. A newer catalogue or library, taken by hand, can fail with that release:
 
-[tools/compilers.py](tools/compilers.py) makes the choice, once for each run. It also refuses a `kscript` range that would drop a published package from the catalogue.
+| The change needs a newer KScript for | With the newest release |
+| --- | --- |
+| The `http`, `io`, `net`, `process`, `redis` or `service` adapter | Setup refuses the whole catalogue: `KS_CATALOG_INCOMPATIBLE` |
+| Another reviewed adapter | The application does not check or lock |
+| New syntax or a new function | The application does not check or lock |
+
+The next KScript release ends that.
+
+[tools/compilers.py](tools/compilers.py) resolves both compilers, once for each run. It also refuses a `kscript` range that would drop a published package from the catalogue, which is built for the newest release.
 
 ## Versioned packages
 

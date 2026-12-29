@@ -2,7 +2,7 @@ name: Branch tests
 # The quick answer while working: every check that runs on Linux, and windows on
 # three systems, for each push to a branch that has no pull request yet. It gates
 # nothing. libraries.yml does that, and also tests the rest on Windows, macOS,
-# ARM64 and released compilers:
+# ARM64:
 #   gh workflow run libraries.yml --ref BRANCH
 on:
   # other-kscript.yml runs these jobs for a pull request and for main.

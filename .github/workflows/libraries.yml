@@ -64,11 +64,10 @@ jobs:
           # version tags: a published library never drops out of the catalogue.
           fetch-depth: 0
           persist-credentials: false
-      # The newest release of KScript decides, or main while
-      # needs-newer-kscript.txt names that release. Resolved once, so that every
-      # job in this run builds and filters against the same commit. Jobs build it
-      # from source: a released program would read the catalogue beside it in
-      # place of the one under test. other-kscript.yml tests the other side.
+      # The latest kscript-lang main decides. Resolved once, so that every job in
+      # this run builds and tests against the same commit. Jobs build it from
+      # source: a released program would read the catalogue beside it in place of
+      # the one under test. other-kscript.yml reports on the newest release.
       - id: compiler
         env:
           GH_TOKEN: ${{ github.token }}
@@ -132,8 +131,9 @@ jobs:
         if: ${{ !inputs.stable_editor }}
         env:
           COMPILER_VERSION: ${{ needs.discover.outputs.version }}
+          TESTED_COMPILER: ${{ needs.discover.outputs.compiler }}
         run: |
-          channel=$(python3 -B tools/catalog.py --editor target/builds/library-ide/kscript-ide.vsix --builds target/builds --tag "catalog/$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" --compiler "$COMPILER_VERSION" --output target/catalog)
+          channel=$(python3 -B tools/catalog.py --editor target/builds/library-ide/kscript-ide.vsix --builds target/builds --tag "catalog/$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" --compiler "$COMPILER_VERSION" --tested-compiler "$TESTED_COMPILER" --output target/catalog)
           echo "channel=$channel" >> "$GITHUB_OUTPUT"
       # What goes on to `programs`, which compares it.
       - id: digests
@@ -778,7 +778,7 @@ jobs:
       - run: python3 -B tools/images.py --check
       - run: python3 -B tools/releases.py
 
-  # The released compiler runs scaled deadlines alongside the virtual boundary checks.
+  # The compiler of this run runs scaled deadlines alongside the virtual boundary checks.
   service-relay:
     needs: discover
     permissions: *test-host-permissions
