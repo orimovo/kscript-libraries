@@ -459,6 +459,26 @@ else:
         self.assertNotEqual(self.run_list("python3 -B tests/other.py", "fast"), (0, ["tests/other.py"]))
 
 
+class MissingRuntime(unittest.TestCase):
+    def test_only_the_missing_target_is_offline_and_its_error_must_match(self):
+        from unittest.mock import patch
+        import app_program
+
+        kept = {"cwd": ROOT, "env": {"KSCRIPT_HOME": "home"}}
+        command = ["kscript", "build", "--app"]
+        diagnostic = {"code": "KS_APP", "message": "There is no KScript runtime for amiga here"}
+        with patch.object(app_program, "run") as run:
+            run.return_value = (3, json.dumps({"diagnostics": [diagnostic]}), "")
+            app_program.missing_runtime(kept, command, "parts")
+            run.assert_called_once_with([*command, "--parts", "parts", "--target", "amiga"],
+                                        cwd=ROOT, env={"KSCRIPT_HOME": "home", "KSCRIPT_NO_DOWNLOADS": "1"})
+            self.assertEqual(kept["env"], {"KSCRIPT_HOME": "home"})
+            for change in ({"code": "KS_IO"}, {"message": "Broken manifest"}):
+                run.return_value = (3, json.dumps({"diagnostics": [diagnostic | change]}), "")
+                with self.assertRaises(AssertionError):
+                    app_program.missing_runtime(kept, command, "parts")
+
+
 @unittest.skipIf(sys.platform == "win32", "The stand-ins are shell scripts")
 class Windows(unittest.TestCase):
     """tools/test_windows.sh with stand-ins for cargo and python."""
