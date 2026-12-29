@@ -877,8 +877,9 @@ jobs:
           python3 -B examples/relay/check.py toolchain/target/release/kscript target/native/kscript-services-linux-x64
 
   service-shards:
-    # Prepare Redis on the fourteen workers while the companion finishes.
-    needs: [discover, host]
+    # Prepare Redis alongside both producers. Scurry still waits for the
+    # exact compiler host, native service and catalogue from this run.
+    needs: discover
     permissions:
       actions: read
       contents: read
