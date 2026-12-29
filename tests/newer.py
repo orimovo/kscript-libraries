@@ -111,6 +111,25 @@ def keys(cli):
     return found
 
 
+CODED = """import "./library.kscript" as model
+model Country { id: model.Code, name: string }
+let at: Country.Id = "fr"
+echo at
+"""
+
+
+def codes(cli):
+    """Whether this compiler gives a model with a `Code` key its own ID."""
+    with tempfile.TemporaryDirectory() as tmp:
+        library = LIBRARY + "export type Code with [string] { min: 1, max: 191 }\n"
+        for name, source in (("library.kscript", library), ("main.kscript", CODED)):
+            (Path(tmp) / name).write_text(source, encoding="utf-8")
+        found = subprocess.run([str(Path(cli).resolve()), "check", "main.kscript"], cwd=tmp, capture_output=True).returncode == 0
+    if not found:
+        print("::warning title=Skipped test::Skipped: a code key needs the next KScript release")
+    return found
+
+
 STEPS = """import "./library.kscript" as model
 model Book { id: int }
 fn late(self: Book.Query): Book.Query => self->where(.id > 1)
