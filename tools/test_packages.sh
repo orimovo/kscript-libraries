@@ -30,13 +30,33 @@ checks() {
   for script in "$@"; do "$runner" -B "$script" "$cli" || return $?; done
 }
 
+editor_and_examples() {
+  "$runner" -B tests/ide/grammar.py "$cli" || return $?
+  "$runner" -B tests/ide/check.py "$cli" --editor || return $?
+  "$runner" -B tests/test_list.py || return $?
+  "$runner" -B tests/test_library_examples.py || return $?
+  "$runner" -B tests/library_examples.py "$cli"
+}
+
+overlap_examples=false
 if [[ -z "${ECOSYSTEM_OUTPUT:-}${KSCRIPT_TEST_PART:-}" ]]; then
   # Four independent groups on one runner. Each has its own temporary
   # projects, config and loopback ports. The native build in failure_log
   # takes about as long as all the other sites and basic checks together.
   web_checks() { list_packages "$cli" "${sites[@]}" "${basic[@]}"; }
-  transfers() { checks "$reload" "$static" "${answers[@]}"; }
-  local_files() { checks "${folders[@]}" "${documents[@]}" "${manuals[@]}"; }
+  if [[ "$RUNNER_OS" == Linux && -z "${KSCRIPT_SERVICE_LIST:-}${KSCRIPT_SERVICE_SELECTION:-}" ]]; then
+    overlap_examples=true
+    # On Linux the transfers finish well before the document tests. Run
+    # the manuals and isolated example projects in that same group.
+    transfers() {
+      checks "$reload" "$static" "${answers[@]}" "${manuals[@]}" || return $?
+      editor_and_examples
+    }
+    local_files() { checks "${folders[@]}" "${documents[@]}"; }
+  else
+    transfers() { checks "$reload" "$static" "${answers[@]}"; }
+    local_files() { checks "${folders[@]}" "${documents[@]}" "${manuals[@]}"; }
+  fi
   file_checks() { list_together transfers local_files; }
   list_together web_checks file_checks
 else
@@ -48,9 +68,5 @@ else
   list_packages "$cli" "${documents[@]}"
   list_packages "$cli" "${manuals[@]}"
 fi
-"$runner" -B tests/ide/grammar.py "$cli"
-"$runner" -B tests/ide/check.py "$cli" --editor
-"$runner" -B tests/test_list.py
-"$runner" -B tests/test_library_examples.py
-"$runner" -B tests/library_examples.py "$cli"
+if [[ "$overlap_examples" == false ]]; then editor_and_examples; fi
 list_slowest
