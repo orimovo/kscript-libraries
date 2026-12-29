@@ -76,7 +76,7 @@ jobs:
           fi
       - id: native
         if: steps.native-key.outputs.key != ''
-        uses: orimovo/scurry@9e1c2862bc0db7e69091be9f5dbde11504c6bd0a # v0.3.0-beta.11
+        uses: orimovo/scurry@cad158ecf17882cbeb1d6317bec6bf77b60ed153 # v0.3.0-beta.12
         with:
           role: preflight
           preflight: restore
@@ -191,7 +191,7 @@ jobs:
           fi
       - id: reuse
         if: steps.compiler-key.outputs.key != ''
-        uses: orimovo/scurry@9e1c2862bc0db7e69091be9f5dbde11504c6bd0a # v0.3.0-beta.11
+        uses: orimovo/scurry@cad158ecf17882cbeb1d6317bec6bf77b60ed153 # v0.3.0-beta.12
         with:
           role: preflight
           preflight: restore
@@ -225,7 +225,7 @@ jobs:
         run: bash tools/test_windows.sh "$PLATFORM" --build-only
         shell: bash
         env: *compiler-env
-      - uses: orimovo/scurry/wait-artifacts@9e1c2862bc0db7e69091be9f5dbde11504c6bd0a # v0.3.0-beta.11
+      - uses: orimovo/scurry/wait-artifacts@cad158ecf17882cbeb1d6317bec6bf77b60ed153 # v0.3.0-beta.12
         with:
           timeout: 1800
           names: native-desktop-${{ env.PLATFORM }}
