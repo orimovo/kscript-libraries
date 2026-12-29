@@ -1,0 +1,32 @@
+import "kscript/sql" as sql
+import "kscript/orm" as orm
+import "kscript/migration" as migration
+import "kscript/database" as database
+
+// `/` in a condition: a float for two whole numbers, and no value for a
+// divisor of zero.
+orm Book { id: orm.Id, title: string, pages: int, price: float? = null }
+
+let plan = [database.tables([Book])]
+assert(database.migrate(plan) == 1)
+Book->create(title: "Sea", pages: 10, price: 2.5)
+Book->create(title: "Sky", pages: 25)
+Book->create(title: "Sun", pages: 30, price: 0.0)
+
+fn ids(books: list<Book>): list => books->map(fn(book) => book.id)->sortBy(fn(id) => id)
+assert(ids(Book->where(.pages / 4 == 2.5)->rows(10)) == [1])
+assert(ids(Book->where(.pages / .id >= 10.0)->rows(10)) == [1, 2, 3])
+assert(ids(Book->where((.pages / .id) * 2.0 > 21.0)->rows(10)) == [2])
+// A side with no value passes no test, and so it does pass its opposite.
+assert(ids(Book->where(.pages / (.id - 1) > 0.0)->rows(10)) == [2, 3])
+assert(ids(Book->where(not (.pages / (.id - 1) > 0.0))->rows(10)) == [1])
+assert(ids(Book->where(.pages / .price > 1.0)->rows(10)) == [1])
+// A value of the program divides too, with decimals, as zero or past 32 bits.
+assert(ids(Book->where(.price / 2.5 >= 1.0)->rows(10)) == [1])
+assert(ids(Book->where(.pages / 2.5 > 9.0)->rows(10)) == [2, 3])
+assert(ids(Book->where(.price / 2 > 1.0)->rows(10)) == [1])
+let nothing = 0.0
+assert(ids(Book->where(.pages / nothing > 0.0)->rows(10)) == [])
+assert(ids(Book->where(.pages / 3000000000 < 1.0)->rows(10)) == [1, 2, 3])
+assert(sql.rollback(migration.plan(plan, sql.dialect())).ok)
+echo "storage passed"

@@ -221,6 +221,27 @@ fn covers(granted: &str, asked: &[&str]) -> bool {
 }
 
 impl Settings {
+    /// A line for each key file that others may read, naming the setting and
+    /// never the content. Only Windows: elsewhere such a file is refused.
+    pub(crate) fn exposed_keys(&self) -> Vec<String> {
+        #[cfg(windows)]
+        {
+            let files = [
+                ("keyFile", Some(&self.key_file)),
+                ("previousKeyFile", self.previous_key_file.as_ref()),
+            ];
+            files
+                .into_iter()
+                .filter(|(_, file)| file.is_some_and(|f| crate::acl::shared(f) == Some(true)))
+                .map(|(name, _)| {
+                    format!("oidcProvider.{name} can be read by others than its owner, SYSTEM and Administrators.")
+                })
+                .collect()
+        }
+        #[cfg(not(windows))]
+        Vec::new()
+    }
+
     fn checked(&self) -> bool {
         let text = |s: &str, max: usize| !s.is_empty() && s.len() <= max;
         let plain =

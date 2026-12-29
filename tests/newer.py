@@ -75,6 +75,23 @@ def works(cli):
     return found
 
 
+DIVIDED = """import "./library.kscript" as model
+model Book { id: int, pages: int }
+echo Book->where(.pages / 2 > 1.0).table
+"""
+
+
+def divides(cli):
+    """Whether a condition of this compiler may divide."""
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, source in (("library.kscript", LIBRARY), ("main.kscript", DIVIDED)):
+            (Path(tmp) / name).write_text(source, encoding="utf-8")
+        found = subprocess.run([str(Path(cli).resolve()), "check", "main.kscript"], cwd=tmp, capture_output=True).returncode == 0
+    if not found:
+        print("::warning title=Skipped test::Skipped: division in a condition needs the next KScript release")
+    return found
+
+
 KEYED = """import "./library.kscript" as model
 model Country { id: model.Uuid, name: string }
 let at: Country.Id = "7f2c0b54-6a0e-4a3b-9a1e-0d3c5b6a7f10"
@@ -91,6 +108,25 @@ def keys(cli):
         found = subprocess.run([str(Path(cli).resolve()), "check", "main.kscript"], cwd=tmp, capture_output=True).returncode == 0
     if not found:
         print("::warning title=Skipped test::Skipped: a uuid key needs the next KScript release")
+    return found
+
+
+CODED = """import "./library.kscript" as model
+model Country { id: model.Code, name: string }
+let at: Country.Id = "fr"
+echo at
+"""
+
+
+def codes(cli):
+    """Whether this compiler gives a model with a `Code` key its own ID."""
+    with tempfile.TemporaryDirectory() as tmp:
+        library = LIBRARY + "export type Code with [string] { min: 1, max: 191 }\n"
+        for name, source in (("library.kscript", library), ("main.kscript", CODED)):
+            (Path(tmp) / name).write_text(source, encoding="utf-8")
+        found = subprocess.run([str(Path(cli).resolve()), "check", "main.kscript"], cwd=tmp, capture_output=True).returncode == 0
+    if not found:
+        print("::warning title=Skipped test::Skipped: a code key needs the next KScript release")
     return found
 
 
