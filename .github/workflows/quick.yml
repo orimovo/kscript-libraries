@@ -24,6 +24,7 @@ jobs:
       - run: python3 -B tests/test_upload_cleanup.py
       - run: python3 -B tests/test_pr_host.py
       - run: python3 -B tests/test_pr_native.py
+      - run: python3 -B tests/test_signed_in.py
       - run: python3 -B tests/test_signed_source.py
       - run: python3 -B tests/test_signed_native.py
       - run: python3 -B examples/relay/test_clock.py
