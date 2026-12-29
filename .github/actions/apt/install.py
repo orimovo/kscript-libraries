@@ -25,7 +25,7 @@ def restore(cache, name, metadata):
                    stdout=subprocess.DEVNULL, check=True)
 
 
-def download(package, cache):
+def download(package, cache, *, probe=False):
     args = ["apt-get", "install", "--download-only", "--no-install-recommends", "-y", package]
     plan = subprocess.check_output([*args, "--print-uris"], text=True)
     names = re.findall(r"^'[^']+' ([a-z0-9+.-]+_[^/\s_]+_[a-z0-9-]+\.deb) ", plan, re.M)
@@ -35,7 +35,10 @@ def download(package, cache):
             spec = pkg if arch == "all" else f"{pkg}:{arch}"
             metadata = subprocess.check_output(["apt-cache", "show", f"{spec}={version}"], text=True)
             restore(cache, name, metadata)
-    subprocess.run(["sudo", *args], check=True)
+    # The hosted index can point at a retired package. Bound only this
+    # speculative download, never the refresh, retry or actual installation.
+    limit = ["timeout", "--kill-after=5s", "30s"] if probe else []
+    subprocess.run(["sudo", *limit, *args], check=True)
     cache.mkdir(exist_ok=True)
     for name in names:
         source = ARCHIVES / name
@@ -50,7 +53,7 @@ def install(package):
     cache = Path(os.environ["RUNNER_TEMP"]) / ("apt-" + package)
     try:
         # Prefer the authenticated indexes shipped with the hosted image.
-        download(package, cache)
+        download(package, cache, probe=True)
     except (OSError, subprocess.CalledProcessError):
         # Missing or stale indexes. Only refresh Ubuntu on hosted Noble.
         sources = Path("/etc/apt/sources.list.d/ubuntu.sources")

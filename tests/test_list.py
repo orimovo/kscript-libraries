@@ -43,6 +43,23 @@ class Schedule(unittest.TestCase):
             self.assertEqual(len(set(tools)), len(tools))
             self.assertTrue(all(t.name == "docker" and t.is_file() for t in tools))
 
+    def test_stalled_apt_download_refreshes_indexes_before_install(self):
+        import runpy
+        from unittest.mock import patch
+
+        install = runpy.run_path(str(ROOT / ".github/actions/apt/install.py"))["install"]
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, RUNNER_TEMP=tmp), \
+                patch("subprocess.check_output", return_value=""), patch("subprocess.run") as run:
+            run.side_effect = [subprocess.CalledProcessError(124, "timeout"), None, None, None]
+            install("valgrind")
+        probe, refresh, retry, install_cmd = [call.args[0] for call in run.call_args_list]
+        self.assertEqual(probe[:5], ["sudo", "timeout", "--kill-after=5s", "30s", "apt-get"])
+        self.assertIn("--download-only", probe)
+        self.assertIn("update", refresh)
+        self.assertEqual(retry, ["sudo", *probe[4:]])
+        self.assertEqual(install_cmd, ["sudo", "apt-get", "install", "-y", "--no-install-recommends", "valgrind"])
+        self.assertTrue(all(call.kwargs["check"] for call in run.call_args_list))
+
     def test_service_runners_leave_redis_port_free(self):
         action = (HELPER.parents[1] / ".github/actions/apt/action.yml").read_text()
         self.assertIn("sudo systemctl stop redis-server", action)
