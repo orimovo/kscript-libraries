@@ -86,6 +86,16 @@ class Schedule(unittest.TestCase):
         self.assertCountEqual(windows, expected)
         self.assertEqual(log.count("pass  "), len(expected))
 
+    def test_windows_timings_spread_the_slow_serial_file_checks(self):
+        times = json.loads((ROOT / ".scurry/windows.json").read_text())
+        groups = plan(times, times)
+        # The native build already occupies a worker. The other three workers
+        # previously put all five of these sequential file checks on one.
+        self.assertIn(["tests/failure_log.py"], groups)
+        slow = {"tests/process_run.py", "tests/documents.py", "tests/live.py",
+                "tests/docs.py", "tests/office.py"}
+        self.assertEqual(sum(bool(slow.intersection(group)) for group in groups), 3)
+
     def test_windows_workers_run_the_complete_list_once(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
