@@ -14,12 +14,18 @@ use crate::{
 };
 use reqwest::Url;
 use serde_json::{Value, json};
-use std::{net::IpAddr, sync::Arc, time::Duration};
+use std::{
+    net::IpAddr,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 const PURGED: &str = "https://schemas.openid.net/secevent/risc/event-type/account-purged";
 /// The most that one call of an app may take, and the most that it may answer.
 const WAIT: Duration = Duration::from_millis(1500);
 const ANSWER: usize = 64 * 1024;
+/// All the questions of one deletion together. Past it, the answer is no.
+const ASKING: Duration = Duration::from_secs(5);
 /// A minute, then twice as long each time up to a day: the last try comes more
 /// than seven days after the first.
 const TRIES: i64 = 18;
@@ -307,6 +313,7 @@ pub(crate) fn unsubscribed(
     wire: Wire,
 ) -> Result<(), &'static str> {
     let user = accounts::signed_in(db, secret)?;
+    let started = Instant::now();
     for (client, ..) in grants_of(db, user)? {
         let Some(uri) = apps
             .iter()
@@ -320,6 +327,9 @@ pub(crate) fn unsubscribed(
                 row.get(0)
             })
             .map_err(|_| "storage")?;
+        if started.elapsed() >= ASKING {
+            return Err("unavailable");
+        }
         let at = now(db)?;
         let mut claims = claims(wire.issuer, &client, &subject, at)?;
         claims["exp"] = json!(at + 120);

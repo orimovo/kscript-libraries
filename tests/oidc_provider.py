@@ -49,6 +49,12 @@ fn token(request: http.Request): web.Response {
     return routes.text(answer.body, answer.status)
 }
 
+fn close(request: http.Request): web.Response {
+    let done = auth.closeAccount(request, request.body->replace("csrf=", ""))
+    let response = routes.text("{done.outcome}")
+    return done.setCookie == "" ? response : response->withSession(done.setCookie)
+}
+
 fn logout(request: http.Request): web.Response {
     let done = provider.signOut(request)
     if done.page != "" { return routes.html(done.page) }
@@ -70,6 +76,7 @@ fn disconnect(request: http.Request): web.Response {
 routes {
     get("/apps", connected)
     post("/apps", disconnect)
+    post("/close", close)
     get("/oidc/logout", logout)
     post("/oidc/logout", logout)
     get("/.well-known/openid-configuration", discovery)
@@ -167,7 +174,8 @@ def exercise(cli, service, root):
     provider_service = configure(service, root / "provider", {"identity": str(store), "oidcProvider": {
         "issuer": issuer, "keyFile": str(private / "signing.pem"), "clients": [{
             "id": "site", "name": "The site", "secretHash": hashlib.sha256(SECRET.encode()).hexdigest(),
-            "redirectUris": [SITE + "/auth/callback"], "postLogoutRedirectUris": [SITE + "/"]}]}})
+            "redirectUris": [SITE + "/auth/callback"], "postLogoutRedirectUris": [SITE + "/"],
+            "subscriptionsUri": "https://apps.invalid/subscriptions"}]}})
     site_service = configure(service, root / "relying", {"identity": str(root / "site.sqlite"), "oidc": {
         "issuer": issuer, "clientId": "site", "clientSecret": SECRET, "redirectUri": SITE + "/auth/callback"}})
     for exe in (provider_service, site_service):
@@ -217,6 +225,10 @@ def exercise(cli, service, root):
         fields = dict(re.findall(r'name="(request|csrf)" value="([^"]+)"', request(at, host, ask, signed)[0]))
         assert fields, "consent is asked again"
         request(at, host, "/oidc/authorize", signed, {**fields, "allow": "allow"}, **post)
+        # The site cannot be asked about its subscriptions, so the account stays.
+        kept = request(at, host, "/close", signed, {"csrf": proof_}, **post)[0]
+        assert kept == "unavailable", kept
+        assert request(at, host, ask, signed)[0].startswith(SITE + "/auth/callback?")
         # A link only asks. The session stays until its form is posted with its token.
         leave = "/oidc/logout?" + urlencode({"client_id": "site", "post_logout_redirect_uri": SITE + "/",
                                              "state": "bye"})

@@ -650,6 +650,17 @@ impl Identity {
         })
     }
 
+    /// The proof that a deletion asks for, before anything is done for it. It
+    /// is counted as an attempt, and given back when it holds.
+    pub(crate) fn proves(&mut self, secret: &str, password: &str) -> Result<(), &'static str> {
+        let who = self.confirm(secret, password)?;
+        self.change(|tx| {
+            who.check(tx, secret)?;
+            Ok((vec![], vec![]))
+        })
+        .map(drop)
+    }
+
     pub(super) fn update_own(&mut self, secret: &str, fields: &[String]) -> Reply {
         self.change(|tx| {
             let user = signed_in(tx, secret)?;

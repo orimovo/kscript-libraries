@@ -284,6 +284,17 @@ pub(crate) fn disconnect(db: &Db, user: i64, client: &str) -> Result<(), &'stati
     Ok(())
 }
 
+/// The session's form token and the password, as the deletion itself asks.
+pub(crate) fn before_deletion(
+    identity: &mut crate::identity::Identity,
+    secret: &str,
+    proof: &str,
+    password: Option<&String>,
+) -> Result<(), &'static str> {
+    crate::identity::proof(secret, proof)?;
+    identity.proves(secret, password.map_or("", String::as_str))
+}
+
 /// The applications an account let in: the client, its scopes and since when.
 pub(crate) fn grants_of(db: &Db, user: i64) -> Result<Vec<(String, String, i64)>, &'static str> {
     let rows = db

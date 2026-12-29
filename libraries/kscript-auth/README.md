@@ -165,6 +165,7 @@ The [account example](../../examples/browser-auth/README.md) includes sign-up, l
 | `createToken`, `revokeToken` | See [tokens for programs](#tokens-for-programs) | The token, or true. |
 | `update` | `name, facts` | True. What is left out stays, and `facts` replaces all of them. |
 | `deleteAccount` | `password` | Clearing cookie. Deletes the account, its sessions, codes and unsent mail. |
+| `closeAccount` | `password` | As `deleteAccount`, with an `outcome` that says why it was refused: `subscribed` or `unavailable` when an application of a [sign-in provider](../kscript-oidc-provider/README.md) holds it back. |
 | `changePassword` | `current, password` | Clearing cookie after checking the signed-in user's current password. |
 | `requestRecovery` | `address` | Same true result for known, unknown and throttled addresses. Guest only. |
 | `resetPassword` | `code, password` | Clearing cookie. Consumes the recovery code and guest session. |

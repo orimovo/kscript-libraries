@@ -708,7 +708,9 @@ impl Services {
                 if let (Some(idp), [op, secret, proof, ..]) = (&self.idp, args)
                     && op == "auth.deleteAccount"
                 {
-                    let identity = self.identity.as_ref().ok_or("denied")?;
+                    let identity = self.identity.as_mut().ok_or("denied")?;
+                    // Who asks is proved first, so a wrong password calls no app.
+                    idp::before_deletion(identity, secret, proof, args.get(3))?;
                     idp.may_delete(identity.connection(), secret, proof)?;
                 }
                 self.identity.as_mut().ok_or("denied")?.call(args)

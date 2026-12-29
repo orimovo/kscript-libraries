@@ -333,3 +333,19 @@ fn an_active_subscription_or_no_answer_refuses_a_deletion() {
     disconnect(&store.db, ann_id, "shop").unwrap();
     assert_eq!(unsubscribed(&store.db, &ann, &apps, wire(&silent)), Ok(()));
 }
+
+#[test]
+fn a_wrong_password_is_refused_before_any_app_is_asked() {
+    let mut store = Store::new();
+    let (ann, proof, _) = store.person("ann@example.test");
+    store
+        .db
+        .execute("UPDATE browsers SET auth_at=1, passkey_at=NULL", [""; 0])
+        .unwrap();
+    let wrong = "not the passphrase at all".to_owned();
+    let ask = crate::idp::before_deletion(&mut store.identity, &ann, &proof, Some(&wrong));
+    assert_eq!(ask, Err("credentials"));
+    let right = "fixture passphrase only".to_owned();
+    let ask = crate::idp::before_deletion(&mut store.identity, &ann, &proof, Some(&right));
+    assert_eq!(ask, Ok(()));
+}
