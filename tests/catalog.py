@@ -240,6 +240,15 @@ class Catalog(unittest.TestCase):
         self.assertEqual(json.loads(assets[CATALOG]), dict(
             schemaVersion=1, ideSha256=sha256(assets[EDITOR]).hexdigest(), files=files))
 
+    def test_the_tested_compiler_is_recorded_only_as_a_full_commit(self):
+        self.assertEqual(self.cli("--tested-compiler", "a" * 40).returncode, 0)
+        self.assertEqual(json.loads((self.output / CATALOG).read_bytes())["testedCompiler"], "a" * 40)
+        for bad in ("", "main", "a" * 39, "A" * 40, "a" * 40 + "\n"):
+            self.output = self.root / "refused"
+            with self.subTest(bad=bad):
+                self.assertNotEqual(self.cli("--tested-compiler", bad).returncode, 0)
+                self.assertFalse(self.output.exists())
+
     def test_every_tagged_package_version_is_listed_for_lib_update(self):
         def git(*args):
             subprocess.run(["git", "-C", self.root, "-c", "user.name=t", "-c", "user.email=t@example.invalid",

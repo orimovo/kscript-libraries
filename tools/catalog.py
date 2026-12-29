@@ -139,7 +139,7 @@ def channel(versions):
     return "stable"
 
 
-def build(editor, output, libraries=LIBRARIES, builds=None, tag=None, compiler=None):
+def build(editor, output, libraries=LIBRARIES, builds=None, tag=None, compiler=None, tested=None):
     def starter(name):
         moved = f"_starter/{name}"
         return moved if name in MOVED and (libraries / moved).is_file() else name
@@ -217,6 +217,11 @@ def build(editor, output, libraries=LIBRARIES, builds=None, tag=None, compiler=N
 
     digest = sha256(vsix).hexdigest()
     catalog = dict(schemaVersion=1, ideSha256=digest, files=files)
+    if tested is not None:
+        # The commit of kscript-lang that the libraries are tested with.
+        if not re.fullmatch(r"[0-9a-f]{40}", tested):
+            raise ValueError("Expected the full commit of the tested compiler")
+        catalog["testedCompiler"] = tested
     assets = {}
     if builds is not None:
         if not tag or not re.fullmatch(r"catalog/[1-9][0-9]*[.][1-9][0-9]*", tag):
@@ -252,5 +257,7 @@ if __name__ == "__main__":
     parser.add_argument("--builds", type=Path)
     parser.add_argument("--tag")
     parser.add_argument("--compiler", help="KScript version the catalogue ships with")
+    parser.add_argument("--tested-compiler", help="Full kscript-lang commit that this run tests with")
     args = parser.parse_args()
-    print(build(args.editor, args.output, builds=args.builds, tag=args.tag, compiler=args.compiler))
+    print(build(args.editor, args.output, builds=args.builds, tag=args.tag, compiler=args.compiler,
+                tested=args.tested_compiler))

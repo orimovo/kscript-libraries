@@ -1,4 +1,4 @@
-"""The KScript that decides a release and the one that is only reported on. Offline: no GitHub."""
+"""The KScript that decides a catalogue and the one that is only reported on. Offline: no GitHub."""
 import json
 import os
 from pathlib import Path
@@ -8,6 +8,8 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -35,6 +37,9 @@ class Choice(unittest.TestCase):
             self.assertEqual(json.loads(compilers.gh("api", "compare"))["message"], "⚠️")
 
     def ask(self, *args):
+        if args[:1] == ("api",) and "/compare/" in args[1]:
+            # No commit that a test invents is on main.
+            return json.dumps({"status": "diverged"})
         if args[:2] == ("release", "list"):
             self.assertIn("--exclude-drafts", args)
             return "\n".join(self.releases)
@@ -43,23 +48,20 @@ class Choice(unittest.TestCase):
     def resolve(self, side, asked="", tags=()):
         return compilers.resolve(side, asked, self.root, list(tags), self.ask)
 
-    def waits_for_more_than(self, line):
-        (self.root / compilers.MARKER).write_text(line + "\n")
-
     def package(self, slug, **extra):
         folder = self.root / f"libraries/kscript-{slug}"
         folder.mkdir()
         (folder / "kscript.json").write_text(json.dumps(
             dict(name=f"kscript/{slug}", kind="library", version="1.0.0", **extra)))
 
-    def test_the_newest_release_decides_and_main_is_reported(self):
-        self.assertEqual(self.resolve("gate"), dict(sha="1" * 40, version="0.17.0", ref="tags/v0.17.0"))
-        self.assertEqual(self.resolve("other"), dict(sha="2" * 40, version="0.17.0", ref="heads/main"))
+    def test_main_decides_and_the_newest_release_is_reported(self):
+        self.assertEqual(self.resolve("gate"), dict(sha="2" * 40, version="0.17.0", ref="heads/main"))
+        self.assertEqual(self.resolve("other"), dict(sha="1" * 40, version="0.17.0", ref="tags/v0.17.0"))
 
     def test_newest_is_by_version_and_only_a_plain_version_is_a_release(self):
         self.assertEqual(compilers.newest(["v0.9.0", "v0.10.0", "v0.11.0-rc.1", "catalog/99.1"]), "0.10.0")
 
-    def test_no_release_is_an_error_and_never_main(self):
+    def test_no_release_is_an_error_on_both_sides(self):
         self.releases = []
         for side in ("gate", "other"):
             with self.assertRaises(ValueError):
@@ -69,28 +71,36 @@ class Choice(unittest.TestCase):
         with self.assertRaises(ValueError):
             compilers.resolve("gate", "", self.root, [], lambda *args: "v1.0.0")
 
-    def test_a_library_that_needs_newer_than_the_release_lets_main_decide(self):
-        self.waits_for_more_than("0.17.0 orm needs the new date type")
-        self.assertEqual(self.resolve("gate")["ref"], "heads/main")
-        self.assertEqual(self.resolve("other")["ref"], "tags/v0.17.0")
+    def test_a_marker_left_in_a_tree_changes_nothing(self):
+        for text in ("0.17.0 orm needs the new date type", "soon why", ""):
+            (self.root / "needs-newer-kscript.txt").write_text(text)
+            with self.subTest(text):
+                self.assertEqual(self.resolve("gate")["ref"], "heads/main")
+                self.assertEqual(self.resolve("other")["ref"], "tags/v0.17.0")
 
-    def test_the_line_counts_no_more_after_the_next_release(self):
-        self.waits_for_more_than("0.17.0 orm needs the new date type")
+    def test_the_next_release_moves_the_report_and_not_the_deciding_commit(self):
         self.releases.append("v0.18.0")
-        self.assertEqual(self.resolve("gate")["ref"], "tags/v0.18.0")
+        self.assertEqual(self.resolve("gate"), dict(sha="2" * 40, version="0.18.0", ref="heads/main"))
+        self.assertEqual(self.resolve("other"), dict(sha="3" * 40, version="0.18.0", ref="tags/v0.18.0"))
 
-    def test_the_line_needs_a_release_and_a_reason(self):
-        for text in ("0.17.0", "0.18.0 why", "0.17 why", "soon why", "", "0.17.0\nwhy", "0.17.0 why\n0.17.0 more"):
-            self.waits_for_more_than(text)
-            with self.subTest(text), self.assertRaises(ValueError):
-                self.resolve("gate")
+    def test_an_unreachable_main_is_refused_and_never_replaced_by_the_release(self):
+        def unreachable(*args):
+            if args[0] == "api" and args[1].endswith("/commits/heads/main"):
+                raise subprocess.CalledProcessError(1, "gh")
+            return self.ask(*args)
+
+        with self.assertRaises(subprocess.CalledProcessError):
+            compilers.resolve("gate", "", self.root, [], unreachable)
+        # A worker does not take the release's commit instead.
+        with self.assertRaises(subprocess.CalledProcessError):
+            compilers.verify_pin(SHA["tags/v0.17.0"], "refs/heads/main", "push", {}, self.root, unreachable)
 
     def test_a_branch_asked_for_replaces_the_commit_that_is_tested(self):
         SHA["feat/x"] = "4" * 40
         self.addCleanup(SHA.pop, "feat/x")
         self.assertEqual(self.resolve("gate", "feat/x")["sha"], "4" * 40)
 
-    def verify(self, pin, inputs=None, ref="refs/heads/main", compare=None):
+    def verify(self, pin, inputs=None, ref="refs/heads/main", compare={"status": "diverged"}):
         def ask(*args):
             if args[:1] == ("api",) and "/compare/" in args[1]:
                 self.assertEqual(args[1], f"repos/orimovo/kscript-lang/compare/{pin}...{SHA['heads/main']}?per_page=1")
@@ -111,20 +121,20 @@ class Choice(unittest.TestCase):
             pin.write_bytes(data)
             with self.assertRaises(ValueError):
                 compilers.read_pin(self.root)
-        pin.write_bytes(b"1" * 40)
-        self.assertEqual(self.verify(compilers.read_pin(self.root)), "1" * 40)
+        pin.write_bytes(b"2" * 40)
+        self.assertEqual(self.verify(compilers.read_pin(self.root)), "2" * 40)
         (folder / "extra").touch()
         with self.assertRaises(ValueError):
             compilers.read_pin(self.root)
 
-    def checkout(self, sha="1" * 40, host_sha=None):
+    def checkout(self, sha="2" * 40, host_sha=None):
         folder = self.root / "compiler-pin"
         folder.mkdir(exist_ok=True)
         (folder / "compiler.sha").write_text(sha)
         compilers.checkout(self.root, self.root, "refs/heads/main", "push", {}, self.ask, host_sha=host_sha)
 
     def test_checkout_is_anonymous_shallow_and_detached_at_the_verified_commit(self):
-        sha = SHA["tags/v0.17.0"]
+        sha = SHA["heads/main"]
         with patch.dict(os.environ, {"GH_TOKEN": "fixture", "GIT_CONFIG_COUNT": "1", "GIT_DIR": "elsewhere"}), \
                 patch("compilers.subprocess.check_output", side_effect=["", "", sha, "", sha]) as git:
             self.checkout(host_sha=sha)
@@ -182,7 +192,7 @@ class Choice(unittest.TestCase):
 
     def test_shared_pack_checks_out_the_detached_shallow_commit_offline(self):
         sha = self.compiler_objects()
-        with patch.dict(SHA, {"tags/v0.17.0": sha}):
+        with patch.dict(SHA, {"heads/main": sha}):
             self.checkout(sha, host_sha=sha)
         target = self.root / "toolchain"
         self.assertEqual((target / "source").read_bytes(), b"child")
@@ -191,7 +201,6 @@ class Choice(unittest.TestCase):
         self.assertFalse((target / ".git" / "FETCH_HEAD").exists())
 
     def test_preflight_keeps_the_shared_pack_when_main_advances(self):
-        self.waits_for_more_than("0.17.0 needs a newer compiler")
         pin = self.compiler_objects()
         (self.root / "compiler-pin/compiler.sha").write_bytes(pin.encode("ascii"))
 
@@ -205,7 +214,6 @@ class Choice(unittest.TestCase):
             worker = self.root / runner
             worker.mkdir()
             (worker / "libraries").mkdir()
-            (worker / compilers.MARKER).write_bytes((self.root / compilers.MARKER).read_bytes())
             revision = pin if runner == "linux" else "3" * 40
             with patch.dict(SHA, {"heads/main": revision}):
                 compilers.checkout(worker, self.root, "refs/pull/1/merge", "pull_request", {}, ask)
@@ -225,7 +233,7 @@ class Choice(unittest.TestCase):
             self.checkout()
 
     def test_host_artifact_must_match_the_verified_revision_before_checkout(self):
-        for host in ("", "main", "2" * 40):
+        for host in ("", "main", "1" * 40):
             with self.subTest(host=host), patch("compilers.subprocess.check_output") as git:
                 with self.assertRaisesRegex(ValueError, "Host artifact"):
                     self.checkout(host_sha=host)
@@ -254,7 +262,7 @@ class Choice(unittest.TestCase):
         self.assertEqual(git.call_count, 3)
 
     def test_mismatched_checkout_fails(self):
-        with patch("compilers.subprocess.check_output", side_effect=["", "", "1" * 40, "", "5" * 40]):
+        with patch("compilers.subprocess.check_output", side_effect=["", "", "2" * 40, "", "5" * 40]):
             with self.assertRaisesRegex(ValueError, "Checked out"):
                 self.checkout()
 
@@ -263,14 +271,12 @@ class Choice(unittest.TestCase):
             with self.assertRaises(ValueError):
                 compilers.verify_pin("6" * 40, ref, "push", {"inputs": {"compiler": "test"}}, self.root, self.ask)
 
-    def test_worker_requires_the_exact_latest_release_when_not_waiting(self):
-        self.assertEqual(self.verify("1" * 40), "1" * 40)
-        for pin in ("main", "a" * 39, "b" * 40 + "\n", "A" * 40, SHA["heads/main"], SHA["tags/v0.18.0"]):
+    def test_worker_refuses_what_main_does_not_hold(self):
+        for pin in ("main", "a" * 39, "b" * 40 + "\n", "A" * 40, SHA["tags/v0.18.0"]):
             with self.subTest(pin=pin), self.assertRaises(ValueError):
                 self.verify(pin)
 
     def test_worker_accepts_main_or_a_proven_ancestor_without_advancing(self):
-        self.waits_for_more_than("0.17.0 needs a newer compiler")
         self.assertEqual(self.verify("2" * 40), "2" * 40)
         pin = "4" * 40
         proof = dict(status="ahead", base_commit={"sha": pin}, merge_base_commit={"sha": pin})
@@ -318,6 +324,55 @@ def job(workflow, name):
 
 
 class Workflows(unittest.TestCase):
+    def test_a_job_with_an_unreleased_compiler_gets_no_key_and_no_write_token(self):
+        # Parsed, so that a shared block or permission counts where it is used.
+        workflows = {path.name: yaml.safe_load(path.read_text(encoding="utf-8"))
+                     for path in (ROOT / ".github/workflows").glob("*.yml")}
+        jobs = {(file, name): body for file, spec in workflows.items() for name, body in spec["jobs"].items()}
+
+        def takes_the_compiler(body):
+            text = json.dumps(body)
+            # Its sources, or a host that another job built from them.
+            return ("orimovo/kscript-lang" in text or "tools/compilers.py checkout" in text or any(
+                "download-artifact" in step.get("uses", "")
+                and re.search("host-linux-x64-|desktop-host-", json.dumps(step.get("with", {})))
+                for step in body.get("steps", [])))
+
+        found = {key for key, body in jobs.items() if takes_the_compiler(body)}
+        # A caller's rights reach the jobs of the workflow that it calls.
+        while True:
+            files = {file for file, _ in found}
+            callers = {key for key, body in jobs.items()
+                       if body.get("uses", "").removeprefix("./.github/workflows/") in files}
+            if callers <= found:
+                break
+            found |= callers
+        self.assertLessEqual({("libraries.yml", "host"), ("libraries.yml", "desktop-intel"),
+                              ("libraries.yml", "service-relay"), ("quick.yml", "tests")}, found)
+        for publisher in ("catalog", "programs", "tag", "publish"):
+            self.assertNotIn(("libraries.yml", publisher), found)
+        for file, name in sorted(found):
+            body, spec = jobs[file, name], workflows[file]
+            with self.subTest(workflow=file, job=name):
+                # Without either, the repository's own setting would decide.
+                rights = body.get("permissions", spec.get("permissions"))
+                if rights is None:
+                    # A called workflow without its own takes those of the callers, checked here too.
+                    self.assertTrue(any(other.get("uses") == f"./.github/workflows/{file}" and key in found
+                                        for key, other in jobs.items()))
+                else:
+                    self.assertIsInstance(rights, dict)
+                    self.assertNotIn("write", rights.values())
+                self.assertNotIn("environment", body)
+                self.assertNotIn("secrets", body)
+                self.assertNotIn("secrets.", json.dumps([body, spec.get("env")]))
+
+    def test_the_publisher_records_the_tested_compiler(self):
+        catalog = job("libraries", "catalog")
+        self.assertIn("TESTED_COMPILER: ${{ needs.discover.outputs.compiler }}", catalog)
+        self.assertIn('--tested-compiler "$TESTED_COMPILER"', catalog)
+
+
     def test_a_tag_waits_for_every_job_that_the_required_check_waits_for(self):
         def needs(name):
             return set(re.search(r"needs: \[(.*?)\]", job("libraries", name))[1].split(", "))
