@@ -53,11 +53,14 @@ impl Store {
 
     /// A signed-in person: the secret, the form token and the account.
     fn person(&mut self, email: &str) -> (String, String, i64) {
+        self.person_with(email, "fixture passphrase only")
+    }
+
+    fn person_with(&mut self, email: &str, password: &str) -> (String, String, i64) {
         let mut call = |fields: &[&str]| {
             let fields: Vec<String> = fields.iter().map(|s| s.to_string()).collect();
             self.identity.call(&fields).unwrap()
         };
-        let password = "fixture passphrase only";
         call(&["auth.register", email, password]);
         let guest = call(&["auth.beginBrowser"]);
         let signed = call(&[
@@ -337,15 +340,16 @@ fn an_active_subscription_or_no_answer_refuses_a_deletion() {
 #[test]
 fn a_wrong_password_is_refused_before_any_app_is_asked() {
     let mut store = Store::new();
-    let (ann, proof, _) = store.person("ann@example.test");
+    // Made for this run: one is the account's, the other is not.
+    let right = crate::identity::token().unwrap();
+    let wrong = crate::identity::token().unwrap();
+    let (ann, proof, _) = store.person_with("ann@example.test", &right);
     store
         .db
         .execute("UPDATE browsers SET auth_at=1, passkey_at=NULL", [""; 0])
         .unwrap();
-    let wrong = "not the passphrase at all".to_owned();
     let ask = crate::idp::before_deletion(&mut store.identity, &ann, &proof, &wrong);
     assert_eq!(ask, Err("credentials"));
-    let right = "fixture passphrase only".to_owned();
     let ask = crate::idp::before_deletion(&mut store.identity, &ann, &proof, &right);
     assert_eq!(ask, Ok(()));
 }
