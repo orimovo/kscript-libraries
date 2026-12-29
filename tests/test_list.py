@@ -27,6 +27,52 @@ def plan(rows):
     return {name: int(worker) for worker, name in (row.split(" ", 1) for row in done.stdout.splitlines())}
 
 
+class ServiceWorkers(unittest.TestCase):
+    def test_isolated_checks_overlap_and_keep_each_assignment_once(self):
+        from threading import Barrier
+        from unittest.mock import patch
+        from scurry_services import run_shard
+
+        first = ["tests/worker_command.py", "tests/worker_deaths.py --only=lost-two-senders",
+                 "tests/redis.py", "tests/real_images.py", "tests/unknown.py", "tests/new_projects.py",
+                 "tests/new_projects.py --only=postgres", "tests/new_projects.py --only=without-a-store"]
+        second = ["tests/new_projects.py --only=matrix-2", "tests/new_projects.py --only=deployments-none",
+                  "tests/make_files.py --only=guide", "tests/storage.py --entry storage-plans.test.kscript"]
+        meet = Barrier(2, timeout=5)
+
+        def worker(names):
+            self.assertIn(names, (first, second))
+            meet.wait()
+            return dict.fromkeys(names, 1.25)
+
+        with patch.dict(os.environ, STABLE_EDITOR="false"), patch("scurry_services.execute", worker):
+            self.assertEqual(run_shard(first + second), dict.fromkeys(first + second, 1.25))
+
+    def test_serial_cases_and_both_worker_failures(self):
+        from unittest.mock import patch
+        from scurry_services import run_shard
+
+        names = ["tests/worker_command.py", "tests/storage.py"]
+        with patch.dict(os.environ, STABLE_EDITOR="true"), patch("scurry_services.execute") as run:
+            run_shard(names)
+            run.assert_called_once_with(names)
+        with patch.dict(os.environ, STABLE_EDITOR="false"):
+            with patch("scurry_services.execute") as run:
+                run_shard(names[:1])
+                run.assert_called_once_with(names[:1])
+                with self.assertRaises(ValueError):
+                    run_shard(names * 2)
+            for failed in names:
+                def fail(group):
+                    if failed in group:
+                        raise subprocess.CalledProcessError(9, "test")
+                    return dict.fromkeys(group, 1)
+
+                with self.subTest(failed=failed), patch("scurry_services.execute", fail):
+                    with self.assertRaises(subprocess.CalledProcessError):
+                        run_shard(names)
+
+
 class Schedule(unittest.TestCase):
     @unittest.skipIf(os.name == "nt", "Windows has no mock Docker script")
     def test_parallel_database_deployments_have_separate_tools(self):
