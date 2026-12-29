@@ -2,8 +2,8 @@
 //! that is only published. The second is the key before this one while its tokens
 //! still live, or the next one: with several servers, publish a new key on all of
 //! them before any signs with it. Both are P-256 private keys as PEM in files
-//! that only the operator can read, not links. Windows does not check those
-//! rights. No error holds any of a file.
+//! that only the operator can read, not links. Windows does not refuse a file
+//! that others can read, but the start log says so. No error holds any of a file.
 use crate::{identity, private};
 use serde_json::{Value, json};
 use std::io::Write;
@@ -92,9 +92,24 @@ pub(crate) fn create(path: &str) -> Result<String, &'static str> {
     open.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
-    let written = open
-        .open(path)
-        .and_then(|mut file| file.write_all(&private).and_then(|()| file.sync_all()));
+    // Nobody may open the file while its rights are still those of its folder.
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::share_mode(&mut open, 0);
+    let mut file = match open.open(path) {
+        Ok(file) => file,
+        Err(_) => {
+            private.fill(0);
+            return Err("file");
+        }
+    };
+    #[cfg(windows)]
+    if !crate::acl::restrict(path) {
+        private.fill(0);
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        return Err("file");
+    }
+    let written = file.write_all(&private).and_then(|()| file.sync_all());
     private.fill(0);
     written.map_err(|_| "file")?;
     kid
