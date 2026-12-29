@@ -14,22 +14,27 @@ if [[ ${2:-} == --check-only ]]; then
   exit 0
 fi
 build=(cargo build --locked --release --manifest-path "$manifest" --target-dir target/window)
+build_window() {
+  if [[ "$RUNNER_OS" == Linux ]]; then
+    # The runner's C library is newer than that of many computers.
+    local toolchain=$RUSTUP_TOOLCHAIN
+    RUSTUP_TOOLCHAIN='' bash tools/debian12.sh cargo "+$toolchain" "${build[@]:1}"
+  else
+    "${build[@]}"
+  fi
+}
 ext=""
 if [[ "$RUNNER_OS" == Windows ]]; then ext=.exe; fi
 binary="target/window/${CARGO_BUILD_TARGET:+$CARGO_BUILD_TARGET/}release/kscript-desktop$ext"
 if [[ ${NATIVE_MODE:-} == restored ]]; then
   binary="prebuilt-native/kscript-desktop-$platform$ext"
   if [[ ${2:-} != --build-only ]]; then check_window; fi
-elif [[ "$RUNNER_OS" == Linux ]]; then
-  if [[ ${NATIVE_MODE:-} != save ]]; then check_window; fi
-  # The runner's C library is newer than that of many computers.
-  RUSTUP_TOOLCHAIN='' bash tools/debian12.sh cargo "+$RUSTUP_TOOLCHAIN" "${build[@]:1}"
-elif [[ ${NATIVE_MODE:-} == save || ${2:-} == --build-only ]]; then
-  "${build[@]}"
+elif [[ ${NATIVE_MODE:-} == save || ( "$RUNNER_OS" != Linux && ${2:-} == --build-only ) ]]; then
+  build_window
 else
   # Independent target directories. Overlap the single-unit release link
   # with Clippy and the tests, then require both before copying the binary.
-  "${build[@]}" &
+  build_window &
   release=$!
   status=0
   check_window || status=$?

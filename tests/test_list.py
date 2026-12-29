@@ -476,13 +476,41 @@ if [ "$2" = tests/window_program.py ]; then touch opened; fi""",
             self.assertTrue(os.access(root / "toolchain/target/debug/kscript", os.X_OK))
 
     def test_native_window_requires_lint_tests_and_release_before_staging(self):
-        for platform in ("macos-x64", "macos-arm64", "windows-x64", "windows-arm64"):
+        for platform in ("linux-x64", "linux-arm64", "macos-x64", "macos-arm64", "windows-x64", "windows-arm64"):
             for fail in ("clippy", "test", "build", ""):
                 with self.subTest(platform=platform, fail=fail):
                     self.check_window(platform, fail)
 
+    def test_linux_window_preflight_and_split_modes(self):
+        for mode, option, expected in [
+            ("save", "", ["build"]),
+            ("restored", "", ["clippy", "test", "glibc"]),
+            ("restored", "--build-only", ["glibc"]),
+            ("", "--check-only", ["clippy", "test"]),
+            ("", "--build-only", ["clippy", "test", "build", "glibc"]),
+        ]:
+            with self.subTest(mode=mode, option=option), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                (root / "tools").mkdir()
+                (root / "prebuilt-native").mkdir()
+                (root / "prebuilt-native/kscript-desktop-linux-x64").touch()
+                cargo = root / "cargo"
+                cargo.write_text('#!/bin/sh\necho "$1" >> ran\n')
+                cargo.chmod(0o755)
+                (root / "tools/debian12.sh").write_text(
+                    'echo build >> ran\nmkdir -p target/window/release\ntouch target/window/release/kscript-desktop\n')
+                (root / "tools/debian12_check.sh").write_text('test -f "$1" && echo glibc >> ran\n')
+                env = {"PATH": f"{root}:/usr/bin:/bin", "RUNNER_OS": "Linux",
+                       "RUSTUP_TOOLCHAIN": "1.95.0", "NATIVE_MODE": mode}
+                subprocess.run(["bash", HELPER.parent / "window_program.sh", "linux-x64", option],
+                               cwd=root, env=env, timeout=10, check=True)
+                self.assertCountEqual((root / "ran").read_text().split(), expected)
+                self.assertEqual((root / "target-artifacts/kscript-desktop-linux-x64").exists(),
+                                 option != "--check-only")
+
     def check_window(self, platform, fail):
         windows = platform.startswith("windows-")
+        linux = platform.startswith("linux-")
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             cargo = root / "cargo"
@@ -505,10 +533,24 @@ if [ "$1" = "$FAIL" ]; then exit 7; fi
             cargo.chmod(0o755)
             env = {"PATH": f"{root}:/usr/bin:/bin", "RUNNER_OS": "Windows" if windows else "macOS",
                    "FAIL": fail, "EXT": ".exe" if windows else ""}
+            if linux:
+                env.update(RUNNER_OS="Linux", RUSTUP_TOOLCHAIN="1.95.0")
+                (root / "tools").mkdir()
+                (root / "tools/debian12.sh").write_text("""set -eu
+[[ $RUSTUP_TOOLCHAIN == "" && "$*" == "cargo +1.95.0 build --locked --release --manifest-path desktop/Cargo.toml --target-dir target/window" ]] || exit 9
+echo debian >> ran
+shift 2
+cargo "$@"
+""")
+                (root / "tools/debian12_check.sh").write_text('test -f "$1" && echo glibc >> ran\n')
             result = subprocess.run(["bash", HELPER.parent / "window_program.sh", platform],
                                     cwd=root, env=env, timeout=10)
             self.assertEqual(result.returncode, 7 if fail else 0)
             expected = ["clippy", "build"] if fail == "clippy" else ["clippy", "test", "build"]
+            if linux:
+                expected.append("debian")
+                if not fail:
+                    expected.append("glibc")
             self.assertCountEqual((root / "ran").read_text().split(), expected)
             self.assertEqual((root / f"target-artifacts/kscript-desktop-{platform}{env['EXT']}").exists(), not fail)
 
