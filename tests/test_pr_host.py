@@ -63,6 +63,33 @@ class Hosts(unittest.TestCase):
                               side_effect=[mode + b" blob cc\tsrc/link\0", b"full-commit"]):
                 self.assertEqual(pr_host.compiler_inputs(), b"full-commit")
 
+    def test_catalogue_pin_only_reuses_a_reviewed_runtime_only_build(self):
+        recipe = [b"100644 blob aa\tCargo.toml", b"100644 blob bb\tbuild.rs",
+                  b"100644 blob cc\tsrc/docs.rs"]
+        sources = b"HEAD:src/docs.rs\0"
+
+        def key(pin, extra=(), scan=sources, mode=b"100644"):
+            entry = mode + b" blob " + pin + b"\tcatalogue.json" if pin else b""
+            listing = b"\0".join([*recipe, *extra, entry, b""])
+            with patch.object(pr_host.subprocess, "check_output", side_effect=[listing, scan]):
+                return pr_host.compiler_inputs()
+
+        reviewed = hashlib.sha256(b"\0".join(recipe)).hexdigest()
+        with patch.object(pr_host, "PIN_RECIPE", reviewed):
+            self.assertEqual(key(b"01"), key(b"02"))
+            self.assertNotEqual(key(b"01"), key(b""))
+            self.assertNotEqual(key(b"01", mode=b"100755"), key(b"02", mode=b"100755"))
+            for path in (b"nested/catalogue.json", b"catalogue.json.old", b"docs/guide.md",
+                         b"src/other.rs", b"new/input"):
+                self.assertNotEqual(key(b"01"), key(b"01", [b"100644 blob dd\t" + path]))
+            for path in (b"Cargo.lock", b".cargo/config.toml", b"image/Cargo.toml",
+                         b"meter/build.rs", b"src/template_delta.rs", b"src/standalone.in"):
+                changed = [b"100644 blob dd\t" + path]
+                self.assertNotEqual(key(b"01", changed), key(b"02", changed))
+            for scan in (sources + b"HEAD:src/other.rs\0", OSError(), subprocess.CalledProcessError(2, "git")):
+                changed = [b"100644 blob dd\tsrc/other.rs"]
+                self.assertNotEqual(key(b"01", changed, scan), key(b"02", changed, scan))
+
     def test_compiler_and_toolchain_changes_always_miss(self):
         def key(compiler=b"sha", rust=b"rustc", cargo=b"cargo", profile="packages"):
             with patch.object(pr_host.subprocess, "check_output", side_effect=[compiler, rust, cargo]) as run:

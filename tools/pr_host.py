@@ -23,6 +23,29 @@ def executables(profile, windows=os.name == "nt"):
     return {name + (".exe" if windows else "") for name in names}
 
 
+# Reviewed at kscript-lang 5962d6df. The root pin selects a runtime
+# catalogue. Re-review the build scripts, manifests and Rust embeds before
+# refreshing this digest. On any uncertainty the pin stays in the key.
+PIN_RECIPE = "cbc9053bfba173323475bda9ab05606921786f7f6244af8d6ea193e9e0ff3b49"
+
+
+def runtime_pin(entries):
+    try:
+        sources = subprocess.check_output([
+            "git", "grep", "-lzwE", r"include(_str|_bytes)?|catalogue\.json",
+            "HEAD", "--", "*.rs", "src", "image", "meter", ":!tests/**", ":!tools/**",
+        ], cwd="toolchain", timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    # Match the macro name alone to catch aliases, split lines and concat!.
+    reviewed = {name.removeprefix(b"HEAD:") for name in sources.split(b"\0")}
+    reviewed.update((b"src/image_codec.rs", b"src/pack_codec.rs", b"src/template_delta.rs", b"src/standalone.in"))
+    recipe = b"\0".join(entry for path, entry in entries.items()
+                        if path in reviewed or path.startswith(b".cargo/") or
+                        path.rsplit(b"/", 1)[-1] in (b"build.rs", b"Cargo.toml", b"Cargo.lock"))
+    return hashlib.sha256(recipe).hexdigest() == PIN_RECIPE
+
+
 def compiler_inputs():
     """Inputs to cargo build --bins / --bin kscript in the external checkout."""
     listing = subprocess.check_output(["git", "ls-tree", "-rz", "HEAD"], cwd="toolchain")
@@ -31,8 +54,11 @@ def compiler_inputs():
     ignored = (b".github/", b"tools/", b"tests/", b"site/", b"progress/")
     if any(entry.startswith((b"120000 ", b"160000 ")) for entry in listing.split(b"\0")):
         return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd="toolchain")
-    return b"\0".join(entry for entry in listing.split(b"\0")
-                       if entry and not entry.partition(b"\t")[2].startswith(ignored))
+    entries = {entry.partition(b"\t")[2]: entry for entry in listing.split(b"\0") if entry}
+    pin = b"catalogue.json"
+    if entries.get(pin, b"").startswith(b"100644 blob ") and runtime_pin(entries):
+        entries[pin] = b"100644 runtime-pin\tcatalogue.json"
+    return b"\0".join(entry for path, entry in entries.items() if not path.startswith(ignored))
 
 
 def compiler_key(profile="packages"):
