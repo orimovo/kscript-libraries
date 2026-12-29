@@ -28,7 +28,7 @@ archive="$cache/kscript-$tag-$system.zip"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 if [[ ! -f "$archive" ]]; then
-  curl --proto '=https' --proto-redir '=https' -sSfL --retry 3 -o "$work/download.zip" \
+  curl --proto '=https' --proto-redir '=https' -sSfL --retry 3 --retry-all-errors -o "$work/download.zip" \
     "https://github.com/orimovo/kscript-lang/releases/download/$tag/kscript-$system-prod.zip"
   # Renamed into place, so another run never reads half a file.
   cp "$work/download.zip" "$archive.$$"
