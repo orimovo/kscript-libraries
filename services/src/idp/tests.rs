@@ -341,14 +341,23 @@ fn revoking_a_spent_refresh_token_ends_the_grant_and_a_zero_byte_is_refused() {
 /// A trigger does that: the read still answers with the session.
 #[test]
 fn a_sign_out_during_a_request_leaves_nothing_behind() {
-    let end = "CREATE TRIGGER ends AFTER UPDATE OF sid ON browsers
-               BEGIN DELETE FROM browsers WHERE digest=OLD.digest; END";
+    let end: &[&str] = match identity::testing::server() {
+        None => &["CREATE TRIGGER ends AFTER UPDATE OF sid ON browsers
+                   BEGIN DELETE FROM browsers WHERE digest=OLD.digest; END"],
+        // PostgreSQL answers with the row as it was updated, then runs this.
+        Some(_) => &[
+            "CREATE FUNCTION ends() RETURNS trigger LANGUAGE plpgsql AS
+             $$ BEGIN DELETE FROM browsers WHERE digest=OLD.digest; RETURN NULL; END $$",
+            "CREATE TRIGGER ends AFTER UPDATE OF sid ON browsers
+             FOR EACH ROW EXECUTE FUNCTION ends()",
+        ],
+    };
     for agreed_before in [true, false] {
         let mut setup = Setup::new();
         if agreed_before {
             setup.signed_in();
         }
-        setup.sql(end);
+        end.iter().for_each(|sql| setup.sql(sql));
         let reply = setup.call(&["idp.authorize", &Setup::query("shop", CALLBACK), SESSION]);
         assert_eq!(reply[0], "login", "{reply:?}");
         assert_eq!(setup.rows("oidc_issued"), 0);
@@ -357,7 +366,7 @@ fn a_sign_out_during_a_request_leaves_nothing_behind() {
     let mut setup = Setup::new();
     let asked = setup.call(&["idp.authorize", &Setup::query("shop", CALLBACK), SESSION]);
     assert_eq!(asked[0], "consent", "{asked:?}");
-    setup.sql(end);
+    end.iter().for_each(|sql| setup.sql(sql));
     let fields = ["idp.decide", &asked[1], SESSION, &csrf(SESSION), "allow"];
     let fields: Vec<String> = fields.iter().map(|f| (*f).to_owned()).collect();
     let refused = setup
