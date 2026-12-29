@@ -220,12 +220,18 @@ async function typing(browser) {
     await until(() => page.url() === origin + "/search?query=bre", "the address");
     // What is typed while an answer is under way stays.
     await page.route(LIVE, async route => { await new Promise(done => setTimeout(done, 400)); await route.fallback(); });
+    // The answer to an earlier word already writes the whole word into the address.
+    const lastSent = page.waitForResponse(response => LIVE.test(response.url())
+        && new URLSearchParams(response.request().postData() ?? "").get("_set.query") === "bread");
+    lastSent.catch(() => {});
     await page.keyboard.type("a");
     await page.waitForTimeout(350);
     await page.keyboard.type("d");
     await page.waitForTimeout(300);
     assert.equal(await field.inputValue(), "bread");
     await until(() => page.url() === origin + "/search?query=bread", "the last word");
+    // Removing the route while that request starts can leave it unanswered, and then nothing later is sent.
+    await (await lastSent).finished();
     await page.unroute(LIVE);
     // A choice and a tick apply at once.
     await page.getByRole("combobox", { name: "Sort" }).selectOption("name");
