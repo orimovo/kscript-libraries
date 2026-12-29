@@ -289,6 +289,19 @@ class Hosts(unittest.TestCase):
             self.assertIn(step, full)
         self.assertIn("python3 -B tools/deployed.py", full)
 
+    def test_exchange_is_a_read_only_cost_fallback(self):
+        action = (ROOT / ".github/actions/language-cost/action.yml").read_text()
+        self.assertIn("source: orimovo/kscript-lang/.github/workflows/competition.yml@", action)
+        self.assertIn("source-job: growth", action)
+        self.assertIn("steps.exchange.outputs.hit == 'true'", action)
+        self.assertNotIn("secrets.", action)
+        cost = (ROOT / ".github/workflows/libraries.yml").read_text().split("\n  cost:\n")[1].split("\n  ci-ok:")[0]
+        for job in (PACKAGE, cost):
+            self.assertLess(job.index("tools/pr_host.py restore-"), job.index("uses: ./.github/actions/language-cost"))
+            self.assertLess(job.index("uses: ./.github/actions/language-cost"), job.index("rustup target add x86_64-unknown-linux-musl"))
+            self.assertIn("steps.language-cost.outputs.installed != 'true'", job)
+            self.assertIn("cargo build --locked --release --features host,mcp,fmt,lsp,debug,ide,fast-build --bins", job)
+
     def test_only_a_complete_executable_host_is_installed(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

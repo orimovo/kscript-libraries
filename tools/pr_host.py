@@ -218,6 +218,8 @@ if __name__ == "__main__":
         print(f"file={profile}-host.tar")
     elif sys.argv[1:] == ["bundle"]:
         bundle(archive, target, expected=executables(profile))
+    elif profile == "cost" and sys.argv[1:] == ["install-exchange"]:
+        stage(Path("cost-exchange.tar"), target, profile)
     elif sys.argv[1:] == ["install"]:
         stage(archive, target, profile)
     else:

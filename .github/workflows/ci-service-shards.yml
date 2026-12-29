@@ -45,7 +45,7 @@ jobs:
       - uses: ./.github/actions/apt
         with:
           package: redis-server
-      - uses: orimovo/scurry/wait-artifacts@cad158ecf17882cbeb1d6317bec6bf77b60ed153 # v0.3.0-beta.12
+      - uses: orimovo/scurry/wait-artifacts@2cb6f95441e213f4e9bc6592b1afc3d5b637ceca # v0.3.0-beta.13
         with:
           timeout: 1200
           names: |
@@ -69,7 +69,7 @@ jobs:
           name: library-catalog
           path: target/catalog
       - run: chmod +x toolchain/target/release/kscript*
-      - uses: orimovo/scurry@cad158ecf17882cbeb1d6317bec6bf77b60ed153 # v0.3.0-beta.12
+      - uses: orimovo/scurry@2cb6f95441e213f4e9bc6592b1afc3d5b637ceca # v0.3.0-beta.13
         with:
           role: worker
           group: services

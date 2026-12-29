@@ -194,7 +194,7 @@ jobs:
       - &native-reuse
         id: native
         if: steps.native-key.outputs.key != ''
-        uses: orimovo/scurry@cad158ecf17882cbeb1d6317bec6bf77b60ed153 # v0.3.0-beta.12
+        uses: orimovo/scurry@2cb6f95441e213f4e9bc6592b1afc3d5b637ceca # v0.3.0-beta.13
         with:
           role: preflight
           preflight: restore
@@ -326,7 +326,7 @@ jobs:
       - &reuse-host
         id: reuse
         if: steps.compiler-key.outputs.key != ''
-        uses: orimovo/scurry@cad158ecf17882cbeb1d6317bec6bf77b60ed153 # v0.3.0-beta.12
+        uses: orimovo/scurry@2cb6f95441e213f4e9bc6592b1afc3d5b637ceca # v0.3.0-beta.13
         with:
           role: preflight
           preflight: restore
@@ -424,7 +424,7 @@ jobs:
       - *native-key
       - id: harness
         if: steps.native-key.outputs.harness != ''
-        uses: orimovo/scurry@cad158ecf17882cbeb1d6317bec6bf77b60ed153 # v0.3.0-beta.12
+        uses: orimovo/scurry@2cb6f95441e213f4e9bc6592b1afc3d5b637ceca # v0.3.0-beta.13
         with:
           role: preflight
           preflight: restore
@@ -582,7 +582,7 @@ jobs:
       - *desktop-rust
       # app_files compares the installer rules with this compiler's source.
       - *desktop-source
-      - uses: orimovo/scurry/wait-artifacts@cad158ecf17882cbeb1d6317bec6bf77b60ed153 # v0.3.0-beta.12
+      - uses: orimovo/scurry/wait-artifacts@2cb6f95441e213f4e9bc6592b1afc3d5b637ceca # v0.3.0-beta.13
         with:
           timeout: 1200
           names: |
@@ -618,7 +618,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: orimovo/scurry/wait-artifacts@cad158ecf17882cbeb1d6317bec6bf77b60ed153 # v0.3.0-beta.12
+      - uses: orimovo/scurry/wait-artifacts@2cb6f95441e213f4e9bc6592b1afc3d5b637ceca # v0.3.0-beta.13
         with:
           timeout: 2400
           names: |
@@ -722,7 +722,7 @@ jobs:
       - *host-cache
       - *package-build
       - *save-test-host
-      - uses: orimovo/scurry@cad158ecf17882cbeb1d6317bec6bf77b60ed153 # v0.3.0-beta.12
+      - uses: orimovo/scurry@2cb6f95441e213f4e9bc6592b1afc3d5b637ceca # v0.3.0-beta.13
         with:
           role: producer
           group: mac-packages
@@ -745,7 +745,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - *package-source
-      - uses: orimovo/scurry@cad158ecf17882cbeb1d6317bec6bf77b60ed153 # v0.3.0-beta.12
+      - uses: orimovo/scurry@2cb6f95441e213f4e9bc6592b1afc3d5b637ceca # v0.3.0-beta.13
         with:
           role: verify
           group: mac-packages
@@ -769,7 +769,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: orimovo/scurry@cad158ecf17882cbeb1d6317bec6bf77b60ed153 # v0.3.0-beta.12
+      - uses: orimovo/scurry@2cb6f95441e213f4e9bc6592b1afc3d5b637ceca # v0.3.0-beta.13
         with:
           role: producer
           group: services
@@ -809,7 +809,7 @@ jobs:
           ref: ${{ needs.discover.outputs.compiler }}
           path: toolchain
           persist-credentials: false
-      - uses: orimovo/scurry/wait-artifacts@cad158ecf17882cbeb1d6317bec6bf77b60ed153 # v0.3.0-beta.12
+      - uses: orimovo/scurry/wait-artifacts@2cb6f95441e213f4e9bc6592b1afc3d5b637ceca # v0.3.0-beta.13
         with:
           timeout: 1200
           names: |
@@ -880,7 +880,7 @@ jobs:
           --health-interval 2s --health-retries 60
     steps:
       - *service-source
-      - uses: orimovo/scurry/wait-artifacts@cad158ecf17882cbeb1d6317bec6bf77b60ed153 # v0.3.0-beta.12
+      - uses: orimovo/scurry/wait-artifacts@2cb6f95441e213f4e9bc6592b1afc3d5b637ceca # v0.3.0-beta.13
         with:
           timeout: 1200
           names: |
@@ -918,7 +918,7 @@ jobs:
         env:
           RUSTFLAGS: --cfg kscript_socket_test_clock
         run: cargo build --locked --features host,fast-build --bin kscript
-      - uses: orimovo/scurry/wait-artifacts@cad158ecf17882cbeb1d6317bec6bf77b60ed153 # v0.3.0-beta.12
+      - uses: orimovo/scurry/wait-artifacts@2cb6f95441e213f4e9bc6592b1afc3d5b637ceca # v0.3.0-beta.13
         with:
           timeout: 1200
           names: native-linux-x64
@@ -934,7 +934,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - *service-source
-      - uses: orimovo/scurry@cad158ecf17882cbeb1d6317bec6bf77b60ed153 # v0.3.0-beta.12
+      - uses: orimovo/scurry@2cb6f95441e213f4e9bc6592b1afc3d5b637ceca # v0.3.0-beta.13
         with:
           role: verify
           group: services
@@ -976,7 +976,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -B tools/pr_host.py restore-cost >> "$GITHUB_OUTPUT"
-      - if: steps.install.outputs.installed != 'true' && steps.saved-cost.outputs.installed != 'true'
+      - id: language-cost
+        if: env.COST_CACHE_MAIN == 'true' && steps.install.outputs.installed != 'true' && steps.saved-cost.outputs.installed != 'true'
+        uses: ./.github/actions/language-cost
+      - if: steps.install.outputs.installed != 'true' && steps.saved-cost.outputs.installed != 'true' && steps.language-cost.outputs.installed != 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           shared-key: libraries-cost
@@ -985,7 +988,7 @@ jobs:
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Build kscript as it is released
         id: local-cost
-        if: steps.install.outputs.installed != 'true' && steps.saved-cost.outputs.installed != 'true'
+        if: steps.install.outputs.installed != 'true' && steps.saved-cost.outputs.installed != 'true' && steps.language-cost.outputs.installed != 'true'
         working-directory: toolchain
         run: |
           rustup target add x86_64-unknown-linux-musl
@@ -1006,7 +1009,7 @@ jobs:
       - name: Record cost host receipt
         if: steps.cost-export.outcome == 'success' && steps.cost-export.outputs.artifact-id != ''
         run: echo "Stored ${{ steps.cost-key.outputs.name }} artifact ${{ steps.cost-export.outputs.artifact-id }}"
-      - uses: orimovo/scurry/wait-artifacts@cad158ecf17882cbeb1d6317bec6bf77b60ed153 # v0.3.0-beta.12
+      - uses: orimovo/scurry/wait-artifacts@2cb6f95441e213f4e9bc6592b1afc3d5b637ceca # v0.3.0-beta.13
         with:
           timeout: 1200
           names: |

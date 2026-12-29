@@ -66,7 +66,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: '"$PY" -B tools/pr_host.py restore-host >> "$GITHUB_OUTPUT"'
-      - if: steps.saved-host.outputs.installed != 'true'
+      - id: language-cost
+        if: matrix.profile == 'cost' && steps.saved-host.outputs.installed != 'true'
+        uses: ./.github/actions/language-cost
+      - if: steps.saved-host.outputs.installed != 'true' && steps.language-cost.outputs.installed != 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           shared-key: ${{ matrix.profile == 'desktop' && 'desktop-compiler' || matrix.profile == 'cost' && 'libraries-cost' || 'libraries-no-lto' }}
@@ -84,7 +87,7 @@ jobs:
           CARGO_PROFILE_RELEASE_LTO: 'off'
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
         run: cargo build --locked --release --features host,debug,ide,mcp,fast-build --bins
-      - if: matrix.profile == 'cost' && steps.saved-host.outputs.installed != 'true'
+      - if: matrix.profile == 'cost' && steps.saved-host.outputs.installed != 'true' && steps.language-cost.outputs.installed != 'true'
         working-directory: toolchain
         env:
           KSCRIPT_FAST_TARGET: x86_64-unknown-linux-musl
@@ -96,7 +99,7 @@ jobs:
         run: |
           "$PY" -B tools/pr_host.py key >> "$GITHUB_OUTPUT"
           "$PY" -B tools/pr_host.py bundle
-      - uses: orimovo/scurry@cad158ecf17882cbeb1d6317bec6bf77b60ed153 # v0.3.0-beta.12
+      - uses: orimovo/scurry@2cb6f95441e213f4e9bc6592b1afc3d5b637ceca # v0.3.0-beta.13
         with:
           role: preflight
           preflight: save
@@ -167,7 +170,7 @@ jobs:
             bash tools/companions.sh "$NATIVE_ROLE"
           fi
           ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B tools/pr_native.py pack
-      - uses: orimovo/scurry@cad158ecf17882cbeb1d6317bec6bf77b60ed153 # v0.3.0-beta.12
+      - uses: orimovo/scurry@2cb6f95441e213f4e9bc6592b1afc3d5b637ceca # v0.3.0-beta.13
         with:
           role: preflight
           preflight: save
