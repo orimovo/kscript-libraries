@@ -75,6 +75,23 @@ def works(cli):
     return found
 
 
+DIVIDED = """import "./library.kscript" as model
+model Book { id: int, pages: int }
+echo Book->where(.pages / 2 > 1.0).table
+"""
+
+
+def divides(cli):
+    """Whether a condition of this compiler may divide."""
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, source in (("library.kscript", LIBRARY), ("main.kscript", DIVIDED)):
+            (Path(tmp) / name).write_text(source, encoding="utf-8")
+        found = subprocess.run([str(Path(cli).resolve()), "check", "main.kscript"], cwd=tmp, capture_output=True).returncode == 0
+    if not found:
+        print("::warning title=Skipped test::Skipped: division in a condition needs the next KScript release")
+    return found
+
+
 KEYED = """import "./library.kscript" as model
 model Country { id: model.Uuid, name: string }
 let at: Country.Id = "7f2c0b54-6a0e-4a3b-9a1e-0d3c5b6a7f10"

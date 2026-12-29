@@ -88,6 +88,7 @@
 9 tests/storage.py --entry storage-queries.test.kscript
 2 tests/storage.py --entry storage-relations.test.kscript
 1 tests/storage.py --entry storage-search.test.kscript
+1 tests/storage.py --entry storage-divided.test.kscript
 1 tests/storage.py --entry storage-stamps.test.kscript
 2 tests/storage.py --entry storage-tables.test.kscript
 1 tests/storage.py --entry storage-targets.test.kscript
