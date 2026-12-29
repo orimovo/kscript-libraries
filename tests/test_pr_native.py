@@ -232,7 +232,12 @@ class Native(unittest.TestCase):
         self.assertIn("NATIVE_ROLE: window-tests", intel)
         self.assertIn("*test-native-key", intel)
         self.assertIn("*test-native-reuse", intel)
-        self.assertIn("if: &main-intel-tests >- " + main_only + " run:", " ".join(intel.split()))
+        # Share only dependency builds. The PR harness relay remains main-only.
+        desktop_cache = ("github.event_name == 'push' && (github.ref == 'refs/heads/main' || "
+                         "startsWith(github.ref, 'refs/heads/mergify/merge-queue/')) && "
+                         "inputs.compiler == '' && !inputs.stable_editor && inputs.release_sha == ''")
+        self.assertIn("if: >- " + desktop_cache + " run:", " ".join(intel.split()))
+        self.assertIn("save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}", intel)
         self.assertIn("CARGO_PROFILE_DEV_DEBUG=0", intel)
         self.assertIn("intel-desktop-checks", intel)
         for job, command in ((linux, "tools/companions.sh test"), (intel, "tools/pr_native.py check-desktop")):
@@ -247,7 +252,8 @@ class Native(unittest.TestCase):
             self.assertNotIn("test-bundle", all_jobs[name])
             self.assertNotIn("CARGO_PROFILE_DEV_DEBUG", all_jobs[name])
         handoff = relay.split("*cross-intel")[1].split("&desktop-source")[0]
-        self.assertIn("id: test-key\n        if: *main-intel-tests", handoff)
+        self.assertIn("id: test-key if: &main-intel-tests >- " + main_only + " shell: bash", " ".join(handoff.split()))
+        self.assertEqual(handoff.count("if: *main-intel-tests"), 2)
         self.assertIn("NATIVE_ROLE: window-tests", handoff)
         self.assertIn("if: steps.test-key.outputs.key != ''", handoff)
         self.assertIn("preflight-key: ${{ steps.test-key.outputs.key }}", handoff)
