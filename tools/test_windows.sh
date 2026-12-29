@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Real windows and a packaged app, with the window program of this run and the
 # compiler in toolchain/. Needs RUNNER_OS. The windows close by themselves.
-# Nothing is installed.
+# CI can install display packages with --prepare before --prebuilt --prepared.
 #   bash tools/test_windows.sh linux-x64
 # Intel CI uses --build-only and --prebuilt on separate runners.
 set -euo pipefail
@@ -29,17 +29,34 @@ if [[ "${2:-}" == --build-only ]]; then
   fi
   exit 0
 fi
+msys=/c/msys64
+if [[ "$RUNNER_OS" == Windows ]]; then
+  case "$1" in
+    *-arm64) place=clangarm64; package=mingw-w64-clang-aarch64-mesa ;;
+    *) place=ucrt64; package=mingw-w64-ucrt-x86_64-mesa ;;
+  esac
+fi
+install_mesa() {
+  "$msys/usr/bin/pacman.exe" -Sy --noconfirm --needed "$package"
+}
 case "$RUNNER_OS" in
   Linux)
-    sudo apt-get update -qq
-    sudo apt-get install -qq -y --no-install-recommends desktop-file-utils libegl1 libgl1 libgl1-mesa-dri libglib2.0-bin \
-      libxcursor1 libxi6 libxkbcommon-x11-0 xauth xclip xdotool xvfb
+    if [[ ${3:-} != --prepared ]]; then
+      sudo apt-get update -qq
+      sudo apt-get install -qq -y --no-install-recommends desktop-file-utils libegl1 libgl1 libgl1-mesa-dri libglib2.0-bin \
+        libxcursor1 libxi6 libxkbcommon-x11-0 xauth xclip xdotool xvfb
+    fi
     # Without -noreset the screen starts again when its last window closes, and
     # refuses a program that starts in that moment.
     runner=(xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" python3)
     ;;
-  Windows) runner=(python); ext=.exe ;;
+  Windows)
+    runner=(python)
+    ext=.exe
+    if [[ ${2:-} == --prepare ]]; then install_mesa; fi
+    ;;
 esac
+if [[ ${2:-} == --prepare ]]; then exit 0; fi
 export PYTHONUTF8=1
 cli="toolchain/target/debug/kscript$ext"
 if [[ "${2:-}" == --prebuilt ]]; then
@@ -52,7 +69,6 @@ window="target-artifacts/kscript-desktop-$1$ext"
 chmod +x "$window"
 # Which files of a project an app takes. No window opens, so it needs no OpenGL.
 files_pid=""
-msys=/c/msys64
 if [[ "${2:-}" == --prebuilt && ( "$RUNNER_OS" == macOS || "$RUNNER_OS" == Linux ||
       ( "$RUNNER_OS" == Windows && -x "$msys/usr/bin/pacman.exe" ) ) ]]; then
   # This suite has a private KSCRIPT_HOME and opens no windows. Keep the
@@ -72,15 +88,15 @@ fi
 # These computers have no graphics card, and Windows itself only OpenGL 1.1.
 # MSYS2, which the runner brings, has Mesa, which draws without a card.
 if [[ "$RUNNER_OS" == Windows ]]; then
-  case "$1" in
-    *-arm64) place=clangarm64; package=mingw-w64-clang-aarch64-mesa ;;
-    *) place=ucrt64; package=mingw-w64-ucrt-x86_64-mesa ;;
-  esac
   if [[ ! -x "$msys/usr/bin/pacman.exe" ]]; then
+    if [[ ${3:-} == --prepared ]]; then
+      echo "Missing MSYS2 after display preparation" >&2
+      exit 1
+    fi
     echo "::warning::No window was opened: this computer has no OpenGL 2 and no MSYS2 to get it from"
     exit "$failed"
   fi
-  "$msys/usr/bin/pacman.exe" -Sy --noconfirm --needed "$package"
+  if [[ ${3:-} != --prepared ]]; then install_mesa; fi
   # The window program is started without a PATH, so all of it stands beside it.
   gl="$PWD/target/gl"
   mkdir -p "$gl"

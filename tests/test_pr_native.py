@@ -253,14 +253,14 @@ class Native(unittest.TestCase):
 
     def test_application_debug_cache_is_isolated_from_the_shipping_build(self):
         producer, worker = jobs(called("desktop")).values()
-        self.assertIn("shared-key: ${{ env.PLATFORM }}-desktop\n          workspaces: desktop", producer)
+        self.assertNotIn("rust-cache@", producer)
         self.assertNotIn("-desktop-tests", producer)
-        self.assertIn("save-if: false", producer)
         cache = worker.split("compiler-pin", 1)[0]
         self.assertIn("shared-key: ${{ env.PLATFORM }}-desktop-tests\n          workspaces: desktop", cache)
         self.assertIn("cache-bin: 'false'", cache)
         self.assertIn("save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}", cache)
-        self.assertLess(worker.index("--lint-only"), worker.index("wait-artifacts@"))
+        for option in ("--check-only", "--lint-only", "--prepare"):
+            self.assertLess(worker.index(option), worker.index("wait-artifacts@"))
         self.assertLess(worker.index("actions/download-artifact@"), worker.index("--test-only"))
 
     def test_native_release_target_cache_is_separate_from_pr_transfers(self):
@@ -296,37 +296,52 @@ class Native(unittest.TestCase):
     @unittest.skipIf(sys.platform == "win32", "Bash test harness")
     def test_window_checks_run_exactly_once_and_require_both_results(self):
         workflow = matrix("desktop")
-        self.assertIn("WINDOW_BUILD_MODE: ${{ !startsWith(matrix.platform, 'linux-') && '--build-only' || '' }}", workflow)
+        self.assertIn('run: bash tools/window_program.sh "$PLATFORM" --build-only', workflow)
         self.assertEqual(workflow.count("env: *window-mode"), 1)
-        build = workflow.split("run: bash tools/window_program.sh ", 1)[1].splitlines()[0]
-        lint = workflow.split("name: Lint the toolkit", 1)[1].split("      - uses:", 1)[0]
-        self.assertIn("if: runner.os != 'Linux'", lint)
-        lint = lint.split("run: ", 1)[1].strip()
+        setup = workflow.split("name: Check the toolkit", 1)[1].split("      - uses:", 1)[0]
+        setup = setup.split("run: |", 1)[1]
         gui = workflow.split("name: Open windows, and pack and open an app", 1)[1].split("run: |", 1)[1]
         with tempfile.TemporaryDirectory() as tmp:
             tools = Path(tmp, "tools")
             tools.mkdir()
-            (tools / "window_program.sh").write_text(
-                'if [[ "$2" == --lint-only ]]; then echo lint >> ran; exit "$LINT_CODE"; fi\n'
-                'if [[ "$2" != --test-only ]]; then echo build >> ran; fi\n'
-                'if [[ "$2" != --build-only ]]; then echo checks >> ran; exit "$CHECK_CODE"; fi\n')
-            (tools / "test_windows.sh").write_text('echo gui >> ran; exit "$GUI_CODE"\n')
-            for mode in ("", "--build-only"):
-                cases = [(0, 0, 0), (0, 2, 0), (3, 0, 0)]
-                if mode:
-                    cases.append((0, 0, 4))
-                for check, gui_status, lint_status in cases:
-                    env = dict(os.environ, PLATFORM="windows-arm64", WINDOW_BUILD_MODE=mode,
-                               CHECK_CODE=str(check), GUI_CODE=str(gui_status), LINT_CODE=str(lint_status))
+            (tools / "window_program.sh").write_bytes((ROOT / "tools/window_program.sh").read_bytes())
+            cargo = Path(tmp, "cargo")
+            cargo.write_text("""#!/bin/sh
+echo "$1" >> ran
+if [ "$1" = clippy ]; then exit "$LINT_CODE"; fi
+exit "$CHECK_CODE"
+""")
+            cargo.chmod(0o755)
+            (tools / "test_windows.sh").write_text("""
+if [[ "$2" == --prepare ]]; then echo prepare >> ran; exit "$PREP_CODE"; fi
+[[ "$2" == --prebuilt && "$3" == --prepared ]] || exit 10
+echo gui >> ran
+exit "$GUI_CODE"
+""")
+            for system in ("Linux", "Windows", "macOS"):
+                for failure in ("", "lint", "prep", "check", "gui"):
+                    env = dict(PATH=f"{tmp}:/usr/bin:/bin", PLATFORM="sample", RUNNER_OS=system,
+                               CHECK_CODE="0", GUI_CODE="0", LINT_CODE="0", PREP_CODE="0")
+                    if failure:
+                        env[failure.upper() + "_CODE"] = "7"
                     ran = Path(tmp, "ran")
                     ran.write_text("")
-                    script = "bash tools/window_program.sh " + build + "\n" + (lint + "\n" if mode else "") + gui
+                    script = setup + "\necho wait >> ran\n" + gui
                     result = subprocess.run(["bash", "-eu", "-c", script], cwd=tmp, env=env, timeout=10)
-                    self.assertEqual(result.returncode, lint_status or check or gui_status)
-                    expected = ["build"] + (["lint"] if mode else [])
-                    if not lint_status:
-                        expected += ["checks"] + (["gui"] if mode or not check else [])
-                    self.assertCountEqual(ran.read_text().splitlines(), expected)
+                    self.assertEqual(result.returncode, 7 if failure else 0)
+                    actual = ran.read_text().splitlines()
+                    if failure == "lint":
+                        self.assertEqual(actual, ["clippy"])
+                    elif system == "Linux" and failure == "check":
+                        self.assertEqual(actual, ["clippy", "test"])
+                    else:
+                        before = ["clippy", "test", "prepare"] if system == "Linux" else ["clippy", "prepare"]
+                        if failure == "prep":
+                            self.assertEqual(actual, before)
+                        else:
+                            self.assertEqual(actual[:len(before) + 1], before + ["wait"])
+                            after = ["gui"] if system == "Linux" else ["test", "gui"]
+                            self.assertCountEqual(actual[len(before) + 1:], after)
 
     def test_preflight_pairs_exclude_only_progress_notes(self):
         keys = 0
