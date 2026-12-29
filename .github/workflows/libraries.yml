@@ -287,8 +287,33 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
       - run: rustup toolchain install 1.91.1 --profile minimal
-      - *native-key
-      - *native-reuse
+      # Only these two test jobs may consume merged native harnesses.
+      # The shipping jobs retain the queue/branch-only native-key guard.
+      - &test-native-key
+        id: native-key
+        if: >-
+          (github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+           inputs.compiler == '' && !inputs.stable_editor && inputs.release_sha == '') ||
+          (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/mergify/merge-queue/')) ||
+          (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/') &&
+           github.ref != 'refs/heads/main' && inputs.compiler == '' && !inputs.stable_editor && inputs.release_sha == '')
+        shell: bash
+        run: |
+          if ! python3 -I tools/pr_native.py ci-key >> "$GITHUB_OUTPUT"; then
+            echo "No native fingerprint. Building tests locally."
+          fi
+      - &test-native-reuse
+        id: native
+        if: steps.native-key.outputs.key != ''
+        uses: orimovo/scurry@2cb6f95441e213f4e9bc6592b1afc3d5b637ceca # v0.3.0-beta.13
+        with:
+          role: preflight
+          preflight: restore
+          preflight-early: true
+          preflight-merged: ${{ github.ref == 'refs/heads/main' }}
+          preflight-path: native.tar
+          preflight-key: ${{ steps.native-key.outputs.key }}
+          preflight-noninputs: progress
       - *native-install
       - if: steps.native-install.outputs.mode != 'restored'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -548,15 +573,20 @@ jobs:
     steps:
       - *desktop-checkout
       - *desktop-rust
+      # Reduce the Intel dependency cache without changing assertions,
+      # optimisation, shipped programs or the cross-built test harnesses.
+      - if: &main-intel-tests >-
+          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          inputs.compiler == '' && !inputs.stable_editor && inputs.release_sha == ''
+        run: echo 'CARGO_PROFILE_DEV_DEBUG=0' >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
-          # Reuse the populated main-branch cache for Clippy and doctests.
           key: macos-x64
-          shared-key: macos-x64-window-desktop
+          shared-key: ${{ env.CARGO_PROFILE_DEV_DEBUG == '0' && 'intel-desktop-checks' || 'macos-x64-window-desktop' }}
           workspaces: desktop
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-      - *native-key
-      - *native-reuse
+      - *test-native-key
+      - *test-native-reuse
       - *native-install
       - name: Lint and run desktop unit, integration and documentation tests
         env:
@@ -576,6 +606,37 @@ jobs:
       - *desktop-checkout
       - *desktop-rust
       - *cross-intel
+      # Relay only opaque test bytes. This runner never executes the
+      # harnesses or supplies any program to the catalogue.
+      - id: test-key
+        if: *main-intel-tests
+        shell: bash
+        env:
+          NATIVE_ROLE: window-tests
+        run: |
+          if ! python3 -I tools/pr_native.py key >> "$GITHUB_OUTPUT"; then
+            echo "No Intel harness fingerprint. Building tests locally."
+          fi
+      - id: test-bundle
+        if: steps.test-key.outputs.key != ''
+        uses: orimovo/scurry@2cb6f95441e213f4e9bc6592b1afc3d5b637ceca # v0.3.0-beta.13
+        with:
+          role: preflight
+          preflight: restore
+          preflight-early: true
+          preflight-merged: true
+          preflight-path: intel-harness.tar
+          preflight-key: ${{ steps.test-key.outputs.key }}
+          preflight-noninputs: progress
+      - if: *main-intel-tests
+        run: echo miss > intel-harness.miss
+      - if: *main-intel-tests
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: intel-window-tests-${{ github.run_attempt }}
+          path: ${{ steps.test-bundle.outputs.preflight-hit == 'true' && 'intel-harness.tar' || 'intel-harness.miss' }}
+          if-no-files-found: error
+          retention-days: 1
       - &desktop-source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -877,8 +938,9 @@ jobs:
           python3 -B examples/relay/check.py toolchain/target/release/kscript target/native/kscript-services-linux-x64
 
   service-shards:
-    # Prepare Redis on the fourteen workers while the companion finishes.
-    needs: [discover, host]
+    # Prepare Redis alongside both producers. Scurry still waits for the
+    # exact compiler host, native service and catalogue from this run.
+    needs: discover
     permissions:
       actions: read
       contents: read
