@@ -219,6 +219,28 @@ fn a_notice_waits_outlives_the_account_and_is_tried_a_bounded_number_of_times() 
 }
 
 #[test]
+fn a_notice_is_tried_for_more_than_seven_days() {
+    let mut store = Store::new();
+    let (_, _, user) = store.person("ann@example.test");
+    store.grant(user, "shop");
+    gone(&store.db, user).unwrap();
+    let refuses = |_: Url, _: &str, _: String| Ok((503, Vec::new()));
+    let mut waited = 0;
+    // The waits as the store has them, from the first try to the last.
+    while store.waiting() > 0 {
+        store.db.execute("UPDATE oidc_notices SET due_at=0", [""; 0]).unwrap();
+        let before = now(&store.db).unwrap();
+        notify(&store.db, &APPS, wire(&refuses)).unwrap();
+        let due = store.db.query("SELECT due_at FROM oidc_notices", [""; 0]).unwrap();
+        if let Some(row) = due.first() {
+            let due: i64 = row.get(0).unwrap();
+            waited += due - before;
+        }
+    }
+    assert!((7 * 86_400..8 * 86_400).contains(&waited), "{waited}");
+}
+
+#[test]
 fn only_an_app_that_the_person_let_in_is_asked_about_them() {
     let mut store = Store::new();
     let (ann, ann_proof, ann_id) = store.person("ann@example.test");
