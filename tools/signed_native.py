@@ -154,6 +154,8 @@ def restore(source, role, platform, key, token):
             and job["status"] == "completed" and job["conclusion"] == "success"
             and job["runner_group_id"] == 0 and job["runner_group_name"] == "GitHub Actions"
             and job["labels"] == [HOSTS[platform][0]] and type(job["id"]) is int and job["id"] > 0)
+    step, = [s for s in job["steps"] if s["name"] == "Record native build identity"]
+    require(step["conclusion"] == "success")
     log = request(f"actions/jobs/{job['id']}/logs", token, deadline, 8 * 1024 * 1024)
     receipts = re.findall(rb"(?m)^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z "
                           rb"(Signed native [1-9][0-9]*\.[1-9][0-9]* [^\r\n]*)\r?$", log)

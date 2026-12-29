@@ -185,7 +185,8 @@ jobs:
           key: ${{ steps.intel-key.outputs.key }}
       - if: matrix.platform == 'macos-x64' && matrix.task == 'build'
         run: python3 -I tools/check_intel.py companions
-      - if: steps.signed-native.outputs.key != ''
+      - name: Record native build identity
+        if: steps.signed-native.outputs.key != ''
         shell: bash
         env:
           NATIVE_KEY: ${{ steps.signed-native.outputs.key }}

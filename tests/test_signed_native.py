@@ -39,7 +39,8 @@ class SignedNative(unittest.TestCase):
                         event="push", head_branch="main", status="completed", conclusion="success")
         self.job = dict(id=44, name="companion-linux-build", run_id=900, run_attempt=2, head_sha="b" * 40,
                         status="completed", conclusion="success", runner_group_id=0,
-                        runner_group_name="GitHub Actions", labels=["ubuntu-24.04"])
+                        runner_group_name="GitHub Actions", labels=["ubuntu-24.04"],
+                        steps=[dict(name="Record native build identity", conclusion="success")])
         self.jobs = dict(total_count=1, jobs=[self.job])
         self.assets = [dict(name=name, id=i, size=len(name), state="uploaded") for i, name in enumerate(names, 1)]
         self.release = dict(tag_name="catalog/60.2", draft=False, published_at="today", assets=self.assets)
@@ -118,6 +119,7 @@ class SignedNative(unittest.TestCase):
                                 head_branch="pr", run_attempt=1, run_number=61, conclusion="failure")),
                 (self.job, dict(name="companion-linux", run_id=2, head_sha="d" * 40, run_attempt=1,
                                 runner_group_id=1, runner_group_name="local", labels=["self-hosted"],
+                                steps=[dict(name="Record native build identity", conclusion="skipped")],
                                 conclusion="skipped")),
                 (self.jobs, dict(total_count=101, jobs=[self.job, self.job]))]:
             for name, value in changes.items():

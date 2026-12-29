@@ -107,7 +107,8 @@ jobs:
         env:
           NATIVE_MODE: ${{ steps.signed-native.outputs.mode || steps.native-install.outputs.mode }}
         run: bash tools/window_program.sh "$PLATFORM" --build-only
-      - if: steps.signed-native.outputs.key != ''
+      - name: Record native build identity
+        if: steps.signed-native.outputs.key != ''
         shell: bash
         env:
           NATIVE_KEY: ${{ steps.signed-native.outputs.key }}
