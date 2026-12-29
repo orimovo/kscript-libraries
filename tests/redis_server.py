@@ -184,4 +184,8 @@ if __name__ == "__main__":
         if tls:
             env["KSCRIPT_TEST_REDIS_CA"] = server.ca
         code = subprocess.run(sys.argv[1 + tls:], env=env).returncode
+        # A failed command shows what the server itself said. A container keeps its own.
+        if code and server.program:
+            lines = (server.folder / "log").read_text(encoding="utf-8", errors="replace").splitlines()
+            print("--- Redis log, last 200 lines ---", *lines[-200:], sep="\n", file=sys.stderr, flush=True)
     sys.exit(code)
