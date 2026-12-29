@@ -343,9 +343,9 @@ fn a_wrong_password_is_refused_before_any_app_is_asked() {
         .execute("UPDATE browsers SET auth_at=1, passkey_at=NULL", [""; 0])
         .unwrap();
     let wrong = "not the passphrase at all".to_owned();
-    let ask = crate::idp::before_deletion(&mut store.identity, &ann, &proof, Some(&wrong));
+    let ask = crate::idp::before_deletion(&mut store.identity, &ann, &proof, &wrong);
     assert_eq!(ask, Err("credentials"));
     let right = "fixture passphrase only".to_owned();
-    let ask = crate::idp::before_deletion(&mut store.identity, &ann, &proof, Some(&right));
+    let ask = crate::idp::before_deletion(&mut store.identity, &ann, &proof, &right);
     assert_eq!(ask, Ok(()));
 }

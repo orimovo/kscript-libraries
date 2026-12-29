@@ -705,12 +705,13 @@ impl Services {
             "desktop" => self.desktop.as_ref().ok_or("denied")?.call(args),
             "auth" => {
                 // The provider's apps are asked before an account goes.
-                if let (Some(idp), [op, secret, proof, ..]) = (&self.idp, args)
+                // Any other shape of the call is refused by the deletion itself.
+                if let (Some(idp), [op, secret, proof, password]) = (&self.idp, args)
                     && op == "auth.deleteAccount"
                 {
                     let identity = self.identity.as_mut().ok_or("denied")?;
                     // Who asks is proved first, so a wrong password calls no app.
-                    idp::before_deletion(identity, secret, proof, args.get(3))?;
+                    idp::before_deletion(identity, secret, proof, password)?;
                     idp.may_delete(identity.connection(), secret, proof)?;
                 }
                 self.identity.as_mut().ok_or("denied")?.call(args)

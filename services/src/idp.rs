@@ -289,10 +289,10 @@ pub(crate) fn before_deletion(
     identity: &mut crate::identity::Identity,
     secret: &str,
     proof: &str,
-    password: Option<&String>,
+    password: &str,
 ) -> Result<(), &'static str> {
     crate::identity::proof(secret, proof)?;
-    identity.proves(secret, password.map_or("", String::as_str))
+    identity.proves(secret, password)
 }
 
 /// The applications an account let in: the client, its scopes and since when.
