@@ -22,12 +22,22 @@ const APPS: [App<'static>; 2] = [
     },
 ];
 
+/// The folder of a test, removed when dropped.
+struct Root(PathBuf);
+
+impl Drop for Root {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
 struct Store {
-    root: PathBuf,
     identity: Identity,
     db: Db,
     /// Of every person here, made for this run.
     password: String,
+    /// Last, so that the database is closed first: Windows removes no open file.
+    _root: Root,
 }
 
 impl Store {
@@ -52,10 +62,10 @@ impl Store {
         }
         let password = crate::identity::token().unwrap();
         Self {
-            root,
             identity,
             db,
             password,
+            _root: Root(root),
         }
     }
 
@@ -100,12 +110,6 @@ impl Store {
             .query("SELECT client FROM oidc_notices", [""; 0])
             .unwrap()
             .len()
-    }
-}
-
-impl Drop for Store {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.root).unwrap();
     }
 }
 
