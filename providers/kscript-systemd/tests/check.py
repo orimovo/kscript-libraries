@@ -196,6 +196,21 @@ def beside(receiver, folder, policy):
     # A unit holds names only.
     assert value not in text and "registry.example.org" not in text and "$HOME" not in text
     assert receiver.units(policy) == receiver.unit_file(policy)
+    # A root password goes to its database alone, not into the application's unit.
+    held = ["APP_KEY", "DATABASE_PASSWORD", "DATABASE_ROOT_PASSWORD"]
+    for kind, prefix in (("mysql", "MYSQL"), ("mariadb", "MARIADB")):
+        files = {f"{prefix}_PASSWORD_FILE": "DATABASE_PASSWORD", f"{prefix}_ROOT_PASSWORD_FILE": "DATABASE_ROOT_PASSWORD"}
+        database = dict(policy, secrets=held, services={kind: dict(store, secretFiles=files)})
+        receiver.validate(database)
+        unit = receiver.unit_file(database).splitlines()
+        start = next(line for line in unit if line.startswith("ExecStart=")).split()
+        assert [word for before, word in zip(start, start[1:]) if before == "--read-env"] == held[:2], start
+        assert [line for line in unit if line.startswith("UnsetEnvironment=")] == ["UnsetEnvironment=DATABASE_ROOT_PASSWORD"]
+        assert any("target=/run/secrets/DATABASE_ROOT_PASSWORD" in word for word in receiver.run_arguments(database, kind))
+    # A name that something also takes as an ordinary secret stays with the application.
+    shared = {"ROOT_PASSWORD_FILE": "APP_KEY", "STORE_ROOT_PASSWORD_FILE": "APP_KEY", "STORE_PASSWORD_FILE": "APP_KEY"}
+    shared = dict(policy, services={"store": dict(store, secretFiles=shared)})
+    assert "UnsetEnvironment" not in receiver.unit_file(shared) and "--read-env APP_KEY" in receiver.unit_file(shared)
     here = dict(named, folder=str(app))
     with patch.object(receiver, "RUNTIME", folder / "run"), patch.object(receiver.os, "geteuid", return_value=1):
         (folder / "run").mkdir()
