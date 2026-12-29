@@ -35,7 +35,10 @@ def start(root):
     if os.environ["RUNNER_OS"] != "macOS" or os.environ["RUNNER_ARCH"] != "X64":
         raise ValueError("Intel macOS required")
     with tempfile.TemporaryDirectory() as tmp:
-        Path(tmp, "kscript-services.json").write_text("{}")
+        # The service rejects a configuration readable by group or others.
+        config = Path(tmp, "kscript-services.json")
+        config.touch(mode=0o600, exist_ok=False)
+        config.write_text("{}", encoding="utf-8")
         for tool, command in zip(COMPANIONS, ("check", "--help"), strict=True):
             # The service reads its configuration beside its executable.
             program = Path(tmp) / f"kscript-{tool}-macos-x64"

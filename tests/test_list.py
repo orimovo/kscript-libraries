@@ -399,6 +399,49 @@ class Windows(unittest.TestCase):
                                   capture_output=True, timeout=60)
             return done.returncode, (root / "ran").read_text(encoding="utf-8").split()
 
+    def test_prepare_display_before_binary_and_install_once(self):
+        for platform, place, package in [
+            ("windows-x64", "ucrt64", "mingw-w64-ucrt-x86_64-mesa"),
+            ("windows-arm64", "clangarm64", "mingw-w64-clang-aarch64-mesa"),
+            ("linux-arm64", "", ""),
+        ]:
+            with self.subTest(platform=platform), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                script = (HELPER.parent / "test_windows.sh").read_text()
+                (root / "run").write_text(script.replace("/c/", "./c/"))
+                env = {"PATH": f"{root}:/usr/bin:/bin", "RUNNER_OS": "Windows" if place else "Linux"}
+                install = 'echo "$*" >> installs; exit "${FAIL:-0}"'
+                for name, body in {
+                    "sudo": install, "c/msys64/usr/bin/pacman.exe": install,
+                    "cygpath": "echo gl", "xvfb-run": "exit 0", "python3": "exit 0", "python": "exit 0",
+                }.items():
+                    path = root / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text("#!/bin/sh\n" + body + "\n")
+                    path.chmod(0o755)
+                cmd = ["bash", "run", platform]
+                failure = subprocess.run([*cmd, "--prepare"], env={**env, "FAIL": "8"}, cwd=root, timeout=10)
+                self.assertEqual(failure.returncode, 8)
+                log = root / "installs"
+                log.write_text("")
+                subprocess.run([*cmd, "--prepare"], cwd=root, env=env, timeout=10, check=True)
+                before = log.read_text()
+                if place:
+                    self.assertEqual(before.splitlines(), [f"-Sy --noconfirm --needed {package}"])
+                else:
+                    self.assertEqual(len(before.splitlines()), 2)
+                    self.assertIn("apt-get install", before)
+                    self.assertIn("xvfb", before)
+                ext = ".exe" if place else ""
+                for path in (f"target-artifacts/kscript-desktop-{platform}{ext}", "toolchain/target/debug/kscript" + ext,
+                             f"c/msys64/{place}/bin/mesa.dll", "c/Windows/System32/version.dll"):
+                    (root / path).parent.mkdir(parents=True, exist_ok=True)
+                    (root / path).touch()
+                subprocess.run([*cmd, "--prebuilt", "--prepared"], cwd=root, env=env, timeout=10, check=True)
+                self.assertEqual(log.read_text(), before)
+                if place:
+                    self.assertTrue((root / "target/gl/mesa.dll").exists())
+
     def test_prebuilt_windows_overlaps_files_with_mesa_and_waits_for_failure(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -504,7 +547,7 @@ if [ "$2" = tests/window_program.py ]; then touch opened; fi""",
             ("restored", "", ["clippy", "test", "glibc"]),
             ("restored", "--build-only", ["glibc"]),
             ("", "--check-only", ["clippy", "test"]),
-            ("", "--build-only", ["clippy", "test", "build", "glibc"]),
+            ("", "--build-only", ["build", "glibc"]),
         ]:
             with self.subTest(mode=mode, option=option), tempfile.TemporaryDirectory() as folder:
                 root = Path(folder)

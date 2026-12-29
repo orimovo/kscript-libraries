@@ -239,17 +239,17 @@ class Workflow(unittest.TestCase):
             # The split workers perform the same build and tests as the single
             # branch command, which invokes build_host without --prebuilt.
             if job == "desktop":
-                for mode in ("--build-only", "--prebuilt"):
-                    command = 'bash tools/test_windows.sh "$PLATFORM"'
-                    self.assertIn(command + " " + mode, section)
+                command = 'bash tools/test_windows.sh "$PLATFORM"'
+                for mode in ("--build-only", "--prepare", "--prebuilt --prepared"):
+                    self.assertEqual(section.count(command + " " + mode), 1)
                     section = section.replace(command + " " + mode, command)
-            # Non-Linux workers run the toolkit checks in the application job.
-            section = section.replace(' "${WINDOW_BUILD_MODE:-}"', "")
-            if job == "desktop":
-                for mode in ("--lint-only", "--test-only) &"):
-                    split = 'bash tools/window_program.sh "$PLATFORM" ' + mode
+                # On Linux the worker runs both checks before waiting. Other
+                # workers split Clippy from the tests around the same wait.
+                command = 'bash tools/window_program.sh "$PLATFORM"'
+                for mode in ("--check-only", "--lint-only", "--test-only) &", "--build-only"):
+                    split = command + " " + mode
                     self.assertEqual(section.count(split), 1)
-                    section = section.replace(split, "")
+                    section = section.replace(split, command if mode == "--build-only" else "")
             commands = set(re.findall(r"(?:cargo (?:test|build|clippy)|bash tools/\w+\.sh) .*?(?= - | \(| \w+: | \|\| |$)", section))
             # The Windows shards run on no other system.
             commands = {c for c in commands if not c.startswith("bash tools/kscript_tool.sh windows_packages ")}
@@ -738,7 +738,7 @@ class CleanReleaseBuilds(unittest.TestCase):
                 called_file = body.get("uses", "").removeprefix("./.github/workflows/")
                 if called_file and called_file not in files:
                     files.append(called_file)
-        makers, guarded = set(), 0
+        makers, guarded = set(), []
         for file in files:
             for name, body in spec(file)["jobs"].items():
                 steps = body.get("steps", [])
@@ -761,10 +761,11 @@ class CleanReleaseBuilds(unittest.TestCase):
                         continue
                     with self.subTest(workflow=file, job=name, step=uses):
                         self.assertTrue(allowed & set(conjuncts(step.get("if", "")) or []), step.get("if"))
-                        guarded += 1
+                        guarded.append(name)
         self.assertLessEqual({"companion-linux-build", "companions", "desktop", "desktop-intel-window",
                               "catalog", "programs", "publish"}, makers)
-        self.assertGreaterEqual(guarded, 4)
+        # The desktop producer has no cache, even outside main.
+        self.assertCountEqual(guarded, ["companions", "companions", "desktop-intel-window"])
 
     def test_a_guard_that_can_be_passed_by_is_none(self):
         self.assertIn("a", conjuncts("a && (b || c)"))

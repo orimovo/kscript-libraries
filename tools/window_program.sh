@@ -36,7 +36,7 @@ binary="target/window/${CARGO_BUILD_TARGET:+$CARGO_BUILD_TARGET/}release/kscript
 if [[ ${NATIVE_MODE:-} == restored ]]; then
   binary="prebuilt-native/kscript-desktop-$platform$ext"
   if [[ ${2:-} != --build-only ]]; then check_window; fi
-elif [[ ${NATIVE_MODE:-} == save || ( "$RUNNER_OS" != Linux && ${2:-} == --build-only ) ]]; then
+elif [[ ${NATIVE_MODE:-} == save || ${2:-} == --build-only ]]; then
   build_window
 else
   # Independent target directories. Overlap the single-unit release link
