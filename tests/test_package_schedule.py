@@ -75,6 +75,25 @@ class Schedule(unittest.TestCase):
                 self.assertCountEqual(parallel, serial)
                 self.assertCountEqual(log.split("Failed tests:\n")[1].split(), STARTS)
 
+    def test_linux_examples_overlap_documents_and_fail_the_run(self):
+        code, serial, _ = self.schedule("Linux", ECOSYSTEM_OUTPUT="record")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.schedule("Linux", KSCRIPT_TEST_PART="rest")[:2], (0, serial))
+        code, parallel, log = self.schedule("Linux", MEET="tests/documents.py tests/library_examples.py")
+        self.assertEqual(code, 0, log)
+        self.assertCountEqual(parallel, serial)
+        moved = ["tests/docs.py", "tests/office.py", "tests/debug.py", "tests/ide/grammar.py",
+                 "tests/ide/check.py", "tests/test_list.py", "tests/test_library_examples.py",
+                 "tests/library_examples.py"]
+        for script in moved + ["tests/file_uploads.py"]:
+            with self.subTest(script=script):
+                self.assertEqual(self.schedule("Linux", FAIL=script)[0], 7)
+        code, parallel, log = self.schedule("Linux", FAIL=" ".join(moved), KSCRIPT_TEST_CARRY_ON="1")
+        self.assertEqual(code, 1)
+        self.assertCountEqual(parallel, serial)
+        self.assertCountEqual(log.split("Failed tests:\n")[1].splitlines(),
+                              [name + (" --editor" if name == "tests/ide/check.py" else "") for name in moved])
+
     def test_windows_overlaps_four_groups_and_runs_the_same_commands_once(self):
         code, serial, _ = self.schedule("Linux", ECOSYSTEM_OUTPUT="record")
         self.assertEqual(code, 0)
