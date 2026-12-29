@@ -25,6 +25,7 @@ import time
 from urllib.parse import urlencode
 
 from browser_auth import configure
+from failure_log import entry
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,12 +36,20 @@ FORM = "application/x-www-form-urlencoded"
 SESSION = "__Host-kscript"
 
 
+def log_lines(path, *, complete=True):
+    # A worker may still be writing the last record, including a UTF-8 byte.
+    data = path.read_bytes()
+    if complete:
+        data = data[:data.rfind(b"\n") + 1]
+    return data.decode("utf-8").splitlines()
+
+
 @contextmanager
 def served(command, work, errors):
     """The address of a running program, and how many lines it wrote to stderr."""
     with subprocess.Popen(command, cwd=work, stdout=errors, stderr=errors) as server:
-        def lines():
-            return Path(errors.name).read_text(encoding="utf-8").splitlines()
+        def lines(*, complete=True):
+            return log_lines(Path(errors.name), complete=complete)
         try:
             end = time.monotonic() + 20
             while not (port := [m[1] for line in lines() if (m := re.fullmatch(r"LISTENING 127\.0\.0\.1:(\d+)", line))]):
@@ -347,19 +356,30 @@ def on_localhost(address):
 def without_a_site(address, logged):
     """No origin and not on localhost: nobody signs in, and nobody fills the log."""
     port = address[1]
+    before = len(logged())
     for host in (f"localhost:{port}", f"127.0.0.1:{port}", "shop.example"):
         for site in ("http://" + host, "https://" + host):
             stranger = Client(address, site)
             stranger.send("/", 500)
+            # The worker sends the response before writing the error. A second
+            # worker can answer /seen before the first worker logs the 500.
+            deadline = time.monotonic() + 5
+            while not (added := logged()[before:]):
+                assert time.monotonic() < deadline, "Missing log for GET / 500"
+                time.sleep(0.01)
+            assert len(added) == 1, "Unexpected extra request log"
+            failure = entry(added[0])
+            assert (failure["method"], failure["route"]) == ("GET", "/")
+            assert (failure["status"], failure["error"]) == (500, "AuthService")
+            before += 1
             assert json.loads(stranger.send("/seen"))["site"] == "none"
             assert all("; Secure" in line for line in stranger.cookies)
             for name in (SESSION, f"local-{port}-kscript"):
                 stranger.jar = {name: "a" * 64}
-                before = len(logged())
                 for _ in range(5):
                     stranger.send("/me", 401)
                     stranger.send("/me", 401, method="POST", body="name=Al&csrf=" + "b" * 64)
-                assert len(logged()) == before
+                assert len(logged(complete=False)) == before, "Unexpected log during denied requests"
 
 
 def an_echo_is_caught():
