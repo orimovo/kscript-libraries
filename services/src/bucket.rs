@@ -9,7 +9,7 @@ use sign::{Signer, encode};
 use std::{
     collections::BTreeMap,
     sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
+    time::UNIX_EPOCH,
 };
 
 const BAD: &str = "configuration";
@@ -748,7 +748,7 @@ impl Buckets {
 }
 
 fn now() -> String {
-    let since = SystemTime::now()
+    let since = crate::test_clock::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
     sign::stamp(since.as_secs())

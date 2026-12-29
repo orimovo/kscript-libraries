@@ -13,7 +13,7 @@ use crate::identity::db::{Db, OptionalExtension, params};
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 use tokio::runtime::{Builder, Runtime};
 
 type Reply = Result<Vec<String>, &'static str>;
@@ -131,7 +131,7 @@ pub struct Oidc {
 }
 
 fn now() -> Result<i64, &'static str> {
-    SystemTime::now()
+    crate::test_clock::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .map_err(|_| "unavailable")

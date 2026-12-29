@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
-    time::{Instant, SystemTime, UNIX_EPOCH},
+    time::{Instant, UNIX_EPOCH},
 };
 
 pub(crate) mod apps;
@@ -145,7 +145,7 @@ struct Issued {
 }
 
 fn now() -> Result<i64, &'static str> {
-    SystemTime::now()
+    crate::test_clock::now()
         .duration_since(UNIX_EPOCH)
         .ok()
         .and_then(|d| i64::try_from(d.as_secs()).ok())

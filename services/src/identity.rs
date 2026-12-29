@@ -222,6 +222,7 @@ pub(super) fn database(path: &str, app_id: i32, schema: &str) -> Result<Connecti
     }
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
     let mut db = Connection::open_with_flags(path, flags).map_err(|_| "storage")?;
+    crate::test_clock::apply(&db);
     db.busy_timeout(BUSY).map_err(|_| "storage")?;
     db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;")
         .map_err(|_| "storage")?;

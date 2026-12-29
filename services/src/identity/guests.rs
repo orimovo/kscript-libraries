@@ -7,7 +7,7 @@ use super::{MAX_SESSION, digest, is_token, keyed_mac, token};
 use hmac::Mac;
 use super::db::{Db, params};
 use rusqlite::Connection;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 
 const SECONDS: i64 = 900;
 const MINIMUM: i64 = 60;
@@ -59,7 +59,7 @@ impl Guests {
             [seconds] => super::bound(seconds, MINIMUM, MAX_SESSION)?,
             _ => return Err("operation"),
         };
-        let now = SystemTime::now()
+        let now = crate::test_clock::now()
             .duration_since(UNIX_EPOCH)
             .map_err(|_| "clock")?
             .as_secs();

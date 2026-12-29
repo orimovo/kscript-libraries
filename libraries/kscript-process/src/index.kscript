@@ -22,3 +22,25 @@ export fn run(args: list<string>, timeout: duration = 5s, program?: string, fold
     if done.errors != "" { hostPrintError(whole(done.errors)) }
     return {code: done.code, output: "", errors: ""}
 }
+
+/// A program that runs beside the script. It ends with the run.
+export struct Started {
+    id: private set int
+
+    /// Waits for its end and gives what `run` gives. KS_TIMEOUT when it is
+    /// still running after `timeout`. It then runs on.
+    fn wait(timeout: duration = 5s): Result => hostProcess([], timeout, {end: "wait", id: this.id})
+
+    /// Ends it and what it started, at once. Its code is 130.
+    fn stop(): Result => hostProcess([], 30s, {end: "stop", id: this.id})
+
+    /// Ends it at once.
+    fn kill(): Result => hostProcess([], 30s, {end: "kill", id: this.id})
+}
+
+/// Starts a program that was granted with `--exec` and goes on. The words are
+/// those of `run`. At most 8 run at once.
+export fn start(args: list<string>, program?: string, folder?: string, env?: map, keep?: list<string>, input?: string): Started {
+    let started: map = hostProcess(args, 30s, {program: program, folder: folder, env: env, keep: keep, input: input, start: true})
+    return Started(id: started["id"])
+}

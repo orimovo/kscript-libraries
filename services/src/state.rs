@@ -5,7 +5,7 @@ use crate::identity::database;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::{
     path::PathBuf,
-    time::{SystemTime, UNIX_EPOCH},
+    time::UNIX_EPOCH,
 };
 
 type Result<T> = std::result::Result<T, &'static str>;
@@ -48,7 +48,7 @@ pub(crate) fn storage(_: rusqlite::Error) -> &'static str {
 }
 
 pub(crate) fn now_ms() -> i64 {
-    SystemTime::now()
+    crate::test_clock::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |time| time.as_millis() as i64)
 }
