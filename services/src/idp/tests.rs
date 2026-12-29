@@ -22,7 +22,11 @@ impl Drop for Setup {
 
 impl Setup {
     fn new() -> Self {
-        let dir = std::env::temp_dir().join(format!("ks-idp-{}", token().unwrap()));
+        // The temporary folder of macOS is behind a link, which the store refuses.
+        let dir = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("ks-idp-{}", token().unwrap()));
         std::fs::create_dir(&dir).unwrap();
         let store = dir.join("accounts.sqlite");
         let identity = Identity::open(store.to_str().unwrap(), Default::default()).unwrap();
