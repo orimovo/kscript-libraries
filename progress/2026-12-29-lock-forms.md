@@ -8,5 +8,6 @@ kscript-lang#827 changes what a lock holds, and the committed locks have the old
 | A run without `--locked` takes a change of a package | `tests/settings.py` asks with `--locked` |
 | A change of rights needs no new lock | `tests/reload.py` expects the restart at once |
 | A lock records no exports and no addresses | `tests/website.py` and `tests/signed_in.py` look for them only in the old form |
+| A second name of a file is refused with 503 | `tests/file_answers.py` takes that for `hard.txt` only, and still no byte of the file |
 
 Remove `tests/locks.py` and commit new locks once no tested compiler writes the old form.
