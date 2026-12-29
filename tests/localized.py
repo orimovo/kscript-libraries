@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import tempfile
 
+from locks import committed
 from web import listening, send, verify
 
 
@@ -43,6 +44,7 @@ def check(kscript, root):
     for name in ("kscript-html", "kscript-http", "kscript-i18n", "kscript-router"):
         shutil.copytree(ROOT / "libraries" / name, app / name)
     os.environ.update(KSCRIPT_HOME=str(root / "config"), KSCRIPT_ENV="prod")
+    committed(kscript, app, "lock", "main.kscript")
     exe = root / ("localized.exe" if os.name == "nt" else "localized")
     for action in (["check", "main.kscript"], ["build", "main.kscript", "--out", exe]):
         proc = subprocess.run([kscript, *action, "--locked"], cwd=app, capture_output=True, timeout=120)

@@ -12,6 +12,8 @@ import subprocess
 import tempfile
 import time
 
+from locks import committed
+
 
 SOURCE = Path(__file__).resolve().parents[1] / "libraries"
 NAME = """Joë ☀ & "'</h1><script>bad()</script> {name} ```"""
@@ -289,6 +291,7 @@ def check(kscript, root):
     # The starter owns the manifest and lock that web.kscript runs against.
     for name in ("kscript.json", "kscript.lock"):
         shutil.copyfile(SOURCE / "_starter" / name, app / name)
+    committed(kscript, app, "lock", "web.kscript")
     cli("check", "web.kscript", "--locked")
     for label in ("io", "html", "http", "web"):
         result = cli("lib", "get", f"--omit={label}")

@@ -13,6 +13,7 @@ import tempfile
 
 PACKAGE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PACKAGE.parents[1] / "tests"))
+from locks import committed  # noqa: E402
 from web import HOST, listening, send, verify
 
 FORM = b"Content-Type: application/x-www-form-urlencoded\r\n"
@@ -504,6 +505,7 @@ def run(kscript, root):
             entry = app / "main.kscript"
             shutil.copytree(PACKAGE.parents[1] / "examples" / fixture, app, dirs_exist_ok=True)
             assert entry.read_text().strip() == readme.split("```kscript\n")[2].split("\n```")[0]
+            committed(kscript, app, "lock", entry.name)
         else:
             if fixture != "readme":
                 shutil.copyfile(PACKAGE.parents[1] / "tests/fixtures/routes" / (fixture + ".test.kscript"), entry)

@@ -8,6 +8,8 @@ import shutil
 import subprocess
 import tempfile
 
+from locks import committed
+
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "libraries" / "kscript-latex"
@@ -44,6 +46,8 @@ def check(kscript, root):
             assert doc["diagnostics"][0]["code"] == error, (entry.read_text(), doc)
         else:
             return doc["result"]
+
+    committed(kscript, app, "lock", entry.name, env=env)
 
     def native(name, expected=None):
         exe = root / (name + ".exe" if os.name == "nt" else name)
