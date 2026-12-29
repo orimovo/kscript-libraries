@@ -228,6 +228,15 @@ export fn transaction(statements: list<Statement>): Mutation => write(["sql.tran
 export struct Database {
     name: private set string
 
+    /// As `sql.query`, also in a `parallel` entry. Needs a KScript after
+    /// 0.18.0 and the services of its release.
+    fn read(text: written string, params: list? = null): Rows {
+        let fields = append(["sql.on", this.name, "sql.query"], statement(text, params: params))
+        if fields.length == 0 { return {ok: false, code: "sql_bind", rows: []} }
+        // As `sql.query`: nothing here may reach a call that writes.
+        return decodeRows(service.read(fields))
+    }
+
     /// As `sql.query`, but not in a `parallel` entry.
     fn query(text: written string, params: list? = null): Rows {
         let fields = append(["sql.on", this.name, "sql.query"], statement(text, params: params))
@@ -255,6 +264,9 @@ export struct Database {
 /// The first call says when the settings have no such name.
 export fn on(name: written string): Database => Database(name: name)
 
+/// What the database of this name is, as [dialect] tells it of the other.
+export fn dialectOf(name: written string): Dialect => told(on(name)->read("SELECT version() AS v"))
+
 /// Define a migration with a version and its up and down statements.
 export fn migration(version: Version, up: written list<string>, down: written list<string>): Migration {
     return {version: version, up: up, down: down}
@@ -275,8 +287,11 @@ fn planned(start: list<string>, migrations: list): list<string> {
     return fields
 }
 
-fn schema(operation: string, migrations: list): Schema {
-    let fields = planned([operation], migrations)
+// The start of a request to the database of `database`, or to a further one.
+fn head(database: string?, operation: string): list<string> => database == null ? [operation] : ["sql.on", database, operation]
+
+fn schema(operation: string, migrations: list, database: string? = null): Schema {
+    let fields = planned(head(database, operation), migrations)
     if fields->isEmpty() { return {ok: false, code: "sql_limit", version: 0} }
     let reply = service.call(fields)
     if not reply.ok { return {ok: false, code: reply.code, version: 0} }
@@ -286,8 +301,9 @@ fn schema(operation: string, migrations: list): Schema {
 /// PostgreSQL answers version() with its name, and MySQL and MariaDB, both
 /// "mysql", with a number. SQLite rejects the unknown function, which the
 /// provider reports as sql_error. Any other answer stops the caller.
-export fn dialect(): Dialect {
-    let probe = query("SELECT version() AS v")
+export fn dialect(): Dialect => told(query("SELECT version() AS v"))
+
+fn told(probe: Rows): Dialect {
     if probe.ok and "{probe.rows[0].v}"->startsWith("PostgreSQL") { return "postgres" }
     let first = probe.ok ? "{probe.rows[0].v}"->slice(0, 1) : ""
     if first != "" and "0123456789"->contains(first) { return "mysql" }
@@ -296,15 +312,15 @@ export fn dialect(): Dialect {
 }
 
 /// Apply the migrations through the SQL service. Returns the resulting schema version.
-export fn migrate(migrations: list): Schema => schema("sql.migrate", migrations)
+export fn migrate(migrations: list, database: written string? = null): Schema => schema("sql.migrate", migrations, database: database)
 /// Check the migrations against the applied history without changing the schema.
-export fn verify(migrations: list): Schema => schema("sql.verify", migrations)
+export fn verify(migrations: list, database: written string? = null): Schema => schema("sql.verify", migrations, database: database)
 /// Roll the schema back through the migrations down statements.
-export fn rollback(migrations: list): Schema => schema("sql.rollback", migrations)
+export fn rollback(migrations: list, database: written string? = null): Schema => schema("sql.rollback", migrations, database: database)
 
 /// Which migrations ran, compared with this list. It changes nothing.
-export fn status(migrations: list): Status {
-    let fields = planned(["sql.status"], migrations)
+export fn status(migrations: list, database: written string? = null): Status {
+    let fields = planned(head(database, "sql.status"), migrations)
     let reply = fields->isEmpty() ? null : service.call(fields)
     if reply?.ok != true { return {ok: false, code: reply?.code ?? "sql_limit", dialect: "sqlite", remote: false, state: "", tables: 0, ran: []} }
     let values: list<string> = reply?.values ?? []
@@ -318,14 +334,14 @@ export fn status(migrations: list): Status {
 /// - from: The version that `status` showed and `losses` is for. When somebody undid a migration since then, nothing happens. `down` needs exactly this version. For `fresh` it is one more than the number of migrations to run, and 0 is all of them.
 /// - action: `up` runs what is waiting and `down` undoes the last `take`. `fresh` drops every table first, and needs `take: 1` when one has rows. `baseline` records that the tables are there already, for SQLite.
 /// - dry: Do all of it and save nothing.
-export fn change(action: Action, migrations: list, from: int = 0, take: int = 0, losses: list? = null, dry: bool = false): Change {
-    var start = ["sql.apply", "{action}", dry ? "1" : "0", "{from}", "{take}", "{(losses ?? []).length}"]
+export fn change(action: Action, migrations: list, from: int = 0, take: int = 0, losses: list? = null, dry: bool = false, database: written string? = null): Change {
+    var start = [head(database, "sql.apply"), ["{action}", dry ? "1" : "0", "{from}", "{take}", "{(losses ?? []).length}"]]->flatten()
     for loss in losses ?? [] { start = start->push("{loss.version}", loss.sql) }
     let fields = planned(start, migrations)
     if fields->isEmpty() { return {ok: false, code: "sql_limit", version: 0, refused: [], tables: []} }
     var reply = service.call(fields)
     // An older kscript-services does not know sql.apply, and changed nothing.
-    if not reply.ok and reply.code == "invalid_sql" { reply = service.call([["sql.change"], fields->skip(1)]->flatten()) }
+    if not reply.ok and reply.code == "invalid_sql" and database == null { reply = service.call([["sql.change"], fields->skip(1)]->flatten()) }
     if not reply.ok { return {ok: false, code: reply.code, version: 0, refused: [], tables: []} }
     if reply.values[0] == "failed" {
         return {ok: false, code: reply.values[3], version: from, refused: [], tables: [], at: reply.values[1]->toInt(), step: reply.values[2]->toInt()}

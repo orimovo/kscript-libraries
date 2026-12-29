@@ -5,7 +5,11 @@ import "kscript/orm" as orm
 /// One migration that makes the tables of these models: `database.tables([Author, Book])`. Each table gets its key, columns, defaults, rules and unique fields, a foreign key with an index for each field that holds another model's ID, and the link table of a `ManyToMany`. The order of the list does not matter. A model that is not listed must have its table already. Throws ModelError when two models need each other's row first, or when the plan has more than 256 statements.
 export fn tables(models: list<orm.Model>): migration.Migration {
     if models->isEmpty() => throw ModelError "Name at least one model"
-    return {name: "tables", side: "up", inside: false, group: "", target: "", columns: [], up: created(gathered(models)), down: [], explicit: false}
+    let first: orm.Model = models[0]
+    let on: string? = first.database
+    if models->count(fn(model: orm.Model): bool => model.database != on) > 0 => throw ModelError "The models of one migration are in one database"
+    let item: migration.Migration = {name: "tables", side: "up", inside: false, group: "", target: "", columns: [], up: created(gathered(models)), down: [], explicit: false}
+    return on == null ? item : item->set("database", on)
 }
 
 fn gathered(models: list<orm.Model>): list<orm.Table> {
@@ -89,10 +93,10 @@ fn choose(waiting: list<orm.Table>, placed: list, names: list): int {
 
 /// Runs the migrations that did not run yet, in order, and gives the version the database now has. Without a list these are the files in `database/migrations`. All of them run, or none. A migration that names a seeder runs it at its place, and what ran before stays when a later one fails.
 /// - lose: What may be lost, by name, such as `books.note`. A migration that would lose anything else throws MigrationError.
-export fn migrate(migrations: list? = null, lose: list<string>? = null): int {
-    let list = migrations ?? blocks()
+export fn migrate(migrations: list? = null, lose: list<string>? = null, database: written string? = null): int {
+    let list = migrations ?? blocks(database)
     if list->isEmpty() { return 0 }
-    let now = inspected(list)
+    let now = inspected(list, database)
     let done = raised(list, now, now.ran.length, lose ?? [])
     if done.failed != null => throw {type: "MigrationError", message: "{done.failed}", code: "seed"}
     if not done.refused->isEmpty() => throw {type: "MigrationError", message: done.refused->join("\n"), code: "refused"}
@@ -100,16 +104,16 @@ export fn migrate(migrations: list? = null, lose: list<string>? = null): int {
 }
 
 /// How many migrations ran, and the names of the files that wait: `database.status().waiting`.
-export fn status(): Progress {
-    let files = migrationFiles()
-    let now = inspected(blocks())
+export fn status(database: written string? = null): Progress {
+    let files = migrationFiles(database)
+    let now = inspected(blocks(database), database)
     return {version: now.ran.length, waiting: files->skip(now.ran.length)->map(fn(item: map): string => item.file)}
 }
 
 /// Undoes the last migrations of `database/migrations` and gives the version that is left. `lose` names what may be lost, as in migrate().
-export fn rollback(steps: int = 1, lose: list<string>? = null): int {
-    let list = blocks()
-    let now = inspected(list)
+export fn rollback(steps: int = 1, lose: list<string>? = null, database: written string? = null): int {
+    let list = blocks(database)
+    let now = inspected(list, database)
     if steps < 1 or steps > now.ran.length => throw {type: "MigrationError", message: "{counted(now.ran.length)} ran, so {steps} cannot be undone", code: "steps"}
     let left = now.ran.length - steps
     let done = changed("down", list, now, left, lose ?? [], false)
@@ -121,9 +125,13 @@ export fn rollback(steps: int = 1, lose: list<string>? = null): int {
 export interface Progress { version: int, waiting: list<string> }
 
 // The compiler fills both in with what the project has.
-fn migrationFiles(): list<map> => projectBlocks("migrations")
+// Each database has its own migrations and history: those of `database`, or
+// those that name a further one.
+fn migrationFiles(on: string? = null): list<map> => everyMigration()->filter(fn(item: map): bool => item.block->get("database", null) == on)
+fn everyMigration(): list<map> => projectBlocks("migrations")
 fn seederFiles(): list<map> => projectBlocks("seeders")
-fn modelBlocks(): list<map> => projectBlocks("kscript/orm")
+fn modelBlocks(on: string? = null): list<map> => everyModel()->filter(fn(item: map): bool => item.block->get("database", null) == on)
+fn everyModel(): list<map> => projectBlocks("kscript/orm")
 
 /// What fills the database. A file in `database/seeders` exports one: `export seeder books { fn run() { .. } }`.
 export interface Seeder { name: string }
@@ -163,18 +171,21 @@ fn planted(item: map) {
     seeder->run()
 }
 
-fn blocks(): list => migrationFiles()->map(fn(item: map): any => item.block)
+fn blocks(on: string? = null): list => migrationFiles(on)->map(fn(item: map): any => item.block)
+
+// The database that a list of migrations is of.
+fn databaseOf(list: list): string? => list->isEmpty() ? null : list[0]->get("database", null)
 fn nameOf(files: list<map>, at: int): string => at < files.length ? files[at].file : "number {at + 1}"
 
 // Where the database is, or an error that says what to do about it.
-fn inspected(list: list): sql.Status {
-    let dialect = sql.status([])
+fn inspected(list: list, on: string? = null): sql.Status {
+    let dialect = sql.status([], database: on)
     // An older service does not know the question.
     if dialect.code == "invalid_sql" => throw {type: "MigrationError", message: "This needs kscript-services 0.1.0-rc.20 or later", code: "services"}
     if not dialect.ok => throw problem(dialect.code)
-    let now = list->isEmpty() ? dialect : sql.status(migration.plan(list, dialect.dialect))
+    let now = list->isEmpty() ? dialect : sql.status(migration.plan(list, dialect.dialect), database: on)
     if not now.ok => throw problem(now.code)
-    let files = migrationFiles()
+    let files = migrationFiles(on)
     let mine = files.length == list.length
     for i in 0..now.ran.length {
         let at = now.ran[i]
@@ -218,7 +229,7 @@ fn changed(action: sql.Action, list: list, now: sql.Status, to: int, lose: list<
     // Up to `to` only: what comes after may need what a seeder saves first.
     let plan = migration.plan(action == "up" ? list->slice(0, to) : list, now.dialect)
     let losses = migration.losses(list, from, to)->filter(fn(loss: migration.Loss): bool => not (loss.name in lose))
-    let done = sql.change(action, plan, from: from, take: action == "down" ? from - to : 0, losses: losses, dry: dry)
+    let done = sql.change(action, plan, from: from, take: action == "down" ? from - to : 0, losses: losses, dry: dry, database: databaseOf(list))
     if done.ok { return [] }
     if done.code != "refused" {
         var failed = problem(done.code)
@@ -228,7 +239,7 @@ fn changed(action: sql.Action, list: list, now: sql.Status, to: int, lose: list<
         }
         // Never the database's own text, which can quote a row.
         if done.at > 0 {
-            let files = migrationFiles()
+            let files = migrationFiles(databaseOf(list))
             let file = files.length == list.length ? nameOf(files, done.at - 1) : "Migration {done.at}"
             throw failed->set("message", "{file}, statement {done.step}: {failed.message} ({done.code})")
         }
@@ -255,7 +266,9 @@ fn doubled(list: list, to: int): list<string> {
             let there = item.columns->map(fn(name) => "\"" + name + "\" IS NOT NULL")
             let text = "SELECT MIN(\"" + key + "\") AS a, MAX(\"" + key + "\") AS b FROM \"" + table + "\" WHERE " + there->join(" AND ") + " GROUP BY " + parts->join(", ") + " HAVING COUNT(*) > 1 LIMIT 5"
             // A table or column that the migration adds is not there yet.
-            let found = sql.query(text)
+            let on = databaseOf(list)
+            var found: sql.Rows = {ok: false, code: "", rows: []}
+            if on == null { found = sql.query(text) } else { found = sql.on(on)->query(text) }
             if not found.ok { continue }
             for row in found.rows { lines = lines->push("{table}: rows {row.a} and {row.b} have the same {folded->join(", ")} apart from letter case. Change or delete one, then run again") }
         }
@@ -265,9 +278,9 @@ fn doubled(list: list, to: int): list<string> {
 
 // The first migration that cannot run on these rows.
 fn stopped(list: list, now: sql.Status, from: int, to: int): string {
-    let files = migrationFiles()
+    let files = migrationFiles(databaseOf(list))
     for at in from + 1..to + 1 {
-        if not sql.change("up", migration.plan(list->slice(0, at), now.dialect), dry: true).ok {
+        if not sql.change("up", migration.plan(list->slice(0, at), now.dialect), dry: true, database: databaseOf(list)).ok {
             return files.length == list.length ? nameOf(files, at - 1) : "Migration {at}"
         }
     }
@@ -318,6 +331,7 @@ fn usage(): string => [
     "  --plan                 Show what would happen and change nothing",
     "  --lose NAME            Yes, delete this: a table or books.note",
     "  --production           Yes, change a database on another machine",
+    "  --database NAME        A further database that kscript.json lists, not that of `database`",
     "  --seed                 With migrate and fresh: run the seeders afterwards",
     "  --models               With check: look at the models only, without a database",
     "  --empty                With make: a file to write your own SQL in",
@@ -340,11 +354,13 @@ export fn command(words: list<string>): map {
     let options = parsed(words->skip(1))
     let known = given in ["status", "migrate", "rollback", "make", "check", "fresh", "adopt", "seed"]
     let wanted: map = options ?? {seed: false, names: []}
-    let misplaced = wanted.seed and not (given in ["migrate", "fresh"]) or given == "seed" and wanted.names.length > 1
+    // Seeders and `adopt` are for the database of `database` only.
+    let further = wanted->get("database", null) != null and (wanted.seed or given in ["seed", "adopt"])
+    let misplaced = further or wanted.seed and not (given in ["migrate", "fresh"]) or given == "seed" and wanted.names.length > 1
     if options == null or not known or misplaced { return said([usage()], exitCode: given in ["help", "--help", "-h"] ? 0 : 2) }
     try {
         if given == "make" { return make(wanted) }
-        if given == "status" { return showStatus() }
+        if given == "status" { return showStatus(wanted.database) }
         if given == "check" { return check(wanted) }
         if given == "adopt" { return adopt() }
         if given == "seed" { return sow(wanted) }
@@ -353,7 +369,7 @@ export fn command(words: list<string>): map {
 }
 
 fn parsed(words: list<string>): map? {
-    var found = {names: [], lose: [], drop: [], rename: {}, fill: {}, steps: 1, plan: false, production: false, empty: false, models: false, seed: false}
+    var found = {names: [], lose: [], drop: [], rename: {}, fill: {}, steps: 1, plan: false, production: false, empty: false, models: false, seed: false, database: null}
     var i = 0
     while i < words.length {
         let word: string = words[i]
@@ -369,7 +385,8 @@ fn parsed(words: list<string>): map? {
         if i >= words.length { return null }
         let value: string = words[i]
         i += 1
-        if word in ["--lose", "--drop"] { found = found->set(word->slice(2), found[word->slice(2)]->push(value)) }
+        if word == "--database" and value.length > 0 and value->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789_-") { found = found->set("database", value) }
+        else if word in ["--lose", "--drop"] { found = found->set(word->slice(2), found[word->slice(2)]->push(value)) }
         else if word in ["--rename", "--fill"] and value->contains("=") {
             found = found->set(word->slice(2), found[word->slice(2)]->set(value->before("="), value->after("=")))
         } else if word == "--steps" and value->isNumeric() { found = found->set("steps", value->toInt()) }
@@ -378,9 +395,9 @@ fn parsed(words: list<string>): map? {
     return found
 }
 
-fn showStatus(): map {
-    let files = migrationFiles()
-    let now = inspected(blocks())
+fn showStatus(on: string?): map {
+    let files = migrationFiles(on)
+    let now = inspected(blocks(on), on)
     if files->isEmpty() { return said(["There are no migrations yet. Write the first one with: kscript db make"]) }
     var lines: list<string> = []
     for i in 0..files.length { lines = lines->push("{i < now.ran.length ? "ran    " : "waiting"}  {files[i].file}") }
@@ -392,17 +409,19 @@ fn check(options: map): map {
     var lines: list<string> = []
     if differs(differ) { lines = both(["The models changed. Write it down with: kscript db make"], outline(differ)) }
     if options.models { return said(lines->isEmpty() ? ["The migrations and the models agree"] : lines, exitCode: lines->isEmpty() ? 0 : 1) }
-    let waiting = migrationFiles()->skip(inspected(blocks()).ran.length)
+    let on: string? = options.database
+    let waiting = migrationFiles(on)->skip(inspected(blocks(on), on).ran.length)
     for item in waiting { lines = lines->push("waiting  {item.file}") }
     if lines->isEmpty() { return said(["Everything ran, and the models did not change"]) }
     return said(lines, exitCode: 1)
 }
 
 fn act(given: string, options: map): map {
-    let files = migrationFiles()
-    let list = blocks()
+    let on: string? = options.database
+    let files = migrationFiles(on)
+    let list = blocks(on)
     if list->isEmpty() { return said(["There are no migrations yet. Write the first one with: kscript db make"], exitCode: 1) }
-    let now = given == "fresh" ? sql.status([]) : inspected(list)
+    let now = given == "fresh" ? sql.status([], database: on) : inspected(list, on)
     if not now.ok => throw problem(now.code)
     if now.remote and given == "fresh" { return said(["This database is on another machine. kscript db fresh only works on this one"], exitCode: 1) }
     if now.remote and not options.production and not options.plan {
@@ -425,9 +444,9 @@ fn act(given: string, options: map): map {
         // Fresh gets every migration, so the views of those after a seeder go too.
         // `from` is one more than the number to run, and 0 is all of them.
         let upto = first < list.length ? first + 1 : 0
-        var done = sql.change("fresh", plan, from: upto, take: all ? 1 : 0, dry: options.plan)
+        var done = sql.change("fresh", plan, from: upto, take: all ? 1 : 0, dry: options.plan, database: on)
         // An older kscript-services takes no number here, and changed nothing.
-        if done.code == "stale_schema" and upto > 0 { done = sql.change("fresh", plan->take(first), take: all ? 1 : 0, dry: options.plan) }
+        if done.code == "stale_schema" and upto > 0 { done = sql.change("fresh", plan->take(first), take: all ? 1 : 0, dry: options.plan, database: on) }
         if done.code == "refused" {
             return said(both(["This would delete every row of:"], done.tables->map(fn(name: string): string => "  {name}"))->push("Nothing was changed. To go on: --lose all"), exitCode: 1)
         }
@@ -535,10 +554,11 @@ fn differs(found: map): bool => not found.up->isEmpty() or not found.asks->isEmp
 
 // Every step from the tables the migrations make to the ones the models need.
 fn compared(options: map): map {
-    let models: list = modelBlocks()->map(fn(item: map): any => item.block)
+    let on: string? = options.database
+    let models: list = modelBlocks(on)->map(fn(item: map): any => item.block)
     let wanted: list<orm.Table> = models->isEmpty() ? [] : gathered(models)->map(readable)
     let names = wanted->map(fn(table: orm.Table): string => table.name)
-    var work: map = {state: migration.replay(blocks()), up: [], down: [], asks: [], notes: [], may: [], stuck: []}
+    var work: map = {state: migration.replay(blocks(on)), up: [], down: [], asks: [], notes: [], may: [], stuck: []}
     for from, to in options.rename { work = renamed(work, from, "{to}") }
     for name in options.drop {
         let table = name->before(".")
@@ -831,6 +851,9 @@ fn source(name: string, up: list, down: list): string {
     return lines->push("\}", "")->join("\n")
 }
 
+// Written after the name of a migration. The name of a database holds no quote.
+fn header(on: string?): string => on == null ? "" : '(database: "' + on + '")'
+
 fn outline(found: map): list<string> {
     var lines: list<string> = []
     for op in found.up {
@@ -877,10 +900,11 @@ fn make(options: map): map {
     let name: string = options.names->first() ?? ""
     let letters = "abcdefghijklmnopqrstuvwxyz"
     if name != "" and (not name->containsOnly(letters + "0123456789_") or not letters->contains(name[0]) or name.length > 50) { return said(["Write the name in small letters: add_pages"], exitCode: 2) }
-    let files = migrationFiles()
+    let files = everyMigration()
+    let on: string? = options.database
     if options.empty {
         let title = name == "" ? "change" : name
-        let text = ['import "kscript/migration" as migration', "", "export migration {camel(title)} \{", "    up() \{", '        statement("")', "    \}", "    down() \{", '        statement("")', "    \}", "\}", ""]->join("\n")
+        let text = ['import "kscript/migration" as migration', "", "export migration {camel(title)}{header(on)} \{", "    up() \{", '        statement("")', "    \}", "    down() \{", '        statement("")', "    \}", "\}", ""]->join("\n")
         return written(files, title, text, [])
     }
     let found = compared(options)
@@ -888,7 +912,7 @@ fn make(options: map): map {
     if found.up->isEmpty() and not found.stuck->isEmpty() { return said(both(["Nothing was written. No step can do this:"], outline(found)), exitCode: 1) }
     if found.up->isEmpty() { return said(both(["The migrations and the models agree"], outline(found))) }
     let title = name == "" ? guessed(found.up) : name
-    return written(files, title, source(camel(title), found.up, found.down), outline(found))
+    return written(files, title, source(camel(title) + header(on), found.up, found.down), outline(found))
 }
 
 fn written(files: list<map>, title: string, text: string, lines: list<string>): map {

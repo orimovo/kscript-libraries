@@ -29,6 +29,27 @@ Then change a model and do both again. `SERVICES` is the path of `kscript-servic
 
 `db` writes new files only and never changes one. It does not run your program, only your seeders, and it is refused when `KSCRIPT_ENV` is `prod`.
 
+## A further database
+
+Each database has its own migrations and its own history. A migration names the further one in its header, and `db` takes `--database NAME` to work there:
+
+```sh
+kscript db make --database reports --service SERVICES
+kscript db migrate --database reports --service SERVICES
+```
+
+```text
+export migration createSales(database: "reports") { .. }
+```
+
+| | |
+| --- | --- |
+| Without `--database` | Only the database of `database`, also with `kscript serve --migrate` |
+| Commands | `make`, `status`, `migrate`, `rollback`, `check` and `fresh`. Not `seed`, `--seed` or `adopt` |
+| From a program | `database.migrate(database: "reports")`, `status` and `rollback` alike |
+| `database.tables([..])` | The models of one call are in one database |
+| File numbers | One series for all files |
+
 ## What a file looks like
 
 ```kscript
