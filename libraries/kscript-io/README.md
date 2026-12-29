@@ -136,6 +136,7 @@ echo io.delete("old", all)
 | `writeBytes`, `replaceBytes`, `appendBytes` | As for text, with bytes |
 | `exists(name)` | Whether a file or a folder has the name |
 | `info(name)` | `Info` with `name`, `folder`, `size` in bytes and `changed` in milliseconds since 1970, or null |
+| `created(name)` | When it was made, in the same milliseconds, or null |
 | `list(folder = "", pattern = "*", deep = false)` | `Listing` with `items` as `Info`, `more` and `skipped` |
 | `createFolder(name)` | Makes a folder and those it is in. `false` when it was there |
 | `copy(from, to)` | Copies a file or a whole folder |

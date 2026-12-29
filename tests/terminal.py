@@ -17,6 +17,8 @@ struct Trip { days: int with { min: 1 }, to: string }
 """
 KEPT = "\t\n"
 CONTROLS = [chr(code) for code in (*range(0x20), *range(0x7F, 0xA0)) if chr(code) not in KEPT]
+# Marks that turn the direction of text.
+CONTROLS += [chr(code) for code in (*range(0x202A, 0x202F), *range(0x2066, 0x206A))]
 SHOW = """
 let data = "DATA"
 let parts: list<terminal.Text> = [

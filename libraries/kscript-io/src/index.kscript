@@ -127,6 +127,13 @@ export fn info(name: string): Info? {
     return found
 }
 
+/// When what has this name was made, in milliseconds since 1970 as `changed`
+/// is. Null for a free name, and where the disk does not keep that time.
+export fn created(name: string): int? {
+    let at: int? = hostCreated(name)
+    return at
+}
+
 // Whether `text` starts with `part` at a place. `?` is any one character.
 fn fits(text: list<string>, part: list<string>, at: int): bool {
     if at + part.length > text.length => return false
