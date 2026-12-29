@@ -141,7 +141,7 @@ class Lists(unittest.TestCase):
         (self.root / "list.sh").write_text(f"set -euo pipefail\nsource tools/test_list.sh\n{lines}\nlist_slowest\n", encoding="utf-8")
         (self.root / "ran").unlink(missing_ok=True)
         env = {"PATH": os.environ["PATH"], "KSCRIPT_TEST_PART": part, "KSCRIPT_TEST_CARRY_ON": carry,
-               "ECOSYSTEM_OUTPUT": ecosystem}
+               "ECOSYSTEM_OUTPUT": ecosystem, "KSCRIPT_TOOLS_CACHE": os.environ["KSCRIPT_TOOLS_CACHE"]}
         done = subprocess.run(["bash", "list.sh"], cwd=self.root, env=env, capture_output=True, timeout=60)
         if said is not None:
             said.append(done.stderr.decode())
@@ -282,6 +282,7 @@ python3 -B tests/not_yet_timed.py
                              any("search_server.py" in cmd for cmd in commands))
             combined.extend(commands)
         self.assertCountEqual(combined, expected)
+        self.assertFalse((self.root / "target/pinned-kscript").exists(), "The nested tool ignored the shared cache")
         self.assertEqual(self.run_list("python3 -B tests/bad.py", "1")[0], 7)
         self.assertEqual(self.run_list(script, str(WORKERS + 1))[0], 2)
 

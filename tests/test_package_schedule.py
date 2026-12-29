@@ -94,6 +94,65 @@ class Schedule(unittest.TestCase):
         self.assertCountEqual(log.split("Failed tests:\n")[1].splitlines(),
                               [name + (" --editor" if name == "tests/ide/check.py" else "") for name in moved])
 
+    def test_mac_producer_cannot_replace_stale_state_or_reuse_another_bundle(self):
+        from scurry_packages import finish_producer
+
+        with tempfile.TemporaryDirectory() as folder:
+            temp = Path(folder)
+            producer = temp / "scurry"
+            producer.mkdir()
+            (producer / "name").write_text("scurry-mac-packages-1")
+            with self.assertRaises(ValueError):
+                finish_producer(temp, "2")
+            original = producer / "published"
+            (producer / "name").rename(original)
+            (producer / "name").symlink_to(original)
+            with self.assertRaises(ValueError):
+                finish_producer(temp, "1")
+            (producer / "name").unlink()
+            original.rename(producer / "name")
+            saved = temp / "mac-package-producer"
+            saved.mkdir()
+            with self.assertRaises(FileExistsError):
+                finish_producer(temp, "1")
+            saved.rmdir()
+            finish_producer(temp, "1")
+            producer.mkdir()
+            self.assertEqual((saved / "scurry/name").read_text(), "scurry-mac-packages-1")
+            self.assertEqual(list(producer.iterdir()), [])
+
+    def test_mac_worker_downloads_a_fresh_host_even_on_the_producer(self):
+        from scurry_packages import bundle
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            host = root / "toolchain/target/release/kscript"
+            host.parent.mkdir(parents=True)
+            host.write_text("shared")
+            host.chmod(0o755)
+            archive = root / "archive"
+            bundle(archive, host.parent)
+            host.write_text("producer")
+            (root / "tools").mkdir()
+            (root / "tools/test_packages.sh").write_text(
+                'set -eu\ntest -x "$1"\ntest "$(cat "$1")" = shared\n'
+                'echo "$1" > executable\n'
+                'printf "1\\t%s\\n" "$(cat "$KSCRIPT_SERVICE_SELECTION")" > "$KSCRIPT_SERVICE_TIMINGS"\n')
+            (root / "plan").write_text(json.dumps([["local"], ["remote"]]))
+            env = dict(os.environ, SCURRY_INDEX="0", SCURRY_ARCHIVE=str(archive),
+                       SCURRY_PLAN="plan", SCURRY_RESULT="result")
+            command = [sys.executable, "-B", ROOT / "tools/scurry_packages.py", "run"]
+            subprocess.run(command, cwd=root, env=env, check=True)
+            self.assertEqual(json.loads((root / "result").read_text()), {"local": 1.0})
+            self.assertFalse(Path((root / "executable").read_text().strip()).exists())
+            self.assertEqual(host.read_text(), "producer")
+            # A missing download must fail even when the producer's binary still exists.
+            (root / "result").unlink()
+            archive.unlink()
+            failed = subprocess.run(command, cwd=root, env=env, capture_output=True)
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertFalse((root / "result").exists())
+
     def test_mac_workers_report_each_selected_command_once(self):
         import yaml
 
