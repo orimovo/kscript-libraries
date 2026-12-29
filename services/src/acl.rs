@@ -31,6 +31,16 @@ pub(crate) fn others_read(sddl: &str, own: &str) -> bool {
     })
 }
 
+/// What the start log says of a key file, from what `shared` found.
+pub(crate) fn notice(setting: &str, shared: Option<bool>) -> Option<String> {
+    let found = match shared {
+        Some(false) => return None,
+        Some(true) => "can be read by others than its owner, SYSTEM and Administrators",
+        None => "could not be checked for who can read it",
+    };
+    Some(format!("oidcProvider.{setting} {found}."))
+}
+
 /// Whether these rights include reading the content.
 fn reads(rights: &str) -> bool {
     if let Some(hex) = rights.strip_prefix("0x") {

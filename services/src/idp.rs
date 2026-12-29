@@ -232,10 +232,7 @@ impl Settings {
             ];
             files
                 .into_iter()
-                .filter(|(_, file)| file.is_some_and(|f| crate::acl::shared(f) == Some(true)))
-                .map(|(name, _)| {
-                    format!("oidcProvider.{name} can be read by others than its owner, SYSTEM and Administrators.")
-                })
+                .filter_map(|(name, file)| crate::acl::notice(name, crate::acl::shared(file?)))
                 .collect()
         }
         #[cfg(not(windows))]
