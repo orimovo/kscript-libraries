@@ -1,0 +1,36 @@
+name: Restore the measured Language compiler
+description: Use only the growth job for this compiler revision. Any miss leaves the local build enabled.
+outputs:
+  installed:
+    description: Verified and staged all three cost binaries
+    value: ${{ steps.stage.outputs.installed || 'false' }}
+runs:
+  using: composite
+  steps:
+    - id: identity
+      shell: bash
+      working-directory: toolchain
+      env:
+        KSCRIPT_FAST_TARGET: x86_64-unknown-linux-musl
+      run: |
+        if [[ -f tools/cost_exchange.py && ! -e ../.cargo && ! -L ../.cargo ]]; then
+          python3 -I tools/cost_exchange.py key >> "$GITHUB_OUTPUT" || echo "No matching cost recipe"
+        fi
+    - id: exchange
+      if: steps.identity.outputs.key != ''
+      uses: orimovo/scurry/exchange@2cb6f95441e213f4e9bc6592b1afc3d5b637ceca # v0.3.0-beta.13
+      with:
+        mode: restore
+        key: ${{ steps.identity.outputs.key }}
+        source: orimovo/kscript-lang/.github/workflows/competition.yml@${{ steps.identity.outputs.sha }}
+        source-job: growth
+        path: cost-exchange.tar
+    - id: stage
+      if: steps.exchange.outputs.hit == 'true'
+      shell: bash
+      run: |
+        if python3 -B tools/pr_host.py install-exchange; then
+          echo "installed=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "Incomplete cost host. Building locally."
+        fi

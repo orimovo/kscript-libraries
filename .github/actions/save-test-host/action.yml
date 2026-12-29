@@ -1,0 +1,17 @@
+name: Save locally compiled test host
+description: Record an exact executable bundle and upload receipt before running workload tests.
+runs:
+  using: composite
+  steps:
+    - id: host
+      shell: bash
+      run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B tools/pr_host.py save-host >> "$GITHUB_OUTPUT"
+    - id: upload
+      uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+      with:
+        name: ${{ steps.host.outputs.name }}
+        path: ${{ runner.temp }}/${{ steps.host.outputs.file }}
+        retention-days: 3
+        if-no-files-found: error
+    - shell: bash
+      run: echo "Stored ${{ steps.host.outputs.name }} artifact ${{ steps.upload.outputs.artifact-id }}"

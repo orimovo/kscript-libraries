@@ -69,6 +69,10 @@ class Hosts(unittest.TestCase):
                 result = pr_host.compiler_key(profile)
                 self.assertTrue(all(call.kwargs["cwd"] == "toolchain" for call in run.call_args_list))
                 return result
+        with patch.dict(os.environ, clear=True):
+            before = key()
+            os.environ["KSCRIPT_CATALOGUE_PUBLIC_KEY"] = "fixture"
+            self.assertNotEqual(before, key())
         self.assertNotEqual(key(), key(profile="desktop"))
         self.assertNotEqual(key(), key(profile="cost"))
         self.assertEqual(len({key(), key(compiler=b"next"), key(rust=b"next"), key(cargo=b"next")}), 4)
@@ -121,13 +125,49 @@ class Hosts(unittest.TestCase):
     def test_cost_cache_distinguishes_compiler_and_runner_image(self):
         with patch.dict(os.environ, ImageVersion="v1", RUNNER_OS="Linux", RUNNER_ARCH="X64"), \
                 patch.object(pr_host, "compiler_key", return_value="cost-inputs") as key:
-            first = pr_host.cost_name(ROOT)
+            first = pr_host.host_name("cost", ROOT)
             key.assert_called_once_with("cost")
             key.return_value = "different-compiler"
-            self.assertNotEqual(first, pr_host.cost_name(ROOT))
+            self.assertNotEqual(first, pr_host.host_name("cost", ROOT))
             key.return_value = "cost-inputs"
             os.environ["ImageVersion"] = "v2"
-            self.assertNotEqual(first, pr_host.cost_name(ROOT))
+            self.assertNotEqual(first, pr_host.host_name("cost", ROOT))
+
+    def test_main_test_hosts_bind_profile_platform_sdk_and_recipe(self):
+        with patch.dict(os.environ, ImageVersion="v1", RUNNER_OS="Linux", RUNNER_ARCH="X64", clear=True), \
+                patch.object(pr_host, "compiler_key", return_value="same-compiler"):
+            package = pr_host.host_name("packages", ROOT)
+            desktop = pr_host.host_name("desktop", ROOT)
+            self.assertNotEqual(package, desktop)
+            with patch.object(pr_host.subprocess, "check_output", return_value=b".cargo/config.toml changed"):
+                self.assertNotEqual(desktop, pr_host.host_name("desktop", ROOT))
+            os.environ["RUNNER_ARCH"] = "ARM64"
+            self.assertNotEqual(desktop, pr_host.host_name("desktop", ROOT))
+            with self.assertRaises(KeyError):
+                pr_host.host_name("packages", ROOT)
+            os.environ["RUNNER_OS"] = "macOS"
+            with patch.object(pr_host.subprocess, "check_output", side_effect=["Xcode", "1", b"", "Xcode", "2", b""]):
+                self.assertNotEqual(pr_host.host_name("desktop", ROOT), pr_host.host_name("desktop", ROOT))
+            self.assertEqual(pr_host.producer("desktop"), "desktop / applications (macos-15, macos-arm64)")
+            os.environ["CARGO_BUILD_TARGET"] = "x86_64-apple-darwin"
+            self.assertEqual(pr_host.producer("desktop"), "desktop-intel-host")
+
+    def test_main_test_hosts_are_local_and_precede_consumer_tests(self):
+        full = (ROOT / ".github/workflows/libraries.yml").read_text()
+        desktop = matrix("desktop").split("      - id: compiler-key")[1]
+        for block in (full.split("  host:\n")[1].split("  desktop:\n")[0], desktop):
+            self.assertIn("github.event_name == 'push' && github.ref == 'refs/heads/main' && "
+                          "steps.local-host.outcome == 'success'", " ".join(block.split()))
+            self.assertIn("name: Build the host", block)
+            self.assertIn("name: Save locally compiled test host", block)
+            self.assertLess(block.index("pr_host.py restore-host"), block.index("name: Build the host"))
+        self.assertLess(desktop.index("save-test-host"), desktop.index("wait-artifacts"))
+        self.assertNotIn("save-test-host", full.split("\n  tag:\n")[1])
+        self.assertEqual(CALLER.count("permissions: *host-permissions"), 5)
+        self.assertIn("permissions: &host-permissions\n      contents: read\n      actions: read", CALLER)
+        self.assertNotIn("actions: read", PACKAGE.split("\n  native:\n")[1])
+        for profile in ("desktop", "packages", "cost"):
+            self.assertIn(f"matrix.profile == '{profile}' && steps.saved-host.outputs.installed != 'true'", PACKAGE)
 
     def test_cost_cache_requires_a_successful_hosted_main_push_and_upload_receipt(self):
         origin = dict(head_branch="main", id=12, repository_id=1, head_repository_id=1, head_sha="commit")
@@ -146,7 +186,15 @@ class Hosts(unittest.TestCase):
             if endpoint == "jobs/90/logs":
                 return b"2026-12-28T12:00:00.000Z Stored bundle artifact 40\n"
             return json.dumps(pages[endpoint])
-        self.assertEqual(pr_host.cost_artifact("bundle", 1, get), artifact)
+        self.assertEqual(pr_host.host_artifact("bundle", 1, "cost", get), artifact)
+        # Publication may fail after an otherwise valid upload. That newer
+        # artifact must neither be consumed nor hide an older green main build.
+        newer = dict(artifact, id=50, workflow_run=dict(origin, id=14))
+        pages["runs/14"] = dict(run, id=14, conclusion="failure")
+        items = pages["artifacts?name=bundle&per_page=10"]["artifacts"]
+        items.insert(0, newer)
+        self.assertEqual(pr_host.host_artifact("bundle", 1, "cost", get), artifact)
+        items.pop(0)
         for target, field, invalid in [
                 (origin, "head_repository_id", 2), (run, "event", "pull_request"),
                 (run, "head_branch", "feature"), (run, "head_sha", "other"),
@@ -154,7 +202,16 @@ class Hosts(unittest.TestCase):
                 (job["steps"][1], "conclusion", "skipped"), (job, "runner_group_id", 1), (job, "run_attempt", 2), (job, "conclusion", "failure"),
                 (artifact, "id", 4), (artifact, "size_in_bytes", pr_host.MAX_SIZE + 1)]:
             with self.subTest(field=field), patch.dict(target, {field: invalid}), self.assertRaises(ValueError):
-                pr_host.cost_artifact("bundle", 1, get)
+                pr_host.host_artifact("bundle", 1, "cost", get)
+
+        steps = [dict(name=name, conclusion="success")
+                 for name in ("Build the host", "Save locally compiled test host")]
+        with patch.dict(os.environ, RUNNER_OS="Linux", RUNNER_ARCH="X64"), patch.dict(job, name="host", steps=steps):
+            self.assertEqual(pr_host.host_artifact("bundle", 1, "packages", get), artifact)
+            with self.assertRaises(ValueError):
+                pr_host.host_artifact("bundle", 1, "desktop", get)
+            with patch.dict(steps[0], conclusion="skipped"), self.assertRaises(ValueError):
+                pr_host.host_artifact("bundle", 1, "packages", get)
 
     def test_cost_archive_rejects_wrong_digest_or_unexpected_member_before_install(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -170,26 +227,44 @@ class Hosts(unittest.TestCase):
                     output.write(root / "host.tar", member)
                 item = dict(size_in_bytes=path.stat().st_size, digest="wrong")
                 with self.assertRaises(ValueError):
-                    pr_host.unpack_cost(path, item, dest)
+                    pr_host.unpack_host(path, item, dest, "cost")
                 item["digest"] = "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
                 if member.startswith(".."):
                     with self.assertRaises(ValueError):
-                        pr_host.unpack_cost(path, item, dest)
+                        pr_host.unpack_host(path, item, dest, "cost")
                     self.assertFalse(dest.exists())
-            pr_host.unpack_cost(path, item, dest)
+            pr_host.unpack_host(path, item, dest, "cost")
             self.assertEqual({f.name for f in dest.iterdir()}, pr_host.executables("cost"))
+
+    def test_desktop_bundle_cannot_replace_a_package_host(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            exe = root / "kscript"
+            exe.write_bytes(b"test desktop CLI")
+            exe.chmod(0o755)
+            bundle(root / "desktop-host.tar", root)
+            path = root / "host.zip"
+            with zipfile.ZipFile(path, "w") as output:
+                output.write(root / "desktop-host.tar", "desktop-host.tar")
+            item = dict(size_in_bytes=path.stat().st_size, digest="sha256:" + hashlib.sha256(path.read_bytes()).hexdigest())
+            destination = root / "installed"
+            with self.assertRaises(ValueError):
+                pr_host.unpack_host(path, item, destination, "packages")
+            self.assertFalse(destination.exists())
+            pr_host.unpack_host(path, item, destination, "desktop")
+            self.assertEqual((destination / "kscript").read_bytes(), exe.read_bytes())
 
     def test_malformed_cost_download_falls_back_without_partial_install(self):
         data = b"not a zip file"
         item = dict(id=42, size_in_bytes=len(data), digest="sha256:" + hashlib.sha256(data).hexdigest())
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, GITHUB_REPOSITORY_ID="1"), \
-                patch.object(pr_host, "cost_name", return_value="key"), \
-                patch.object(pr_host, "cost_artifact", return_value=item), \
+                patch.object(pr_host, "host_name", return_value="key"), \
+                patch.object(pr_host, "host_artifact", return_value=item), \
                 patch.object(pr_host, "request", side_effect=lambda url, stream: stream.write(data)), \
                 patch("sys.stdout", new_callable=io.StringIO) as output, \
                 patch("sys.stderr", new_callable=io.StringIO) as error:
             destination = Path(folder, "release")
-            pr_host.restore_cost(destination)
+            pr_host.restore_host(destination, "cost")
             self.assertFalse(destination.exists())
             self.assertEqual(output.getvalue(), "")
             self.assertIn("Building locally", error.getvalue())
@@ -201,8 +276,8 @@ class Hosts(unittest.TestCase):
         self.assertIn("steps.install.outputs.installed != 'true' && steps.saved-cost.outputs.installed != 'true'", cost)
         self.assertLess(cost.index("cost-export"), cost.index("tools/deployed.py"))
         self.assertEqual(CALLER.count("actions: read"), 1)
-        self.assertLess(PACKAGE.index("restore-cost"), PACKAGE.index("Swatinem/rust-cache"))
-        self.assertIn("matrix.profile == 'cost' && steps.saved-cost.outputs.installed != 'true'", PACKAGE)
+        self.assertLess(PACKAGE.index("restore-host"), PACKAGE.index("Swatinem/rust-cache"))
+        self.assertIn("matrix.profile == 'cost' && steps.saved-host.outputs.installed != 'true'", PACKAGE)
 
     def test_deployed_checks_need_the_full_release_build(self):
         source = PACKAGE
@@ -217,6 +292,19 @@ class Hosts(unittest.TestCase):
             self.assertIn(step, source)
             self.assertIn(step, full)
         self.assertIn("python3 -B tools/deployed.py", full)
+
+    def test_exchange_is_a_read_only_cost_fallback(self):
+        action = (ROOT / ".github/actions/language-cost/action.yml").read_text()
+        self.assertIn("source: orimovo/kscript-lang/.github/workflows/competition.yml@", action)
+        self.assertIn("source-job: growth", action)
+        self.assertIn("steps.exchange.outputs.hit == 'true'", action)
+        self.assertNotIn("secrets.", action)
+        cost = (ROOT / ".github/workflows/libraries.yml").read_text().split("\n  cost:\n")[1].split("\n  ci-ok:")[0]
+        for job in (PACKAGE, cost):
+            self.assertLess(job.index("tools/pr_host.py restore-"), job.index("uses: ./.github/actions/language-cost"))
+            self.assertLess(job.index("uses: ./.github/actions/language-cost"), job.index("rustup target add x86_64-unknown-linux-musl"))
+            self.assertIn("steps.language-cost.outputs.installed != 'true'", job)
+            self.assertIn("cargo build --locked --release --features host,mcp,fmt,lsp,debug,ide,fast-build --bins", job)
 
     def test_only_a_complete_executable_host_is_installed(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -322,7 +410,7 @@ class Hosts(unittest.TestCase):
         self.assertIn("artifact-id: ${{ inputs.compiler_pin }}", host)
         check = host.index("tools/compilers.py checkout")
         self.assertLess(host.index("artifact-id:"), check)
-        self.assertLess(check, host.index("tools/pr_host.py restore-cost"))
+        self.assertLess(check, host.index("tools/pr_host.py restore-host"))
         self.assertLess(check, host.index("cargo build --locked"))
 
     def test_same_build_flags_and_no_privileged_consumer(self):
@@ -331,7 +419,7 @@ class Hosts(unittest.TestCase):
         self.assertNotIn(": write", source)
         self.assertIn("github.event.pull_request.head.repo.id == github.event.repository.id", source)
         self.assertIn("ref: ${{ github.event.pull_request.head.sha }}", source)
-        package = source.split("      - if: matrix.profile == 'packages'\n")[1].split("\n      - ", 1)[0]
+        package = source.split("      - if: matrix.profile == 'packages' && steps.saved-host.outputs.installed != 'true'\n")[1].split("\n      - ", 1)[0]
         for step in ("CARGO_PROFILE_RELEASE_LTO:", "CARGO_PROFILE_RELEASE_CODEGEN_UNITS:",
                      "run: cargo build --locked --release --features host,"):
             line, = [s.strip() for s in package.splitlines() if step in s]
@@ -354,10 +442,11 @@ class Hosts(unittest.TestCase):
         self.assertEqual(full.count("*package-build"), 1)
         self.assertEqual(full.count("SCURRY_HOST_PROFILE: desktop"), 1)
         self.assertIn("SCURRY_HOST_PROFILE: desktop", matrix("desktop"))
-        self.assertIn("if: steps.install.outputs.installed != 'true'\n        run: bash tools/test_windows.sh", matrix("desktop"))
+        build = "if: steps.install.outputs.installed != 'true' && steps.saved-host.outputs.installed != 'true'\n        run: bash tools/test_windows.sh"
+        self.assertIn(build, matrix("desktop"))
         self.assertIn('bash tools/test_windows.sh "$PLATFORM" --prebuilt', matrix("desktop"))
-        self.assertIn("if: steps.install.outputs.installed != 'true'\n        run: bash tools/test_windows.sh macos-x64 --build-only", full)
-        self.assertIn("*install-host\n      - *host-cache\n      - *package-build", full)
+        self.assertIn(build + " macos-x64 --build-only", full)
+        self.assertIn("*install-host\n      - *saved-host\n      - *host-cache\n      - *package-build\n      - *save-test-host", full)
 
 
 if __name__ == "__main__":

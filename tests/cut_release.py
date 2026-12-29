@@ -77,6 +77,9 @@ class Preview(unittest.TestCase):
             plan(self.root, "1.0.0")
 
 
+SHARD_HOSTS = {"service-shards": "host", "mac-package-shards": "mac-package-host"}
+
+
 class Workflow(unittest.TestCase):
     def test_hands_over_to_the_only_publisher(self):
         cut = (ROOT / ".github/workflows/cut-release.yml").read_text()
@@ -130,7 +133,9 @@ class Workflow(unittest.TestCase):
                         self.assertIn("HOST_SHA: ${{ inputs.host_sha }}", verify)
                         self.assertEqual(worker.count("inputs.host_sha"), 3)
                         self.assertEqual(after.count("host-linux-x64-${{ inputs.host_sha }}"), 2)
-                self.assertNotRegex(worker, r"(?m)^    (if|needs):")
+                self.assertNotRegex(worker, r"(?m)^    if:")
+                self.assertEqual(re.findall(r"(?m)^    needs: (.+)$", worker),
+                                 ["windows-host"] if name == "libraries" else [])
                 self.assertNotIn("secrets:", caller + child)
                 for forbidden in (": write", "continue-on-error", "!cancelled()", "CARRY_ON", "environment:"):
                     self.assertNotIn(forbidden, caller + child)
@@ -139,10 +144,36 @@ class Workflow(unittest.TestCase):
                     self.assertIn("library: ${{ fromJSON(inputs.packages) }}", worker)
                 else:
                     self.assertNotIn("    if:", caller)
-                self.assertEqual("needs: discover" in caller, name != "companions")
+                expected = set() if name == "companions" else {"discover"}
+                if name in SHARD_HOSTS:
+                    expected.add(SHARD_HOSTS[name])
+                needs = re.findall(r"(?m)^    needs: (.+)$", caller)
+                self.assertEqual(set(re.findall(r"[\w-]+", " ".join(needs))), expected)
         self.assertCountEqual(re.findall(r"os: ([^,]+), platform: ([^ ]+) }", matrix("desktop")), [
             ("ubuntu-24.04", "linux-x64"), ("ubuntu-24.04-arm", "linux-arm64"),
             ("macos-15", "macos-arm64"), ("windows-2022", "windows-x64"), ("windows-11-arm", "windows-arm64")])
+
+    def test_windows_workers_share_one_checked_host_in_this_run(self):
+        workflow = yaml.safe_load(called("libraries"))
+        producer = workflow["jobs"]["windows-host"]
+        worker = workflow["jobs"]["windows-packages"]
+        self.assertEqual(producer["runs-on"], "windows-2022")
+        self.assertNotIn("strategy", producer)
+        self.assertEqual(worker["needs"], "windows-host")
+        self.assertEqual(producer["steps"][:3], worker["steps"][:3])
+        self.assertEqual(sum("cargo build --locked" in step.get("run", "") for step in producer["steps"]), 1)
+        self.assertNotIn("cargo build", json.dumps(worker))
+        self.assertIn("tools/pr_host.py bundle", producer["steps"][-2]["run"])
+        upload = producer["steps"][-1]
+        self.assertEqual(upload["with"]["path"], "test-host.tar")
+        self.assertEqual(upload["with"]["if-no-files-found"], "error")
+        self.assertEqual(producer["outputs"]["host_id"], "${{ steps.upload.outputs.artifact-id }}")
+        download, = [step for step in worker["steps"] if "artifact-ids" in step.get("with", {})]
+        self.assertEqual(download["with"]["artifact-ids"], "${{ needs.windows-host.outputs.host_id }}")
+        self.assertEqual(download["with"]["digest-mismatch"], "error")
+        install = worker["steps"][worker["steps"].index(download) + 1]
+        self.assertIn("tools/pr_host.py install", install["run"])
+        self.assertIn("tools/test_packages.sh", worker["steps"][-1]["run"])
 
     def test_compiler_pin_is_only_fetched_by_one_immutable_id_in_this_run(self):
         discover = workflow_jobs((ROOT / ".github/workflows/libraries.yml").read_text())["discover"]
@@ -214,7 +245,11 @@ class Workflow(unittest.TestCase):
                     section = section.replace(command + " " + mode, command)
             # Non-Linux workers run the toolkit checks in the application job.
             section = section.replace(' "${WINDOW_BUILD_MODE:-}"', "")
-            section = section.replace('bash tools/window_program.sh "$PLATFORM" --check-only) &', '')
+            if job == "desktop":
+                for mode in ("--lint-only", "--test-only) &"):
+                    split = 'bash tools/window_program.sh "$PLATFORM" ' + mode
+                    self.assertEqual(section.count(split), 1)
+                    section = section.replace(split, "")
             commands = set(re.findall(r"(?:cargo (?:test|build|clippy)|bash tools/\w+\.sh) .*?(?= - | \(| \w+: | \|\| |$)", section))
             # The Windows shards run on no other system.
             commands = {c for c in commands if not c.startswith("bash tools/kscript_tool.sh windows_packages ")}
@@ -255,7 +290,7 @@ class Workflow(unittest.TestCase):
                        "KSCRIPT_TEST_MYSQL: mysql://", "KSCRIPT_TEST_MYSQL84: mysql://"):
             self.assertIn(wanted, servers)
         shards = matrix("service-shards")
-        self.assertIn("needs: discover", job("service-shards"))
+        self.assertIn("needs: [discover, host]", job("service-shards"))
         for item in ("tools/compilers.py checkout", "name: native-linux-x64", "name: host-linux-x64-"):
             self.assertIn(item, shards)
         self.assertIn("name: native-linux-x64", job("service-relay"))
@@ -330,7 +365,7 @@ class Workflow(unittest.TestCase):
         self.assertIn("repository: orimovo/kscript-lang", job("mac-package-host"))
         self.assertIn("tools/compilers.py checkout", job("mac-package-shards"))
         self.assertIn("name: library-catalog", job("mac-package-shards"))
-        self.assertIn("needs: discover", workflow_jobs(workflow)["mac-package-shards"])
+        self.assertIn("needs: [discover, mac-package-host]", workflow_jobs(workflow)["mac-package-shards"])
         for name, role in (("mac-package-host", "producer"), ("mac-package-shards", "worker"),
                            ("mac-packages", "verify")):
             runner = "ubuntu-24.04" if role == "verify" else "macos-15"
@@ -458,8 +493,12 @@ class Workflow(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
         jobs = matrix("companions")
         intel = [line.strip() for line in jobs.splitlines() if "platform: macos-x64" in line]
-        self.assertEqual(intel, ["- { os: macos-15-intel, platform: macos-x64, task: " + task + " }"
-                                 for task in ("build", "test")])
+        self.assertEqual(intel, ["- { os: macos-15, platform: macos-x64, task: build }",
+                                 "- { os: macos-15-intel, platform: macos-x64, task: test }"])
+        self.assertIn("runs-on: ${{ matrix.os }}", jobs)
+        self.assertIn("producers: companions (macos-15, macos-x64, build)", jobs)
+        self.assertIn("name: native-macos-x64", jobs)
+        self.assertIn("tools/check_intel.py start", jobs)
         self.assertIn("fail-fast: false", jobs)
         self.assertIn("TASK: ${{ matrix.task || 'all' }}", jobs)
         self.assertIn('run: bash tools/companions.sh "$TASK"', jobs)
@@ -839,7 +878,8 @@ class Released(unittest.TestCase):
                 code = matrix(job) if job in GROUPS else self.jobs[job]
                 if job in GROUPS:
                     transfers = [(n.replace(sha, "${{ inputs.host_sha }}"), p) for n, p in transfers]
-                self.assertEqual(self.needs(job), {"discover"})
+                expected = {"discover", SHARD_HOSTS[job]} if job in SHARD_HOSTS else {"discover"}
+                self.assertEqual(self.needs(job), expected)
                 setup, waiting = code.split("uses: orimovo/scurry/wait-artifacts@", 1)
                 self.assertIn(prepare, setup)
                 self.assertNotIn("download-artifact", setup)
@@ -890,9 +930,11 @@ class Released(unittest.TestCase):
         for name in ("desktop-intel-window", "desktop-intel-host"):
             self.assertRegex(self.jobs[name], r"[&*]cross-intel")
             self.assertIn("PLATFORM: macos-x64", self.jobs[name])
-        for body in (self.jobs["desktop-intel-window"], matrix("companions")):
-            self.assertIn("github.ref != 'refs/heads/main' && !inputs.stable_editor && !inputs.release_sha && 'macos-15'", body)
-        self.assertIn("matrix.task == 'build' && github.ref", matrix("companions"))
+        self.assertIn("runs-on: macos-15\n", self.jobs["desktop-intel-window"])
+        self.assertIn("target/window/x86_64-apple-darwin/release", self.jobs["desktop-intel-window"])
+        for body, role in ((self.jobs["desktop-intel-window"], "window"), (matrix("companions"), "companions")):
+            self.assertLess(body.index("tools/intel_target.sh"), body.index("tools/check_intel.py " + role))
+            self.assertLess(body.index("tools/check_intel.py " + role), body.index("- id: digests"))
         self.assertNotIn("Swatinem/rust-cache@", self.jobs["desktop-intel-window"])
         self.assertIn("Swatinem/rust-cache@", self.jobs["desktop-intel-tests"])
         self.assertIn("workspaces: desktop", self.jobs["desktop-intel-tests"])

@@ -32,7 +32,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B tools/compilers.py checkout
-      - uses: orimovo/scurry/wait-artifacts@cad158ecf17882cbeb1d6317bec6bf77b60ed153 # v0.3.0-beta.12
+      - uses: orimovo/scurry/wait-artifacts@2cb6f95441e213f4e9bc6592b1afc3d5b637ceca # v0.3.0-beta.13
         with:
           timeout: 1200
           names: |
@@ -43,7 +43,7 @@ jobs:
         with:
           name: library-catalog
           path: target/catalog
-      - uses: orimovo/scurry@cad158ecf17882cbeb1d6317bec6bf77b60ed153 # v0.3.0-beta.12
+      - uses: orimovo/scurry@2cb6f95441e213f4e9bc6592b1afc3d5b637ceca # v0.3.0-beta.13
         with:
           role: worker
           group: mac-packages

@@ -27,6 +27,10 @@ def called(name, branch=False):
 
 def matrix(name):
     entries = jobs(called(name))
+    if name == "libraries":
+        if list(entries) != ["windows-host", "windows-packages"]:
+            raise ValueError("Expected the Windows host and package tests")
+        return entries["windows-host"] + "\n" + entries["windows-packages"]
     if name == "desktop":
         # Keep policy checks over the complete reusable workflow. The two jobs
         # share one platform matrix, with no dependency on each other.

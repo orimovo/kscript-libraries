@@ -40,8 +40,8 @@ jobs:
         include:
           - { os: ubuntu-24.04-arm, platform: linux-arm64, task: build }
           - { os: ubuntu-24.04-arm, platform: linux-arm64, task: test }
-          # Run tests on Intel. Cross-compile only on non-publishing branches.
-          - { os: macos-15-intel, platform: macos-x64, task: build }
+          # Clean Apple Silicon builds, native Intel tests and startup checks.
+          - { os: macos-15, platform: macos-x64, task: build }
           - { os: macos-15-intel, platform: macos-x64, task: test }
           - { os: macos-15, platform: macos-arm64, task: build }
           - { os: macos-15, platform: macos-arm64, task: test }
@@ -49,7 +49,7 @@ jobs:
           - { os: windows-2022, platform: windows-x64, task: test }
           - { os: windows-11-arm, platform: windows-arm64, task: build }
           - { os: windows-11-arm, platform: windows-arm64, task: test }
-    runs-on: ${{ matrix.platform == 'macos-x64' && matrix.task == 'build' && github.ref != 'refs/heads/main' && !inputs.stable_editor && !inputs.release_sha && 'macos-15' || matrix.os }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     env:
       RUSTUP_TOOLCHAIN: 1.91.1
@@ -84,7 +84,7 @@ jobs:
       # build consumes a PR bundle there. A miss wakes the native worker.
       - id: harness
         if: steps.native-key.outputs.harness != ''
-        uses: orimovo/scurry@cad158ecf17882cbeb1d6317bec6bf77b60ed153 # v0.3.0-beta.12
+        uses: orimovo/scurry@2cb6f95441e213f4e9bc6592b1afc3d5b637ceca # v0.3.0-beta.13
         with:
           role: preflight
           preflight: restore
@@ -104,7 +104,7 @@ jobs:
           retention-days: 1
       - id: native
         if: steps.native-key.outputs.key != ''
-        uses: orimovo/scurry@cad158ecf17882cbeb1d6317bec6bf77b60ed153 # v0.3.0-beta.12
+        uses: orimovo/scurry@2cb6f95441e213f4e9bc6592b1afc3d5b637ceca # v0.3.0-beta.13
         with:
           role: preflight
           preflight: restore
@@ -174,6 +174,8 @@ jobs:
         with:
           path: ${{ env.INTEL_TARGETS }}
           key: ${{ steps.intel-key.outputs.key }}
+      - if: matrix.platform == 'macos-x64' && matrix.task == 'build'
+        run: python3 -I tools/check_intel.py companions
       # What this job built, for the publisher to compare before it signs.
       - id: digests
         if: matrix.task != 'test'
@@ -193,3 +195,19 @@ jobs:
           name: native-${{ matrix.platform }}
           path: target-artifacts
           if-no-files-found: error
+
+      # Execute the same files as programs on the read-only Intel test worker.
+      - if: &intel-test matrix.platform == 'macos-x64' && matrix.task == 'test'
+        uses: orimovo/scurry/wait-artifacts@2cb6f95441e213f4e9bc6592b1afc3d5b637ceca # v0.3.0-beta.13
+        with:
+          timeout: 1200
+          names: native-macos-x64
+          producers: companions (macos-15, macos-x64, build)
+      - if: *intel-test
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: native-macos-x64
+          path: target-artifacts
+          digest-mismatch: error
+      - if: *intel-test
+        run: python3 -I tools/check_intel.py start

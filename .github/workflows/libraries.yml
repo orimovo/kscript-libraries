@@ -194,7 +194,7 @@ jobs:
       - &native-reuse
         id: native
         if: steps.native-key.outputs.key != ''
-        uses: orimovo/scurry@cad158ecf17882cbeb1d6317bec6bf77b60ed153 # v0.3.0-beta.12
+        uses: orimovo/scurry@2cb6f95441e213f4e9bc6592b1afc3d5b637ceca # v0.3.0-beta.13
         with:
           role: preflight
           preflight: restore
@@ -326,7 +326,7 @@ jobs:
       - &reuse-host
         id: reuse
         if: steps.compiler-key.outputs.key != ''
-        uses: orimovo/scurry@cad158ecf17882cbeb1d6317bec6bf77b60ed153 # v0.3.0-beta.12
+        uses: orimovo/scurry@2cb6f95441e213f4e9bc6592b1afc3d5b637ceca # v0.3.0-beta.13
         with:
           role: preflight
           preflight: restore
@@ -345,8 +345,17 @@ jobs:
           else
             echo "Invalid host bundle. Building locally."
           fi
+      - &saved-host
+        id: saved-host
+        if: >-
+          steps.install.outputs.installed != 'true' &&
+          github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B tools/pr_host.py restore-host >> "$GITHUB_OUTPUT"
       - &host-cache
-        if: steps.install.outputs.installed != 'true'
+        if: steps.install.outputs.installed != 'true' && steps.saved-host.outputs.installed != 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: libraries-no-lto
@@ -354,13 +363,20 @@ jobs:
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - &package-build
         name: Build the host
-        if: steps.install.outputs.installed != 'true'
+        id: local-host
+        if: steps.install.outputs.installed != 'true' && steps.saved-host.outputs.installed != 'true'
         working-directory: toolchain
         # Same link settings as the compiler's CI developer tools.
         env:
           CARGO_PROFILE_RELEASE_LTO: 'off'
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
         run: cargo build --locked --release --features host,debug,ide,mcp,fast-build --bins
+      - &save-test-host
+        name: Save locally compiled test host
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          steps.local-host.outcome == 'success'
+        uses: ./.github/actions/save-test-host
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: host-linux-x64-${{ needs.discover.outputs.compiler }}
@@ -380,20 +396,20 @@ jobs:
       stable_editor: ${{ inputs.stable_editor || false }}
       release_sha: ${{ inputs.release_sha || '' }}
 
-  # Keep publishable binaries native. The Intel GUI runner always receives
-  # the same window executable as programs, including on a cross-build.
+  # Cross-build on Apple Silicon. The native Intel GUI runner receives
+  # the same window executable as programs.
   desktop-intel-window:
     outputs:
       files: ${{ steps.digests.outputs.files }}
     permissions: *native-permissions
-    runs-on: ${{ github.ref != 'refs/heads/main' && !inputs.stable_editor && !inputs.release_sha && 'macos-15' || 'macos-15-intel' }}
+    runs-on: macos-15
     timeout-minutes: 40
     env:
       RUSTUP_TOOLCHAIN: 1.95.0
       NATIVE_ROLE: window
       PLATFORM: macos-x64
       INTEL_ROLE: window
-      INTEL_TARGETS: ${{ github.ref != 'refs/heads/main' && !inputs.stable_editor && !inputs.release_sha && 'target/window/x86_64-apple-darwin/release' || 'target/window/release' }}
+      INTEL_TARGETS: target/window/x86_64-apple-darwin/release
     steps:
       - &desktop-checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -408,7 +424,7 @@ jobs:
       - *native-key
       - id: harness
         if: steps.native-key.outputs.harness != ''
-        uses: orimovo/scurry@cad158ecf17882cbeb1d6317bec6bf77b60ed153 # v0.3.0-beta.12
+        uses: orimovo/scurry@2cb6f95441e213f4e9bc6592b1afc3d5b637ceca # v0.3.0-beta.13
         with:
           role: preflight
           preflight: restore
@@ -461,6 +477,7 @@ jobs:
         with:
           path: ${{ env.INTEL_TARGETS }}
           key: ${{ steps.intel-key.outputs.key }}
+      - run: python3 -I tools/check_intel.py window
       # What this job built, for the publisher to compare before it signs.
       - id: digests
         shell: bash
@@ -530,7 +547,8 @@ jobs:
       - *compiler-key
       - *reuse-host
       - *install-host
-      - if: steps.install.outputs.installed != 'true'
+      - *saved-host
+      - if: steps.install.outputs.installed != 'true' && steps.saved-host.outputs.installed != 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         env: &compiler-env
           CARGO_HOME: ${{ runner.temp }}/compiler-cargo
@@ -540,9 +558,12 @@ jobs:
           workspaces: toolchain -> target
           cache-bin: 'false'
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-      - if: steps.install.outputs.installed != 'true'
+      - id: local-host
+        name: Build the host
+        if: steps.install.outputs.installed != 'true' && steps.saved-host.outputs.installed != 'true'
         run: bash tools/test_windows.sh macos-x64 --build-only
         env: *compiler-env
+      - *save-test-host
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: desktop-host-macos-x64-${{ needs.discover.outputs.compiler }}
@@ -562,7 +583,7 @@ jobs:
       - *desktop-rust
       # app_files compares the installer rules with this compiler's source.
       - *desktop-source
-      - uses: orimovo/scurry/wait-artifacts@cad158ecf17882cbeb1d6317bec6bf77b60ed153 # v0.3.0-beta.12
+      - uses: orimovo/scurry/wait-artifacts@2cb6f95441e213f4e9bc6592b1afc3d5b637ceca # v0.3.0-beta.13
         with:
           timeout: 1200
           names: |
@@ -579,6 +600,7 @@ jobs:
         with:
           name: native-desktop-macos-x64
           path: target-artifacts
+          digest-mismatch: error
       - run: bash tools/test_windows.sh macos-x64 --prebuilt
         env: *compiler-env
 
@@ -598,7 +620,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: orimovo/scurry/wait-artifacts@cad158ecf17882cbeb1d6317bec6bf77b60ed153 # v0.3.0-beta.12
+      - uses: orimovo/scurry/wait-artifacts@2cb6f95441e213f4e9bc6592b1afc3d5b637ceca # v0.3.0-beta.13
         with:
           timeout: 2400
           names: |
@@ -615,7 +637,7 @@ jobs:
           producers: |
             companions (ubuntu-24.04-arm, linux-arm64, build)
             companions (macos-15, macos-arm64, build)
-            companions (macos-15-intel, macos-x64, build)
+            companions (macos-15, macos-x64, build)
             companions (windows-2022, windows-x64, build)
             companions (windows-11-arm, windows-arm64, build)
             desktop (ubuntu-24.04, linux-x64)
@@ -698,16 +720,19 @@ jobs:
       - *compiler-key
       - *reuse-host
       - *install-host
+      - *saved-host
       - *host-cache
       - *package-build
-      - uses: orimovo/scurry@cad158ecf17882cbeb1d6317bec6bf77b60ed153 # v0.3.0-beta.12
+      - *save-test-host
+      - uses: orimovo/scurry@2cb6f95441e213f4e9bc6592b1afc3d5b637ceca # v0.3.0-beta.13
         with:
           role: producer
           group: mac-packages
           config-file: .scurry/packages.yml
 
   mac-package-shards:
-    needs: discover
+    # The host produces the Scurry plan shared by all four macOS workers.
+    needs: [discover, mac-package-host]
     permissions:
       contents: read
       actions: read
@@ -722,7 +747,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - *package-source
-      - uses: orimovo/scurry@cad158ecf17882cbeb1d6317bec6bf77b60ed153 # v0.3.0-beta.12
+      - uses: orimovo/scurry@2cb6f95441e213f4e9bc6592b1afc3d5b637ceca # v0.3.0-beta.13
         with:
           role: verify
           group: mac-packages
@@ -746,7 +771,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: orimovo/scurry@cad158ecf17882cbeb1d6317bec6bf77b60ed153 # v0.3.0-beta.12
+      - uses: orimovo/scurry@2cb6f95441e213f4e9bc6592b1afc3d5b637ceca # v0.3.0-beta.13
         with:
           role: producer
           group: services
@@ -786,7 +811,7 @@ jobs:
           ref: ${{ needs.discover.outputs.compiler }}
           path: toolchain
           persist-credentials: false
-      - uses: orimovo/scurry/wait-artifacts@cad158ecf17882cbeb1d6317bec6bf77b60ed153 # v0.3.0-beta.12
+      - uses: orimovo/scurry/wait-artifacts@2cb6f95441e213f4e9bc6592b1afc3d5b637ceca # v0.3.0-beta.13
         with:
           timeout: 1200
           names: |
@@ -811,7 +836,8 @@ jobs:
           python3 -B examples/relay/check.py toolchain/target/release/kscript target/native/kscript-services-linux-x64
 
   service-shards:
-    needs: discover
+    # Prepare Redis on the fourteen workers while the companion finishes.
+    needs: [discover, host]
     permissions:
       actions: read
       contents: read
@@ -856,7 +882,7 @@ jobs:
           --health-interval 2s --health-retries 60
     steps:
       - *service-source
-      - uses: orimovo/scurry/wait-artifacts@cad158ecf17882cbeb1d6317bec6bf77b60ed153 # v0.3.0-beta.12
+      - uses: orimovo/scurry/wait-artifacts@2cb6f95441e213f4e9bc6592b1afc3d5b637ceca # v0.3.0-beta.13
         with:
           timeout: 1200
           names: |
@@ -894,7 +920,7 @@ jobs:
         env:
           RUSTFLAGS: --cfg kscript_socket_test_clock
         run: cargo build --locked --features host,fast-build --bin kscript
-      - uses: orimovo/scurry/wait-artifacts@cad158ecf17882cbeb1d6317bec6bf77b60ed153 # v0.3.0-beta.12
+      - uses: orimovo/scurry/wait-artifacts@2cb6f95441e213f4e9bc6592b1afc3d5b637ceca # v0.3.0-beta.13
         with:
           timeout: 1200
           names: native-linux-x64
@@ -910,7 +936,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - *service-source
-      - uses: orimovo/scurry@cad158ecf17882cbeb1d6317bec6bf77b60ed153 # v0.3.0-beta.12
+      - uses: orimovo/scurry@2cb6f95441e213f4e9bc6592b1afc3d5b637ceca # v0.3.0-beta.13
         with:
           role: verify
           group: services
@@ -952,7 +978,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -B tools/pr_host.py restore-cost >> "$GITHUB_OUTPUT"
-      - if: steps.install.outputs.installed != 'true' && steps.saved-cost.outputs.installed != 'true'
+      - id: language-cost
+        if: env.COST_CACHE_MAIN == 'true' && steps.install.outputs.installed != 'true' && steps.saved-cost.outputs.installed != 'true'
+        uses: ./.github/actions/language-cost
+      - if: steps.install.outputs.installed != 'true' && steps.saved-cost.outputs.installed != 'true' && steps.language-cost.outputs.installed != 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           shared-key: libraries-cost
@@ -961,7 +990,7 @@ jobs:
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Build kscript as it is released
         id: local-cost
-        if: steps.install.outputs.installed != 'true' && steps.saved-cost.outputs.installed != 'true'
+        if: steps.install.outputs.installed != 'true' && steps.saved-cost.outputs.installed != 'true' && steps.language-cost.outputs.installed != 'true'
         working-directory: toolchain
         run: |
           rustup target add x86_64-unknown-linux-musl
@@ -982,7 +1011,7 @@ jobs:
       - name: Record cost host receipt
         if: steps.cost-export.outcome == 'success' && steps.cost-export.outputs.artifact-id != ''
         run: echo "Stored ${{ steps.cost-key.outputs.name }} artifact ${{ steps.cost-export.outputs.artifact-id }}"
-      - uses: orimovo/scurry/wait-artifacts@cad158ecf17882cbeb1d6317bec6bf77b60ed153 # v0.3.0-beta.12
+      - uses: orimovo/scurry/wait-artifacts@2cb6f95441e213f4e9bc6592b1afc3d5b637ceca # v0.3.0-beta.13
         with:
           timeout: 1200
           names: |
