@@ -21,5 +21,12 @@ assert(ids(Book->where((.pages / .id) * 2.0 > 21.0)->rows(10)) == [2])
 assert(ids(Book->where(.pages / (.id - 1) > 0.0)->rows(10)) == [2, 3])
 assert(ids(Book->where(not (.pages / (.id - 1) > 0.0))->rows(10)) == [1])
 assert(ids(Book->where(.pages / .price > 1.0)->rows(10)) == [1])
+// A value of the program divides too, with decimals, as zero or past 32 bits.
+assert(ids(Book->where(.price / 2.5 >= 1.0)->rows(10)) == [1])
+assert(ids(Book->where(.pages / 2.5 > 9.0)->rows(10)) == [2, 3])
+assert(ids(Book->where(.price / 2 > 1.0)->rows(10)) == [1])
+let nothing = 0.0
+assert(ids(Book->where(.pages / nothing > 0.0)->rows(10)) == [])
+assert(ids(Book->where(.pages / 3000000000 < 1.0)->rows(10)) == [1, 2, 3])
 assert(sql.rollback(migration.plan(plan, sql.dialect())).ok)
 echo "storage passed"

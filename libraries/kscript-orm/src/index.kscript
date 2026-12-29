@@ -2331,7 +2331,10 @@ fn expression(node: map, params: list, prefix: string, dialect: string): Clause 
         // Two whole numbers give a float, as `/` does in the language. A
         // divisor of zero leaves the side null, so the row passes no test.
         let kinds = {postgres: "double precision", mysql: "DOUBLE"}
-        return {text: "(CAST(" + left.text + " AS " + kinds->get(dialect, "REAL") + ") / NULLIF(" + right.text + ", 0))", params: right.params}
+        // Both sides, or PostgreSQL takes a bound divisor for a whole number
+        // of 32 bits, after the 0 beside it.
+        let kind: string = kinds->get(dialect, "REAL")
+        return {text: "(CAST(" + left.text + " AS " + kind + ") / NULLIF(CAST(" + right.text + " AS " + kind + "), 0))", params: right.params}
     }
     let signs = {add: " + ", sub: " - ", mul: " * "}
     return {text: "(" + left.text + signs[word] + right.text + ")", params: right.params}
