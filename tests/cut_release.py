@@ -17,6 +17,11 @@ from cut_release import markdown, plan
 from ci_groups import GROUPS, called, jobs as workflow_jobs, matrix
 
 
+def service_build_action():
+    """What the branch service tests build their programs with, or restore."""
+    return (ROOT / ".github/actions/service-binaries/action.yml").read_text()
+
+
 class Preview(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -233,6 +238,9 @@ class Workflow(unittest.TestCase):
             bodies = [matrix(name) if name in GROUPS else workflow_jobs(required)[name] for name in names]
             section = " - ".join(" ".join(re.sub(r"(?m)^ *#.*$", "", body).split()) for body in bodies)
             branch_checks = called(job, branch=True) if job in ("services", "desktop") else branch
+            if job == "services":
+                self.assertIn("uses: ./.github/actions/service-binaries", branch_checks)
+                branch_checks += service_build_action()
             # Branch tests always build their own host before the same desktop suite.
             section = section.replace(" ${{ steps.install.outputs.installed == 'true' && '--prebuilt' || '' }}", "")
             # The split workers perform the same build and tests as the single
@@ -265,7 +273,7 @@ class Workflow(unittest.TestCase):
         self.assertIn("bash tools/companions.sh", branch)
         # Without the server the typed models are not run on MariaDB, and
         # nothing says so.
-        self.assertIn("KSCRIPT_TEST_MYSQL: ${{ matrix.part == 1 && 'mysql://", called("services", branch=True))
+        self.assertIn("KSCRIPT_TEST_MYSQL: ${{ matrix.part <= 2 && 'mysql://", called("services", branch=True))
 
     def test_linux_companion_tests_gate_merge_and_release(self):
         source = (ROOT / ".github/workflows/libraries.yml").read_text()
@@ -776,9 +784,11 @@ python3() {
         self.assertEqual(set(jobs), {"service-build", "services"})
         build, services = jobs["service-build"], jobs["services"]
         self.assertNotIn("matrix:", build)
-        self.assertIn("cargo build", build)
-        self.assertIn("cargo +1.91.1 build", build)
+        self.assertIn("uses: ./.github/actions/service-binaries", build)
+        self.assertIn("cargo build", service_build_action())
+        self.assertIn("cargo +1.91.1 build", service_build_action())
         self.assertNotIn("cargo ", services)
+        self.assertNotIn("actions/service-binaries", services)
         self.assertIn("needs: service-build", services)
         self.assertIn("ref: ${{ needs.service-build.outputs.compiler }}", services)
         # A retry of a failed shard can be on a later attempt than its build.
