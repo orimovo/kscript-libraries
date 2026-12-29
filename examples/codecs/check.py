@@ -7,11 +7,14 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 
 
 EXAMPLE = Path(__file__).resolve().parent
 PACKAGES = EXAMPLE.parents[1] / "libraries"
+sys.path.insert(0, str(EXAMPLE.parents[1] / "tests"))
+from locks import committed  # noqa: E402
 
 
 def check(kscript, root):
@@ -33,6 +36,8 @@ def check(kscript, root):
         else:
             assert run.returncode == 0, run
             return doc["result"]
+
+    committed(kscript, app, "lock", entry.name, env=env)
 
     def both(name, expected):
         cli("check")

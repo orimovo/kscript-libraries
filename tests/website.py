@@ -15,6 +15,7 @@ import tempfile
 from zipfile import ZipFile
 
 from local_packages import drop_range
+from locks import holds_no_rights
 from web import HOST, listening, send, verify
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -134,7 +135,11 @@ def check_project(kscript, root):
     cli("lib", "get", cwd=app)
     files = cli("lock", entry.name, cwd=app)["files"]
     cli("check", entry.name, "--locked", cwd=app)
-    assert files["libraries/kscript-website/src/index.kscript"]["exports"] == added_members(added)
+    bundle = files["libraries/kscript-website/src/index.kscript"]
+    if holds_no_rights(app):
+        assert bundle["name"] == BUNDLE, bundle
+    else:
+        assert bundle["exports"] == added_members(added)
 
     binary = app / "site.exe"
     cli("build", entry.name, "--out", binary.name, "--locked", cwd=app)

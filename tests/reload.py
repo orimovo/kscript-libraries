@@ -16,6 +16,8 @@ import tempfile
 import threading
 import time
 
+from locks import holds_no_rights
+
 import socket_server
 from site_app import App
 
@@ -191,8 +193,9 @@ def saves(kscript, root, workers):
         site.quiet()
         app.dependencies["acme/tool"]["host"] = ["clock"]
         app.manifest()
-        site.until("KS_LOCK")
-        app.cli("lock")
+        if not holds_no_rights(app.root):
+            site.until("KS_LOCK")
+            app.cli("lock")
         site.until("KS_RESTART")
         assert site.ask("/books").body == b"late"
         del app.dependencies["acme/tool"]["host"]

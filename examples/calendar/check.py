@@ -7,12 +7,16 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 
 
 EXAMPLE = Path(__file__).resolve().parent
 PACKAGE = EXAMPLE.parents[1] / "libraries" / "kscript-calendar"
 IMPORT = 'import "kscript/calendar" as calendar\n'
+
+sys.path.insert(0, str(EXAMPLE.parents[1] / "tests"))
+from locks import committed  # noqa: E402
 
 
 def check(kscript, root):
@@ -40,6 +44,7 @@ def check(kscript, root):
         proc = subprocess.run([exe], cwd=root, env=env, capture_output=True, timeout=30)
         assert proc.returncode == 0 and proc.stdout.decode() == expected + "\n", proc
 
+    committed(kscript, app, "lock", entry.name, env=env)
     graph = cli("tree", "--why", "kscript/calendar")
     assert graph["origin"] == "local" and graph["effectiveGrants"] == [], graph
     output = "2024-02-29T18:45:00Z\n2024-03-02\nSaturday, 2 March 2024"
