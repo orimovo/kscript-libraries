@@ -2,6 +2,10 @@ name: Reusable - Native companions
 on:
   workflow_call:
     inputs:
+      signed_source:
+        type: string
+        required: false
+        default: '{}'
       compiler:
         required: true
         type: string
@@ -160,10 +164,15 @@ jobs:
             registry -> ../target/registry
           # Only one main job per platform writes: the test job, which ships nothing.
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.task == 'test' }}
+      - id: signed-native
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.task == 'build'
+        uses: ./.github/actions/signed-native
+        with:
+          source: ${{ inputs.signed_source }}
       - name: Native companions
         shell: bash
         env:
-          NATIVE_MODE: ${{ steps.native-install.outputs.mode }}
+          NATIVE_MODE: ${{ steps.signed-native.outputs.mode || steps.native-install.outputs.mode }}
           TASK: ${{ matrix.task || 'all' }}
         run: bash tools/companions.sh "$TASK"
       - if: >-
@@ -176,7 +185,12 @@ jobs:
           key: ${{ steps.intel-key.outputs.key }}
       - if: matrix.platform == 'macos-x64' && matrix.task == 'build'
         run: python3 -I tools/check_intel.py companions
-      # What this job built, for the publisher to compare before it signs.
+      - if: steps.signed-native.outputs.key != ''
+        shell: bash
+        env:
+          NATIVE_KEY: ${{ steps.signed-native.outputs.key }}
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -I tools/signed_native.py record
+      # What this job staged, for the publisher to compare before it signs.
       - id: digests
         if: matrix.task != 'test'
         shell: bash

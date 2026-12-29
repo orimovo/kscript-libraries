@@ -2,6 +2,10 @@ name: Reusable - Desktop tests
 on:
   workflow_call:
     inputs:
+      signed_source:
+        type: string
+        required: false
+        default: '{}'
       compiler_pin:
         required: true
         type: string
@@ -93,12 +97,22 @@ jobs:
           else
             echo "Invalid native bundle. Building locally."
           fi
+      - id: signed-native
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: ./.github/actions/signed-native
+        with:
+          source: ${{ inputs.signed_source }}
       - name: Build the window program
         shell: bash
         env:
-          NATIVE_MODE: ${{ steps.native-install.outputs.mode }}
+          NATIVE_MODE: ${{ steps.signed-native.outputs.mode || steps.native-install.outputs.mode }}
         run: bash tools/window_program.sh "$PLATFORM" --build-only
-      # What this job built, for the publisher to compare before it signs.
+      - if: steps.signed-native.outputs.key != ''
+        shell: bash
+        env:
+          NATIVE_KEY: ${{ steps.signed-native.outputs.key }}
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -I tools/signed_native.py record
+      # What this job staged, for the publisher to compare before it signs.
       - id: digests
         shell: bash
         working-directory: target-artifacts
