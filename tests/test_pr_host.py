@@ -69,6 +69,10 @@ class Hosts(unittest.TestCase):
                 result = pr_host.compiler_key(profile)
                 self.assertTrue(all(call.kwargs["cwd"] == "toolchain" for call in run.call_args_list))
                 return result
+        with patch.dict(os.environ, clear=True):
+            before = key()
+            os.environ["KSCRIPT_CATALOGUE_PUBLIC_KEY"] = "fixture"
+            self.assertNotEqual(before, key())
         self.assertNotEqual(key(), key(profile="desktop"))
         self.assertNotEqual(key(), key(profile="cost"))
         self.assertEqual(len({key(), key(compiler=b"next"), key(rust=b"next"), key(cargo=b"next")}), 4)

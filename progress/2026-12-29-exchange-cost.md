@@ -10,3 +10,6 @@ run with this run's catalogue. No imported host seeds the main cost store.
 
 Check with python3 -B tests/test_pr_host.py. Verify the exchange step and
 the local build result separately in hosted runs.
+
+A different KSCRIPT_CATALOGUE_PUBLIC_KEY changes the compiled trust policy
+and must miss. The regression failed before binding this input and now passes.

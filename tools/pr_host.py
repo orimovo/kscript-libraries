@@ -40,7 +40,8 @@ def compiler_key(profile="packages"):
     # overrides even when they apply only to the Cargo step in one workflow.
     env = {k: v for k, v in os.environ.items() if k.startswith((
         "RUSTFLAGS", "RUSTC", "CARGO_PROFILE_", "CARGO_TARGET_", "CARGO_BUILD_", "CARGO_ENCODED_RUSTFLAGS",
-        "MACOSX_DEPLOYMENT_TARGET", "SDKROOT", "CC", "CXX", "CFLAGS", "LDFLAGS", "KSCRIPT_FAST_TARGET"))}
+        "MACOSX_DEPLOYMENT_TARGET", "SDKROOT", "CC", "CXX", "CFLAGS", "LDFLAGS", "KSCRIPT_FAST_TARGET",
+        "KSCRIPT_CATALOGUE_PUBLIC_KEY"))}
     if profile == "desktop":
         env.setdefault("CARGO_PROFILE_DEV_DEBUG", "0")
     elif profile == "cost":
