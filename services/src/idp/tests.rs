@@ -132,6 +132,12 @@ impl Setup {
         self.call(&["idp.userinfo", &bearer])[0].clone()
     }
 
+    fn rows(&self, table: &str) -> i64 {
+        let sql = format!("SELECT count(*) FROM {table}");
+        let db = self.identity.connection();
+        db.query_row(&sql, params![], |row| row.get(0)).unwrap()
+    }
+
     fn sql(&self, sql: &str) {
         self.identity.connection().execute(sql, params![]).unwrap();
     }
@@ -329,4 +335,44 @@ fn revoking_a_spent_refresh_token_ends_the_grant_and_a_zero_byte_is_refused() {
     let query = Setup::query("shop", CALLBACK).replace("state=s", "state=a%00b");
     assert_eq!(setup.call(&["idp.authorize", &query, SESSION])[0], "error");
     assert_eq!(setup.refresh(&json!("a%00b.c")).0, "400");
+}
+
+/// The session ends between the read of it and the write of what it asked for.
+/// A trigger does that: the read still answers with the session.
+#[test]
+fn a_sign_out_during_a_request_leaves_nothing_behind() {
+    let end: &[&str] = match identity::testing::server() {
+        None => &["CREATE TRIGGER ends AFTER UPDATE OF sid ON browsers
+                   BEGIN DELETE FROM browsers WHERE digest=OLD.digest; END"],
+        // PostgreSQL answers with the row as it was updated, then runs this.
+        Some(_) => &[
+            "CREATE FUNCTION ends() RETURNS trigger LANGUAGE plpgsql AS
+             $$ BEGIN DELETE FROM browsers WHERE digest=OLD.digest; RETURN NULL; END $$",
+            "CREATE TRIGGER ends AFTER UPDATE OF sid ON browsers
+             FOR EACH ROW EXECUTE FUNCTION ends()",
+        ],
+    };
+    for agreed_before in [true, false] {
+        let mut setup = Setup::new();
+        if agreed_before {
+            setup.signed_in();
+        }
+        end.iter().for_each(|sql| setup.sql(sql));
+        let reply = setup.call(&["idp.authorize", &Setup::query("shop", CALLBACK), SESSION]);
+        assert_eq!(reply[0], "login", "{reply:?}");
+        assert_eq!(setup.rows("oidc_issued"), 0);
+    }
+    // The answer to a consent page is held to the same.
+    let mut setup = Setup::new();
+    let asked = setup.call(&["idp.authorize", &Setup::query("shop", CALLBACK), SESSION]);
+    assert_eq!(asked[0], "consent", "{asked:?}");
+    end.iter().for_each(|sql| setup.sql(sql));
+    let fields = ["idp.decide", &asked[1], SESSION, &csrf(SESSION), "allow"];
+    let fields: Vec<String> = fields.iter().map(|f| (*f).to_owned()).collect();
+    let refused = setup
+        .provider
+        .call(&fields, setup.identity.connection())
+        .err();
+    assert_eq!(refused, Some("credentials"));
+    assert_eq!(setup.rows("oidc_issued") + setup.rows("oidc_grants"), 0);
 }

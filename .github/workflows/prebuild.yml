@@ -11,7 +11,8 @@ concurrency:
 jobs:
   # A moving compiler main must not split one Preflight across revisions.
   discover:
-    if: &same-repo github.event.pull_request.head.repo.id == github.event.repository.id
+    # Queue pushes look up the source PR head, never the temporary queue PR.
+    if: &same-repo github.event.pull_request.head.repo.id == github.event.repository.id && !startsWith(github.head_ref, 'mergify/merge-queue/')
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     outputs:
