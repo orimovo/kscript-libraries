@@ -26,6 +26,8 @@ struct Store {
     root: PathBuf,
     identity: Identity,
     db: Db,
+    /// Of every person here, made for this run.
+    password: String,
 }
 
 impl Store {
@@ -48,12 +50,19 @@ impl Store {
         if db.file().is_some() {
             db.batch(super::super::FILE_TABLES).unwrap();
         }
-        Self { root, identity, db }
+        let password = crate::identity::token().unwrap();
+        Self {
+            root,
+            identity,
+            db,
+            password,
+        }
     }
 
     /// A signed-in person: the secret, the form token and the account.
     fn person(&mut self, email: &str) -> (String, String, i64) {
-        self.person_with(email, "fixture passphrase only")
+        let password = self.password.clone();
+        self.person_with(email, &password)
     }
 
     fn person_with(&mut self, email: &str, password: &str) -> (String, String, i64) {
@@ -283,7 +292,7 @@ fn deleting_an_account_keeps_a_notice_and_needs_no_provider() {
             "auth.deleteAccount",
             &secret,
             &proof,
-            "fixture passphrase only",
+            &store.password,
         ]
         .iter()
         .map(|s| s.to_string())
