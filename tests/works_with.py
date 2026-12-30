@@ -5,8 +5,11 @@ Run with python3 -B tests/works_with.py. It needs no KScript.
 import json
 import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
@@ -69,6 +72,51 @@ class WorksWith(unittest.TestCase):
                                judge(self.folder, "0.22.1", str(self.folder / "absent"))):
             self.assertEqual(value, ">0.22.1")
             self.assertIn("was not checked", warning)
+
+    def test_names_that_would_leave_the_folder_or_the_line_are_refused(self):
+        good = json.loads((self.folder / CATALOG).read_text())["files"]
+        for files in (good | {"kscript-x/../../outside": "x"}, good | {"kscript-x//a": "x"},
+                      good | {"kscript-x/kscript.json": json.dumps(dict(name="kscript/x\n::error::no"))}):
+            (self.folder / CATALOG).write_text(json.dumps(dict(files=files)))
+            value, warning = self.release("nothing breaks")
+            self.assertEqual(value, ">0.22.1")
+            self.assertIn("was not checked", warning)
+            self.assertNotIn("\n", warning)
+        self.assertFalse((self.folder.parent / "outside").exists())
+
+
+# Records what the alarm asks of GitHub. `run download` gives the range of VALUE.
+GH = """#!/bin/sh
+printf '%s\n' "$*" >> "$CALLS"
+case "$1 $2" in
+    "run download") [ -n "$VALUE" ] || exit 1; mkdir -p "$7"; printf '%s\n' "$VALUE" > "$7/works-with.txt" ;;
+    "issue list") printf '%s' "$ISSUE" ;;
+esac
+"""
+
+
+@unittest.skipUnless(sys.platform == "linux" and shutil.which("bash"), "The alarm runs on Linux")
+class Alarm(unittest.TestCase):
+    def alarm(self, value, issue=""):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/works-with-alarm.yml").read_text()
+        script = textwrap.dedent(workflow.split("        run: |\n")[1])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "gh").write_text(GH)
+            (root / "gh").chmod(0o755)
+            env = dict(PATH=f"{root}:{os.environ['PATH']}", RUNNER_TEMP=str(root), CALLS=str(root / "calls"),
+                       RUN_ID="7", RUN="the run", VALUE=value, ISSUE=issue)
+            done = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=15)
+            calls = (root / "calls").read_text()
+            return done.returncode, [verb for verb in ("create", "comment", "close") if f"issue {verb}" in calls]
+
+    def test_one_issue_stands_while_the_newest_release_is_outside_the_range(self):
+        self.assertEqual(self.alarm("kscript=>0.22.1"), (0, ["create"]))
+        self.assertEqual(self.alarm("kscript=>0.22.1", "4"), (0, ["comment"]))
+        self.assertEqual(self.alarm("kscript=>=0.22.1", "4"), (0, ["close"]))
+        self.assertEqual(self.alarm("kscript=>=0.22.1"), (0, []))
+        self.assertEqual(self.alarm("", "4"), (0, []))
+        self.assertEqual(self.alarm("kscript=>0.22.1; rm -rf /"), (1, []))
 
 
 if __name__ == "__main__":

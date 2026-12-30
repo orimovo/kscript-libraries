@@ -248,7 +248,9 @@ A change here needs no new KScript release and no change to its `catalogue.json`
 
 The catalogue records the commit that it was tested with, as `testedCompiler`.
 
-The publishing run also says which KScript the catalogue works with ([tools/works_with.py](tools/works_with.py)): `>=X` when the newest release X compiles every library and the built-in tools, else `>X`, with a warning that says whether a library failed or the check could not run. It never stops a release. ⚠️ This proves that the libraries compile with X, not that they behave, and it does not compile the programs under `examples/`. Nothing reads the value yet: it goes into the signed package list, where `kscript update` will read it before it fetches a package.
+The publishing run also says which KScript the catalogue works with ([tools/works_with.py](tools/works_with.py)): `>=X` when the newest release X compiles every library and the built-in tools, else `>X`, with a warning that says whether a library failed or the check could not run. A check that fails or cannot run never fails the job. The release still waits for the job, so it stops, as for every job, when the checkout, the download or the cache step fails or the job takes more than 30 minutes.
+
+After a push to main, [works-with-alarm.yml](.github/workflows/works-with-alarm.yml) opens an issue while the value is `>X`, and closes it when a run gives `>=X` again. ⚠️ This proves that the libraries compile with X, not that they behave, and it does not compile the programs under `examples/`. Nothing reads the value yet: it goes into the signed package list, where `kscript update` will read it before it fetches a package.
 
 ⚠️ A catalogue can hold libraries that need more than the newest release has. A released KScript keeps the catalogue that its own release names, so it changes nothing by itself. A newer catalogue or library, taken by hand, can fail with that release:
 

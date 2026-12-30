@@ -15,6 +15,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -25,6 +26,10 @@ RIGHTS = "kscript-rights-v1.json"
 EDITOR = "kscript-ide.vsix"
 # Loaded by the CLI as its own tool: `--verify-libraries` compiles it.
 TOOLS = {"kscript/mcp"}
+# The forms that go into a path or into a line that GitHub reads.
+NAME = re.compile(r"kscript/[a-z0-9]+(-[a-z0-9]+)*")
+KEY = re.compile(r"kscript-[a-z0-9]+(-[a-z0-9]+)*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)+")
+CODE = re.compile(r"KS_[A-Z0-9_]+")
 
 
 class NotRun(Exception):
@@ -38,6 +43,8 @@ def reply(kscript, args, cwd, env):
         if done.returncode == 0:
             return []
         codes = [item["code"] for item in json.loads(done.stdout)["diagnostics"]]
+        if not all(CODE.fullmatch(code) for code in codes):
+            raise ValueError("Not a diagnostic code")
     except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
         raise NotRun(f"kscript {args[0]}: {type(error).__name__}") from error
     # A published binary, or a broken setup: nothing was compiled.
@@ -64,10 +71,16 @@ def check(folder, kscript):
         for key, text in files.items():
             if not key.startswith("kscript-"):
                 continue
+            # Never a path out of the folder of the application.
+            if not KEY.fullmatch(key):
+                raise NotRun("the catalogue holds a file with an unsafe name")
             (app / key).parent.mkdir(parents=True, exist_ok=True)
             (app / key).write_text(text, encoding="utf-8", newline="")
             if key.endswith("/kscript.json"):
-                names[json.loads(text)["name"]] = key.removesuffix("/kscript.json")
+                name = json.loads(text)["name"]
+                if not isinstance(name, str) or not NAME.fullmatch(name):
+                    raise NotRun("the catalogue holds a package with a name of another form")
+                names[name] = key.removesuffix("/kscript.json")
         if not names:
             raise NotRun("the catalogue holds no library")
         dependencies = {name: {"path": path} | {right: True for right in rights.get(name, {}).get("rights", [])}
@@ -95,7 +108,8 @@ def judge(folder, release, kscript):
             raise NotRun(f"there is no KScript {release} to check with")
         failed = check(folder, Path(kscript).resolve())
     except (NotRun, OSError, ValueError, KeyError) as error:
-        return later, (f"::warning title=KScript {release} was not checked::{error}. The catalogue says {later}, "
+        said = " ".join(str(error).split())
+        return later, (f"::warning title=KScript {release} was not checked::{said}. The catalogue says {later}, "
                        f"so `kscript update` of {release} takes no newer libraries. Repair the check.")
     if not failed:
         return f">={release}", None
