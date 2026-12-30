@@ -662,6 +662,8 @@ fi
     def test_every_store_is_joined_even_on_failure(self):
         script = (ROOT / "tools/companions.sh").read_text()
         schedule = script[script.index("  postgres_checks &"):].rsplit("\nfi", 1)[0]
+        # Before any group starts, so that they do not overload the runner.
+        self.assertIn("  export RUST_TEST_THREADS=2\n", script[:script.index("  postgres_checks &")])
         stub = """set -euo pipefail
 worker() {
     touch "$1"

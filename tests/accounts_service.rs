@@ -1813,17 +1813,30 @@ fn the_wait_is_longer_than_the_slowest_hash_held_takes_here() {
     let slowest = made_elsewhere(argon2::Algorithm::Argon2id, 65_536, 4, phrase());
     kept(&store, &mut auth, JO, &slowest);
     kept(&store, &mut auth, ALEX, &made_by_bcrypt(4, phrase()));
-    let start = Instant::now();
-    assert!(!super::verify_stored(other_phrase(), &slowest));
-    // Some room, as two runs are never the same.
-    let takes = start.elapsed() * 9 / 10;
-    for email in [JO, ALEX, "nobody@example.test"] {
+    // What a check takes here is what the provider measured at its own first
+    // one. The wait is compared with that and not with a second measurement, as
+    // two runs on a busy machine differ by any amount. The first refusal is of
+    // an address that no account has.
+    for email in ["nobody@example.test", JO, ALEX] {
+        super::CHECKED.take();
         let start = Instant::now();
         assert_eq!(
             call(&mut auth, &["auth.login", email, other_phrase(), "60"]),
             Err("credentials")
         );
-        assert!(start.elapsed() >= takes, "{email}");
+        let took = start.elapsed();
+        let mut checks = super::CHECKED.take();
+        checks.sort();
+        let measured: Vec<&String> = auth.costs.keys().collect();
+        assert_eq!(checks.len(), 3, "{email}: {checks:?}");
+        assert!(checks.iter().all(|kind| measured.contains(&kind)));
+        assert!(checks.iter().any(|kind| kind == super::work_of(&slowest)));
+        let held = auth.old_kinds().unwrap();
+        let floor = auth.refusal_floor(&held).unwrap();
+        // Longer than every check together, so than the slowest one too.
+        assert!(floor > auth.costs.values().sum::<Duration>(), "{email}");
+        // A sleep is never shorter than asked, so this holds on any machine.
+        assert!(took >= floor, "{email}: {took:?} {floor:?}");
     }
 }
 
