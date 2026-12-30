@@ -42,6 +42,7 @@ if [[ ${1:-all} != test ]]; then
   fi
   if [[ "$PLATFORM" == linux-x64 && ${NATIVE_MODE:-} != save ]]; then
     python3 -B tests/registry.py "target-artifacts/kscript-registry-$PLATFORM"
+    python3 -B tests/publish.py "target-artifacts/kscript-registry-$PLATFORM"
   fi
 fi
 if [[ ${1:-all} == build ]]; then exit 0; fi

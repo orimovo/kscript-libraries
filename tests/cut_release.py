@@ -98,7 +98,7 @@ class Workflow(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
         self.assertIn('"$RELEASE_SHA" != "$GITHUB_SHA"', workflow)
         tag = workflow.split("\n  tag:\n")[1].split("\n  publish:\n")[0]
-        self.assertIn("needs: [libraries, mac-packages, compiler-tests, linux-packages, services, cost, host, desktop, desktop-intel-window, desktop-intel-host, desktop-intel-tests, desktop-intel, programs, versions, companion-linux, typed-servers, companions, works-with, signer-pin]", tag)
+        self.assertIn("needs: [libraries, mac-packages, compiler-tests, linux-packages, services, cost, host, desktop, desktop-intel-window, desktop-intel-host, desktop-intel-tests, desktop-intel, programs, versions, companion-linux, typed-servers, companions, works-with, lists, signer-pin]", tag)
         self.assertIn("inputs.release_sha == github.sha", tag)
         self.assertIn("github.ref == 'refs/heads/main'", tag)
 
@@ -225,15 +225,15 @@ class Workflow(unittest.TestCase):
         # out other systems, costs and the release itself. Add a new
         # job to branch.yml or, when it does not belong there, to this list.
         self.assertEqual(jobs["required"] - jobs["branch"], {
-            "discover", "build", "catalog", "works-with", "programs", "versions", "companions", "cost",
+            "discover", "build", "catalog", "works-with", "lists", "programs", "versions", "companions", "cost",
             "mac-package-host", "mac-package-shards", "mac-packages",
             "service-shards", "service-relay", "relay-clock",
             # branch.yml runs these in the first part of its services job.
             "typed-servers",
             "desktop-intel", "desktop-intel-window", "desktop-intel-host", "desktop-intel-tests",
             "host", "ci-ok", "tag", "publish", "companion-linux-build", "compiler-tests", "linux-packages",
-            # quick.yml runs signer-pin on each pull request; pin-pr follows a release.
-            "signer-pin", "pin-pr"})
+            # quick.yml runs signer-pin on each pull request.
+            "signer-pin"})
         for job in ("libraries", "services", "desktop"):
             # The service tests run the host that `host` builds for them.
             names = [job] + {"services": ["host"], "libraries": ["compiler-tests", "linux-packages"]}.get(job, [])
@@ -934,7 +934,7 @@ class Released(unittest.TestCase):
         self.jobs = dict(zip(parts[1::2], parts[2::2]))
         self.publishers = ("tag", "publish")
         # Every other job is a test, or makes what one tests. A new one is one too.
-        self.tests = set(self.jobs) - {"ci-ok", "pin-pr", *self.publishers}
+        self.tests = set(self.jobs) - {"ci-ok", *self.publishers}
 
     def needs(self, name):
         found = re.search(r"(?m)^    needs: (.+)$", self.jobs[name])
@@ -950,12 +950,7 @@ class Released(unittest.TestCase):
         return found
 
     def test_only_the_publishers_can_write(self):
-        # pin-pr pushes one branch for review, after the release, with no key.
-        self.assertEqual({name for name, body in self.jobs.items() if "contents: write" in body},
-                         {*self.publishers, "pin-pr"})
-        self.assertEqual(self.needs("pin-pr"), {"publish"})
-        self.assertNotIn("secrets.", self.jobs["pin-pr"])
-        self.assertNotIn("environment:", self.jobs["pin-pr"])
+        self.assertEqual({name for name, body in self.jobs.items() if "contents: write" in body}, set(self.publishers))
 
     def test_debian_build_waits_only_for_discovery_and_tests_still_wait_for_it(self):
         self.assertEqual(self.needs("companion-linux-build"), {"discover"})

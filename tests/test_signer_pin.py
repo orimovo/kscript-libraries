@@ -110,40 +110,23 @@ class SignerPin(unittest.TestCase):
         with self.assertRaisesRegex(Stop, "not the one"):
             signer_pin.released("o/r", "catalog/5.1", self.fetch)
 
-    def proposed(self, tag, held=(), opened=()):
-        calls = []
-
-        def call(_repository, path, method="GET", **body):
-            calls.append((method, path, body))
-            if path.startswith("git/matching-refs"):
-                return list(held)
-            if path.startswith("pulls?"):
-                return list(opened)
-            return dict(sha="s", object=dict(sha="h"), tree=dict(sha="t"))
-
-        said = signer_pin.propose("o/r", tag, self.git("rev-parse", "HEAD"), self.root, self.fetch, call)
-        return said, calls
-
-    def test_a_pull_request_is_opened_only_for_a_changed_signer(self):
+    def test_a_changed_signer_is_said_until_the_pin_moves(self):
         self.write("readme", "x")
-        self.release("catalog/6.1", b"first")
-        said, calls = self.proposed("catalog/6.1")
-        self.assertIn("is the one of", said)
-        self.assertEqual(calls, [])
+        self.commit(False)
+        self.assertEqual(signer_pin.drift(self.root), "")
         self.write("registry/src/main.rs", "two")
         self.release("catalog/8.1", b"second")
-        said, calls = self.proposed("catalog/8.1")
-        self.assertIn("Opened", said)
-        writes = [(method, path) for method, path, _ in calls if method != "GET"]
-        self.assertEqual(writes, [("POST", "git/blobs"), ("POST", "git/trees"), ("POST", "git/commits"),
-                                  ("POST", "git/refs"), ("POST", "pulls")])
-        tree = next(body for _, path, body in calls if path == "git/trees")
-        self.assertEqual([entry["path"] for entry in tree["tree"]], [PIN])
-        self.assertEqual(calls[-1][2]["head"], "ci/signer-pin")
-        said, calls = self.proposed("catalog/8.1", held=[dict(ref="refs/heads/ci/signer-pin")], opened=[{}])
-        self.assertIn("Moved", said)
-        self.assertEqual([path for method, path, _ in calls if method == "PATCH"], ["git/refs/heads/ci/signer-pin"])
-        self.assertNotIn(("POST", "pulls"), [(method, path) for method, path, _ in calls])
+        self.assertIn("differs from that of catalog/5.1", signer_pin.drift(self.root))
+        signer_pin.write("o/r", "catalog/8.1", self.root, self.fetch)
+        self.assertEqual(signer_pin.drift(self.root), "")
+        self.assertEqual(signer_pin.load(self.root), json.loads(self.pin("catalog/8.1")))
+
+    def test_writing_an_older_pin_says_that_it_goes_back(self):
+        self.released["catalog/4.1"] = self.released["catalog/5.1"]
+        signer_pin.write("o/r", "catalog/4.1", self.root, self.fetch)
+        self.assertEqual(signer_pin.load(self.root)["goesBackFrom"], "catalog/5.1")
+        with self.assertRaisesRegex(Stop, "Not a catalogue release"):
+            signer_pin.write("o/r", "v1", self.root, self.fetch)
 
     def test_the_checked_in_pin_is_valid(self):
         self.assertTrue(signer_pin.load()["tag"])

@@ -1,6 +1,6 @@
 # The signer is pinned in a file
 
-`registry/signer.json` names the signer that releases use, and a release with a changed signer opens a pull request that moves it ([rules](../registry/README.md#the-signer-that-releases-use)).
+`registry/signer.json` names the signer that releases use, and one command writes it from a release ([rules](../registry/README.md#the-signer-that-releases-use)).
 
 | Before | Now |
 | --- | --- |
@@ -17,4 +17,4 @@ Run here: these and the other tests of `quick.yml` that need no network. The sig
 
 ## Not run
 
-Nothing on GitHub: the pull request from a workflow token, whether this repository lets Actions open one, and the rebuild on a runner.
+Nothing on GitHub: the rebuild on a runner.

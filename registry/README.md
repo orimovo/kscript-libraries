@@ -42,10 +42,26 @@ Both print the name, version, `digest`, `size` and `file` digest as one line of 
 
 | What | How |
 | --- | --- |
-| A release with a changed signer | The job `pin-pr` pushes `ci/signer-pin` and opens a pull request that changes this one file. It merges nothing. Its checks may first need **Approve workflows to run** |
+| A release with a changed signer | `python3 -B tools/signer_pin.py write catalog/N.M` writes the file from that release. Commit it alone, in a pull request like any other. Until then the runs say in their summary that the source differs |
 | A pull request that changes the file | The job `signer-pin` rebuilds the program from the tagged commit, without any secret, and compares it byte for byte. The commit must be on main, the tag not older, and nothing else changed |
 | Going back to an older signer | Say `"goesBackFrom": "<the tag in the file now>"` in the file |
 | While the variables exist | After merging a new pin, set `KSCRIPT_REGISTRY_SIGNER_TAG` and `_SHA256` in the repository's Actions variables. The release job prints both values when they differ |
+
+## Publish packages
+
+The job `lists` of libraries.yml works out the lists of a release without any key ([tools/publish.py](../tools/publish.py)). The job `publish` then signs each package with the pinned signer, in the one step that has the key, checks each against the list, publishes the releases, and signs the index.
+
+| What | Rule |
+| --- | --- |
+| `pkg/<slug>/<version>` | One release for each library version, with `package.kspkg`. ⚠️ A version that exists with other files fails the run: bump it |
+| Lists | `kscript-packages-v1.json`, `kscript-withdrawn-v1.json`, `kscript-rights-v2.json` and `kscript-bundle-v1.zip` go on from those of the last signed release. ⚠️ The bundle stores its entries without compression, which KScript cannot read |
+| Rights | A version keeps the rights that `libraries/rights.json` gave it when it was published, none included. ⚠️ A right added or removed later does not change a published version: unlike `kscript-rights-v1.json`, only a withdrawal takes it away |
+| `libraries/withdrawn.json` | `[{"name": "kscript/x", "version": "1.0.0", "reason": "..."}]` withdraws a version for good: no rights, and it stays listed |
+| `kscript-newest-v1` | On the branch `release/newest`, written after everything else, at `https://raw.githubusercontent.com/orimovo/kscript-libraries/refs/heads/release/newest/kscript-newest-v1`. One that the publisher did not sign is written again |
+| One release at a time | The job publishes nothing if another release appeared since the lists were made, and stops if the signed index leaves a list out. Lists never start empty again once a release had them |
+| A run that cannot publish | The job `lists` works everything out and writes a dry run into its summary: the releases it would create, list sizes, API calls and minutes |
+| A run that stopped | It leaves the package releases it published, which nothing lists yet, and at most one draft. No catalogue release and no newest file change. Use **Re-run all jobs**, not only the failed ones, because the lists have to be worked out again: published releases stay, the draft is deleted, the rest follows |
+| `registry/replaced-key.json` | After a key replacement, in a reviewed change: `{"tag": "catalog/N.M", "sha256": "<of its index>", "publicKey": "<the old key>"}`. The lists are taken from that one. Remove the file after the release: the next run stops while it is there |
 
 ## Publish from a trusted build
 

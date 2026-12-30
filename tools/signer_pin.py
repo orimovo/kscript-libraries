@@ -1,14 +1,14 @@
 """The signer that releases use: registry/signer.json.
 
+    signer_pin.py write catalog/N.M
     signer_pin.py verify --base REF [--only]
-    signer_pin.py propose RELEASE_TAG
+    signer_pin.py drift
 
-`verify` checks a change of the pin, without any key, and says in GITHUB_OUTPUT
-whether there is one and which commit has to be rebuilt. `propose` opens the
-pull request that moves the pin, after a release with a changed signer.
+`write` moves the pin to a release. `verify` checks a change of the pin, without
+any key, and says in GITHUB_OUTPUT whether there is one and which commit has to
+be rebuilt. `drift` says when releases use a signer older than the source.
 """
 import argparse
-import base64
 from hashlib import sha256
 import json
 import os
@@ -21,7 +21,6 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 PIN = "registry/signer.json"
 SOURCES = ("registry/src", "registry/Cargo.toml", "registry/Cargo.lock")
-BRANCH = "ci/signer-pin"
 PROGRAM = "kscript-registry-linux-x64"
 FIELDS = {"tag": r"catalog/([1-9][0-9]*)\.([1-9][0-9]*)", "sumsSha256": r"[0-9a-f]{64}",
           "linuxX64Sha256": r"[0-9a-f]{64}"}
@@ -103,61 +102,50 @@ def verify(repository, base, only, root=ROOT, fetch=download):
     return commit
 
 
-def api(repository, path, method="GET", **body):
-    args = ["gh", "api", "-X", method, f"repos/{repository}/{path}"]
-    if body:
-        args += ["--input", "-"]
-    said = run(*args, data=json.dumps(body).encode() if body else None)
-    return json.loads(said) if said.strip() else None
-
-
-def propose(repository, tag, commit, root=ROOT, fetch=download, call=api):
-    """One branch with one changed file, and a pull request for it. Nothing is merged."""
+def drift(root=ROOT):
+    """Says when the signer's source is no longer that of the pinned release."""
     pin = load(root)
-    same = subprocess.run(["git", "diff", "--quiet", f"refs/tags/{pin['tag']}", commit, "--", *SOURCES],
+    same = subprocess.run(["git", "diff", "--quiet", f"refs/tags/{pin['tag']}", "HEAD", "--", *SOURCES],
                           cwd=root, capture_output=True, timeout=60).returncode
     if same == 0:
-        return f"The signer is the one of {pin['tag']}"
+        return ""
     if same != 1:
         raise Stop(f"Cannot compare with {pin['tag']}")
-    if number(tag) <= number(pin["tag"]):
-        return f"{pin['tag']} is pinned already"
+    return (f"The signer's source differs from that of {pin['tag']}, which releases use. After a release "
+            f"with the new one: python3 -B tools/signer_pin.py write catalog/N.M, and open a pull request.")
+
+
+def write(repository, tag, root=ROOT, fetch=download):
+    """Writes the pin from a release, for a pull request like any other."""
+    if not re.fullmatch(FIELDS["tag"], tag):
+        raise Stop(f"Not a catalogue release: {tag}")
+    old = load(root)
     sums, program = released(repository, tag, fetch)
-    content = json.dumps(dict(tag=tag, sumsSha256=sums, linuxX64Sha256=program), indent=2) + "\n"
-    head = call(repository, "git/ref/heads/main")["object"]["sha"]
-    base = call(repository, f"git/commits/{head}")["tree"]["sha"]
-    blob = call(repository, "git/blobs", "POST", content=base64.b64encode(content.encode()).decode(),
-                encoding="base64")["sha"]
-    tree = call(repository, "git/trees", "POST", base_tree=base,
-                tree=[dict(path=PIN, mode="100644", type="blob", sha=blob)])["sha"]
-    title = f"Pin the signer of {tag}"
-    new = call(repository, "git/commits", "POST", message=title, tree=tree, parents=[head])["sha"]
-    if any(ref["ref"] == f"refs/heads/{BRANCH}" for ref in call(repository, f"git/matching-refs/heads/{BRANCH}")):
-        call(repository, f"git/refs/heads/{BRANCH}", "PATCH", sha=new, force=True)
-    else:
-        call(repository, "git/refs", "POST", ref=f"refs/heads/{BRANCH}", sha=new)
-    owner = repository.split("/")[0]
-    if call(repository, f"pulls?state=open&head={owner}:{BRANCH}"):
-        return f"Moved {BRANCH} to {tag}"
-    body = (f"The signer's source changed since {pin['tag']}. This moves the pin to {tag}.\n\n"
-            f"| {PIN} | |\n| --- | --- |\n| tag | `{tag}` |\n| SHA256SUMS | `{sums}` |\n"
-            f"| {PROGRAM} | `{program}` |\n\n"
-            "The checks rebuild the program from the tagged commit and compare it byte for byte.")
-    call(repository, "pulls", "POST", title=title, head=BRANCH, base="main", body=body)
-    return f"Opened the pull request for {tag}"
+    pin = dict(tag=tag, sumsSha256=sums, linuxX64Sha256=program)
+    if number(tag) < number(old["tag"]):
+        pin["goesBackFrom"] = old["tag"]
+    (Path(root) / PIN).write_text(json.dumps(pin, indent=2) + "\n", encoding="utf-8")
+    return f"{PIN} names {tag}. Commit it alone and open a pull request."
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("verify", "propose"))
+    parser.add_argument("command", choices=("write", "verify", "drift"))
     parser.add_argument("tag", nargs="?")
     parser.add_argument("--base")
     parser.add_argument("--only", action="store_true")
     args = parser.parse_args()
     try:
-        repository = os.environ["GITHUB_REPOSITORY"]
-        if args.command == "propose":
-            print(propose(repository, args.tag, os.environ["GITHUB_SHA"]))
+        repository = os.environ.get("GITHUB_REPOSITORY", "orimovo/kscript-libraries")
+        if args.command == "write":
+            print(write(repository, args.tag or ""))
+            return
+        if args.command == "drift":
+            if said := drift():
+                print(f"::warning::{said}")
+                if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+                    with open(summary, "a", encoding="utf-8") as file:
+                        file.write(said + "\n")
             return
         commit = verify(repository, args.base, args.only)
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
