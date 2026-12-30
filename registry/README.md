@@ -36,6 +36,17 @@ kscript-registry verify-package package.kspkg kscript/http 0.3.0 "$KSCRIPT_REGIS
 
 Both print the name, version, `digest`, `size` and `file` digest as one line of JSON. `package` reads the seed from the environment, as `sign` does, and never replaces a file. It signs only what it worked out from the catalogue itself. The signed text is `kscript-package-v1`, the name, version, digest, size and SHA-256 of the package bytes, each on its own line.
 
+## The signer that releases use
+
+[`signer.json`](signer.json) names it: the release tag, the digest of its `SHA256SUMS` and that of the Linux x64 program. The release job reads the file of the commit that it releases, and `tools/publisher_key.sh` reads the same one.
+
+| What | How |
+| --- | --- |
+| A release with a changed signer | `python3 -B tools/signer_pin.py write catalog/N.M` writes the file from that release. Commit it alone, in a pull request like any other. Until then the runs say in their summary that the source differs |
+| A pull request that changes the file | The job `signer-pin` rebuilds the program from the tagged commit, without any secret, and compares it byte for byte. The commit must be on main, the tag not older, and nothing else changed |
+| Going back to an older signer | Say `"goesBackFrom": "<the tag in the file now>"` in the file |
+| While the variables exist | After merging a new pin, set `KSCRIPT_REGISTRY_SIGNER_TAG` and `_SHA256` in the repository's Actions variables. The release job prints both values when they differ |
+
 ## Publish packages
 
 The job `lists` of libraries.yml works out the lists of a release without any key ([tools/publish.py](../tools/publish.py)). The job `publish` then signs each package with the pinned signer, in the one step that has the key, checks each against the list, publishes the releases, and signs the index.
@@ -95,6 +106,7 @@ Every run makes a new key, so a run that stopped can leave an unused copy. Keep 
 | --- | --- |
 | Secret `KSCRIPT_REGISTRY_SIGNING_KEY` | `registry-release` environment of this repository. Only `main` can use it |
 | `KSCRIPT_REGISTRY_PUBLIC_KEY`, `KSCRIPT_REGISTRY_SIGNER_TAG`, `KSCRIPT_REGISTRY_SIGNER_SHA256` | Variables of this repository |
+| The signer: tag and digests | [`signer.json`](signer.json). ⚠️ The two `SIGNER` variables must say the same, or the release stops |
 | `KSCRIPT_CATALOGUE_PUBLIC_KEY` | Variable of kscript-lang. Its releases accept only this publisher |
 
 The private key goes straight from memory to 1Password and GitHub. It is never shown or written to a file, and nobody can read it back from GitHub. It is stored there last: if the command stops halfway, nothing can be signed, and the same command repairs it. If it is lost or leaked, run the command with `--replace`, publish a catalogue, raise `catalogue.json` in kscript-lang to it and release KScript. An installed KScript keeps the catalogue it has, and the update brings the new key and catalogue together. A leaked key can sign for older installations until they update. One that took a higher tag from the leaked key refuses the update as a rollback: uninstall it first.

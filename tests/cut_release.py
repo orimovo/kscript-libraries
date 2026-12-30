@@ -98,7 +98,7 @@ class Workflow(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
         self.assertIn('"$RELEASE_SHA" != "$GITHUB_SHA"', workflow)
         tag = workflow.split("\n  tag:\n")[1].split("\n  publish:\n")[0]
-        self.assertIn("needs: [libraries, mac-packages, compiler-tests, linux-packages, services, cost, host, desktop, desktop-intel-window, desktop-intel-host, desktop-intel-tests, desktop-intel, programs, versions, companion-linux, typed-servers, companions, works-with, lists]", tag)
+        self.assertIn("needs: [libraries, mac-packages, compiler-tests, linux-packages, services, cost, host, desktop, desktop-intel-window, desktop-intel-host, desktop-intel-tests, desktop-intel, programs, versions, companion-linux, typed-servers, companions, works-with, lists, signer-pin]", tag)
         self.assertIn("inputs.release_sha == github.sha", tag)
         self.assertIn("github.ref == 'refs/heads/main'", tag)
 
@@ -231,7 +231,9 @@ class Workflow(unittest.TestCase):
             # branch.yml runs these in the first part of its services job.
             "typed-servers",
             "desktop-intel", "desktop-intel-window", "desktop-intel-host", "desktop-intel-tests",
-            "host", "ci-ok", "tag", "publish", "companion-linux-build", "compiler-tests", "linux-packages"})
+            "host", "ci-ok", "tag", "publish", "companion-linux-build", "compiler-tests", "linux-packages",
+            # quick.yml runs signer-pin on each pull request.
+            "signer-pin"})
         for job in ("libraries", "services", "desktop"):
             # The service tests run the host that `host` builds for them.
             names = [job] + {"services": ["host"], "libraries": ["compiler-tests", "linux-packages"]}.get(job, [])
@@ -909,7 +911,7 @@ class QueueTests(unittest.TestCase):
         self.assertIn("queue_branch_prefix: mergify/merge-queue/", merge)
         workflows = ROOT / ".github/workflows"
         fast = (workflows / "quick.yml").read_text()
-        self.assertIn("  ci-quick:\n    if: always()\n    needs: [checks, tests]", fast)
+        self.assertIn("  ci-quick:\n    if: always()\n    needs: [checks, tests, signer-pin]", fast)
         self.assertIn('all(.[]; .result == "success")', fast)
         self.assertNotIn("continue-on-error", fast)
         self.assertNotIn(": write", fast)
