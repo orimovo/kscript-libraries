@@ -488,6 +488,12 @@ class Publication(RegistryFixture):
             (self.source / name).write_text(name)
         (self.source / "SHA256SUMS").write_text("".join(
             f"{sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in self.source.iterdir()))
+        # What the job `lists` gives: here no library, see tests/publish.py.
+        (self.root / "lists").mkdir()
+        (self.root / "lists/sign.tsv").write_text("")
+        for name in ("kscript-packages-v1.json", "kscript-withdrawn-v1.json", "kscript-rights-v2.json",
+                     "kscript-bundle-v1.zip"):
+            (self.root / "lists" / name).write_text("{}")
 
     def step(self, name, *, fail=False, **values):
         step = self.workflow.split(f"      - id: {name}\n")[1].split("\n      - ")[0]
@@ -606,13 +612,14 @@ class Publication(RegistryFixture):
 
     def test_a_signed_list_of_rights_is_published(self):
         self.add_rights()
-        self.assertIn(f" {RIGHTS} SHA256SUMS ", self.signed_release())
+        self.assertIn(f" {RIGHTS} kscript-bundle-v1.zip kscript-packages-v1.json kscript-rights-v2.json "
+                      "kscript-withdrawn-v1.json SHA256SUMS ", self.signed_release())
 
     def test_an_unsigned_list_of_rights_stays_out(self):
         self.unsigned_by_an_earlier_signer()
         result = self.step("release", VERIFIED="success")
         self.assertIn("release create catalog/10.2 ", result)
-        self.assertNotIn(f" {RIGHTS} SHA256SUMS ", result)
+        self.assertNotIn(f" {RIGHTS} ", result)
         self.assertNotIn(RIGHTS, (self.source / "SHA256SUMS").read_text())
 
     def test_the_list_of_rights_cannot_be_dropped_again(self):
