@@ -26,6 +26,7 @@ jobs:
       - run: python3 -B tests/test_pr_native.py
       - run: python3 -B tests/test_signed_in.py
       - run: python3 -B tests/test_signed_source.py
+      - run: python3 -B tests/test_signer_pin.py
       - run: python3 -B tests/test_signed_native.py
       - run: python3 -B examples/relay/test_clock.py
       - run: python3 -B tests/test_package_schedule.py
@@ -146,10 +147,39 @@ jobs:
       - shell: bash
         run: bash tools/companions.sh test
 
+  # On the pull request itself, so that it changes the pin and nothing else.
+  signer-pin:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: pin
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          base=$(git merge-base "$BASE" HEAD)
+          # The checker is that of the base, so that a change cannot bring its own.
+          tools=$RUNNER_TEMP/base
+          git worktree add --quiet --detach "$tools" "$base"
+          # The change that adds the checker has none to take.
+          [[ -f $tools/tools/signer_pin.py ]] || tools=$PWD
+          echo "tools=$tools" >> "$GITHUB_OUTPUT"
+          python3 -I "$tools/tools/signer_pin.py" verify --root "$PWD" --base "$base" --only
+      - if: steps.pin.outputs.rebuild != ''
+        env:
+          TOOLS: ${{ steps.pin.outputs.tools }}
+          COMMIT: ${{ steps.pin.outputs.rebuild }}
+          SHA256: ${{ steps.pin.outputs.sha256 }}
+        run: bash "$TOOLS/tools/signer_rebuild.sh" "$COMMIT" "$SHA256"
+
   # Entry to the queue only. A skipped or cancelled prerequisite cannot pass.
   ci-quick:
     if: always()
-    needs: [checks, tests]
+    needs: [checks, tests, signer-pin]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     permissions:
@@ -157,7 +187,7 @@ jobs:
     steps:
       - env:
           NEEDS: ${{ toJSON(needs) }}
-        run: jq -e 'length == 2 and all(.[]; .result == "success")' <<< "$NEEDS"
+        run: jq -e 'length == 3 and all(.[]; .result == "success")' <<< "$NEEDS"
       - uses: orimovo/mergify-config/ci-ok@eed808d357fdbbe002093b094559f65c8a9fa9c0 # v1
         with:
           needs: ${{ toJSON(needs) }}

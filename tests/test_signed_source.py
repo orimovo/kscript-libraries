@@ -19,8 +19,8 @@ class SignedSource(unittest.TestCase):
         self.tag, self.pin = "catalog/1300.2", "catalog/509.1"
         self.env = dict(GITHUB_REPOSITORY=source.REPO, GITHUB_REPOSITORY_ID="42", GITHUB_REF="refs/heads/main",
                         GITHUB_EVENT_NAME="push", GITHUB_SHA="b" * 40, GITHUB_RUN_NUMBER="1301",
-                        KSCRIPT_REGISTRY_PUBLIC_KEY="c" * 64, SIGNER_TAG=self.pin,
-                        SIGNER_SHA=hashlib.sha256(b"pinned").hexdigest())
+                        KSCRIPT_REGISTRY_PUBLIC_KEY="c" * 64)
+        self.named = dict(tag=self.pin, linuxX64Sha256=hashlib.sha256(b"pinned").hexdigest())
         self.run = dict(id=18700, run_number=1300, run_attempt=2, head_sha="a" * 40, path=source.WORKFLOW,
                         repository=dict(id=42), head_repository=dict(id=42), head_branch="main",
                         event="push", status="completed", conclusion="success")
@@ -89,6 +89,7 @@ class SignedSource(unittest.TestCase):
         output = io.StringIO()
         with patch.dict(os.environ, self.env, clear=True), patch.object(source, "request", side_effect=request), \
                 patch.object(source.subprocess, "run", side_effect=execute), redirect_stdout(output), \
+                patch.object(source.signer_pin, "load", side_effect=lambda: dict(self.named)), \
                 redirect_stderr(io.StringIO()):
             source.main()
         line, = output.getvalue().splitlines()
@@ -107,7 +108,7 @@ class SignedSource(unittest.TestCase):
     def test_untrusted_or_incomplete_runs_do_not_execute_a_verifier(self):
         for target, field, invalid in (
                 (self.env, "GITHUB_EVENT_NAME", "workflow_dispatch"), (self.env, "GITHUB_REF", "refs/heads/other"),
-                (self.env, "SIGNER_SHA", "d" * 64), (self.env, "KSCRIPT_REGISTRY_PUBLIC_KEY", ""),
+                (self.named, "linuxX64Sha256", "d" * 64), (self.env, "KSCRIPT_REGISTRY_PUBLIC_KEY", ""),
                 (self.run["head_repository"], "id", 77), (self.run, "head_branch", "other"),
                 (self.run, "event", "pull_request"), (self.run, "conclusion", "failure"),
                 (self.run, "path", ".github/workflows/other.yml"), (self.run, "run_number", 1301),
