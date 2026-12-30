@@ -25,6 +25,17 @@ Keep the state directory outside the download, private to the installing user an
 
 For key rotation, authenticate the new pin independently, retire the old pin, retain the state directory and require a newer release tag. An offline verifier cannot discover revocations or a newer release on its own.
 
+## Sign a package
+
+One library version is one file, `package.kspkg`. Its first line is `kscript-package-v1` and the signature, and the rest is the package: the `kscript.json`, `src/index.kscript` and `parts` of the library as the catalogue of a release holds them.
+
+```sh
+kscript-registry package kscript-libraries-v1.json kscript/http 0.3.0 "$KSCRIPT_REGISTRY_PUBLIC_KEY" package.kspkg
+kscript-registry verify-package package.kspkg kscript/http 0.3.0 "$KSCRIPT_REGISTRY_PUBLIC_KEY"
+```
+
+Both print the name, version, `digest`, `size` and `file` digest as one line of JSON. `package` reads the seed from the environment, as `sign` does, and never replaces a file. It signs only what it worked out from the catalogue itself. The signed text is `kscript-package-v1`, the name, version, digest, size and SHA-256 of the package bytes, each on its own line.
+
 ## Publish from a trusted build
 
 Release maintainers build and test the command in CI. It requires no Python, compiler, package hook or system OpenSSL on the end user's machine.
@@ -42,6 +53,10 @@ Stage the tested catalogue and VSIX in an otherwise clean release directory. For
 kscript-registry sign ./release "$CHANNEL" "$TAG" "$KSCRIPT_REGISTRY_PUBLIC_KEY"
 kscript-registry verify ./release "$CHANNEL" "$TAG" "$KSCRIPT_REGISTRY_PUBLIC_KEY" "$RUNNER_TEMP/registry-state"
 ```
+
+A catalogue can be 16 MiB. The signer also lists these files when the folder has them: `kscript-rights-v1.json`, `kscript-rights-v2.json` (1 MiB), `kscript-packages-v1.json` (16 MiB), `kscript-withdrawn-v1.json` (1 MiB) and `kscript-bundle-v1.zip` (32 MiB). It also lists, up to 32 MiB, any file named `kscript-WORD-vNUMBER.json` or `.zip`, and prints each such name when it signs, so that a mistyped one is seen. ⚠️ Any other file that is not a program, `SHA256SUMS`, `kscript-desktop-*` or `library-*.zip` stops the signing.
+
+⚠️ Releases use the pinned signer. Until the owner moves `KSCRIPT_REGISTRY_SIGNER_*` to a release that holds this one, a release still takes 4 MiB and `tools/catalog.py` keeps that limit.
 
 Publish both new files alongside the verified release. The signature is 64 raw Ed25519 bytes over the exact compact UTF-8 index, including the repository identity, schema version, channel, tag and sorted map of filenames to SHA-256 digests. The existing installer checksum list stays separate. The signer refuses to replace existing outputs.
 
