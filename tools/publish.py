@@ -16,6 +16,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import unicodedata
 from zipfile import ZIP_STORED, ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,6 +36,12 @@ EVERY_VERSION = True
 RANGE = re.compile(r">=?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 TAG = re.compile(r"catalog/([1-9][0-9]*)\.([1-9][0-9]*)")
 DIGEST = re.compile(r"[0-9a-f]{64}")
+# What every released KScript takes. An entry is never rewritten once it is out,
+# so anything else is refused before it gets there.
+RIGHT_NAMES = ("edit", "handlers", "listen", "service", "write")
+REASON_BYTES = 500
+# Control, format and line characters, and halves of a surrogate pair.
+UNREADABLE = ("Cc", "Cf", "Cs", "Zl", "Zp")
 # The DER prefix of an Ed25519 public key, before its 32 bytes.
 ED25519_DER = bytes.fromhex("302a300506032b6570032100")
 
@@ -255,6 +262,40 @@ def check_rights(old, new, withdrawn):
                 raise Stop(f"{name} {version} is withdrawn and cannot have rights")
 
 
+def readable(reason):
+    """One line of at most 500 bytes of UTF-8 that shows as it is written."""
+    return (isinstance(reason, str) and bool(reason.strip())
+            and not any(unicodedata.category(c) in UNREADABLE for c in reason)
+            and len(reason.encode("utf-8")) <= REASON_BYTES)
+
+
+def asked_withdrawals(root=ROOT):
+    """libraries/withdrawn.json, or none."""
+    path = root / "libraries/withdrawn.json"
+    asked = json.loads(path.read_bytes()) if path.is_file() else []
+    if not isinstance(asked, list):
+        raise Stop("libraries/withdrawn.json is not a list")
+    for item in asked:
+        if not (isinstance(item, dict) and set(item) == {"name", "version", "reason"}
+                and isinstance(item["name"], str) and isinstance(item["version"], str)):
+            raise Stop("libraries/withdrawn.json: each entry has a name, a version and a reason")
+        if not readable(item["reason"]):
+            raise Stop(f"The reason for {item['name']} {item['version']} has to be one line of at most "
+                       f"{REASON_BYTES} bytes, with no control, direction or invisible characters")
+    return asked
+
+
+def declared_rights(root=ROOT):
+    """libraries/rights.json, or none."""
+    path = root / "libraries/rights.json"
+    declared = json.loads(path.read_bytes()) if path.is_file() else {}
+    for name, wanted in declared.items():
+        if not (isinstance(wanted, list) and all(right in RIGHT_NAMES for right in wanted)
+                and len(set(wanted)) == len(wanted)):
+            raise Stop(f"libraries/rights.json: {name} can have {', '.join(RIGHT_NAMES)}, each once")
+    return declared
+
+
 def withdrawals(previous, asked, packages):
     """Every entry of the last list, and each new one that this tree asks for."""
     result = json.loads(previous)["withdrawn"] if previous else []
@@ -312,11 +353,8 @@ def lists(github, key, folder, out, kscript, root=ROOT, carry=False):
         # then taken also with the signature of a key that was replaced.
         rows.append(f"{name}\t{version}\t{values['digest']}\t{values['size']}\t{values['file']}\t"
                     f"{'listed' if listed else 'new'}\n")
-    asked_file = root / "libraries/withdrawn.json"
-    asked = json.loads(asked_file.read_bytes()) if asked_file.is_file() else []
-    withdrawn = withdrawals(previous.get(WITHDRAWN), asked, packages)
-    declared_file = root / "libraries/rights.json"
-    declared = json.loads(declared_file.read_bytes()) if declared_file.is_file() else {}
+    withdrawn = withdrawals(previous.get(WITHDRAWN), asked_withdrawals(root), packages)
+    declared = declared_rights(root)
     written = {
         PACKAGES: encode(dict(schemaVersion=1, kscript=kscript, packages=packages)),
         WITHDRAWN: encode(dict(schemaVersion=1, withdrawn=withdrawn)),
