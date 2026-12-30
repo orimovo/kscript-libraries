@@ -6,6 +6,7 @@ One change to `kscript-registry`, so that the owner moves the signer once.
 | --- | --- |
 | Catalogue | Up to 16 MiB, was 4 MiB |
 | New files in a release | `kscript-rights-v2.json` (1 MiB), `kscript-packages-v1.json` (16 MiB), `kscript-withdrawn-v1.json` (1 MiB), `kscript-bundle-v1.zip` (32 MiB). Each is listed when it is there |
+| Later lists | `kscript-WORD-vNUMBER.json` or `.zip` up to 32 MiB are listed and printed. The index is never one |
 | A file that the signer does not know | ⚠️ Stops the signing. Programs, `SHA256SUMS`, `kscript-desktop-*` and `library-*.zip` are published without being signed |
 | Packages | `package` and `verify-package` ([registry](../registry/README.md#sign-a-package)) |
 | Build limit | `tools/catalog.py` keeps 4 MiB, warning above 3.75 MiB: KScript 0.22.1 takes no more |

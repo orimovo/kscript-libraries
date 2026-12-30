@@ -104,7 +104,10 @@ fn validate(files: &BTreeMap<String, String>) -> Result<()> {
         }
     }
     for prefix in NATIVE {
-        let count = files.keys().filter(|name| name.starts_with(prefix)).count();
+        let count = files
+            .keys()
+            .filter(|name| name.starts_with(prefix) && !later(name))
+            .count();
         if count != 0 && count != PLATFORMS.len() {
             return Err(format!("incomplete {prefix} platform set").into());
         }
@@ -112,8 +115,37 @@ fn validate(files: &BTreeMap<String, String>) -> Result<()> {
     Ok(())
 }
 
+/// The most that a list of a later name can be.
+const LATER_LIMIT: u64 = 32 << 20;
+
+/// A list that a later publisher adds: `kscript-WORD-vNUMBER.json` or `.zip`.
+/// The signer is moved by hand, so it takes such a name before anything has it.
+pub fn later(name: &str) -> bool {
+    let small = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+    let Some((word, number)) = name
+        .strip_prefix("kscript-")
+        .and_then(|rest| {
+            rest.strip_suffix(".json")
+                .or_else(|| rest.strip_suffix(".zip"))
+        })
+        .and_then(|rest| rest.rsplit_once("-v"))
+    else {
+        return false;
+    };
+    // The index is what names the others.
+    name != super::INDEX
+        && !matches!(name, CATALOGUE)
+        && !OPTIONAL.iter().any(|(known, _)| *known == name)
+        && word
+            .split('-')
+            .all(|part| !part.is_empty() && part.bytes().all(small))
+        && !number.is_empty()
+        && !number.starts_with('0')
+        && number.bytes().all(|b| b.is_ascii_digit())
+}
+
 fn optional(name: &str) -> bool {
-    OPTIONAL.iter().any(|(known, _)| *known == name)
+    OPTIONAL.iter().any(|(known, _)| *known == name) || later(name)
 }
 
 /// What stands in a release folder and is published without being signed.
@@ -135,6 +167,7 @@ pub fn nothing_else(dir: &Path) -> Result<()> {
         if !matches!(name.as_str(), CATALOGUE | EDITOR)
             && !optional(&name)
             && !unsigned(&name)
+            // The index and its signature are refused where they are written.
             && !NATIVE.iter().any(|prefix| name.starts_with(prefix))
         {
             return Err(format!("unknown file in the release: {name}").into());
@@ -155,7 +188,10 @@ pub fn collect(dir: &Path) -> Result<BTreeMap<String, String>> {
             .file_name()
             .into_string()
             .map_err(|_| "invalid file name")?;
-        if NATIVE.iter().any(|prefix| name.starts_with(prefix))
+        if later(&name) {
+            let digest = sha256(&read(&dir.join(&name), LATER_LIMIT)?);
+            files.insert(name, digest);
+        } else if NATIVE.iter().any(|prefix| name.starts_with(prefix))
             && name != super::INDEX
             && name != super::SIGNATURE
         {

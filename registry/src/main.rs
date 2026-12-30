@@ -83,6 +83,10 @@ fn sign(dir: &Path, channel: &str, tag: &str, pin: VerifyingKey) -> Result<()> {
     File::create_new(dir.join(INDEX))?.write_all(&bytes)?;
     File::create_new(dir.join(SIGNATURE))?.write_all(&signature.to_bytes())?;
     println!("Signed {channel} {tag} ({} files)", index.sha256.len());
+    // So that a mistyped name is seen in the log of the run.
+    for name in index.sha256.keys().filter(|name| assets::later(name)) {
+        println!("Listed a file of a later name: {name}");
+    }
     Ok(())
 }
 

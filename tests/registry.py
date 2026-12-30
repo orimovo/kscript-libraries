@@ -160,13 +160,37 @@ class Registry(RegistryFixture):
             (self.source / name).write_bytes(b"published")
         listed = json.loads((self.sign() / INDEX).read_bytes())["sha256"]
         self.assertFalse(set(unsigned) & set(listed))
-        for name in ("kscript-packages-v2.json", "kscript-desktop-linux-mips", "notes.txt"):
+        for name in ("kscript-Foo-v1.json", "kscript-foo.json", "kscript-foo-v01.json", "foo-v1.json",
+                     "kscript-foo-v0.json", "kscript--v1.json", "kscript-foo-v1.txt",
+                     "kscript-desktop-linux-mips", "notes.txt"):
             with self.subTest(unknown=name):
                 (self.source / name).write_bytes(b"unknown")
                 self.command("sign", self.source, "stable", "catalog/10.2", self.pin, seed=self.seed,
                              error="unknown file")
                 self.assertFalse((self.source / INDEX).exists())
                 (self.source / name).unlink()
+
+    def test_a_list_of_a_later_name_is_signed_named_and_checked(self):
+        names = ["kscript-packages-v2.json", "kscript-new-list-v12.zip", "kscript-services-v2.json",
+                 "kscript-registry-v2.json"]
+        for name in names:
+            (self.source / name).write_bytes(b"x")
+        folder = shutil.copytree(self.source, self.root / "later")
+        said = self.command("sign", folder, "stable", "catalog/10.2", self.pin, seed=self.seed)
+        for name in names:
+            self.assertIn(f"Listed a file of a later name: {name}", said)
+        self.assertNotIn(f"later name: {CATALOGUE}", said)
+        listed = json.loads((folder / INDEX).read_bytes())["sha256"]
+        self.assertEqual(sorted(listed), sorted([CATALOGUE, EDITOR, *names]))
+        self.verify(folder)
+        (folder / names[0]).write_bytes(b"y")
+        self.verify(folder, error="signed digest")
+        (folder / names[0]).unlink()
+        self.verify(folder, error="missing signed files")
+        with (self.source / names[0]).open("wb") as file:
+            file.truncate((32 << 20) + 1)
+        self.command("sign", self.source, "stable", "catalog/10.2", self.pin, seed=self.seed,
+                     error="invalid file or size")
 
     def test_a_changed_list_of_rights_is_refused(self):
         (self.source / RIGHTS).write_bytes(b'{"schemaVersion":1}')
@@ -304,7 +328,6 @@ class Registry(RegistryFixture):
         self.assertFalse(self.state.exists())
 
 
-@unittest.skipUnless(sys.platform == "linux", "The publication job runs on Linux")
 def encoded(name, version, files):
     """A package as a second program writes it, apart from the signer."""
     def quote(text):
@@ -447,6 +470,7 @@ class Packages(RegistryFixture):
         self.command("verify", release, "stable", "catalog/10.2", self.pin, self.state, error="signature")
 
 
+@unittest.skipUnless(sys.platform == "linux", "The publication job runs on Linux")
 class Publication(RegistryFixture):
     """Run the workflow's Bash steps offline, with a disposable signer and no GitHub credentials."""
 
