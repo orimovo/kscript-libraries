@@ -1,7 +1,6 @@
 //! Passkeys: a fingerprint, a face or a PIN on the person's own device in place
 //! of a password. The provider makes each challenge, checks each answer and
 //! keeps the public keys. A page only carries both back and forth.
-use super::db::{self, Db, OptionalExtension, params};
 use super::{
     Identity, Life, NO_PASSWORD, Purpose, Reply, accounts, address, attempt_key, bound, digest,
     is_token, keyed_mac, mailer, proof, sign, token,
@@ -10,11 +9,16 @@ use crate::client;
 use base64::Engine;
 use check::{Assertion, Known, New, Place, Registration, url};
 use hmac::Mac;
+use super::db::{self, Db, OptionalExtension, params};
 use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{io::Write, path::PathBuf, time::UNIX_EPOCH};
+use std::{
+    io::Write,
+    path::PathBuf,
+    time::UNIX_EPOCH,
+};
 
 mod cbor;
 mod check;
@@ -206,7 +210,13 @@ pub(super) fn drop_unproven(db: &Db, user: i64) -> Result<(), &'static str> {
 }
 
 /// `limited` is false only where a person has no other way back.
-fn insert(db: &Db, user: i64, new: &New, name: &str, limited: bool) -> Result<(), &'static str> {
+fn insert(
+    db: &Db,
+    user: i64,
+    new: &New,
+    name: &str,
+    limited: bool,
+) -> Result<(), &'static str> {
     let held: i64 = db
         .query_row(
             "SELECT count(*) FROM passkeys WHERE user_id=?1",

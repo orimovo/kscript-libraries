@@ -3,8 +3,8 @@ use super::{
     AuthThrottle, Identity, MAX_MAC_KEY, MAX_MAC_MESSAGE, MAX_PENDING_ATTEMPTS, crypto, digest,
     sign, token, validate_new_password, verify_mac,
 };
-use crate::jobs::Jobs;
 use base64::Engine;
+use crate::jobs::Jobs;
 use std::{fs, path::PathBuf, thread, time::Duration};
 
 struct Temp(PathBuf);
@@ -41,10 +41,7 @@ const EMAIL: &str = "Jo@example.test";
 fn a_new_password_has_at_least_15_characters() {
     // Characters, not bytes: each of these is two bytes long.
     for (count, accepted) in [(14, false), (15, true)] {
-        assert_eq!(
-            validate_new_password(&"é".repeat(count), super::MINIMUM_PASSWORD).is_ok(),
-            accepted
-        );
+        assert_eq!(validate_new_password(&"é".repeat(count), super::MINIMUM_PASSWORD).is_ok(), accepted);
     }
 }
 
@@ -440,7 +437,9 @@ fn delayed_jobs_and_expired_final_leases() {
     );
     assert_eq!(jobs.call(&failed).unwrap(), ["1"]);
     // Long, because this lease must not end before the retry on a slow machine.
-    let again = jobs.call(&args(&["queue.reserve", "work", "60"])).unwrap();
+    let again = jobs
+        .call(&args(&["queue.reserve", "work", "60"]))
+        .unwrap();
     assert_eq!(again[0], first[0]);
     assert_ne!(again[3], first[3]);
     assert_eq!(
@@ -659,11 +658,7 @@ fn ed25519_matches_rfc_8032_with_text_messages() {
             crypto(&args(&["crypto.signEd25519", &private, message])).unwrap(),
             std::slice::from_ref(&signature)
         );
-        for key in [
-            key.clone(),
-            ssh_line(public, ""),
-            ssh_line(public, " relay@example.test"),
-        ] {
+        for key in [key.clone(), ssh_line(public, ""), ssh_line(public, " relay@example.test")] {
             assert_eq!(
                 crypto(&args(&["crypto.verifyEd25519", &key, message, &signature])).unwrap(),
                 ["1"]
@@ -683,14 +678,9 @@ fn ed25519_changed_message_key_or_signature_is_false() {
     assert_eq!(verify(&key, "s", &signature).unwrap(), ["0"]);
     assert_eq!(verify(&key, "", &signature).unwrap(), ["0"]);
     assert_eq!(verify(&key, "rr", &signature).unwrap(), ["0"]);
-    assert_eq!(
-        verify(&b64(VECTORS[0].1), message, &signature).unwrap(),
-        ["0"]
-    );
+    assert_eq!(verify(&b64(VECTORS[0].1), message, &signature).unwrap(), ["0"]);
     // Flip each bit of one byte in every region of the signature.
-    let raw = base64::engine::general_purpose::STANDARD
-        .decode(&signature)
-        .unwrap();
+    let raw = base64::engine::general_purpose::STANDARD.decode(&signature).unwrap();
     for index in [0, 31, 32, 63] {
         let mut bad = raw.clone();
         bad[index] ^= 1;
@@ -699,20 +689,11 @@ fn ed25519_changed_message_key_or_signature_is_false() {
     }
     // A signature of the wrong shape is false, never an error.
     let long = format!("{signature}AAAA");
-    for bad in [
-        "",
-        "AAAA",
-        &signature[..80],
-        &long,
-        &"é".repeat(64),
-        &signature.replace('=', ""),
-    ] {
+    for bad in ["", "AAAA", &signature[..80], &long, &"é".repeat(64), &signature.replace('=', "")] {
         assert_eq!(verify(&key, message, bad).unwrap(), ["0"]);
     }
     // Changing one bit of the key changes the answer.
-    let mut raw = base64::engine::general_purpose::STANDARD
-        .decode(&key)
-        .unwrap();
+    let mut raw = base64::engine::general_purpose::STANDARD.decode(&key).unwrap();
     raw[0] ^= 1;
     let other = base64::engine::general_purpose::STANDARD.encode(raw);
     assert_eq!(verify(&other, message, &signature).unwrap(), ["0"]);
@@ -729,10 +710,7 @@ fn ed25519_malformed_or_foreign_keys_are_refused_without_echo() {
     );
     let short_key = format!(
         "ssh-ed25519 {}",
-        b64(&format!(
-            "0000000b7373682d6564323535313900000010{}",
-            &public[..32]
-        ))
+        b64(&format!("0000000b7373682d6564323535313900000010{}", &public[..32]))
     );
     let trailing = format!(
         "ssh-ed25519 {}",
@@ -762,31 +740,16 @@ fn ed25519_malformed_or_foreign_keys_are_refused_without_echo() {
     }
     let too_long = "m".repeat(MAX_MAC_MESSAGE + 1);
     assert_eq!(
-        crypto(&args(&[
-            "crypto.verifyEd25519",
-            &b64(public),
-            &too_long,
-            &signature
-        ])),
+        crypto(&args(&["crypto.verifyEd25519", &b64(public), &too_long, &signature])),
         Err("input")
     );
-    assert_eq!(
-        crypto(&args(&["crypto.verifyEd25519", &b64(public), "r"])),
-        Err("operation")
-    );
+    assert_eq!(crypto(&args(&["crypto.verifyEd25519", &b64(public), "r"])), Err("operation"));
 }
 
 #[test]
 fn ed25519_sign_refuses_bad_private_keys_with_a_fixed_code() {
     let good = b64(VECTORS[1].0);
-    assert!(
-        crypto(&args(&[
-            "crypto.signEd25519",
-            &good,
-            &"m".repeat(MAX_MAC_MESSAGE)
-        ]))
-        .is_ok()
-    );
+    assert!(crypto(&args(&["crypto.signEd25519", &good, &"m".repeat(MAX_MAC_MESSAGE)])).is_ok());
     for bad in [
         "",
         "AAAA",
@@ -799,11 +762,7 @@ fn ed25519_sign_refuses_bad_private_keys_with_a_fixed_code() {
         assert_eq!(result, Err("input"));
     }
     assert_eq!(
-        crypto(&args(&[
-            "crypto.signEd25519",
-            &good,
-            &"m".repeat(MAX_MAC_MESSAGE + 1)
-        ])),
+        crypto(&args(&["crypto.signEd25519", &good, &"m".repeat(MAX_MAC_MESSAGE + 1)])),
         Err("input")
     );
 }
@@ -820,13 +779,7 @@ fn ed25519_key_pairs_are_fresh_and_sign_what_they_verify() {
         assert_eq!(pair[1].len(), 44);
         let signature = crypto(&args(&["crypto.signEd25519", &pair[1], "hello 雪"])).unwrap();
         let verify = |key: &str, message: &str| {
-            crypto(&args(&[
-                "crypto.verifyEd25519",
-                key,
-                message,
-                &signature[0],
-            ]))
-            .unwrap()
+            crypto(&args(&["crypto.verifyEd25519", key, message, &signature[0]])).unwrap()
         };
         assert_eq!(verify(&pair[0], "hello 雪"), ["1"]);
         assert_eq!(verify(&pair[0], "hello 雪!"), ["0"]);
@@ -875,25 +828,12 @@ fn ed25519_small_order_keys_are_refused_like_malformed_keys() {
     let forged = b64(&format!("01{}", "00".repeat(63)));
     for message in ["", "r", "anything"] {
         assert_eq!(
-            crypto(&args(&[
-                "crypto.verifyEd25519",
-                &b64(SMALL_ORDER_HEX[1]),
-                message,
-                &forged
-            ])),
+            crypto(&args(&["crypto.verifyEd25519", &b64(SMALL_ORDER_HEX[1]), message, &forged])),
             Err("input")
         );
     }
     // A sound key is untouched by the check.
-    assert!(
-        crypto(&args(&[
-            "crypto.verifyEd25519",
-            &b64(public),
-            "r",
-            &signature
-        ]))
-        .is_ok()
-    );
+    assert!(crypto(&args(&["crypto.verifyEd25519", &b64(public), "r", &signature])).is_ok());
 }
 
 #[test]
@@ -913,23 +853,11 @@ fn ed25519_fresh_key_pair_signs_and_verifies() {
     let pair = crypto(&args(&["crypto.ed25519KeyPair"])).unwrap();
     let signature = crypto(&args(&["crypto.signEd25519", &pair[1], "hello"])).unwrap();
     assert_eq!(
-        crypto(&args(&[
-            "crypto.verifyEd25519",
-            &pair[0],
-            "hello",
-            &signature[0]
-        ]))
-        .unwrap(),
+        crypto(&args(&["crypto.verifyEd25519", &pair[0], "hello", &signature[0]])).unwrap(),
         ["1"]
     );
     assert_eq!(
-        crypto(&args(&[
-            "crypto.verifyEd25519",
-            &pair[0],
-            "hellO",
-            &signature[0]
-        ]))
-        .unwrap(),
+        crypto(&args(&["crypto.verifyEd25519", &pair[0], "hellO", &signature[0]])).unwrap(),
         ["0"]
     );
 }
@@ -981,9 +909,7 @@ fn workers_that_start_at_once_share_one_store_and_leave_other_tables_alone() {
         format!("kscript_identity_{name}"),
     );
     client
-        .batch_execute(&format!(
-            "CREATE SCHEMA {driver}; CREATE TABLE {driver}.users (id int)"
-        ))
+        .batch_execute(&format!("CREATE SCHEMA {driver}; CREATE TABLE {driver}.users (id int)"))
         .unwrap();
     let place = super::Place {
         url,
@@ -1013,10 +939,8 @@ fn a_server_store_of_an_earlier_version_gains_the_new_columns() {
     };
     drop(super::db::Db::server(&earlier).unwrap());
     let mut auth = Identity::open(&path, Default::default()).unwrap();
-    auth.call(&args(&["auth.register", EMAIL, PASSWORD]))
-        .unwrap();
-    auth.call(&args(&["auth.login", EMAIL, PASSWORD, "60"]))
-        .unwrap();
+    auth.call(&args(&["auth.register", EMAIL, PASSWORD])).unwrap();
+    auth.call(&args(&["auth.login", EMAIL, PASSWORD, "60"])).unwrap();
 }
 
 #[test]
@@ -1043,11 +967,7 @@ fn a_session_server_that_hangs_stops_no_write_of_anybody() {
     others
         .call(&args(&["auth.register", "sam@example.test", PASSWORD]))
         .unwrap();
-    assert!(
-        start.elapsed() < Duration::from_secs(2),
-        "{:?}",
-        start.elapsed()
-    );
+    assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
     assert_eq!(signing.join().unwrap(), Err("storage"));
 }
 

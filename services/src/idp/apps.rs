@@ -334,8 +334,8 @@ pub(crate) fn unsubscribed(
         let mut claims = claims(wire.issuer, &client, &subject, at)?;
         claims["exp"] = json!(at + 120);
         let token = (wire.sign)("subscriptions-query+jwt", &claims)?;
-        let (status, body) =
-            (wire.post)(address(uri)?, "application/jwt", token).map_err(|_| "unavailable")?;
+        let (status, body) = (wire.post)(address(uri)?, "application/jwt", token)
+            .map_err(|_| "unavailable")?;
         let active = serde_json::from_slice::<Value>(&body)
             .ok()
             .and_then(|answer| answer["active"].as_bool());

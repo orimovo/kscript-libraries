@@ -5,8 +5,8 @@ use super::{
     Identity, NAME, Purpose, Reply, Use, address, checked_name, digest, insert, is_token, mailer,
     seconds, token,
 };
-use crate::identity::db::{Db, OptionalExtension, params};
 use crate::identity::{NO_PASSWORD, accounts, codes, revoke};
+use crate::identity::db::{Db, OptionalExtension, params};
 
 /// How long the link works once the wait is over.
 const OPEN_SECONDS: i64 = 86_400;
@@ -106,7 +106,10 @@ impl Identity {
     /// `before` is the session that the browser asked with, `secret` its new one.
     fn start_recovery(&mut self, before: &str, secret: &str, email: &str, wait: i64) -> Reply {
         let dir = self.outbox.clone().ok_or("denied")?;
-        let tx = self.db.write().map_err(|_| "storage")?;
+        let tx = self
+            .db
+            .write()
+            .map_err(|_| "storage")?;
         let found: Option<(i64, String, bool, bool, bool)> = tx
             .query_row(
                 concat!(

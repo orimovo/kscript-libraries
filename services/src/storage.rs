@@ -270,7 +270,9 @@ impl Storage {
         let about = match &self.backend {
             Backend::Closed(_) => return reply,
             Backend::Sqlite(_) => ["sqlite", "local"],
-            Backend::Postgres(db) => ["postgres", if db.target.local { "local" } else { "remote" }],
+            Backend::Postgres(db) => {
+                ["postgres", if db.target.local { "local" } else { "remote" }]
+            }
             Backend::Mysql(db) => ["mysql", if db.local() { "local" } else { "remote" }],
         };
         let Some(op) = fields.first() else {
@@ -280,12 +282,7 @@ impl Storage {
         // The names that `Request::Migrations` is made from.
         let migration = matches!(
             op.as_str(),
-            "sql.migrate"
-                | "sql.rollback"
-                | "sql.verify"
-                | "sql.status"
-                | "sql.change"
-                | "sql.apply"
+            "sql.migrate" | "sql.rollback" | "sql.verify" | "sql.status" | "sql.change" | "sql.apply"
         );
         let failed = |reply: &Vec<String>| reply.first().is_some_and(|first| first == "failed");
         if migration && reply.as_ref().is_ok_and(failed) {
@@ -443,9 +440,7 @@ impl Rows {
                     b'n' => 4,
                     b'b' => 5,
                     // Scripts print floats without an exponent: 1e300 is long.
-                    b'f' => cell[1..]
-                        .parse::<f64>()
-                        .map_or(0, |n| n.to_string().len() + 2),
+                    b'f' => cell[1..].parse::<f64>().map_or(0, |n| n.to_string().len() + 2),
                     _ => cell.len() - 1,
                 };
             }
@@ -715,7 +710,9 @@ impl<'a> Request<'a> {
             "sql.describe" => Self::Describe,
             "sql.adopt" => Self::Adopt(fields.next().ok_or(INVALID)?),
             "sql.migrate" | "sql.rollback" | "sql.verify" | "sql.status" | "sql.change"
-            | "sql.apply" => Self::Migrations(migrations::Plan::parse(op, &mut fields)?),
+            | "sql.apply" => {
+                Self::Migrations(migrations::Plan::parse(op, &mut fields)?)
+            }
             _ => return Err(INVALID),
         };
         if fields.len() != 0 {

@@ -2,15 +2,7 @@
 //! by their full paths and by security identifiers, which no language translates.
 
 /// SYSTEM, Administrators, and whoever owns the file, as a list writes them.
-const TRUSTED: [&str; 7] = [
-    "SY",
-    "BA",
-    "OW",
-    "CO",
-    "S-1-5-18",
-    "S-1-5-32-544",
-    "S-1-3-4",
-];
+const TRUSTED: [&str; 7] = ["SY", "BA", "OW", "CO", "S-1-5-18", "S-1-5-32-544", "S-1-3-4"];
 
 /// Whether a list of rights in the SDDL form lets anyone read who is not `own`,
 /// SYSTEM or Administrators. A list that cannot be read, or none, does.

@@ -284,10 +284,15 @@ fn deleting_an_account_keeps_a_notice_and_needs_no_provider() {
         if provider {
             store.grant(user, "shop");
         }
-        let fields: Vec<String> = ["auth.deleteAccount", &secret, &proof, &store.password]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
+        let fields: Vec<String> = [
+            "auth.deleteAccount",
+            &secret,
+            &proof,
+            &store.password,
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
         store.identity.call(&fields).unwrap();
         assert!(
             store

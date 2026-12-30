@@ -1,11 +1,11 @@
 //! The account record, what a person changes on it, and the powers over other
 //! people's accounts that an operator can give to one application.
-use super::db::{self, Db, OptionalExtension, Row, params};
 use super::{
     Identity, Life, NO_PASSWORD, Purpose, Reply, address, attempt_key, bcrypt_hash, bound, digest,
     guests, hash_password, is_token, mailer, other_profile, own_profile, passkeys,
     replace_password, revoke, sweep_browsers, token, tokens, validate_new_password, with_tokens,
 };
+use super::db::{self, Db, OptionalExtension, Row, params};
 use rusqlite::{Connection, TransactionBehavior};
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -414,9 +414,7 @@ pub(super) fn open_browser(
     let secret = token()?;
     if let Some(kept) = db.kept() {
         let passkey = method == PASSKEY;
-        kept.open_browser(
-            db, &secret, guest, user, life.ttl, life.idle, method, passkey,
-        )?;
+        kept.open_browser(db, &secret, guest, user, life.ttl, life.idle, method, passkey)?;
         let mut values = vec![secret, life.ttl.to_string()];
         if life.full {
             values.extend(find(db, user)?);
@@ -512,8 +510,7 @@ pub(super) fn standing(db: &Db, secret: &str) -> Result<Standing, &'static str> 
         } else {
             session.passkey_ms
         };
-        let recent =
-            proof.is_some_and(|at| at.abs_diff(session.now_ms) < FRESH_SECONDS as u64 * 1000);
+        let recent = proof.is_some_and(|at| at.abs_diff(session.now_ms) < FRESH_SECONDS as u64 * 1000);
         return Ok(Standing {
             user,
             hash,
@@ -697,7 +694,10 @@ impl Identity {
         &mut self,
         work: impl FnOnce(&Db) -> Result<Removed, &'static str>,
     ) -> Reply {
-        let tx = self.db.write().map_err(|_| "storage")?;
+        let tx = self
+            .db
+            .write()
+            .map_err(|_| "storage")?;
         let (values, messages) = work(&tx)?;
         tx.commit().map_err(|_| "storage")?;
         mailer::remove(self.outbox.as_deref(), &messages);

@@ -80,11 +80,7 @@ fn the_provider_knows_the_job_that_its_program_runs() {
     each(|lab| {
         let mut jobs = lab.open();
         assert!(ask(&mut jobs, "queue.held").unwrap().is_empty());
-        assert!(
-            ask(&mut jobs, "queue.holding 7 2 5 mail")
-                .unwrap()
-                .is_empty()
-        );
+        assert!(ask(&mut jobs, "queue.holding 7 2 5 mail").unwrap().is_empty());
         assert_eq!(
             ask(&mut jobs, "queue.held").unwrap(),
             ["7", "2", "5", "mail"]
@@ -589,10 +585,7 @@ fn an_interval_says_when_it_is_over() {
         // It only looks, and only at this task.
         assert_eq!(ask(&mut jobs, asked).unwrap(), [end.to_string()]);
         assert_eq!(ask(&mut jobs, "queue.waiting work").unwrap()[0], "1");
-        for other in [
-            "queue.intervalEnd work other",
-            "queue.intervalEnd other task",
-        ] {
+        for other in ["queue.intervalEnd work other", "queue.intervalEnd other task"] {
             assert_eq!(ask(&mut jobs, other), Err("missing"));
         }
         assert_eq!(ask(&mut jobs, "queue.intervalEnd bad_ task"), Err("input"));

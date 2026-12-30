@@ -1,7 +1,5 @@
 //! Exercise the raw provider trust boundary independently of the HTTP forms.
-use super::{
-    AuthThrottle, Identity, codes::Purpose, digest, mailer::publish, private_directory, token,
-};
+use super::{AuthThrottle, Identity, codes::Purpose, digest, mailer::publish, private_directory, token};
 use std::{fs, path::PathBuf};
 
 struct Private(PathBuf);

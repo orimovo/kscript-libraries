@@ -41,11 +41,7 @@ fn exercise(url: &str) {
     let batch = "INSERT INTO ksql_atomic (id, v) VALUES ($1, 0)";
     let two = ["sql.transaction", batch, "1", "i7", batch, "1", "i1"];
     assert_eq!(call(&mut db, &two).unwrap_err(), "sql_constraint");
-    let write = [
-        "sql.query",
-        "INSERT INTO ksql_atomic (id, v) VALUES (9, 0) RETURNING id",
-        "0",
-    ];
+    let write = ["sql.query", "INSERT INTO ksql_atomic (id, v) VALUES (9, 0) RETURNING id", "0"];
     assert!(call(&mut db, &write).is_err());
     assert_eq!(rows(&mut db), "i1");
     assert_eq!(call(&mut db, &["sql.commit", "1"]).unwrap(), ["0"]);
@@ -56,10 +52,7 @@ fn exercise(url: &str) {
     put(&mut db, "i2").unwrap();
     assert_eq!(begin(&mut db, "5000").unwrap(), ["2"]);
     put(&mut db, "i3").unwrap();
-    assert_eq!(
-        call(&mut db, &["sql.commit", "1"]).unwrap_err(),
-        "invalid_sql"
-    );
+    assert_eq!(call(&mut db, &["sql.commit", "1"]).unwrap_err(), "invalid_sql");
     assert_eq!(call(&mut db, &["sql.undo", "2"]).unwrap(), ["1", "", ""]);
     begin(&mut db, "5000").unwrap();
     put(&mut db, "i4").unwrap();
@@ -79,16 +72,10 @@ fn exercise(url: &str) {
     begin(&mut db, "5000").unwrap();
     put(&mut db, "i5").unwrap();
     assert_eq!(call(&mut db, TABLE).unwrap_err(), "transaction_open");
-    assert_eq!(
-        call(&mut db, &["sql.commit", "2"]).unwrap_err(),
-        "transaction_open"
-    );
+    assert_eq!(call(&mut db, &["sql.commit", "2"]).unwrap_err(), "transaction_open");
     let undone = call(&mut db, &["sql.undo", "2"]).unwrap();
     assert_eq!(undone, ["1", "", "sql.migrate"]);
-    assert_eq!(
-        call(&mut db, &["sql.commit", "1"]).unwrap_err(),
-        "transaction_open"
-    );
+    assert_eq!(call(&mut db, &["sql.commit", "1"]).unwrap_err(), "transaction_open");
     call(&mut db, &["sql.undo", "1"]).unwrap();
     begin(&mut db, "5000").unwrap();
     begin(&mut db, "5000").unwrap();
@@ -105,16 +92,10 @@ fn exercise(url: &str) {
     sleep(Duration::from_millis(250));
     db.expire();
     assert_eq!(put(&mut db, "i6").unwrap_err(), "transaction_expired");
-    assert_eq!(
-        call(&mut db, &["sql.commit", "2"]).unwrap_err(),
-        "transaction_expired"
-    );
+    assert_eq!(call(&mut db, &["sql.commit", "2"]).unwrap_err(), "transaction_expired");
     let undone = call(&mut db, &["sql.undo", "2"]).unwrap();
     assert_eq!(undone, ["1", "transaction_expired", ""]);
-    assert_eq!(
-        call(&mut db, &["sql.commit", "1"]).unwrap_err(),
-        "transaction_expired"
-    );
+    assert_eq!(call(&mut db, &["sql.commit", "1"]).unwrap_err(), "transaction_expired");
     let undone = call(&mut db, &["sql.undo", "1"]).unwrap();
     assert_eq!(undone, ["0", "transaction_expired", ""]);
     assert_eq!(rows(&mut other), "i3");
@@ -159,11 +140,7 @@ fn postgres_two_that_decide_on_the_same_row() {
     call(&mut one, TABLE).unwrap();
     put(&mut one, "i1").unwrap();
     let read = ["sql.query", "SELECT v FROM ksql_atomic WHERE id = 1", "0"];
-    let write = [
-        "sql.execute",
-        "UPDATE ksql_atomic SET v = v + 1 WHERE id = 1",
-        "0",
-    ];
+    let write = ["sql.execute", "UPDATE ksql_atomic SET v = v + 1 WHERE id = 1", "0"];
     begin(&mut one, "5000").unwrap();
     begin(&mut two, "5000").unwrap();
     call(&mut one, &read).unwrap();
@@ -173,14 +150,8 @@ fn postgres_two_that_decide_on_the_same_row() {
     assert_eq!(call(&mut two, &write).unwrap_err(), "sql_busy");
     // The program caught that and goes on. It still cannot commit.
     assert_eq!(call(&mut two, &read).unwrap_err(), "sql_busy");
-    assert_eq!(
-        call(&mut two, &["sql.commit", "1"]).unwrap_err(),
-        "sql_busy"
-    );
-    assert_eq!(
-        call(&mut two, &["sql.undo", "1"]).unwrap(),
-        ["0", "sql_busy", ""]
-    );
+    assert_eq!(call(&mut two, &["sql.commit", "1"]).unwrap_err(), "sql_busy");
+    assert_eq!(call(&mut two, &["sql.undo", "1"]).unwrap(), ["0", "sql_busy", ""]);
     assert_eq!(call(&mut two, &read).unwrap()[2], "i1");
 
     // The server ends a session: nothing of it is kept, and that is said.
@@ -195,10 +166,7 @@ fn postgres_two_that_decide_on_the_same_row() {
         )
         .unwrap();
     assert_eq!(call(&mut two, &write).unwrap_err(), "transaction_lost");
-    assert_eq!(
-        call(&mut two, &["sql.undo", "1"]).unwrap(),
-        ["0", "transaction_lost", ""]
-    );
+    assert_eq!(call(&mut two, &["sql.undo", "1"]).unwrap(), ["0", "transaction_lost", ""]);
     assert_eq!(call(&mut two, &read).unwrap()[2], "i1");
     let mut drop = TABLE.to_vec();
     drop[0] = "sql.rollback";

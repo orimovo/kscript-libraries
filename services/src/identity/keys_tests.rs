@@ -208,9 +208,7 @@ fn a_point_off_the_curve_is_refused() {
     let jwk = one(&["crypto.jwk", &public]);
     let member = |name: &str| {
         let (_, rest) = jwk.split_once(&format!(r#""{name}":""#)).unwrap();
-        URL_SAFE_NO_PAD
-            .decode(rest.split('"').next().unwrap())
-            .unwrap()
+        URL_SAFE_NO_PAD.decode(rest.split('"').next().unwrap()).unwrap()
     };
     let (x, y) = (member("x"), member("y"));
     let mut moved = y.clone();
@@ -224,10 +222,7 @@ fn a_point_off_the_curve_is_refused() {
     assert_eq!(from(&[0; 32], &[0; 32]), Err("input"));
     assert_eq!(from(&[0xff; 32], &y), Err("input"));
     // The same point inside a PEM, which ends with the y coordinate.
-    let body: String = public
-        .lines()
-        .filter(|line| !line.starts_with('-'))
-        .collect();
+    let body: String = public.lines().filter(|line| !line.starts_with('-')).collect();
     let mut der = STANDARD.decode(body).unwrap();
     *der.last_mut().unwrap() ^= 1;
     let changed = format!(

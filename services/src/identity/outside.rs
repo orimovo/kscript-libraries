@@ -9,9 +9,9 @@
 //! - A provider's notice of a deleted account ends the sessions and the link and
 //!   keeps the account. The last way into an account cannot be removed.
 use super::{
-    Identity, Life, NO_PASSWORD, Purpose, Reply, accounts, address,
+    Identity, Life, NO_PASSWORD, Purpose, Reply, accounts, address, digest, is_token, proof,
+    revoke,
     db::{Db, OptionalExtension, params},
-    digest, is_token, proof, revoke,
 };
 use crate::oidc::{Callback, Oidc, Person};
 
@@ -42,12 +42,7 @@ fn link(db: &Db, user: i64, issuer: &str, subject: &str) -> Result<bool, &'stati
 
 /// Ends what the person of a provider has here: the sessions and named tokens of
 /// the connected account, and with `unlink` the connection. The account stays.
-pub(crate) fn ended(
-    db: &Db,
-    issuer: &str,
-    subject: &str,
-    unlink: bool,
-) -> Result<(), &'static str> {
+pub(crate) fn ended(db: &Db, issuer: &str, subject: &str, unlink: bool) -> Result<(), &'static str> {
     let Some(user) = linked(db, issuer, subject)? else {
         return Ok(());
     };

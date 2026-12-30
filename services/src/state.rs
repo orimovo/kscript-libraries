@@ -3,7 +3,10 @@
 //! failures, questions to a model and what may still be sent this minute.
 use crate::identity::database;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
-use std::{path::PathBuf, time::UNIX_EPOCH};
+use std::{
+    path::PathBuf,
+    time::UNIX_EPOCH,
+};
 
 type Result<T> = std::result::Result<T, &'static str>;
 
