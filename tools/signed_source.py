@@ -9,6 +9,9 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import signer_pin  # noqa: E402
+
 REPO = "orimovo/kscript-libraries"
 WORKFLOW = ".github/workflows/libraries.yml"
 CATALOGUE = "kscript-libraries-v1.json"
@@ -133,8 +136,11 @@ def discover():
     if os.environ.get("GITHUB_EVENT_NAME") != "push" or os.environ.get("GITHUB_REF") != "refs/heads/main":
         return {}
     require(os.environ["GITHUB_REPOSITORY"] == REPO)
-    pin, expected, key = (os.environ[k] for k in ("SIGNER_TAG", "SIGNER_SHA", "KSCRIPT_REGISTRY_PUBLIC_KEY"))
-    require(re.fullmatch(TAG, pin) and re.fullmatch(DIGEST, expected) and re.fullmatch(r"[a-fA-F0-9]{64}", key))
+    # signer_pin.load has checked the form of both.
+    named = signer_pin.load()
+    pin, expected = named["tag"], named["linuxX64Sha256"]
+    key = os.environ["KSCRIPT_REGISTRY_PUBLIC_KEY"]
+    require(re.fullmatch(r"[a-fA-F0-9]{64}", key))
     source = previous_run()
     tag = source["tag"]
     with ThreadPoolExecutor(max_workers=5) as pool, tempfile.TemporaryDirectory() as tmp:
@@ -166,7 +172,8 @@ def discover():
 def main():
     try:
         source = discover()
-    except (OSError, ValueError, TypeError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError, subprocess.SubprocessError,
+            signer_pin.Stop) as error:
         print(f"No verified previous publication ({type(error).__name__}). Build clean.", file=sys.stderr)
         source = {}
     print("source=" + json.dumps(source, separators=(",", ":")))
