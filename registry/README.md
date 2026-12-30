@@ -47,7 +47,8 @@ The job `lists` of libraries.yml works out the lists of a release without any ke
 | Rights | A version keeps the rights that `libraries/rights.json` gave it when it was published |
 | `libraries/withdrawn.json` | `[{"name": "kscript/x", "version": "1.0.0", "reason": "..."}]` withdraws a version for good: no rights, and it stays listed |
 | `kscript-newest-v1` | On the branch `newest`, written after everything else |
-| A run that stopped | Run it again. What is published stays |
+| A run that cannot publish | The job `lists` works everything out and writes a dry run into its summary: the releases it would create, list sizes, API calls and minutes |
+| A run that stopped | It leaves the package releases it published, which nothing lists yet, and at most one draft. No catalogue release and no newest file change. Run all jobs again: published ones stay, the draft is deleted, the rest follows |
 | `registry/replaced-key.json` | After a key replacement, in a reviewed change: `{"tag": "catalog/N.M", "sha256": "<of its index>", "publicKey": "<the old key>"}`. The lists are taken from that one. Remove the file after the release |
 
 ## Publish from a trusted build

@@ -227,6 +227,21 @@ class Publishing(unittest.TestCase):
             self.release()
         self.assertEqual(len(self.made()), 2)
 
+    def test_a_dry_run_says_what_would_be_published_and_writes_nothing(self):
+        folder = self.folder()
+        lists = folder.parent / "lists"
+        releases = Releases(self.hub)
+        publish.lists(releases, self.pin, folder, lists, ">=0.22.1", root=self.tree)
+        files = json.loads((folder / CATALOG).read_bytes())["files"]
+        said = publish.plan(files, set(releases.releases()), folder, lists)
+        self.assertIn("2 package releases to create, 0 there already", said)
+        self.assertIn("| pkg/kscript-demo/1.0.0 |", said)
+        self.assertIn("The next run keeps what", said)
+        self.assertEqual(list((self.hub / "releases").iterdir()), [])
+        self.release()
+        said = publish.plan(files, set(releases.releases()), folder, lists)
+        self.assertIn("0 package releases to create, 2 there already", said)
+
     def test_a_run_that_stopped_halfway_is_run_again(self):
         (self.hub / "fail").write_text("pkg/kscript-other/0.1.0")
         with self.assertRaisesRegex(Stop, "stopped"):

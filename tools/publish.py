@@ -1,6 +1,6 @@
 """Write the lists of a catalogue release, from those of the last signed one.
 
-    publish.py FOLDER --output LISTS --public-key HEX --range '>=X'
+    publish.py FOLDER --output LISTS --public-key HEX --range '>=X' [--dry-run]
 
 It runs without any key, in a job of its own. The publishing job signs what
 `sign.tsv` names with the pinned signer, which works each digest out again,
@@ -16,7 +16,7 @@ import re
 import subprocess
 import sys
 import tempfile
-from zipfile import ZipFile
+from zipfile import ZIP_DEFLATED, ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 CATALOG = "kscript-libraries-v1.json"
@@ -64,9 +64,16 @@ class GitHub:
                        ".[] | select(.draft == false) | .tag_name").decode().split()
 
     def download(self, tag, asset):
+        """By the public address, which is what readers use and costs no API call."""
         with tempfile.TemporaryDirectory() as folder:
-            self.gh("release", "download", tag, "--repo", self.repository, "--pattern", asset, "--dir", folder)
-            return (Path(folder) / asset).read_bytes()
+            path = Path(folder) / "asset"
+            done = subprocess.run(["curl", "-fsSL", "--proto", "=https", "--proto-redir", "=https", "--retry", "3",
+                                   "--max-time", "120", "--max-filesize", str(32 << 20), "-o", path,
+                                   f"https://github.com/{self.repository}/releases/download/{tag}/{asset}"],
+                                  capture_output=True, timeout=300)
+            if done.returncode:
+                raise Stop(f"Cannot get {asset} of {tag}: {done.stderr.decode('utf-8', 'replace').strip()[:200]}")
+            return path.read_bytes()
 
 
 def signed_by(index, signature, key):
@@ -145,16 +152,21 @@ def quote(text):
     return '"' + "".join(short.get(c, f"\\u{ord(c):04x}" if c < " " else c) for c in text) + '"'
 
 
+def package_bytes(catalogue, folder, name, version):
+    """The files of a version and the package that holds them."""
+    manifest = json.loads(catalogue[f"{folder}/kscript.json"])
+    paths = sorted(["kscript.json", "src/index.kscript", *manifest.get("parts", [])], key=str.encode)
+    texts = {path: catalogue[f"{folder}/{path}"] for path in paths}
+    body = ",".join(f"{quote(path)}:{quote(texts[path])}" for path in paths)
+    return texts, f'{{"files":{{{body}}},"format":1,"name":{quote(name)},"version":{quote(version)}}}'.encode()
+
+
 def sealed(catalogue, folder, name, version):
     """The digest, size and file hash of a version, without any key.
 
     The signer works them out again from the catalogue, and the job compares."""
-    manifest = json.loads(catalogue[f"{folder}/kscript.json"])
-    paths = sorted(["kscript.json", "src/index.kscript", *manifest.get("parts", [])], key=str.encode)
-    texts = {path: catalogue[f"{folder}/{path}"] for path in paths}
-    listed = "".join(f"{sha256(texts[p].encode()).hexdigest()}  {len(texts[p].encode())}  {p}\n" for p in paths)
-    body = ",".join(f"{quote(path)}:{quote(texts[path])}" for path in paths)
-    package = f'{{"files":{{{body}}},"format":1,"name":{quote(name)},"version":{quote(version)}}}'.encode()
+    texts, package = package_bytes(catalogue, folder, name, version)
+    listed = "".join(f"{sha256(texts[p].encode()).hexdigest()}  {len(texts[p].encode())}  {p}\n" for p in texts)
     return dict(digest="k1:" + sha256(listed.encode()).hexdigest(),
                 size=sum(len(text.encode()) for text in texts.values()), file=sha256(package).hexdigest())
 
@@ -295,6 +307,41 @@ def lists(github, key, folder, out, kscript, root=ROOT, carry=False):
         (out / entry).write_bytes(content)
 
 
+def plan(files, releases, folder, out, pace=8):
+    """What the publishing job would do, for a person to read before it does."""
+    rows = [line.split("\t") for line in (out / "sign.tsv").read_text().splitlines()]
+    new = [row for row in rows if f"pkg/{row[0].replace('/', '-')}/{row[1]}" not in releases]
+    places = {json.loads(files[key])["name"]: key.removesuffix("/kscript.json")
+              for key in files if key.startswith("kscript-") and key.endswith("/kscript.json")}
+    # The bundle as the job zips it, with a signature line of the right length.
+    buffer = io.BytesIO()
+    bundled = [line.split("\t") for line in (out / "bundle.tsv").read_text().splitlines()]
+    with ZipFile(buffer, "w", ZIP_DEFLATED) as archive:
+        for name, version, *_ in bundled:
+            body = package_bytes(files, places[name], name, version)[1]
+            signature = sha256(body).hexdigest() * 2
+            archive.writestr(f"{name.replace('/', '-')}-{version}.kspkg",
+                             f"kscript-package-v1 {signature}\n".encode() + body)
+    # One page of releases for each hundred, and for each new release the
+    # listing of its upload: create, upload, publish. Downloads are not counted:
+    # they do not use the API.
+    pages = len(releases) // 100 + 1
+    calls = pages + 3 * len(new)
+    lines = ["### Publishing, dry run", "",
+             f"{len(new)} package releases to create, {len(rows) - len(new)} there already.",
+             f"About {calls} API calls and {len(new) * (pace + 3) // 60 + 1} minutes.", "",
+             "| File | Bytes | Readers take |", "| --- | ---: | ---: |"]
+    lines += [f"| {name} | {(out / name).stat().st_size:,} | {LIMITS[name]:,} |" for name in (PACKAGES, WITHDRAWN, RIGHTS)]
+    lines += [f"| {BUNDLE}, about | {len(buffer.getvalue()):,} | {32 << 20:,} |", "",
+              "A run that breaks off leaves the package releases that it published, which nothing lists yet, "
+              "and at most one draft. No catalogue release and no newest file change. The next run keeps what "
+              "is published, deletes the draft and completes the rest."]
+    if new:
+        lines += ["", "| New release | Bytes of files |", "| --- | ---: |"]
+        lines += [f"| pkg/{row[0].replace('/', '-')}/{row[1]} | {int(row[3]):,} |" for row in new]
+    return "\n".join(lines) + "\n"
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("folder", type=Path, help="the catalogue release")
@@ -302,10 +349,18 @@ def main(argv=None):
     parser.add_argument("--public-key", required=True)
     parser.add_argument("--range", default="")
     parser.add_argument("--carry", action="store_true", help="keep the last lists: a maintenance release")
+    parser.add_argument("--dry-run", action="store_true", help="also say what the job would publish")
     args = parser.parse_args(argv)
     try:
-        lists(GitHub(os.environ["GITHUB_REPOSITORY"]), args.public_key, args.folder, args.output, args.range,
-              carry=args.carry)
+        github = GitHub(os.environ["GITHUB_REPOSITORY"])
+        lists(github, args.public_key, args.folder, args.output, args.range, carry=args.carry)
+        if args.dry_run and not args.carry:
+            files = json.loads((args.folder / CATALOG).read_bytes())["files"]
+            said = plan(files, set(github.releases()), args.folder, args.output)
+            print(said)
+            if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+                with open(summary, "a", encoding="utf-8") as file:
+                    file.write(said)
     except (Stop, OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         sys.exit(f"::error::{error}")
 

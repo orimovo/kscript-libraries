@@ -1293,7 +1293,8 @@ jobs:
         with:
           name: release-catalog
           path: catalog
-      # Only a run that can publish reads the last signed release.
+      # A run that cannot publish does the same without any write, and says in
+      # its summary what a publishing run would create.
       - env:
           GH_TOKEN: ${{ github.token }}
           RANGE: ${{ needs.works-with.outputs.kscript }}
@@ -1302,13 +1303,10 @@ jobs:
           PUBLISHING: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.stable_editor || inputs.release_sha == github.sha) }}
         run: |
           set -euo pipefail
-          if [[ "$PUBLISHING" != true ]]; then
-            mkdir lists && touch lists/sign.tsv
-            exit 0
-          fi
-          carry=()
-          if [[ "$STABLE_EDITOR" == true ]]; then carry=(--carry); fi
-          python3 -B tools/publish.py catalog --output lists --public-key "$PUBLIC_KEY" --range "$RANGE" "${carry[@]}"
+          options=()
+          if [[ "$STABLE_EDITOR" == true ]]; then options=(--carry); fi
+          if [[ "$PUBLISHING" != true ]]; then options+=(--dry-run); fi
+          python3 -B tools/publish.py catalog --output lists --public-key "$PUBLIC_KEY" --range "$RANGE" "${options[@]}"
       - id: digests
         working-directory: lists
         run: |
