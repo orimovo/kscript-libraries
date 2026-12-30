@@ -24,7 +24,7 @@ The tag and the publication wait for the job, as for every job of the run; it ca
 | The clone could take a branch with the tag's name | The tag is fetched as `refs/tags/vX` |
 | A key with `..` was written outside the temporary folder | Keys and package names of another form stop the check |
 | A name with a line break started a new workflow command | Only names and codes of the right form are printed |
-| A broken check was quiet | `works-with-alarm.yml` keeps one issue open while the value is `>X` |
+| A broken check was quiet | `works-with-alarm.yml` keeps one issue open while the value is `>X`, also for a release started by hand |
 | "It never fails the run" was too strong | The README says what stops the release |
 
 `python3 -B tests/works_with.py` covers the alarm with a stand-in for `gh`. Not run: the alarm on GitHub. It starts only after it is on main. `kscript update` must not use the value before that.

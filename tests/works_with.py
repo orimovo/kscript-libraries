@@ -85,19 +85,31 @@ class WorksWith(unittest.TestCase):
         self.assertFalse((self.folder.parent / "outside").exists())
 
 
-# Records what the alarm asks of GitHub. `run download` gives the range of VALUE.
+# Records what the alarm asks of GitHub. `run download` gives the range of VALUE,
+# and `issue list` puts ISSUES through the filter that the alarm gives.
 GH = """#!/bin/sh
-printf '%s\n' "$*" >> "$CALLS"
+printf '%s\\n' "$*" >> "$CALLS"
+filter() { while [ "$1" != --jq ]; do shift; done; jq -r "$2"; }
 case "$1 $2" in
-    "run download") [ -n "$VALUE" ] || exit 1; mkdir -p "$7"; printf '%s\n' "$VALUE" > "$7/works-with.txt" ;;
-    "issue list") printf '%s' "$ISSUE" ;;
+    "run list") printf '%s' "$RUNS" | filter "$@" ;;
+    "run download") [ -n "$VALUE" ] || exit 1; mkdir -p "$7"; printf '%s\\n' "$VALUE" > "$7/works-with.txt" ;;
+    "issue list") printf '%s' "$ISSUES" | filter "$@" ;;
 esac
 """
+TITLE = "The newest KScript release gets no newer libraries"
 
 
-@unittest.skipUnless(sys.platform == "linux" and shutil.which("bash"), "The alarm runs on Linux")
+def issue(number, author="app/github-actions", title=TITLE):
+    return dict(number=number, title=title, author=dict(login=author))
+
+
+def run(number, event="push", conclusion="success"):
+    return dict(databaseId=number, url=f"run {number}", event=event, conclusion=conclusion)
+
+
+@unittest.skipUnless(sys.platform == "linux" and shutil.which("jq"), "The alarm runs on Linux")
 class Alarm(unittest.TestCase):
-    def alarm(self, value, issue=""):
+    def alarm(self, value, issues=(), runs=(run(7),)):
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/works-with-alarm.yml").read_text()
         script = textwrap.dedent(workflow.split("        run: |\n")[1])
         with tempfile.TemporaryDirectory() as directory:
@@ -105,19 +117,35 @@ class Alarm(unittest.TestCase):
             (root / "gh").write_text(GH)
             (root / "gh").chmod(0o755)
             env = dict(PATH=f"{root}:{os.environ['PATH']}", RUNNER_TEMP=str(root), CALLS=str(root / "calls"),
-                       RUN_ID="7", RUN="the run", VALUE=value, ISSUE=issue)
+                       VALUE=value, ISSUES=json.dumps(issues), RUNS=json.dumps(runs))
             done = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=15)
-            calls = (root / "calls").read_text()
-            return done.returncode, [verb for verb in ("create", "comment", "close") if f"issue {verb}" in calls]
+            calls = (root / "calls").read_text().splitlines()
+            acted = [" ".join(call.split()[1:3 if call.split()[1] != "create" else 2])
+                     for call in calls if call.startswith(("issue create", "issue comment", "issue close"))]
+            return done.returncode, acted, calls
 
     def test_one_issue_stands_while_the_newest_release_is_outside_the_range(self):
-        self.assertEqual(self.alarm("kscript=>0.22.1"), (0, ["create"]))
-        self.assertEqual(self.alarm("kscript=>0.22.1", "4"), (0, ["comment"]))
-        self.assertEqual(self.alarm("kscript=>=0.22.1", "4"), (0, ["close"]))
-        self.assertEqual(self.alarm("kscript=>=0.22.1"), (0, []))
-        self.assertEqual(self.alarm("", "4"), (0, []))
-        self.assertEqual(self.alarm("kscript=>0.22.1; rm -rf /"), (1, []))
+        later, works = "kscript=>0.22.1", "kscript=>=0.22.1"
+        self.assertEqual(self.alarm(later)[:2], (0, ["create"]))
+        self.assertEqual(self.alarm(later, [issue(4)])[:2], (0, ["comment 4"]))
+        self.assertEqual(self.alarm(works, [issue(4)])[:2], (0, ["close 4"]))
+        self.assertEqual(self.alarm(works)[:2], (0, []))
+        self.assertEqual(self.alarm("", [issue(4)])[:2], (0, []))
+        self.assertEqual(self.alarm("kscript=>0.22.1; rm -rf /")[:2], (1, []))
 
+    def test_only_an_issue_of_the_workflow_counts(self):
+        others = [issue(9, "someone"), issue(8, title="Another")]
+        self.assertEqual(self.alarm("kscript=>0.22.1", others)[:2], (0, ["create"]))
+        self.assertEqual(self.alarm("kscript=>=0.22.1", others)[:2], (0, []))
+        code, acted, calls = self.alarm("kscript=>0.22.1", [*others, issue(4)])
+        self.assertEqual((code, acted), (0, ["comment 4"]))
+        self.assertTrue(all("--app github-actions" in call for call in calls if call.startswith("issue list")))
+
+    def test_the_newest_run_of_main_is_read_however_it_was_started(self):
+        runs = [run(12, "pull_request"), run(11, conclusion="cancelled"), run(10, "workflow_dispatch"), run(9)]
+        calls = self.alarm("kscript=>0.22.1", runs=runs)[2]
+        self.assertIn("run download 10", "\n".join(calls))
+        self.assertEqual(self.alarm("kscript=>0.22.1", runs=[])[:2], (0, []))
 
 if __name__ == "__main__":
     unittest.main()
