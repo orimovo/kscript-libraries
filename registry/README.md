@@ -56,7 +56,8 @@ The job `lists` of libraries.yml works out the lists of a release without any ke
 | `pkg/<slug>/<version>` | One release for each library version, with `package.kspkg`. ⚠️ A version that exists with other files fails the run: bump it |
 | Lists | `kscript-packages-v1.json`, `kscript-withdrawn-v1.json`, `kscript-rights-v2.json` and `kscript-bundle-v1.zip` go on from those of the last signed release. ⚠️ The bundle stores its entries without compression, which KScript cannot read |
 | Rights | A version keeps the rights that `libraries/rights.json` gave it when it was published, none included. ⚠️ A right added or removed later does not change a published version: unlike `kscript-rights-v1.json`, only a withdrawal takes it away |
-| `libraries/withdrawn.json` | `[{"name": "kscript/x", "version": "1.0.0", "reason": "..."}]` withdraws a version for good: no rights, and it stays listed |
+| `libraries/withdrawn.json` | `[{"name": "kscript/x", "version": "1.0.0", "reason": "..."}]` withdraws a version for good: no rights, and it stays listed. ⚠️ The reason is one line of at most 500 bytes, with no control, direction or invisible characters |
+| Rights names | ⚠️ Only `edit`, `handlers`, `listen`, `service` and `write`, which released versions of KScript know |
 | `kscript-newest-v1` | On the branch `release/newest`, written after everything else, at `https://raw.githubusercontent.com/orimovo/kscript-libraries/refs/heads/release/newest/kscript-newest-v1`. One that the publisher did not sign is written again |
 | One release at a time | The job publishes nothing if another release appeared since the lists were made, and stops if the signed index leaves a list out. Lists never start empty again once a release had them |
 | A run that cannot publish | The job `lists` works everything out and writes a dry run into its summary: the releases it would create, list sizes, API calls and minutes |
