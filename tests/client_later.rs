@@ -58,9 +58,20 @@ fn desk() -> Desk {
 impl Desk {
     fn start(&mut self, path: &str, time: &str, limit: &str) -> Result<String> {
         let url = format!("{}{path}", self.origin);
-        let fields = ["http.start", "POST", &url, time, limit, "", "X-Key", "k-7431"];
+        let fields = [
+            "http.start",
+            "POST",
+            &url,
+            time,
+            limit,
+            "",
+            "X-Key",
+            "k-7431",
+        ];
         let fields = fields.map(str::to_owned);
-        let (values, body) = self.later.start(&self.client, &fields, b"order 5512".into())?;
+        let (values, body) = self
+            .later
+            .start(&self.client, &fields, b"order 5512".into())?;
         assert_eq!((values[0].as_str(), body), ("running", None));
         Ok(values[1].clone())
     }

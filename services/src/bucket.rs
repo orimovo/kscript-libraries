@@ -6,11 +6,7 @@ mod sign;
 use crate::{client::Client, flight::Flight, jobs::slug, private::Secret, wire::Frame};
 use serde::Deserialize;
 use sign::{Signer, encode};
-use std::{
-    collections::BTreeMap,
-    sync::Arc,
-    time::UNIX_EPOCH,
-};
+use std::{collections::BTreeMap, sync::Arc, time::UNIX_EPOCH};
 
 const BAD: &str = "configuration";
 const MAX_PLACES: usize = 32;

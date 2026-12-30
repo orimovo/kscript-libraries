@@ -40,7 +40,8 @@ pub(super) fn adopt(path: &str, copy: &str) -> Result<Vec<String>> {
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
     let mut db = Connection::open_with_flags(path, flags).map_err(|_| UNAVAILABLE)?;
     db.busy_timeout(Duration::from_secs(3)).map_err(error)?;
-    db.execute_batch("PRAGMA trusted_schema=OFF").map_err(error)?;
+    db.execute_batch("PRAGMA trusted_schema=OFF")
+        .map_err(error)?;
     // Nobody writes from here until it is marked, so the copy misses nothing.
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -327,14 +328,14 @@ fn shape(parts: Vec<Part>) -> BTreeSet<(String, String)> {
                 format!("table {} {found:?}", part.flag)
             }
             "column" => {
-                let value = part.value.map(|value| {
-                    match value.trim().to_ascii_uppercase().as_str() {
-                        "TRUE" => "1".into(),
-                        "FALSE" => "0".into(),
-                        "NULL" => String::new(),
-                        _ => value.trim().to_owned(),
-                    }
-                });
+                let value =
+                    part.value
+                        .map(|value| match value.trim().to_ascii_uppercase().as_str() {
+                            "TRUE" => "1".into(),
+                            "FALSE" => "0".into(),
+                            "NULL" => String::new(),
+                            _ => value.trim().to_owned(),
+                        });
                 format!(
                     "column {:?} {} {} {:?} {} {}",
                     part.name,

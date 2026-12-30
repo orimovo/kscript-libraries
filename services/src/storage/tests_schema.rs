@@ -406,7 +406,11 @@ fn only_a_function_that_is_replaced_and_a_trigger_have_bodies() {
         "CREATE OR REPLACE VIEW v AS SELECT 1; DROP TABLE books",
         "CREATE TABLE a (b int); DROP TABLE books",
     ] {
-        assert_eq!(super::super::step(text, &["CREATE"]), Err(INVALID), "{text}");
+        assert_eq!(
+            super::super::step(text, &["CREATE"]),
+            Err(INVALID),
+            "{text}"
+        );
     }
 }
 
@@ -448,13 +452,18 @@ fn postgres_takes_a_function_from_the_operator_only() {
     let left = "SELECT count(*) AS n FROM pg_proc WHERE proname LIKE 'step\\_%'";
     assert_eq!(rows(&mut unmarked, left), ["1", "n", "i0"]);
     // A second statement after the body is refused by the server.
-    let two = ["CREATE OR REPLACE FUNCTION step_one() RETURNS int LANGUAGE sql AS \
-        $$ SELECT 1; $$; CREATE TABLE step_more (a int)"];
+    let two = [
+        "CREATE OR REPLACE FUNCTION step_one() RETURNS int LANGUAGE sql AS \
+        $$ SELECT 1; $$; CREATE TABLE step_more (a int)",
+    ];
     let mut db = Storage::open(&url).unwrap();
     assert!(db.call(&plan("sql.migrate", &up, &down)).is_err());
     db.by_operator();
     assert!(db.call(&plan("sql.migrate", &two, &["SELECT"])).is_err());
-    assert!(db.call(&plan("sql.migrate", &two, &["DROP TABLE step_more"])).is_err());
+    assert!(
+        db.call(&plan("sql.migrate", &two, &["DROP TABLE step_more"]))
+            .is_err()
+    );
     assert_eq!(db.call(&plan("sql.migrate", &up, &down)).unwrap(), ["1"]);
     let add = "INSERT INTO step_books (id, title) VALUES (1, 'a')";
     assert_eq!(call(&mut db, &["sql.execute", add, "0"]).unwrap(), ["1"]);

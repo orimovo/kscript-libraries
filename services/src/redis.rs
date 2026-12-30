@@ -96,7 +96,10 @@ pub(crate) fn near(address: IpAddr, private: bool) -> bool {
 pub(crate) fn same(one: &str, other: &str) -> bool {
     let place = |url: &str| {
         let url = reqwest::Url::parse(url).ok()?;
-        Some((url.host_str()?.to_ascii_lowercase(), url.port().unwrap_or(6379)))
+        Some((
+            url.host_str()?.to_ascii_lowercase(),
+            url.port().unwrap_or(6379),
+        ))
     };
     place(one).is_some_and(|one| Some(one) == place(other))
 }

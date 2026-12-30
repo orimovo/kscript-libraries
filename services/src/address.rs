@@ -73,16 +73,16 @@ mod tests {
     use super::*;
 
     fn address(json: &str) -> Option<String> {
-        serde_json::from_str::<Address>(json).ok().map(|found| found.0)
+        serde_json::from_str::<Address>(json)
+            .ok()
+            .map(|found| found.0)
     }
 
     fn read(json: &str, passed: &[&str], value: Option<&str>) -> Result<String, &'static str> {
         let mut found = address(json).ok_or("parse")?;
         let passed: Vec<_> = passed.iter().map(|name| (*name).to_owned()).collect();
         resolve(&mut found, DATABASE, &passed, |name| {
-            value
-                .filter(|_| name == "DATABASE_URL")
-                .map(str::to_owned)
+            value.filter(|_| name == "DATABASE_URL").map(str::to_owned)
         })?;
         Ok(found)
     }

@@ -5,11 +5,11 @@ use super::{
     Access, Identity, Lifetimes, MailSettings, SERVE_WORKERS, cores, digest, hash_password, token,
     turns,
 };
+use crate::identity::db::params;
 use crate::{
     mail::{self, Mailer},
     state::State,
 };
-use crate::identity::db::params;
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -242,7 +242,10 @@ fn a_file_of_the_released_provider_keeps_its_accounts_and_credentials() {
     );
     let hashes = || -> Vec<String> {
         crate::identity::testing::raw(store.file())
-            .query("SELECT id||address||subject||password_hash FROM users ORDER BY id", [])
+            .query(
+                "SELECT id||address||subject||password_hash FROM users ORDER BY id",
+                [],
+            )
             .unwrap()
             .iter()
             .map(|row| row.get(0).unwrap())

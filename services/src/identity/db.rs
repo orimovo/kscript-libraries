@@ -474,14 +474,14 @@ impl Db {
             later: RefCell::default(),
             writing: Cell::new(false),
             kind: Kind::Server {
-            state: Box::new(RefCell::new(Postgres {
-                target,
-                client: Some(client),
-                cache: HashMap::new(),
-                translated: HashMap::new(),
-            })),
-            open: Cell::new(false),
-            failed: Cell::new(false),
+                state: Box::new(RefCell::new(Postgres {
+                    target,
+                    client: Some(client),
+                    cache: HashMap::new(),
+                    translated: HashMap::new(),
+                })),
+                open: Cell::new(false),
+                failed: Cell::new(false),
             },
         })
     }

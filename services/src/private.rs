@@ -135,7 +135,9 @@ fn mounted(path: &str) -> Option<String> {
     let open = fs::File::open(&real).ok()?;
     // One more than allowed shows a file that is too long.
     open.take(MAX_PASSWORD + 1).read_to_end(&mut data).ok()?;
-    let text = String::from_utf8(data).ok().filter(|t| t.len() as u64 <= MAX_PASSWORD)?;
+    let text = String::from_utf8(data)
+        .ok()
+        .filter(|t| t.len() as u64 <= MAX_PASSWORD)?;
     let line = text.strip_suffix('\n').unwrap_or(&text);
     let line = line.strip_suffix('\r').unwrap_or(line);
     (!line.is_empty() && !line.chars().any(char::is_control)).then(|| line.to_owned())
@@ -166,7 +168,9 @@ pub(crate) fn password(
     };
     let mut options = rest[place..].split(['?', '&']).skip(1);
     if user.contains(':') || options.any(|option| option.starts_with("password=")) {
-        return Err(wrong("the address has a password already. Leave one of them out"));
+        return Err(wrong(
+            "the address has a password already. Leave one of them out",
+        ));
     }
     let text = mounted(&file).ok_or_else(|| {
         wrong("expected a file with one line of at most 4096 bytes, that only its owner can change")
@@ -265,7 +269,13 @@ mod tests {
             assert!(give("redis://db", &path).is_err(), "{:?}", bad.len());
         }
         fs::write(&path, "abc").unwrap();
-        for url in ["postgresql://app:own@db/shop", "postgresql://app:@db/shop", "postgresql://app@db/shop?password=own", "postgresql://app@db/shop?sslmode=disable&password=own", "/data/shop.sqlite"] {
+        for url in [
+            "postgresql://app:own@db/shop",
+            "postgresql://app:@db/shop",
+            "postgresql://app@db/shop?password=own",
+            "postgresql://app@db/shop?sslmode=disable&password=own",
+            "/data/shop.sqlite",
+        ] {
             assert!(give(url, &path).is_err(), "{url}");
         }
         assert!(password("jobsPasswordFile", None, Some("/x".into())).is_err());

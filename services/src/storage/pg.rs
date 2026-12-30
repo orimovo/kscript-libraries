@@ -1,7 +1,7 @@
 use super::open::{Levels, UNKNOWN};
 use super::{
-    BIND, CACHE_SIZE, Driver, ERROR, INVALID, LIMIT, LONG, Request, Result, Rows, UNAVAILABLE, UNDONE,
-    Value, makes_view,
+    BIND, CACHE_SIZE, Driver, ERROR, INVALID, LIMIT, LONG, Request, Result, Rows, UNAVAILABLE,
+    UNDONE, Value, makes_view,
 };
 use crate::flight::Flight;
 use postgres::{
@@ -341,8 +341,11 @@ impl Postgres {
         let result = if let Some(flight) = flight {
             let over = Arc::new(AtomicBool::new(false));
             let stop = {
-                let (token, tls, over) =
-                    (client.cancel_token(), self.target.tls.clone(), Arc::clone(&over));
+                let (token, tls, over) = (
+                    client.cancel_token(),
+                    self.target.tls.clone(),
+                    Arc::clone(&over),
+                );
                 move || cancel(token, tls, over)
             };
             let work = || self.dispatch(&mut client, request, Some(flight), open, &mut clean);
@@ -788,7 +791,9 @@ mod tests {
         ] {
             assert!(new(url, None, true).is_err(), "{url}");
         }
-        assert!(new("postgresql://app:x@127.0.0.1/shop", None, true).is_ok_and(|t| t.near.is_none()));
+        assert!(
+            new("postgresql://app:x@127.0.0.1/shop", None, true).is_ok_and(|t| t.near.is_none())
+        );
 
         let looked = |addresses: &[&str]| {
             let all: Vec<IpAddr> = addresses.iter().map(|a| a.parse().unwrap()).collect();
@@ -797,7 +802,12 @@ mod tests {
         };
         let two = ["172.18.0.2", "fd00::2"];
         assert_eq!(looked(&two), Ok(two.map(|a| a.parse().unwrap()).to_vec()));
-        for bad in [&[][..], &["8.8.8.8"], &["172.18.0.2", "8.8.8.8"], &["::ffff:8.8.8.8"]] {
+        for bad in [
+            &[][..],
+            &["8.8.8.8"],
+            &["172.18.0.2", "8.8.8.8"],
+            &["::ffff:8.8.8.8"],
+        ] {
             assert_eq!(looked(bad), Err(UNAVAILABLE), "{bad:?}");
         }
     }

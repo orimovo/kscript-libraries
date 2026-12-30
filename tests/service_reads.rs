@@ -135,7 +135,10 @@ fn of_a_further_database_only_a_query_is_a_read() {
         let fields: Vec<String> = frame.iter().map(|field| (*field).to_owned()).collect();
         read(&fields).map(|_| ())
     };
-    assert_eq!(marked(&["sql.on", "reports", "sql.query", "SELECT 1", "0"]), Ok(()));
+    assert_eq!(
+        marked(&["sql.on", "reports", "sql.query", "SELECT 1", "0"]),
+        Ok(())
+    );
     for frame in [
         &["sql.on", "reports", "sql.execute", "x", "0"][..],
         &["sql.on", "reports", "sql.executeReturning", "x", "0"],
