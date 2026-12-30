@@ -1,0 +1,71 @@
+name: KScript range alarm
+# While the newest KScript release is outside the range of the catalogue, its
+# users get no newer libraries, security fixes included. One issue says so, and
+# is closed when a run gives a range with the release in it again. It checks out
+# nothing, so the write permission stays here.
+on:
+  workflow_run:
+    workflows: ["KScript libraries"]
+    types: [completed]
+    branches: [main]
+  # A run that Cut release starts, with the workflow token, sends no
+  # workflow_run event. The schedule reads it.
+  schedule:
+    - cron: '23 */6 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: works-with-alarm
+
+jobs:
+  alarm:
+    # Only runs of this repository's own main.
+    if: >-
+      github.ref == 'refs/heads/main' && (github.event_name == 'schedule' ||
+      (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch') &&
+      github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      actions: read
+      issues: write
+    steps:
+      - name: Open, update or close the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          title="The newest KScript release gets no newer libraries"
+          # Only an issue that a workflow of this repository opened.
+          find_issue() {
+            gh issue list --app github-actions --state open --search "in:title \"$title\"" --json number,title,author \
+              --jq "map(select(.title == \"$title\" and .author.login == \"app/github-actions\")) | .[0].number // empty"
+          }
+          # The newest run that published or tried to, however it was started.
+          newest=$(gh run list --workflow libraries.yml --branch main --status completed --limit 30 \
+            --json databaseId,url,event,conclusion --jq '[.[] | select((.event == "push" or .event == "workflow_dispatch")
+              and .conclusion != "cancelled")][0] | "\(.databaseId) \(.url)" // empty')
+          read -r id RUN <<< "$newest"
+          [[ "$id" =~ ^[0-9]+$ ]] || exit 0
+          # A run that stopped before the check says nothing about the range.
+          if ! gh run download "$id" --name works-with --dir "$RUNNER_TEMP/range"; then
+            echo "::warning::This run has no range. See $RUN."
+            exit 0
+          fi
+          value=$(cat "$RUNNER_TEMP/range/works-with.txt")
+          version='(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
+          [[ "$value" =~ ^kscript=\>=?$version$ ]] || { echo "::error::Not a range"; exit 1; }
+          issue=$(find_issue)
+          if [[ "$value" == "kscript=>="* ]]; then
+            if [[ -n "$issue" ]]; then gh issue close "$issue" --comment "The range is ${value#kscript=} again in $RUN."; fi
+            exit 0
+          fi
+          body="The catalogue says KScript ${value#kscript=} in $RUN, so the newest release is outside it. The warning of the job works-with says whether a library needs a later release or the check could not run."
+          if [[ -n "$issue" ]]; then
+            gh issue comment "$issue" --body "$body"
+          else
+            gh issue create --title "$title" --body "$body"
+          fi

@@ -188,8 +188,13 @@ jobs:
       - env:
           RELEASE: ${{ needs.discover.outputs.version }}
         run: |
-          git clone --quiet --depth 1 --branch "v$RELEASE" https://github.com/orimovo/kscript-lang.git toolchain ||
-            { rm -rf toolchain; mkdir toolchain; }
+          # The tag by its full name: a branch can have the name of a tag.
+          git init --quiet toolchain
+          if ! timeout 5m git -C toolchain fetch --quiet --depth 1 https://github.com/orimovo/kscript-lang.git "refs/tags/v$RELEASE" ||
+            ! git -C toolchain checkout --quiet --detach FETCH_HEAD; then
+            rm -rf toolchain
+            mkdir toolchain
+          fi
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: works-with
@@ -207,7 +212,14 @@ jobs:
             built=toolchain/target/debug/kscript
           fi
           python3 -B tools/works_with.py target/catalog --release "$RELEASE" --kscript "$built" |
-            tee -a "$GITHUB_OUTPUT" "$GITHUB_STEP_SUMMARY"
+            tee -a "$GITHUB_OUTPUT" "$GITHUB_STEP_SUMMARY" works-with.txt
+      # works-with-alarm.yml reads it, and opens an issue for a value with `>`.
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: works-with
+          path: works-with.txt
+          if-no-files-found: error
+          overwrite: true
 
   # The Debian build uses neither KScript nor the Ubuntu target cache.
   # Discovery checks the previous signed catalogue before any producer can restore.
