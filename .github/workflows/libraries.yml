@@ -1245,7 +1245,7 @@ jobs:
   # The one check the shared Mergify queue requires (orimovo/mergify-config).
   ci-ok:
     if: always()
-    needs: [discover, build, catalog, works-with, companion-linux-build, companion-linux, companions, host, desktop, desktop-intel-window, desktop-intel-host, desktop-intel-tests, desktop-intel, programs, mac-package-host, mac-package-shards, mac-packages, libraries, compiler-tests, linux-packages, service-shards, service-relay, relay-clock, services, typed-servers, cost, versions]
+    needs: [discover, build, catalog, works-with, lists, companion-linux-build, companion-linux, companions, host, desktop, desktop-intel-window, desktop-intel-host, desktop-intel-tests, desktop-intel, programs, mac-package-host, mac-package-shards, mac-packages, libraries, compiler-tests, linux-packages, service-shards, service-relay, relay-clock, services, typed-servers, cost, versions]
     permissions:
       actions: read
     runs-on: ubuntu-24.04
@@ -1266,7 +1266,7 @@ jobs:
 
   tag:
     # A version tag is never moved, so it waits for every test.
-    needs: [libraries, mac-packages, compiler-tests, linux-packages, services, cost, host, desktop, desktop-intel-window, desktop-intel-host, desktop-intel-tests, desktop-intel, programs, versions, companion-linux, typed-servers, companions, works-with]
+    needs: [libraries, mac-packages, compiler-tests, linux-packages, services, cost, host, desktop, desktop-intel-window, desktop-intel-host, desktop-intel-tests, desktop-intel, programs, versions, companion-linux, typed-servers, companions, works-with, lists]
     if: (github.event_name == 'push' || inputs.stable_editor || inputs.release_sha == github.sha) && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -1278,10 +1278,58 @@ jobs:
           fetch-depth: 0
       - run: python3 -B tools/releases.py --publish
 
-  publish:
-    needs: [tag, catalog, programs, companion-linux-build, companions, desktop, desktop-intel-window]
+  # The lists of the release, worked out without any key: see tools/publish.py.
+  lists:
+    needs: [discover, programs, works-with]
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
+    outputs:
+      files: ${{ steps.digests.outputs.files }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: release-catalog
+          path: catalog
+      # Only a run that can publish reads the last signed release.
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          RANGE: ${{ needs.works-with.outputs.kscript }}
+          PUBLIC_KEY: ${{ vars.KSCRIPT_REGISTRY_PUBLIC_KEY }}
+          STABLE_EDITOR: ${{ inputs.stable_editor }}
+          PUBLISHING: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.stable_editor || inputs.release_sha == github.sha) }}
+        run: |
+          set -euo pipefail
+          if [[ "$PUBLISHING" != true ]]; then
+            mkdir lists && touch lists/sign.tsv
+            exit 0
+          fi
+          carry=()
+          if [[ "$STABLE_EDITOR" == true ]]; then carry=(--carry); fi
+          python3 -B tools/publish.py catalog --output lists --public-key "$PUBLIC_KEY" --range "$RANGE" "${carry[@]}"
+      - id: digests
+        working-directory: lists
+        run: |
+          set -euo pipefail
+          {
+            echo "files<<END"
+            sha256sum *
+            echo END
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: release-lists
+          path: lists
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    needs: [tag, catalog, programs, companion-linux-build, companions, desktop, desktop-intel-window, lists]
+    runs-on: ubuntu-24.04
+    # The first run publishes every package, with a pause after each.
+    timeout-minutes: 45
     env:
       CHANNEL: ${{ inputs.stable_editor && 'stable' || needs.catalog.outputs.channel }}
       STABLE_EDITOR: ${{ inputs.stable_editor }}
@@ -1300,8 +1348,13 @@ jobs:
           pattern: native-*
           path: native
           merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: release-lists
+          path: lists
       - name: Require each file to be the one that its job made
         env:
+          LISTS: ${{ needs.lists.outputs.files }}
           CATALOG: ${{ needs.programs.outputs.catalog }}
           NATIVE: |
             ${{ needs.companion-linux-build.outputs.files }}
@@ -1328,6 +1381,7 @@ jobs:
           }
           same catalog "$CATALOG"
           same native "$NATIVE"
+          same lists "$LISTS"
       - id: collect
         name: Collect the verified programs of the six systems
         working-directory: catalog
@@ -1381,7 +1435,39 @@ jobs:
         working-directory: catalog
         env:
           KSCRIPT_REGISTRY_SIGNING_KEY: ${{ secrets.KSCRIPT_REGISTRY_SIGNING_KEY }}
+        # The only step with the signing key, and only the pinned signer gets it.
         run: |
+          set -euo pipefail
+          shopt -s nullglob
+          mkdir -p "$RUNNER_TEMP/packages" "$RUNNER_TEMP/bundle"
+          # The signer reads each package from the catalogue and works out what it
+          # signs. It has to agree with the list.
+          while IFS=$'\t' read -r name version digest size file _; do
+            said=$("$RUNNER_TEMP/signer" package kscript-libraries-v1.json "$name" "$version" \
+              "$KSCRIPT_REGISTRY_PUBLIC_KEY" "$RUNNER_TEMP/packages/${name//\//-}-$version.kspkg")
+            jq -e --arg digest "$digest" --argjson size "$size" --arg file "$file" \
+              '.digest == $digest and .size == $size and .file == $file' <<< "$said" >/dev/null ||
+              { echo "The signer and the list disagree on $name $version" >&2; exit 1; }
+          done < ../lists/sign.tsv
+          for list in ../lists/*.json; do cp "$list" .; done
+          if [[ -f ../lists/kscript-bundle-v1.zip ]]; then
+            cp ../lists/kscript-bundle-v1.zip .
+          elif [[ -s ../lists/sign.tsv ]]; then
+            while IFS=$'\t' read -r name version _; do
+              cp "$RUNNER_TEMP/packages/${name//\//-}-$version.kspkg" "$RUNNER_TEMP/bundle/"
+            done < ../lists/bundle.tsv
+            for held in ../lists/*.kspkg; do cp "$held" "$RUNNER_TEMP/bundle/"; done
+            (cd "$RUNNER_TEMP/bundle" && zip -X -q "$OLDPWD/kscript-bundle-v1.zip" ./*.kspkg)
+            # What readers take.
+            entries=("$RUNNER_TEMP"/bundle/*.kspkg)
+            unpacked=$(cat "${entries[@]}" | wc -c)
+            packed=$(wc -c < kscript-bundle-v1.zip)
+            if (( ${#entries[@]} > 512 || unpacked > 48 << 20 || packed > 32 << 20 )); then
+              echo "The bundle holds more than readers take. Choose a starter set" >&2
+              exit 1
+            fi
+            if (( packed > 10 << 20 )); then echo "::warning::The bundle is $packed bytes. Choose a starter set."; fi
+          fi
           "$RUNNER_TEMP/signer" sign . "$CHANNEL" "catalog/$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" "$KSCRIPT_REGISTRY_PUBLIC_KEY"
       - id: verify
         name: Verify the complete signed index
@@ -1390,6 +1476,66 @@ jobs:
           set -euo pipefail
           "$RUNNER_TEMP/signer" verify . "$CHANNEL" "catalog/$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" "$KSCRIPT_REGISTRY_PUBLIC_KEY" "$RUNNER_TEMP/registry-state"
           sha256sum kscript-registry-v1.json kscript-registry-v1.sig >> SHA256SUMS
+      # One release for each library version, before the catalogue that lists it.
+      # A published one is never changed. A run that stopped is run again.
+      - id: packages
+        name: Publish each new package version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          # Seconds after each new release, within what GitHub lets a token create.
+          PACE: 8
+        run: |
+          set -euo pipefail
+          releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | [.tag_name, .draft, .id] | @tsv')
+          fetch() {
+            curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 --max-time 120 --max-filesize 8388608 \
+              -o "$2" "https://github.com/$GITHUB_REPOSITORY/releases/download/$1/package.kspkg"
+          }
+          create() {
+            for wait in 60 120 300 0; do
+              if said=$(gh release create "$1" "$RUNNER_TEMP/package.kspkg" --latest=false --target "$GITHUB_SHA" \
+                --title "$2" --notes "One library version, signed with Ed25519. It is never changed." 2>&1); then
+                return 0
+              fi
+              if [[ $wait == 0 || ${said,,} != *"rate limit"* ]]; then echo "$said" >&2; return 1; fi
+              echo "::warning::GitHub asks to wait $wait seconds"
+              sleep "$wait"
+              if [[ $(gh release view "$1" --json isDraft --jq .isDraft 2>/dev/null) == true ]]; then
+                gh release delete "$1" --yes
+              fi
+            done
+          }
+          while IFS=$'\t' read -r name version _ _ _ known; do
+            file="$RUNNER_TEMP/packages/${name//\//-}-$version.kspkg"
+            tag="pkg/${name//\//-}/$version"
+            found=$(awk -F '\t' -v tag="$tag" '$1 == tag { print $2, $3 }' <<< "$releases")
+            read -r draft id <<< "$found" || true
+            # Left by a run that stopped: only that of this very version.
+            if [[ $draft == true ]]; then
+              gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id"
+              found=
+            fi
+            rm -f "$RUNNER_TEMP/held.kspkg"
+            if [[ -n $found ]]; then
+              fetch "$tag" "$RUNNER_TEMP/held.kspkg"
+              cmp <(tail -c +149 "$RUNNER_TEMP/held.kspkg") <(tail -c +149 "$file") ||
+                { echo "$name $version is published with other files. Bump its version" >&2; exit 1; }
+              [[ $known == listed ]] ||
+                "$RUNNER_TEMP/signer" verify-package "$RUNNER_TEMP/held.kspkg" "$name" "$version" \
+                  "$KSCRIPT_REGISTRY_PUBLIC_KEY" >/dev/null ||
+                { echo "$tag holds a file that the publisher did not sign" >&2; exit 1; }
+              continue
+            fi
+            cp "$file" "$RUNNER_TEMP/package.kspkg"
+            create "$tag" "$name $version"
+            fetch "$tag" "$RUNNER_TEMP/held.kspkg"
+            cmp "$RUNNER_TEMP/held.kspkg" "$file" || { echo "$tag was published with another file" >&2; exit 1; }
+            echo "Published $tag"
+            sleep "$PACE"
+          done < ../lists/sign.tsv
+        working-directory: catalog
       - id: release
         name: Publish the tested catalogue in main history order
         working-directory: catalog
@@ -1487,3 +1633,38 @@ jobs:
             --title "KScript libraries $tag" \
             --notes "Libraries, extension and optional prebuilt tools from $GITHUB_SHA. Signed with Ed25519: verify with your independently pinned publisher key." \
             kscript-libraries-v1.json kscript-ide.vsix "${rights[@]}" "${signed[@]}" SHA256SUMS kscript-services-* kscript-registry-* kscript-desktop-* "${archives[@]}"
+          echo "published=true" >> "$GITHUB_OUTPUT"
+      # Last of all: what a reader asks first names a release that is complete.
+      - id: newest
+        name: Name this release as the newest
+        working-directory: catalog
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISHED: ${{ steps.release.outputs.published }}
+        run: |
+          set -euo pipefail
+          [[ "$PUBLISHED" == true ]] || { echo "Nothing was released"; exit 0; }
+          repo="repos/$GITHUB_REPOSITORY"
+          # The signature of the index as hex, a line feed, the index.
+          { od -An -v -tx1 kscript-registry-v1.sig | tr -d ' \n'; echo; cat kscript-registry-v1.json; } > "$RUNNER_TEMP/newest"
+          head=$(gh api "$repo/git/matching-refs/heads/newest" --jq '.[] | select(.ref == "refs/heads/newest") | .object.sha')
+          if [[ -n $head ]]; then
+            held=$(gh api "$repo/contents/kscript-newest-v1?ref=$head" --jq .content | base64 -d | tail -n +2)
+            # Never back to an earlier release.
+            if ! jq -en --argjson old "$held" --slurpfile new kscript-registry-v1.json '
+              def number: .tag | ltrimstr("catalog/") | split(".") | map(tonumber);
+              ($new[0] | number) > ($old | number)' >/dev/null; then
+              echo "A later release is named already"
+              exit 0
+            fi
+          fi
+          post() { gh api "$repo/git/$1" --input - --jq .sha; }
+          blob=$(jq -n --arg content "$(base64 -w0 "$RUNNER_TEMP/newest")" '{content: $content, encoding: "base64"}' | post blobs)
+          tree=$(jq -n --arg sha "$blob" '{tree: [{path: "kscript-newest-v1", mode: "100644", type: "blob", sha: $sha}]}' | post trees)
+          commit=$(jq -n --arg tree "$tree" --arg head "$head" \
+            '{message: "Name the newest catalogue release", tree: $tree, parents: (if $head == "" then [] else [$head] end)}' | post commits)
+          if [[ -z $head ]]; then
+            jq -n --arg sha "$commit" '{ref: "refs/heads/newest", sha: $sha}' | post refs >/dev/null
+          else
+            jq -n --arg sha "$commit" '{sha: $sha, force: false}' | gh api -X PATCH "$repo/git/refs/heads/newest" --input - >/dev/null
+          fi

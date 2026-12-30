@@ -488,6 +488,9 @@ class Publication(RegistryFixture):
             (self.source / name).write_text(name)
         (self.source / "SHA256SUMS").write_text("".join(
             f"{sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in self.source.iterdir()))
+        # What the job `lists` gives: here no library, see tests/publish.py.
+        (self.root / "lists").mkdir()
+        (self.root / "lists/sign.tsv").write_text("")
 
     def step(self, name, *, fail=False, **values):
         step = self.workflow.split(f"      - id: {name}\n")[1].split("\n      - ")[0]
