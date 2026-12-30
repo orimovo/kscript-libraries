@@ -6,7 +6,6 @@ use std::time::{Duration, Instant};
 
 // Busy timeouts stay well inside the host's request deadline.
 const BUSY: Duration = Duration::from_secs(1);
-const LAST_ATTEMPT: Duration = Duration::from_millis(50);
 
 // Totals are maintained by triggers so capacity checks never scan a table.
 const SCHEMA: &str = "
@@ -105,6 +104,15 @@ fn leased(db: &Connection, key: &str, lease: &str, now: i64) -> Result<bool, &'s
         |r| r.get(0),
     )
     .map_err(storage)
+}
+
+/// Whether a lease on the lock is live. A reader waits for no writer.
+fn held(db: &Connection, key: &str) -> Result<bool, rusqlite::Error> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM locks WHERE key=?1 AND expires_at>?2)",
+        params![key, now(db)?],
+        |r| r.get(0),
+    )
 }
 
 impl Sqlite {
@@ -210,13 +218,19 @@ impl Store for Sqlite {
         left: Duration,
         _: Instant,
     ) -> Result<Option<i64>> {
-        self.db
-            .busy_timeout(left.clamp(LAST_ATTEMPT, BUSY))
-            .map_err(storage)?;
-        let attempt = self.attempt(name, lease, ttl);
-        self.db.busy_timeout(BUSY).map_err(storage)?;
-        match attempt {
-            Err(e) if e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) => Ok(None),
+        // None means that somebody holds the lock, or that the table is full.
+        // A database that other writes keep busy is neither.
+        if held(&self.db, name).map_err(storage)? {
+            return Ok(None);
+        }
+        match self.attempt(name, lease, ttl) {
+            // Somebody took it meanwhile, or there is time to try once more.
+            Err(e)
+                if e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy)
+                    && (left > BUSY || held(&self.db, name).map_err(storage)?) =>
+            {
+                Ok(None)
+            }
             other => other.map_err(storage),
         }
     }
@@ -438,7 +452,7 @@ mod tests {
     use crate::lab::{Kind, Lab};
 
     #[test]
-    fn a_blocked_lock_stays_close_to_its_wait() {
+    fn a_busy_database_is_not_a_held_lock() {
         let lab = Lab::file("shared");
         let Kind::File(path) = &lab.kind else {
             unreachable!()
@@ -454,12 +468,50 @@ mod tests {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .unwrap();
-        let started = Instant::now();
+        // Another write holds the database for a while. Nobody holds the lock,
+        // so a call that does not wait for a holder still gets it.
+        std::thread::scope(|scope| {
+            let taken =
+                scope.spawn(|| s.acquire("k", "lease", 1000, Duration::ZERO, Instant::now()));
+            std::thread::sleep(Duration::from_millis(200));
+            drop(held);
+            assert!(taken.join().unwrap().unwrap().is_some());
+        });
+    }
+
+    #[test]
+    fn a_held_lock_answers_within_its_wait_while_the_database_is_busy() {
+        let lab = Lab::file("shared");
+        let Kind::File(path) = &lab.kind else {
+            unreachable!()
+        };
+        let max = Limits {
+            entries: 9,
+            bytes: 9,
+            keys: 9,
+        };
+        let open = || Sqlite::open(path.to_str().unwrap(), max).unwrap();
+        let (mut s, mut writer) = (open(), open());
         let wait = Duration::from_millis(100);
+        assert!(
+            s.acquire("k", "first", 60000, wait, Instant::now())
+                .unwrap()
+                .is_some()
+        );
+        let blocked = writer
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        let started = Instant::now();
         assert_eq!(s.acquire("k", "lease", 1000, wait, started), Ok(None));
         assert!(started.elapsed() < BUSY);
-        drop(held);
-        let taken = s.acquire("k", "lease", 1000, wait, Instant::now());
+        // A free lock that the database cannot give is an error, not a holder.
+        assert_eq!(
+            s.acquire("free", "lease", 1000, wait, Instant::now()),
+            Err("storage")
+        );
+        drop(blocked);
+        let taken = s.acquire("free", "lease", 1000, wait, Instant::now());
         assert!(taken.unwrap().is_some());
     }
 }
