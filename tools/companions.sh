@@ -203,6 +203,11 @@ if [[ "$PLATFORM" == linux-x64 && ${NATIVE_MODE:-} != save ]]; then
     fi
   }
 
+  # Five groups run at once, beside their servers, on a runner of four cores.
+  # With a thread for each core in every group, a slow runner could not answer
+  # within the time limits of the provider. So each group gets two threads.
+  export RUST_TEST_THREADS=2
+
   # One worker per database. Reap every worker before stopping Postgres.
   postgres_checks &
   pg_pid=$!
