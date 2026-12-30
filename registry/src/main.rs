@@ -61,6 +61,7 @@ fn sign(dir: &Path, channel: &str, tag: &str, pin: VerifyingKey) -> Result<()> {
             return Err(format!("refusing to replace {name}").into());
         }
     }
+    assets::nothing_else(dir)?;
     let index = Registry {
         schema_version: 1,
         registry: REGISTRY.into(),

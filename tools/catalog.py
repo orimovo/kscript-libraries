@@ -42,7 +42,10 @@ EDITOR = "kscript-ide.vsix"
 RIGHTS = "kscript-rights-v1.json"
 # What a line of a project's kscript.json can hand to a package.
 DELEGATIONS = re.compile("service|listen|write|edit|handlers")
+# The signer and KScript read 16 MiB. Raise this to that only when the pinned signer
+# (KSCRIPT_REGISTRY_SIGNER_TAG) and the newest released KScript both do; 0.22.1 takes 4 MiB.
 MAX_CATALOG = 4 * 1024 * 1024
+WARN_CATALOG = MAX_CATALOG - 256 * 1024
 MAX_EDITOR = 131072
 
 
@@ -50,6 +53,12 @@ def read(path, limit):
     if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= limit:
         raise ValueError(f"Expected a nonempty regular file of at most {limit} bytes: {path}")
     return path.read_bytes()
+
+
+def warn_if_large(payload):
+    """A GitHub annotation, so that the limit is raised before a release stops."""
+    if len(payload) > WARN_CATALOG:
+        print(f"::warning::The catalogue is {len(payload)} bytes of at most {MAX_CATALOG}", file=sys.stderr)
 
 
 def source(name, libraries):
@@ -267,6 +276,7 @@ def build(editor, output, libraries=LIBRARIES, builds=None, tag=None, compiler=N
                          separators=(",", ":")).encode("utf-8")
     if len(payload) >= MAX_CATALOG:
         raise ValueError("Catalogue must be smaller than 4 MiB")
+    warn_if_large(payload)
     checksums = f"{sha256(payload).hexdigest()}  {CATALOG}\n{digest}  {EDITOR}\n"
     # A release has a tag, and its rights are of that release alone.
     if tag:

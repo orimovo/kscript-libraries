@@ -116,6 +116,57 @@ class Registry(RegistryFixture):
                 path: sha256(files[f"{folder}/{path}"].encode()).hexdigest()
                 for path in ["kscript.json", "src/index.kscript", *manifest.get("parts", [])]})
 
+    def pad(self, size):
+        """Trailing spaces keep the catalogue valid, so only its size differs."""
+        path = self.source / CATALOGUE
+        data = path.read_bytes().rstrip()
+        path.write_bytes(data + b" " * (size - len(data)))
+
+    def test_a_catalogue_of_up_to_16_mib_is_signed_and_read(self):
+        self.pad(16 << 20)
+        self.verify(self.sign())
+        self.pad((16 << 20) + 1)
+        self.command("sign", self.source, "stable", "catalog/10.2", self.pin, seed=self.seed,
+                     error="invalid file or size")
+
+    def test_every_file_of_a_release_is_listed_or_known_to_be_unsigned(self):
+        optional = {RIGHTS: 256 << 10, "kscript-rights-v2.json": 1 << 20,
+                    "kscript-packages-v1.json": 16 << 20, "kscript-withdrawn-v1.json": 1 << 20}
+        for number, (name, limit) in enumerate(optional.items(), 1):
+            with self.subTest(name=name):
+                # A tag of its own: a verified one never changes.
+                tag = f"catalog/10.{number}"
+                (self.source / name).write_bytes(b"x" * limit)
+                release = self.sign(tag)
+                self.assertIn(name, json.loads((release / INDEX).read_bytes())["sha256"])
+                self.verify(release, tag)
+                (release / name).write_bytes(b"changed")
+                self.verify(release, tag, error="signed digest")
+                (self.source / name).write_bytes(b"x" * (limit + 1))
+                self.command("sign", self.source, "stable", "catalog/10.2", self.pin, seed=self.seed,
+                             error="invalid file or size")
+                (self.source / name).unlink()
+        for name in optional:
+            with self.subTest(link=name):
+                outside = self.root / "outside"
+                outside.write_bytes(b"x")
+                (self.source / name).symlink_to(outside)
+                self.command("sign", self.source, "stable", "catalog/10.2", self.pin, seed=self.seed,
+                             error="invalid file or size")
+                (self.source / name).unlink()
+        unsigned = ("SHA256SUMS", "library-demo.zip", "kscript-desktop-linux-x64")
+        for name in unsigned:
+            (self.source / name).write_bytes(b"published")
+        listed = json.loads((self.sign() / INDEX).read_bytes())["sha256"]
+        self.assertFalse(set(unsigned) & set(listed))
+        for name in ("kscript-packages-v2.json", "kscript-desktop-linux-mips", "notes.txt"):
+            with self.subTest(unknown=name):
+                (self.source / name).write_bytes(b"unknown")
+                self.command("sign", self.source, "stable", "catalog/10.2", self.pin, seed=self.seed,
+                             error="unknown file")
+                self.assertFalse((self.source / INDEX).exists())
+                (self.source / name).unlink()
+
     def test_a_changed_list_of_rights_is_refused(self):
         (self.source / RIGHTS).write_bytes(b'{"schemaVersion":1}')
         release = self.sign()

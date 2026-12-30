@@ -11,6 +11,16 @@ const CATALOGUE: &str = "kscript-libraries-v1.json";
 const EDITOR: &str = "kscript-ide.vsix";
 /// The rights of the first-party packages. Releases before it have none.
 const RIGHTS: &str = "kscript-rights-v1.json";
+/// The most that a catalogue can be. KScript reads the same.
+const CATALOGUE_LIMIT: u64 = 16 << 20;
+/// Files that a release may have, each with the most that it can be. The
+/// signer is moved by hand, so it takes them before anything writes them.
+const OPTIONAL: [(&str, u64); 4] = [
+    (RIGHTS, 256 << 10),
+    ("kscript-rights-v2.json", 1 << 20),
+    ("kscript-packages-v1.json", 16 << 20),
+    ("kscript-withdrawn-v1.json", 1 << 20),
+];
 const NATIVE: [&str; 2] = ["kscript-services-", "kscript-registry-"];
 const PLATFORMS: [&str; 6] = [
     "linux-x64",
@@ -46,7 +56,7 @@ fn sha256(bytes: &[u8]) -> String {
 
 fn core(dir: &Path) -> Result<BTreeMap<String, String>> {
     let editor = sha256(&read(&dir.join(EDITOR), 131072)?);
-    let bytes = read(&dir.join(CATALOGUE), 4 * 1024 * 1024)?;
+    let bytes = read(&dir.join(CATALOGUE), CATALOGUE_LIMIT)?;
     let catalogue: serde_json::Value = serde_json::from_slice(&bytes)?;
     if catalogue["schemaVersion"] != 1
         || catalogue["files"]
@@ -83,7 +93,9 @@ fn native_digest(dir: &Path, name: &str) -> Result<String> {
 
 fn validate(files: &BTreeMap<String, String>) -> Result<()> {
     for (name, hash) in files {
-        if (!matches!(name.as_str(), CATALOGUE | EDITOR | RIGHTS) && !platform_asset(name))
+        if (!matches!(name.as_str(), CATALOGUE | EDITOR)
+            && !optional(name)
+            && !platform_asset(name))
             || hash.len() != 64
             || !hash.bytes().all(|b| b.is_ascii_hexdigit())
         {
@@ -99,10 +111,43 @@ fn validate(files: &BTreeMap<String, String>) -> Result<()> {
     Ok(())
 }
 
+fn optional(name: &str) -> bool {
+    OPTIONAL.iter().any(|(known, _)| *known == name)
+}
+
+/// What stands in a release folder and is published without being signed.
+fn unsigned(name: &str) -> bool {
+    name == "SHA256SUMS"
+        || name.starts_with("library-") && name.ends_with(".zip")
+        || name
+            .strip_prefix("kscript-desktop-")
+            .is_some_and(|suffix| PLATFORMS.contains(&suffix))
+}
+
+/// A file that the signer does not know would go out unsigned, so there is none.
+pub fn nothing_else(dir: &Path) -> Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let name = entry?
+            .file_name()
+            .into_string()
+            .map_err(|_| "invalid file name")?;
+        if !matches!(name.as_str(), CATALOGUE | EDITOR)
+            && !optional(&name)
+            && !unsigned(&name)
+            && !NATIVE.iter().any(|prefix| name.starts_with(prefix))
+        {
+            return Err(format!("unknown file in the release: {name}").into());
+        }
+    }
+    Ok(())
+}
+
 pub fn collect(dir: &Path) -> Result<BTreeMap<String, String>> {
     let mut files = core(dir)?;
-    if fs::symlink_metadata(dir.join(RIGHTS)).is_ok() {
-        files.insert(RIGHTS.into(), sha256(&read(&dir.join(RIGHTS), 262144)?));
+    for (name, limit) in OPTIONAL {
+        if fs::symlink_metadata(dir.join(name)).is_ok() {
+            files.insert(name.into(), sha256(&read(&dir.join(name), limit)?));
+        }
     }
     for entry in fs::read_dir(dir)? {
         let name = entry?

@@ -43,6 +43,10 @@ kscript-registry sign ./release "$CHANNEL" "$TAG" "$KSCRIPT_REGISTRY_PUBLIC_KEY"
 kscript-registry verify ./release "$CHANNEL" "$TAG" "$KSCRIPT_REGISTRY_PUBLIC_KEY" "$RUNNER_TEMP/registry-state"
 ```
 
+A catalogue can be 16 MiB. The signer also lists these files when the folder has them: `kscript-rights-v1.json`, `kscript-rights-v2.json` (1 MiB), `kscript-packages-v1.json` (16 MiB) and `kscript-withdrawn-v1.json` (1 MiB). ⚠️ Any other file that is not a program, `SHA256SUMS`, `kscript-desktop-*` or `library-*.zip` stops the signing.
+
+⚠️ Releases use the pinned signer. Until the owner moves `KSCRIPT_REGISTRY_SIGNER_*` to a release that holds this one, a release still takes 4 MiB and `tools/catalog.py` keeps that limit.
+
 Publish both new files alongside the verified release. The signature is 64 raw Ed25519 bytes over the exact compact UTF-8 index, including the repository identity, schema version, channel, tag and sorted map of filenames to SHA-256 digests. The existing installer checksum list stays separate. The signer refuses to replace existing outputs.
 
 **Every release requires a verified signature**, previews and manual stable editor updates included. Without a key the publishing job stops and nothing is published.
