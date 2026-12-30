@@ -150,7 +150,7 @@ class Alarm(unittest.TestCase):
         others = [issue(9, "someone"), issue(8, title="Another")]
         self.assertEqual(self.alarm("kscript=>0.22.1", others)[:2], (0, ["create"]))
         self.assertEqual(self.alarm("kscript=>=0.22.1", others)[:2], (0, []))
-        code, acted, calls = self.alarm("kscript=>0.22.1", [*others, issue(4)])
+        code, acted, calls, _ = self.alarm("kscript=>0.22.1", [*others, issue(4)])
         self.assertEqual((code, acted), (0, ["comment 4"]))
         self.assertTrue(all("--app github-actions" in call for call in calls if call.startswith("issue list")))
 
