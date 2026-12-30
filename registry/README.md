@@ -49,7 +49,7 @@ The job `lists` of libraries.yml works out the lists of a release without any ke
 | `kscript-newest-v1` | On the branch `release/newest`, written after everything else, at `https://raw.githubusercontent.com/orimovo/kscript-libraries/refs/heads/release/newest/kscript-newest-v1`. One that the publisher did not sign is written again |
 | One release at a time | The job publishes nothing if another release appeared since the lists were made, and stops if the signed index leaves a list out. Lists never start empty again once a release had them |
 | A run that cannot publish | The job `lists` works everything out and writes a dry run into its summary: the releases it would create, list sizes, API calls and minutes |
-| A run that stopped | It leaves the package releases it published, which nothing lists yet, and at most one draft. No catalogue release and no newest file change. Run all jobs again: published ones stay, the draft is deleted, the rest follows |
+| A run that stopped | It leaves the package releases it published, which nothing lists yet, and at most one draft. No catalogue release and no newest file change. Use **Re-run all jobs**, not only the failed ones, because the lists have to be worked out again: published releases stay, the draft is deleted, the rest follows |
 | `registry/replaced-key.json` | After a key replacement, in a reviewed change: `{"tag": "catalog/N.M", "sha256": "<of its index>", "publicKey": "<the old key>"}`. The lists are taken from that one. Remove the file after the release: the next run stops while it is there |
 
 ## Publish from a trusted build

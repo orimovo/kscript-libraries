@@ -455,6 +455,12 @@ class Publishing(unittest.TestCase):
         out = self.release()
         self.assertTrue((self.hub / "newest").read_bytes().endswith(out[INDEX].read_bytes()))
 
+    def test_a_file_from_someone_else_does_not_hold_newest_back(self):
+        self.release()
+        (self.hub / "newest").write_bytes(b"00" * 64 + b'\n{"tag":"catalog/999.1"}')
+        out = self.release()
+        self.assertTrue((self.hub / "newest").read_bytes().endswith(out[INDEX].read_bytes()))
+
     def test_newest_never_goes_back(self):
         self.release()
         later = self.release()
