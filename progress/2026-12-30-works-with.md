@@ -28,3 +28,4 @@ The tag and the publication wait for the job, as for every job of the run; it ca
 | "It never fails the run" was too strong | The README says what stops the release |
 
 `python3 -B tests/works_with.py` covers the alarm with a stand-in for `gh`. Not run: the alarm on GitHub. It starts only after it is on main. `kscript update` must not use the value before that.
+- The issue gets one comment for each run, and the alarm warns in its log when it finds no run to read.
