@@ -1452,6 +1452,15 @@ jobs:
             sed -i '/  kscript-rights-v1[.]json$/d' SHA256SUMS
             echo "::warning::The signer does not sign the list of rights, so this release has none."
           fi
+          # Each other file that the signer listed goes out with it.
+          signed=()
+          while IFS= read -r name; do
+            signed+=("$name")
+          done < <(jq -r '.sha256 | keys[]
+            | select(test("^kscript-[a-z0-9]+(-[a-z0-9]+)*-v[1-9][0-9]*[.](json|zip)$"))
+            | select(. != "kscript-libraries-v1.json" and . != "kscript-rights-v1.json")
+            # These go out by the patterns below already.
+            | select(test("^kscript-(services|registry|desktop)-") | not)' kscript-registry-v1.json)
           tag="catalog/$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
           shopt -s nullglob
           archives=(library-*.zip)
@@ -1465,4 +1474,4 @@ jobs:
           gh release create "$tag" --verify-tag "${flags[@]}" \
             --title "KScript libraries $tag" \
             --notes "Libraries, extension and optional prebuilt tools from $GITHUB_SHA. Signed with Ed25519: verify with your independently pinned publisher key." \
-            kscript-libraries-v1.json kscript-ide.vsix "${rights[@]}" SHA256SUMS kscript-services-* kscript-registry-* kscript-desktop-* "${archives[@]}"
+            kscript-libraries-v1.json kscript-ide.vsix "${rights[@]}" "${signed[@]}" SHA256SUMS kscript-services-* kscript-registry-* kscript-desktop-* "${archives[@]}"

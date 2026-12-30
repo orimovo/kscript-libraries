@@ -116,6 +116,82 @@ class Registry(RegistryFixture):
                 path: sha256(files[f"{folder}/{path}"].encode()).hexdigest()
                 for path in ["kscript.json", "src/index.kscript", *manifest.get("parts", [])]})
 
+    def pad(self, size):
+        """Trailing spaces keep the catalogue valid, so only its size differs."""
+        path = self.source / CATALOGUE
+        data = path.read_bytes().rstrip()
+        path.write_bytes(data + b" " * (size - len(data)))
+
+    def test_a_catalogue_of_up_to_16_mib_is_signed_and_read(self):
+        self.pad(16 << 20)
+        self.verify(self.sign())
+        self.pad((16 << 20) + 1)
+        self.command("sign", self.source, "stable", "catalog/10.2", self.pin, seed=self.seed,
+                     error="invalid file or size")
+
+    def test_every_file_of_a_release_is_listed_or_known_to_be_unsigned(self):
+        optional = {RIGHTS: 256 << 10, "kscript-rights-v2.json": 1 << 20,
+                    "kscript-packages-v1.json": 16 << 20, "kscript-withdrawn-v1.json": 1 << 20,
+                    "kscript-bundle-v1.zip": 32 << 20}
+        for number, (name, limit) in enumerate(optional.items(), 1):
+            with self.subTest(name=name):
+                # A tag of its own: a verified one never changes.
+                tag = f"catalog/10.{number}"
+                (self.source / name).write_bytes(b"x" * limit)
+                release = self.sign(tag)
+                self.assertIn(name, json.loads((release / INDEX).read_bytes())["sha256"])
+                self.verify(release, tag)
+                (release / name).write_bytes(b"changed")
+                self.verify(release, tag, error="signed digest")
+                (self.source / name).write_bytes(b"x" * (limit + 1))
+                self.command("sign", self.source, "stable", "catalog/10.2", self.pin, seed=self.seed,
+                             error="invalid file or size")
+                (self.source / name).unlink()
+        for name in optional:
+            with self.subTest(link=name):
+                outside = self.root / "outside"
+                outside.write_bytes(b"x")
+                (self.source / name).symlink_to(outside)
+                self.command("sign", self.source, "stable", "catalog/10.2", self.pin, seed=self.seed,
+                             error="invalid file or size")
+                (self.source / name).unlink()
+        unsigned = ("SHA256SUMS", "library-demo.zip", "kscript-desktop-linux-x64")
+        for name in unsigned:
+            (self.source / name).write_bytes(b"published")
+        listed = json.loads((self.sign() / INDEX).read_bytes())["sha256"]
+        self.assertFalse(set(unsigned) & set(listed))
+        for name in ("kscript-Foo-v1.json", "kscript-foo.json", "kscript-foo-v01.json", "foo-v1.json",
+                     "kscript-foo-v0.json", "kscript--v1.json", "kscript-foo-v1.txt",
+                     "kscript-desktop-linux-mips", "notes.txt"):
+            with self.subTest(unknown=name):
+                (self.source / name).write_bytes(b"unknown")
+                self.command("sign", self.source, "stable", "catalog/10.2", self.pin, seed=self.seed,
+                             error="unknown file")
+                self.assertFalse((self.source / INDEX).exists())
+                (self.source / name).unlink()
+
+    def test_a_list_of_a_later_name_is_signed_named_and_checked(self):
+        names = ["kscript-packages-v2.json", "kscript-new-list-v12.zip", "kscript-services-v2.json",
+                 "kscript-registry-v2.json"]
+        for name in names:
+            (self.source / name).write_bytes(b"x")
+        folder = shutil.copytree(self.source, self.root / "later")
+        said = self.command("sign", folder, "stable", "catalog/10.2", self.pin, seed=self.seed)
+        for name in names:
+            self.assertIn(f"Listed a file of a later name: {name}", said)
+        self.assertNotIn(f"later name: {CATALOGUE}", said)
+        listed = json.loads((folder / INDEX).read_bytes())["sha256"]
+        self.assertEqual(sorted(listed), sorted([CATALOGUE, EDITOR, *names]))
+        self.verify(folder)
+        (folder / names[0]).write_bytes(b"y")
+        self.verify(folder, error="signed digest")
+        (folder / names[0]).unlink()
+        self.verify(folder, error="missing signed files")
+        with (self.source / names[0]).open("wb") as file:
+            file.truncate((32 << 20) + 1)
+        self.command("sign", self.source, "stable", "catalog/10.2", self.pin, seed=self.seed,
+                     error="invalid file or size")
+
     def test_a_changed_list_of_rights_is_refused(self):
         (self.source / RIGHTS).write_bytes(b'{"schemaVersion":1}')
         release = self.sign()
@@ -250,6 +326,148 @@ class Registry(RegistryFixture):
         (folder / CATALOGUE).symlink_to(self.source / CATALOGUE)
         self.verify(folder, error="invalid file")
         self.assertFalse(self.state.exists())
+
+
+def encoded(name, version, files):
+    """A package as a second program writes it, apart from the signer."""
+    def quote(text):
+        short = {'"': '\\"', "\\": "\\\\", "\b": "\\b", "\t": "\\t", "\n": "\\n", "\f": "\\f", "\r": "\\r"}
+        return '"' + "".join(short.get(c, f"\\u{ord(c):04x}" if ord(c) < 32 else c) for c in text) + '"'
+    listed = ",".join(f"{quote(path)}:{quote(files[path])}" for path in sorted(files, key=str.encode))
+    return (f'{{"files":{{{listed}}},"format":1,"name":{quote(name)},"version":{quote(version)}}}').encode()
+
+
+def digest(files):
+    lines = "".join(f"{sha256(files[path].encode()).hexdigest()}  {len(files[path].encode())}  {path}\n"
+                    for path in sorted(files, key=str.encode))
+    return "k1:" + sha256(lines.encode()).hexdigest()
+
+
+class Packages(RegistryFixture):
+    NAME, VERSION = "kscript/demo", "1.0.0-rc.1"
+
+    def files(self, **manifest):
+        text = json.dumps(dict(name=self.NAME, version=self.VERSION, parts=["src/types.kscript"]) | manifest)
+        return {"kscript.json": text, "src/index.kscript": 'echo "\u00e9\t\x01"\n', "src/types.kscript": "// t\n"}
+
+    def catalogue(self, files, raw=None):
+        path = self.root / f"{secrets.token_hex(6)}.json"
+        keys = {f"kscript-demo/{name}": text for name, text in files.items()}
+        keys["kscript-demo/README.md"] = "not part of a package"
+        path.write_bytes(raw or json.dumps(dict(files=keys)).encode())
+        return path
+
+    def package(self, catalogue, error=None, name=None, version=None):
+        output = self.root / secrets.token_hex(6)
+        said = self.command("package", catalogue, name or self.NAME, version or self.VERSION, self.pin, output,
+                            seed=self.seed, error=error)
+        if error is None:
+            return output, json.loads(said)
+        self.assertFalse(output.exists())
+
+    def check(self, path, error=None, name=None, version=None, pin=None):
+        said = self.command("verify-package", path, name or self.NAME, version or self.VERSION, pin or self.pin,
+                            error=error)
+        return json.loads(said) if error is None else None
+
+    def test_every_package_of_the_catalogue_is_written_one_way(self):
+        editor = self.root / EDITOR
+        manifest = json.loads((ROOT / "libraries/kscript-ide/kscript.json").read_bytes())
+        with ZipFile(editor, "w") as archive:
+            archive.writestr("extension/package.json", json.dumps(
+                dict(name="kscript-ide", publisher="orimovo", version=manifest["version"])))
+        bundle = self.root / "catalog"
+        subprocess.check_output([sys.executable, "-B", ROOT / "tools/catalog.py", "--editor", editor,
+                                 "--output", bundle, "--compiler", "1000.0.0", "--tag", "catalog/10.2"])
+        held = json.loads((bundle / CATALOGUE).read_bytes())["files"]
+        folders = sorted(key.removesuffix("/kscript.json") for key in held
+                         if key.startswith("kscript-") and key.endswith("/kscript.json"))
+        self.assertGreater(len(folders), 50)
+        for folder in folders:
+            with self.subTest(folder):
+                manifest = json.loads(held[f"{folder}/kscript.json"])
+                name, version = manifest["name"], manifest["version"]
+                files = {path: held[f"{folder}/{path}"]
+                         for path in ["kscript.json", "src/index.kscript", *manifest.get("parts", [])]}
+                output, said = self.package(bundle / CATALOGUE, name=name, version=version)
+                body = encoded(name, version, files)
+                head, _, rest = output.read_bytes().partition(b"\n")
+                self.assertEqual((len(head), head[:19], rest), (147, b"kscript-package-v1 ", body))
+                self.assertEqual(said, dict(name=name, version=version, digest=digest(files),
+                                            size=sum(len(t.encode()) for t in files.values()),
+                                            file=sha256(body).hexdigest()))
+                self.assertEqual(self.check(output, name=name, version=version), said)
+
+    def test_a_package_is_signed_once_and_checked_with_the_public_key(self):
+        catalogue = self.catalogue(self.files())
+        output, said = self.package(catalogue)
+        self.assertEqual(self.check(output), said)
+        self.assertNotIn(b"README", output.read_bytes())
+        before = output.read_bytes()
+        self.command("package", catalogue, self.NAME, self.VERSION, self.pin, output, seed=self.seed, error="exists")
+        self.assertEqual(output.read_bytes(), before)
+        other = self.command("public-key", seed=secrets.token_hex(32))
+        self.command("package", catalogue, self.NAME, self.VERSION, other, self.root / "new", seed=self.seed,
+                     error="does not match")
+        self.command("package", catalogue, self.NAME, self.VERSION, self.pin, self.root / "new", error=KEY)
+        self.assertFalse((self.root / "new").exists())
+        self.check(output, pin=other, error="signature")
+        self.check(output, name="kscript/other", error="another package")
+        self.check(output, version="1.0.0", error="another package")
+
+    def test_a_changed_package_is_refused(self):
+        output, _ = self.package(self.catalogue(self.files()))
+        head, _, body = output.read_bytes().partition(b"\n")
+        changed = self.root / "changed"
+        for whole, error in (
+                (head + b"\n" + body.replace(b"// t", b"// u"), "signature"),
+                (head + b"\n" + body + b"\n", "not written"),
+                (head + b"\n" + body.replace(b'"format":1', b'"format": 1'), "not written"),
+                (head + b"\n" + body.replace(b'"format":1', b'"format":2'), "not written"),
+                (head + b"\n" + body.replace(b'"format":1', b'"extra":1,"format":1'), "not written"),
+                (head + b"\n" + body.replace(b'"format":1', b'"format":1,"format":1'), "twice"),
+                (head.upper() + b"\n" + body, "not a signed"),
+                (body, "not a signed"),
+                (head, "not a signed")):
+            with self.subTest(error=error, start=whole[:30]):
+                changed.write_bytes(whole)
+                self.check(changed, error=error)
+        changed.write_bytes(b"x" * ((8 << 20) + 1))
+        self.check(changed, error="invalid file or size")
+        link = self.root / "link"
+        link.symlink_to(output)
+        self.check(link, error="invalid file or size")
+
+    def test_what_is_no_package_is_not_signed(self):
+        files = self.files()
+        for changes, error in ((dict(name="kscript/other"), "another package"), (dict(version="2.0.0"), "another"),
+                               (dict(parts=["lib/a.kscript"]), "invalid parts"), (dict(parts="x"), "invalid parts"),
+                               (dict(parts=["src/index.kscript"]), "invalid parts"),
+                               (dict(parts=["src/absent.kscript"]), "has no src/absent.kscript"),
+                               (dict(parts=["src/../a"]), "has no"), (dict(parts=["src/CON"]), "has no")):
+            with self.subTest(changes=changes):
+                self.package(self.catalogue(files | self.files(**changes) if "parts" not in changes
+                                            else files | {"kscript.json": self.files(**changes)["kscript.json"]}),
+                             error=error)
+        unsafe = files | {"kscript.json": self.files(parts=["src/CON"])["kscript.json"], "src/CON": "x"}
+        self.package(self.catalogue(unsafe), error="unsafe path")
+        twice = files | {"kscript.json": files["kscript.json"][:-1] + ',"a":{"b":1,"b":2}}'}
+        self.package(self.catalogue(twice), error="twice")
+        self.package(self.catalogue(files, raw=b'{"files":{},"files":{}}'), error="twice")
+        self.package(self.catalogue(files | {"src/types.kscript": "x" * ((1 << 20) + 1)}), error="too large")
+        for name, version in (("kscript/Demo", self.VERSION), ("demo", self.VERSION), (self.NAME, "1.0"),
+                              (self.NAME, "1.0.0-rc.01")):
+            self.package(self.catalogue(files), name=name, version=version, error="invalid")
+
+    def test_an_index_is_no_package_and_a_package_is_no_index(self):
+        output, _ = self.package(self.catalogue(self.files()))
+        release = shutil.copytree(self.source, self.root / "release")
+        self.command("sign", release, "stable", "catalog/10.2", self.pin, seed=self.seed)
+        self.check(release / INDEX, error="not a signed")
+        head, _, body = output.read_bytes().partition(b"\n")
+        (release / INDEX).write_bytes(body)
+        (release / SIGNATURE).write_bytes(bytes.fromhex(head.split()[1].decode()))
+        self.command("verify", release, "stable", "catalog/10.2", self.pin, self.state, error="signature")
 
 
 @unittest.skipUnless(sys.platform == "linux", "The publication job runs on Linux")
