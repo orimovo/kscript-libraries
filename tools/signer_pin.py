@@ -133,6 +133,7 @@ def main():
     parser.add_argument("command", choices=("write", "verify", "drift"))
     parser.add_argument("tag", nargs="?")
     parser.add_argument("--base")
+    parser.add_argument("--root", type=Path, default=ROOT, help="the checkout to check")
     parser.add_argument("--only", action="store_true")
     args = parser.parse_args()
     try:
@@ -147,9 +148,9 @@ def main():
                     with open(summary, "a", encoding="utf-8") as file:
                         file.write(said + "\n")
             return
-        commit = verify(repository, args.base, args.only)
+        commit = verify(repository, args.base, args.only, args.root)
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-            output.write(f"rebuild={commit or ''}\nsha256={load()['linuxX64Sha256']}\n")
+            output.write(f"rebuild={commit or ''}\nsha256={load(args.root)['linuxX64Sha256']}\n")
     except (Stop, OSError, KeyError, ValueError, subprocess.SubprocessError) as error:
         sys.exit(f"::error::{error}")
 

@@ -43,7 +43,7 @@ Both print the name, version, `digest`, `size` and `file` digest as one line of 
 | What | How |
 | --- | --- |
 | A release with a changed signer | `python3 -B tools/signer_pin.py write catalog/N.M` writes the file from that release. Commit it alone, in a pull request like any other. Until then the runs say in their summary that the source differs |
-| A pull request that changes the file | The job `signer-pin` rebuilds the program from the tagged commit, without any secret, and compares it byte for byte. The commit must be on main, the tag not older, and nothing else changed |
+| A pull request that changes the file | The job `signer-pin` rebuilds the program from the tagged commit, without any secret, and compares it byte for byte. The commit must be on main, the tag not older, and nothing else changed. A push to main is compared with the commit before it, and the checking programs are those of that base |
 | Going back to an older signer | Say `"goesBackFrom": "<the tag in the file now>"` in the file |
 | While the variables exist | After merging a new pin, set `KSCRIPT_REGISTRY_SIGNER_TAG` and `_SHA256` in the repository's Actions variables. The release job prints both values when they differ |
 

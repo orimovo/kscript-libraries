@@ -159,12 +159,22 @@ jobs:
       - id: pin
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 -I tools/signer_pin.py verify --base "$(git merge-base "$BASE" HEAD)" --only
+        run: |
+          set -euo pipefail
+          base=$(git merge-base "$BASE" HEAD)
+          # The checker is that of the base, so that a change cannot bring its own.
+          tools=$RUNNER_TEMP/base
+          git worktree add --quiet --detach "$tools" "$base"
+          # The change that adds the checker has none to take.
+          [[ -f $tools/tools/signer_pin.py ]] || tools=$PWD
+          echo "tools=$tools" >> "$GITHUB_OUTPUT"
+          python3 -I "$tools/tools/signer_pin.py" verify --root "$PWD" --base "$base" --only
       - if: steps.pin.outputs.rebuild != ''
         env:
+          TOOLS: ${{ steps.pin.outputs.tools }}
           COMMIT: ${{ steps.pin.outputs.rebuild }}
           SHA256: ${{ steps.pin.outputs.sha256 }}
-        run: bash tools/signer_rebuild.sh "$COMMIT" "$SHA256"
+        run: bash "$TOOLS/tools/signer_rebuild.sh" "$COMMIT" "$SHA256"
 
   # Entry to the queue only. A skipped or cancelled prerequisite cannot pass.
   ci-quick:

@@ -1,10 +1,13 @@
 """The signer pin, with a disposable repository and made-up releases. Nothing is fetched."""
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
@@ -127,6 +130,26 @@ class SignerPin(unittest.TestCase):
         self.assertEqual(signer_pin.load(self.root)["goesBackFrom"], "catalog/5.1")
         with self.assertRaisesRegex(Stop, "Not a catalogue release"):
             signer_pin.write("o/r", "v1", self.root, self.fetch)
+
+    def test_the_workflows_run_the_checker_of_the_base(self):
+        repository = Path(__file__).resolve().parents[1]
+        for name in ("quick", "libraries"):
+            text = (repository / f".github/workflows/{name}.yml").read_text()
+            job = text.split("\n  signer-pin:\n")[1].split("      - if: steps.pin.outputs.rebuild")
+            script = textwrap.dedent(job[0].split("      - id: pin\n")[1].split("        run: |\n")[1])
+            self.assertIn('bash "$TOOLS/tools/signer_rebuild.sh"', job[1])
+            if name == "libraries":
+                self.assertIn("github.event.before", job[0])
+            self.write("tools/signer_pin.py", "print('the checker of the base')\n")
+            base = self.commit()
+            self.write("tools/signer_pin.py", "print('the checker of the change')\n")
+            self.commit(False)
+            temp = Path(tempfile.mkdtemp(dir=self.root.parent))
+            self.addCleanup(shutil.rmtree, temp)
+            env = os.environ | dict(BASE=base, RUNNER_TEMP=str(temp), GITHUB_OUTPUT=str(temp / "output"))
+            said = subprocess.check_output(["bash", "-c", script], cwd=self.root, env=env, text=True)
+            self.assertEqual(said.strip(), "the checker of the base")
+            self.git("worktree", "remove", "--force", str(temp / "base"))
 
     def test_the_checked_in_pin_is_valid(self):
         self.assertTrue(signer_pin.load()["tag"])
