@@ -78,8 +78,6 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
-          SIGNER_TAG: ${{ vars.KSCRIPT_REGISTRY_SIGNER_TAG }}
-          SIGNER_SHA: ${{ vars.KSCRIPT_REGISTRY_SIGNER_SHA256 }}
           KSCRIPT_REGISTRY_PUBLIC_KEY: ${{ vars.KSCRIPT_REGISTRY_PUBLIC_KEY }}
         run: python3 -I tools/signed_source.py >> "$GITHUB_OUTPUT"
       - id: compiler
@@ -1242,10 +1240,27 @@ jobs:
         working-directory: toolchain
         run: python3 -B tools/deployed.py --kscript target/release/kscript --backends fast
 
+  # A change of registry/signer.json is rebuilt from its tagged commit. No secret.
+  signer-pin:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: pin
+        run: python3 -I tools/signer_pin.py verify --base "$(git merge-base origin/main HEAD)"
+      - if: steps.pin.outputs.rebuild != ''
+        env:
+          COMMIT: ${{ steps.pin.outputs.rebuild }}
+          SHA256: ${{ steps.pin.outputs.sha256 }}
+        run: bash tools/signer_rebuild.sh "$COMMIT" "$SHA256"
+
   # The one check the shared Mergify queue requires (orimovo/mergify-config).
   ci-ok:
     if: always()
-    needs: [discover, build, catalog, works-with, companion-linux-build, companion-linux, companions, host, desktop, desktop-intel-window, desktop-intel-host, desktop-intel-tests, desktop-intel, programs, mac-package-host, mac-package-shards, mac-packages, libraries, compiler-tests, linux-packages, service-shards, service-relay, relay-clock, services, typed-servers, cost, versions]
+    needs: [discover, build, catalog, works-with, companion-linux-build, companion-linux, companions, host, desktop, desktop-intel-window, desktop-intel-host, desktop-intel-tests, desktop-intel, programs, mac-package-host, mac-package-shards, mac-packages, libraries, compiler-tests, linux-packages, service-shards, service-relay, relay-clock, services, typed-servers, cost, versions, signer-pin]
     permissions:
       actions: read
     runs-on: ubuntu-24.04
@@ -1266,7 +1281,7 @@ jobs:
 
   tag:
     # A version tag is never moved, so it waits for every test.
-    needs: [libraries, mac-packages, compiler-tests, linux-packages, services, cost, host, desktop, desktop-intel-window, desktop-intel-host, desktop-intel-tests, desktop-intel, programs, versions, companion-linux, typed-servers, companions, works-with]
+    needs: [libraries, mac-packages, compiler-tests, linux-packages, services, cost, host, desktop, desktop-intel-window, desktop-intel-host, desktop-intel-tests, desktop-intel, programs, versions, companion-linux, typed-servers, companions, works-with, signer-pin]
     if: (github.event_name == 'push' || inputs.stable_editor || inputs.release_sha == github.sha) && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -1278,6 +1293,25 @@ jobs:
           fetch-depth: 0
       - run: python3 -B tools/releases.py --publish
 
+  # After a release with a changed signer: the pull request that moves the pin.
+  # It has no signing key and no release environment, and it merges nothing.
+  pin-pr:
+    needs: publish
+    if: needs.publish.outputs.published == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I tools/signer_pin.py propose "catalog/$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
+
   publish:
     needs: [tag, catalog, programs, companion-linux-build, companions, desktop, desktop-intel-window]
     runs-on: ubuntu-24.04
@@ -1288,6 +1322,8 @@ jobs:
       KSCRIPT_REGISTRY_PUBLIC_KEY: ${{ vars.KSCRIPT_REGISTRY_PUBLIC_KEY }}
     environment: registry-release
     concurrency: library-catalog-release
+    outputs:
+      published: ${{ steps.release.outputs.published }}
     permissions:
       contents: write
     steps:
@@ -1350,8 +1386,8 @@ jobs:
         name: Check release eligibility and fetch the independently pinned signer
         env:
           GH_TOKEN: ${{ github.token }}
-          SIGNER_TAG: ${{ vars.KSCRIPT_REGISTRY_SIGNER_TAG }}
-          SIGNER_SHA: ${{ vars.KSCRIPT_REGISTRY_SIGNER_SHA256 }}
+          VARIABLE_TAG: ${{ vars.KSCRIPT_REGISTRY_SIGNER_TAG }}
+          VARIABLE_SHA: ${{ vars.KSCRIPT_REGISTRY_SIGNER_SHA256 }}
           HAS_SIGNING_KEY: ${{ secrets.KSCRIPT_REGISTRY_SIGNING_KEY != '' }}
         run: |
           set -euo pipefail
@@ -1367,10 +1403,20 @@ jobs:
             test "$CHANNEL" = stable
             test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = catalog/11.1
           fi
-          # No release goes out unsigned. tools/publisher_key.sh sets all four.
-          if [[ ! "$KSCRIPT_REGISTRY_PUBLIC_KEY" =~ ^[a-fA-F0-9]{64}$ || "$HAS_SIGNING_KEY" != true ||
-                ! "$SIGNER_TAG" =~ ^catalog/[1-9][0-9]*[.][1-9][0-9]*$ || ! "$SIGNER_SHA" =~ ^[a-f0-9]{64}$ ]]; then
-            echo "Release requires a publisher public key, signing key, signer tag and SHA-256 pin." >&2
+          # No release goes out unsigned. tools/publisher_key.sh sets these.
+          if [[ ! "$KSCRIPT_REGISTRY_PUBLIC_KEY" =~ ^[a-fA-F0-9]{64}$ || "$HAS_SIGNING_KEY" != true ]]; then
+            echo "Release requires a publisher public key and signing key." >&2
+            exit 1
+          fi
+          # The signer is the one that the released commit names, and nothing else.
+          pin=$(gh api "repos/$GITHUB_REPOSITORY/contents/registry/signer.json?ref=$GITHUB_SHA" --jq .content | base64 -d)
+          jq -e '(.tag | test("^catalog/[1-9][0-9]*[.][1-9][0-9]*$")) and (.linuxX64Sha256 | test("^[a-f0-9]{64}$"))' \
+            <<< "$pin" >/dev/null || { echo "registry/signer.json is missing or not valid" >&2; exit 1; }
+          SIGNER_TAG=$(jq -r .tag <<< "$pin")
+          SIGNER_SHA=$(jq -r .linuxX64Sha256 <<< "$pin")
+          # While the variables exist, they cannot differ from the file.
+          if [[ "$VARIABLE_TAG" != "$SIGNER_TAG" || "$VARIABLE_SHA" != "$SIGNER_SHA" ]]; then
+            echo "::error::The signer variables differ from registry/signer.json. At https://github.com/$GITHUB_REPOSITORY/settings/variables/actions set KSCRIPT_REGISTRY_SIGNER_TAG to $SIGNER_TAG and KSCRIPT_REGISTRY_SIGNER_SHA256 to $SIGNER_SHA" >&2
             exit 1
           fi
           gh release download "$SIGNER_TAG" --repo "$GITHUB_REPOSITORY" --pattern kscript-registry-linux-x64 --output "$RUNNER_TEMP/signer"
@@ -1458,7 +1504,7 @@ jobs:
             status=0
             jq -e "$listed" "$RUNNER_TEMP/previous-index" >/dev/null || status=$?
             if [[ $status != 1 ]]; then
-              echo "catalog/$previous has a signed list of rights and this signer leaves it out. Check KSCRIPT_REGISTRY_SIGNER_TAG." >&2
+              echo "catalog/$previous has a signed list of rights and this signer leaves it out. Check registry/signer.json." >&2
               exit 1
             fi
             sed -i '/  kscript-rights-v1[.]json$/d' SHA256SUMS
@@ -1487,3 +1533,4 @@ jobs:
             --title "KScript libraries $tag" \
             --notes "Libraries, extension and optional prebuilt tools from $GITHUB_SHA. Signed with Ed25519: verify with your independently pinned publisher key." \
             kscript-libraries-v1.json kscript-ide.vsix "${rights[@]}" "${signed[@]}" SHA256SUMS kscript-services-* kscript-registry-* kscript-desktop-* "${archives[@]}"
+          echo "published=true" >> "$GITHUB_OUTPUT"

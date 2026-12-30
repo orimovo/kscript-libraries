@@ -98,7 +98,7 @@ class Workflow(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
         self.assertIn('"$RELEASE_SHA" != "$GITHUB_SHA"', workflow)
         tag = workflow.split("\n  tag:\n")[1].split("\n  publish:\n")[0]
-        self.assertIn("needs: [libraries, mac-packages, compiler-tests, linux-packages, services, cost, host, desktop, desktop-intel-window, desktop-intel-host, desktop-intel-tests, desktop-intel, programs, versions, companion-linux, typed-servers, companions, works-with]", tag)
+        self.assertIn("needs: [libraries, mac-packages, compiler-tests, linux-packages, services, cost, host, desktop, desktop-intel-window, desktop-intel-host, desktop-intel-tests, desktop-intel, programs, versions, companion-linux, typed-servers, companions, works-with, signer-pin]", tag)
         self.assertIn("inputs.release_sha == github.sha", tag)
         self.assertIn("github.ref == 'refs/heads/main'", tag)
 
@@ -231,7 +231,9 @@ class Workflow(unittest.TestCase):
             # branch.yml runs these in the first part of its services job.
             "typed-servers",
             "desktop-intel", "desktop-intel-window", "desktop-intel-host", "desktop-intel-tests",
-            "host", "ci-ok", "tag", "publish", "companion-linux-build", "compiler-tests", "linux-packages"})
+            "host", "ci-ok", "tag", "publish", "companion-linux-build", "compiler-tests", "linux-packages",
+            # quick.yml runs signer-pin on each pull request; pin-pr follows a release.
+            "signer-pin", "pin-pr"})
         for job in ("libraries", "services", "desktop"):
             # The service tests run the host that `host` builds for them.
             names = [job] + {"services": ["host"], "libraries": ["compiler-tests", "linux-packages"]}.get(job, [])
@@ -909,7 +911,7 @@ class QueueTests(unittest.TestCase):
         self.assertIn("queue_branch_prefix: mergify/merge-queue/", merge)
         workflows = ROOT / ".github/workflows"
         fast = (workflows / "quick.yml").read_text()
-        self.assertIn("  ci-quick:\n    if: always()\n    needs: [checks, tests]", fast)
+        self.assertIn("  ci-quick:\n    if: always()\n    needs: [checks, tests, signer-pin]", fast)
         self.assertIn('all(.[]; .result == "success")', fast)
         self.assertNotIn("continue-on-error", fast)
         self.assertNotIn(": write", fast)
@@ -932,7 +934,7 @@ class Released(unittest.TestCase):
         self.jobs = dict(zip(parts[1::2], parts[2::2]))
         self.publishers = ("tag", "publish")
         # Every other job is a test, or makes what one tests. A new one is one too.
-        self.tests = set(self.jobs) - {"ci-ok", *self.publishers}
+        self.tests = set(self.jobs) - {"ci-ok", "pin-pr", *self.publishers}
 
     def needs(self, name):
         found = re.search(r"(?m)^    needs: (.+)$", self.jobs[name])
@@ -948,7 +950,12 @@ class Released(unittest.TestCase):
         return found
 
     def test_only_the_publishers_can_write(self):
-        self.assertEqual({name for name, body in self.jobs.items() if "contents: write" in body}, set(self.publishers))
+        # pin-pr pushes one branch for review, after the release, with no key.
+        self.assertEqual({name for name, body in self.jobs.items() if "contents: write" in body},
+                         {*self.publishers, "pin-pr"})
+        self.assertEqual(self.needs("pin-pr"), {"publish"})
+        self.assertNotIn("secrets.", self.jobs["pin-pr"])
+        self.assertNotIn("environment:", self.jobs["pin-pr"])
 
     def test_debian_build_waits_only_for_discovery_and_tests_still_wait_for_it(self):
         self.assertEqual(self.needs("companion-linux-build"), {"discover"})

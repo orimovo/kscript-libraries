@@ -19,11 +19,18 @@ secret=KSCRIPT_REGISTRY_SIGNING_KEY
 # with the KSCRIPT_REGISTRY_SIGNER_* variables: this command sets them to these. A
 # signer from before kscript-rights-v1.json leaves the list of rights unsigned, and
 # the release job then refuses once a release has had it.
-signer_tag=catalog/1364.1
-signer_sums=397a33bab6d08431f545f739dcc2f21bcbccad77a6c4b3eae8dd3020b767ef23
+# It is named in registry/signer.json, which the release job reads too.
+pin=$(dirname "$0")/../registry/signer.json
+pinned() { sed -n "s/^ *\"$1\": *\"\([^\"]*\)\",*$/\1/p" "$pin"; }
+signer_tag=$(pinned tag)
+signer_sums=$(pinned sumsSha256)
+signer_linux=$(pinned linuxX64Sha256)
 
 fail() { echo "publisher_key.sh: $*" >&2; exit 1; }
 digest() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
+
+[[ "$signer_tag" =~ ^catalog/[1-9][0-9]*[.][1-9][0-9]*$ && "$signer_sums" =~ ^[0-9a-f]{64}$ &&
+    "$signer_linux" =~ ^[0-9a-f]{64}$ ]] || fail "registry/signer.json is missing or not valid. Nothing was changed."
 
 replace=false vault=
 while [[ $# -gt 0 ]]; do
@@ -62,6 +69,7 @@ gh release download "$signer_tag" -R "$libraries" --dir "$work" \
     --pattern SHA256SUMS --pattern "kscript-registry-$system-$cpu"
 [[ "$(digest "$work/SHA256SUMS")" == "$signer_sums" ]] || fail "SHA256SUMS of $signer_tag is not the approved one"
 listed() { awk -v name="$1" '$2 == name { print $1 }' "$work/SHA256SUMS"; }
+[[ "$(listed kscript-registry-linux-x64)" == "$signer_linux" ]] || fail "registry/signer.json names another Linux program"
 signer=$work/kscript-registry-$system-$cpu
 [[ "$(digest "$signer")" == "$(listed "kscript-registry-$system-$cpu")" ]] || fail "the signing program does not match its digest"
 chmod 700 "$signer"
@@ -87,7 +95,7 @@ fi
 changing=true
 gh variable set KSCRIPT_REGISTRY_PUBLIC_KEY -R "$libraries" --body "$public"
 gh variable set KSCRIPT_REGISTRY_SIGNER_TAG -R "$libraries" --body "$signer_tag"
-gh variable set KSCRIPT_REGISTRY_SIGNER_SHA256 -R "$libraries" --body "$(listed kscript-registry-linux-x64)"
+gh variable set KSCRIPT_REGISTRY_SIGNER_SHA256 -R "$libraries" --body "$signer_linux"
 gh variable set KSCRIPT_CATALOGUE_PUBLIC_KEY -R "$compiler" --body "$public"
 # The key goes last: once it exists, everything that belongs to it does too.
 # printf is part of the shell, so the key is in no command line.

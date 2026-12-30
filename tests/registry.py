@@ -482,12 +482,18 @@ class Publication(RegistryFixture):
                         GITHUB_RUN_NUMBER="10", GITHUB_RUN_ATTEMPT="2", GITHUB_OUTPUT=str(self.output),
                         RUNNER_TEMP=str(self.root), TEST_SIGNER=str(CLI), CHANNEL="stable",
                         STABLE_EDITOR="false", KSCRIPT_REGISTRY_PUBLIC_KEY=self.pin,
-                        HAS_SIGNING_KEY="true", SIGNER_TAG="catalog/9.1", PREVIOUS_INDEX='{"sha256":{}}',
-                        SIGNER_SHA=sha256(CLI.read_bytes()).hexdigest())
+                        HAS_SIGNING_KEY="true", VARIABLE_TAG="catalog/9.1", PREVIOUS_INDEX='{"sha256":{}}',
+                        VARIABLE_SHA=sha256(CLI.read_bytes()).hexdigest())
+        self.env["PIN"] = self.pinned()
         for name in ASSETS:
             (self.source / name).write_text(name)
         (self.source / "SHA256SUMS").write_text("".join(
             f"{sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in self.source.iterdir()))
+
+    def pinned(self, **values):
+        """registry/signer.json as the released commit has it."""
+        return json.dumps(dict(tag="catalog/9.1", sumsSha256="0" * 64,
+                               linuxX64Sha256=sha256(CLI.read_bytes()).hexdigest()) | values)
 
     def step(self, name, *, fail=False, **values):
         step = self.workflow.split(f"      - id: {name}\n")[1].split("\n      - ")[0]
@@ -500,6 +506,7 @@ class Publication(RegistryFixture):
                 api:*/git/ref/tags/catalog/9.1) echo cccccccccccccccccccccccccccccccccccccccc ;;
                 api:*/compare/cccccccccccccccccccccccccccccccccccccccc...*) echo ahead ;;
                 api:*/releases/latest) echo catalog/11.1 ;;
+                api:*/contents/registry/signer.json?ref=fixture) [[ -n "$PIN" ]] || exit 1; printf %s "$PIN" | base64 ;;
                 release:download)
                   if [[ "$*" == *kscript-registry-v1.json* ]]; then
                     [[ -n "$PREVIOUS_INDEX" ]] || exit 1
@@ -526,13 +533,23 @@ class Publication(RegistryFixture):
     def test_signer_configuration_cannot_silently_downgrade(self):
         for channel in ("stable", "prerelease"):
             for setting, value in (("KSCRIPT_REGISTRY_PUBLIC_KEY", ""), ("HAS_SIGNING_KEY", "false"),
-                                   ("SIGNER_TAG", ""), ("SIGNER_TAG", "catalog/0.1"),
-                                   ("SIGNER_SHA", ""), ("SIGNER_SHA", "0" * 64)):
+                                   ("VARIABLE_TAG", ""), ("VARIABLE_TAG", "catalog/8.1"),
+                                   ("VARIABLE_SHA", ""), ("VARIABLE_SHA", "0" * 64),
+                                   ("PIN", ""), ("PIN", "{}"), ("PIN", self.pinned(tag="catalog/0.1")),
+                                   # File and variables agree, and the program is another.
+                                   ("PIN", self.pinned(linuxX64Sha256="1" * 64))):
                 with self.subTest(channel=channel, setting=setting, value=value):
                     self.step("signer", fail=True, CHANNEL=channel, **{setting: value})
 
+    def test_variables_that_differ_from_the_file_say_what_to_set(self):
+        self.env["VARIABLE_TAG"] = "catalog/8.1"
+        script = self.workflow.split("      - id: signer\n")[1].split("\n      - ")[0]
+        self.assertLess(script.index("differ from registry/signer.json"), script.index("release download"))
+        self.assertIn("settings/variables/actions", script)
+        self.step("signer", fail=True)
+
     def test_nothing_is_published_without_a_key(self):
-        self.env.update(KSCRIPT_REGISTRY_PUBLIC_KEY="", HAS_SIGNING_KEY="false", SIGNER_TAG="", SIGNER_SHA="")
+        self.env.update(KSCRIPT_REGISTRY_PUBLIC_KEY="", HAS_SIGNING_KEY="false", VARIABLE_TAG="", VARIABLE_SHA="")
         for channel, editor in (("stable", "true"), ("stable", "false"), ("prerelease", "false")):
             with self.subTest(channel=channel, editor=editor):
                 self.step("signer", fail=True, CHANNEL=channel, STABLE_EDITOR=editor)
@@ -687,12 +704,13 @@ class PublisherKey(RegistryFixture):
         self.log, self.secret = self.root / "log", self.root / "secret"
         self.op_log, self.item = self.root / "op-log", self.root / "item"
         # The real command pins a published release. Pin this one instead.
-        text = (ROOT / "tools/publisher_key.sh").read_text()
-        text, count = re.subn(r"(?m)^signer_sums=[0-9a-f]{64}$",
-                              "signer_sums=" + sha256(sums.encode()).hexdigest(), text)
-        self.assertEqual(count, 1)
-        self.script = self.root / "publisher_key.sh"
-        self.script.write_text(text)
+        self.pin_file = self.root / "registry/signer.json"
+        self.pin_file.parent.mkdir()
+        self.pin_file.write_text(json.dumps(dict(tag="catalog/1364.1", sumsSha256=sha256(sums.encode()).hexdigest(),
+                                                 linuxX64Sha256=self.linux), indent=2))
+        self.script = self.root / "tools/publisher_key.sh"
+        self.script.parent.mkdir()
+        shutil.copy(ROOT / "tools/publisher_key.sh", self.script)
         self.env = os.environ | dict(PATH=f"{tools}{os.pathsep}{os.environ['PATH']}", FAKE_REFUSE="",
                                      FAKE_EXISTING="", FAKE_FAIL="", FAKE_FOREIGN="", FAKE_RELEASE=str(self.release),
                                      FAKE_LOG=str(self.log), FAKE_SECRET=str(self.secret), FAKE_VAULT="Private",
@@ -706,6 +724,17 @@ class PublisherKey(RegistryFixture):
         if fail:
             self.assertEqual(self.log.exists() or self.secret.exists(), changed)
         return result.stdout + result.stderr
+
+    def test_the_signer_comes_from_the_pin_file(self):
+        good = json.loads(self.pin_file.read_text())
+        for content in (None, "{}", json.dumps(good | dict(sumsSha256="0" * 64), indent=2),
+                        json.dumps(good | dict(linuxX64Sha256="0" * 64), indent=2)):
+            with self.subTest(content=content):
+                if content is None:
+                    self.pin_file.unlink()
+                else:
+                    self.pin_file.write_text(content)
+                self.run_command(fail=True)
 
     def test_stores_a_matching_pair_and_never_shows_the_private_part(self):
         for trace in (False, True):
