@@ -30,7 +30,8 @@ class Publisher(unittest.TestCase):
             root = Path(folder)
             listed = {}
             for name, files in (("catalog", ["SHA256SUMS", "kscript-libraries-v1.json"]),
-                                ("native", ["kscript-services-linux-x64", "kscript-desktop-windows-x64.exe"])):
+                                ("native", ["kscript-services-linux-x64", "kscript-desktop-windows-x64.exe"]),
+                                ("lists", ["kscript-packages-v1.json", "sign.tsv"])):
                 (root / name).mkdir()
                 lines = []
                 for file in files:
@@ -49,7 +50,8 @@ class Publisher(unittest.TestCase):
         self.assertTrue(self.passes(lambda root: None))
 
     def test_a_changed_missing_or_extra_file_stops_the_step(self):
-        for folder, file in (("catalog", "SHA256SUMS"), ("native", "kscript-services-linux-x64")):
+        for folder, file in (("catalog", "SHA256SUMS"), ("native", "kscript-services-linux-x64"),
+                             ("lists", "sign.tsv")):
             for change in (lambda root: (root / folder / file).write_bytes(b"other"),
                            lambda root: (root / folder / file).unlink(),
                            lambda root: (root / folder / "added").write_bytes(b"x"),
