@@ -1,5 +1,6 @@
 //! Offline signing and verification of KScript library releases.
 mod assets;
+mod package;
 mod state;
 
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
@@ -16,8 +17,10 @@ const USAGE: &str = "Usage:
   kscript-registry public-key
   kscript-registry sign DIR CHANNEL TAG PUBLIC_KEY
   kscript-registry verify DIR CHANNEL TAG PUBLIC_KEY STATE_DIR [catalogue|ASSET]
+  kscript-registry package CATALOGUE NAME VERSION PUBLIC_KEY OUTPUT
+  kscript-registry verify-package FILE NAME VERSION PUBLIC_KEY
 CHANNEL is stable or prerelease. TAG is catalog/NUMBER.ATTEMPT.
-Sign and public-key read KSCRIPT_REGISTRY_SIGNING_KEY (32-byte hex seed).
+Sign, package and public-key read KSCRIPT_REGISTRY_SIGNING_KEY (32-byte hex seed).
 Verify needs an independently pinned 32-byte hex public key. Omit ASSET to check all files.";
 
 #[derive(Serialize, Deserialize)]
@@ -51,11 +54,17 @@ fn public_key(key: &str) -> Result<VerifyingKey> {
     Ok(pin)
 }
 
-fn sign(dir: &Path, channel: &str, tag: &str, pin: VerifyingKey) -> Result<()> {
+/// The signing key, when it is the one of the pinned public key.
+fn pinned_key(pin: VerifyingKey) -> Result<SigningKey> {
     let key = signing_key()?;
     if key.verifying_key() != pin {
         return Err("signing key does not match pinned public key".into());
     }
+    Ok(key)
+}
+
+fn sign(dir: &Path, channel: &str, tag: &str, pin: VerifyingKey) -> Result<()> {
+    let key = pinned_key(pin)?;
     for name in [INDEX, SIGNATURE] {
         if dir.join(name).symlink_metadata().is_ok() {
             return Err(format!("refusing to replace {name}").into());
@@ -119,6 +128,15 @@ fn run() -> Result<()> {
             println!("{}", hex::encode(signing_key()?.verifying_key().as_bytes()));
         }
         [cmd] if cmd == "--help" => println!("{USAGE}"),
+        [cmd, catalogue, name, version, key, output] if cmd == "package" => {
+            let key = pinned_key(public_key(key)?)?;
+            let sealed = package::sign(catalogue.as_ref(), name, version, &key, output.as_ref())?;
+            println!("{}", sealed.line());
+        }
+        [cmd, file, name, version, key] if cmd == "verify-package" => {
+            let sealed = package::verify(file.as_ref(), name, version, &public_key(key)?)?;
+            println!("{}", sealed.line());
+        }
         [cmd, dir, channel, tag, key, rest @ ..] => {
             if !matches!(channel.as_str(), "stable" | "prerelease") {
                 return Err("invalid channel".into());

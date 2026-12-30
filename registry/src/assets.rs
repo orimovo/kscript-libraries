@@ -12,14 +12,15 @@ const EDITOR: &str = "kscript-ide.vsix";
 /// The rights of the first-party packages. Releases before it have none.
 const RIGHTS: &str = "kscript-rights-v1.json";
 /// The most that a catalogue can be. KScript reads the same.
-const CATALOGUE_LIMIT: u64 = 16 << 20;
+pub const CATALOGUE_LIMIT: u64 = 16 << 20;
 /// Files that a release may have, each with the most that it can be. The
 /// signer is moved by hand, so it takes them before anything writes them.
-const OPTIONAL: [(&str, u64); 4] = [
+const OPTIONAL: [(&str, u64); 5] = [
     (RIGHTS, 256 << 10),
     ("kscript-rights-v2.json", 1 << 20),
     ("kscript-packages-v1.json", 16 << 20),
     ("kscript-withdrawn-v1.json", 1 << 20),
+    ("kscript-bundle-v1.zip", 32 << 20),
 ];
 const NATIVE: [&str; 2] = ["kscript-services-", "kscript-registry-"];
 const PLATFORMS: [&str; 6] = [

@@ -1410,7 +1410,7 @@ jobs:
           fi
           # Each other file that the signer listed goes out with it.
           signed=()
-          for name in kscript-rights-v2.json kscript-packages-v1.json kscript-withdrawn-v1.json; do
+          for name in kscript-rights-v2.json kscript-packages-v1.json kscript-withdrawn-v1.json kscript-bundle-v1.zip; do
             if jq -e --arg name "$name" '.sha256 | has($name)' kscript-registry-v1.json >/dev/null; then
               signed+=("$name")
             fi
