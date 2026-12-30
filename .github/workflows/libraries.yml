@@ -166,6 +166,49 @@ jobs:
           path: target/catalog
           if-no-files-found: error
 
+  # Which KScript the catalogue works with: see tools/works_with.py. No step
+  # fails when the release cannot be had, built or checked: the value then says
+  # that a later one is needed, and a warning says why.
+  works-with:
+    needs: [discover, catalog]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      kscript: ${{ steps.check.outputs.kscript }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: library-catalog
+          path: target/catalog
+      # A published binary refuses a catalogue that is not signed yet, so the
+      # newest release is built from its tag, without a publisher key.
+      - env:
+          RELEASE: ${{ needs.discover.outputs.version }}
+        run: |
+          git clone --quiet --depth 1 --branch "v$RELEASE" https://github.com/orimovo/kscript-lang.git toolchain ||
+            { rm -rf toolchain; mkdir toolchain; }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: works-with
+          workspaces: toolchain -> target
+          cache-bin: 'false'
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - id: check
+        env:
+          RELEASE: ${{ needs.discover.outputs.version }}
+          CARGO_PROFILE_DEV_DEBUG: '0'
+        run: |
+          set -euo pipefail
+          built=
+          if (cd toolchain && timeout 20m cargo build --locked --bin kscript --features host,lsp,mcp,fmt,debug,ide,fast-build); then
+            built=toolchain/target/debug/kscript
+          fi
+          python3 -B tools/works_with.py target/catalog --release "$RELEASE" --kscript "$built" |
+            tee -a "$GITHUB_OUTPUT" "$GITHUB_STEP_SUMMARY"
+
   # The Debian build uses neither KScript nor the Ubuntu target cache.
   # Discovery checks the previous signed catalogue before any producer can restore.
   companion-linux-build:
@@ -938,6 +981,7 @@ jobs:
       - run: python3 -B tests/builds.py
       - run: python3 -B tests/catalog.py
       - run: python3 -B tests/programs.py
+      - run: python3 -B tests/works_with.py
       - run: python3 -B tests/compiler_range.py
       - run: python3 -B tests/orm_sql.py
       - run: python3 -B tests/compilers.py
@@ -1189,7 +1233,7 @@ jobs:
   # The one check the shared Mergify queue requires (orimovo/mergify-config).
   ci-ok:
     if: always()
-    needs: [discover, build, catalog, companion-linux-build, companion-linux, companions, host, desktop, desktop-intel-window, desktop-intel-host, desktop-intel-tests, desktop-intel, programs, mac-package-host, mac-package-shards, mac-packages, libraries, compiler-tests, linux-packages, service-shards, service-relay, relay-clock, services, typed-servers, cost, versions]
+    needs: [discover, build, catalog, works-with, companion-linux-build, companion-linux, companions, host, desktop, desktop-intel-window, desktop-intel-host, desktop-intel-tests, desktop-intel, programs, mac-package-host, mac-package-shards, mac-packages, libraries, compiler-tests, linux-packages, service-shards, service-relay, relay-clock, services, typed-servers, cost, versions]
     permissions:
       actions: read
     runs-on: ubuntu-24.04
@@ -1210,7 +1254,7 @@ jobs:
 
   tag:
     # A version tag is never moved, so it waits for every test.
-    needs: [libraries, mac-packages, compiler-tests, linux-packages, services, cost, host, desktop, desktop-intel-window, desktop-intel-host, desktop-intel-tests, desktop-intel, programs, versions, companion-linux, typed-servers, companions]
+    needs: [libraries, mac-packages, compiler-tests, linux-packages, services, cost, host, desktop, desktop-intel-window, desktop-intel-host, desktop-intel-tests, desktop-intel, programs, versions, companion-linux, typed-servers, companions, works-with]
     if: (github.event_name == 'push' || inputs.stable_editor || inputs.release_sha == github.sha) && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
