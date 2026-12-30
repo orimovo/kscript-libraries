@@ -14,7 +14,7 @@ python3 -B tests/publish.py registry/target/release/kscript-registry
 python3 -B tests/registry.py registry/target/release/kscript-registry
 ```
 
-Run here: both tests, which run the shell of the job with the real signer and stand-ins for `gh` and `curl`, and the lists for the 111 libraries of this tree: packages list 43 KB, rights 3 KB, bundle 0.9 MB.
+Run here: both tests, which run the shell of the job with the real signer and stand-ins for `gh` and `curl`, and the lists for the 111 libraries of this tree: packages list 43 KB, rights 3 KB, bundle 3.3 MB (its entries are stored, not compressed).
 
 ## Before this can land
 

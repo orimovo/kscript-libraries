@@ -1465,7 +1465,8 @@ jobs:
               echo "The bundle would be empty: every current version is withdrawn or left out" >&2
               exit 1
             fi
-            (cd "$RUNNER_TEMP/bundle" && zip -X -q "$OLDPWD/kscript-bundle-v1.zip" ./*.kspkg)
+            # Stored, not compressed: KScript has no decompressor.
+            (cd "$RUNNER_TEMP/bundle" && zip -0 -X -q "$OLDPWD/kscript-bundle-v1.zip" ./*.kspkg)
             # What readers take.
             unpacked=$(cat "${entries[@]}" | wc -c)
             packed=$(wc -c < kscript-bundle-v1.zip)

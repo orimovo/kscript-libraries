@@ -18,7 +18,7 @@ import tempfile
 import textwrap
 import unittest
 from unittest import mock
-from zipfile import ZipFile
+from zipfile import ZIP_STORED, ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -214,6 +214,9 @@ class Publishing(unittest.TestCase):
         for name in (PACKAGES, WITHDRAWN, RIGHTS, BUNDLE):
             self.assertIn(f"  {name}\n", sums)
         self.assertEqual(first[BUNDLE], ["kscript-demo-1.0.0.kspkg", "kscript-other-0.1.0.kspkg"])
+        # KScript has no decompressor, so every entry is stored as it is.
+        with ZipFile(first[INDEX].parent / BUNDLE) as bundle:
+            self.assertEqual({entry.compress_type for entry in bundle.infolist()}, {ZIP_STORED})
         self.assertIn(PACKAGES, json.loads(first[INDEX].read_bytes())["sha256"])
         self.assertEqual((self.hub / "newest").read_bytes(), (first[INDEX].parent / SIGNATURE).read_bytes().hex().encode()
                          + b"\n" + first[INDEX].read_bytes())
@@ -250,6 +253,13 @@ class Publishing(unittest.TestCase):
         self.assertIn("2 package releases to create, 0 there already", said)
         self.assertIn("| pkg/kscript-demo/1.0.0 |", said)
         self.assertIn("The next run keeps what", said)
+        # The estimate is of a stored bundle: no smaller than the files in it.
+        estimate = int(said.split(f"| {BUNDLE}, about | ")[1].split(" |")[0].replace(",", ""))
+        self.assertGreater(estimate, 2 * 148 + sum(len(files[f"kscript-{s}/src/index.kscript"]) for s in self.versions))
+        stored = []
+        with mock.patch.object(publish, "ZipFile", lambda *a: stored.append(a[2:]) or ZipFile(*a)):
+            publish.plan(files, set(releases.releases()), folder, lists)
+        self.assertEqual(stored, [(ZIP_STORED,)])
         self.assertEqual(list((self.hub / "releases").iterdir()), [])
         self.release()
         said = publish.plan(files, set(releases.releases()), folder, lists)

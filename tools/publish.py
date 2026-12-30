@@ -16,7 +16,7 @@ import re
 import subprocess
 import sys
 import tempfile
-from zipfile import ZIP_DEFLATED, ZipFile
+from zipfile import ZIP_STORED, ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 CATALOG = "kscript-libraries-v1.json"
@@ -348,7 +348,7 @@ def plan(files, releases, folder, out, pace=8):
     # The bundle as the job zips it, with a signature line of the right length.
     buffer = io.BytesIO()
     bundled = [line.split("\t") for line in (out / "bundle.tsv").read_text().splitlines()]
-    with ZipFile(buffer, "w", ZIP_DEFLATED) as archive:
+    with ZipFile(buffer, "w", ZIP_STORED) as archive:
         for name, version, *_ in bundled:
             body = package_bytes(files, places[name], name, version)[1]
             signature = sha256(body).hexdigest() * 2

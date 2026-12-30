@@ -43,7 +43,7 @@ The job `lists` of libraries.yml works out the lists of a release without any ke
 | What | Rule |
 | --- | --- |
 | `pkg/<slug>/<version>` | One release for each library version, with `package.kspkg`. ⚠️ A version that exists with other files fails the run: bump it |
-| Lists | `kscript-packages-v1.json`, `kscript-withdrawn-v1.json`, `kscript-rights-v2.json` and `kscript-bundle-v1.zip` go on from those of the last signed release |
+| Lists | `kscript-packages-v1.json`, `kscript-withdrawn-v1.json`, `kscript-rights-v2.json` and `kscript-bundle-v1.zip` go on from those of the last signed release. ⚠️ The bundle stores its entries without compression, which KScript cannot read |
 | Rights | A version keeps the rights that `libraries/rights.json` gave it when it was published, none included. ⚠️ A right added or removed later does not change a published version: unlike `kscript-rights-v1.json`, only a withdrawal takes it away |
 | `libraries/withdrawn.json` | `[{"name": "kscript/x", "version": "1.0.0", "reason": "..."}]` withdraws a version for good: no rights, and it stays listed |
 | `kscript-newest-v1` | On the branch `release/newest`, written after everything else, at `https://raw.githubusercontent.com/orimovo/kscript-libraries/refs/heads/release/newest/kscript-newest-v1`. One that the publisher did not sign is written again |
