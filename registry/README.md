@@ -44,12 +44,13 @@ The job `lists` of libraries.yml works out the lists of a release without any ke
 | --- | --- |
 | `pkg/<slug>/<version>` | One release for each library version, with `package.kspkg`. ⚠️ A version that exists with other files fails the run: bump it |
 | Lists | `kscript-packages-v1.json`, `kscript-withdrawn-v1.json`, `kscript-rights-v2.json` and `kscript-bundle-v1.zip` go on from those of the last signed release |
-| Rights | A version keeps the rights that `libraries/rights.json` gave it when it was published |
+| Rights | A version keeps the rights that `libraries/rights.json` gave it when it was published, none included. ⚠️ A right added or removed later does not change a published version: unlike `kscript-rights-v1.json`, only a withdrawal takes it away |
 | `libraries/withdrawn.json` | `[{"name": "kscript/x", "version": "1.0.0", "reason": "..."}]` withdraws a version for good: no rights, and it stays listed |
-| `kscript-newest-v1` | On the branch `newest`, written after everything else |
+| `kscript-newest-v1` | On the branch `release/newest`, written after everything else, at `https://raw.githubusercontent.com/orimovo/kscript-libraries/refs/heads/release/newest/kscript-newest-v1`. One that the publisher did not sign is written again |
+| One release at a time | The job publishes nothing if another release appeared since the lists were made, and stops if the signed index leaves a list out. Lists never start empty again once a release had them |
 | A run that cannot publish | The job `lists` works everything out and writes a dry run into its summary: the releases it would create, list sizes, API calls and minutes |
 | A run that stopped | It leaves the package releases it published, which nothing lists yet, and at most one draft. No catalogue release and no newest file change. Run all jobs again: published ones stay, the draft is deleted, the rest follows |
-| `registry/replaced-key.json` | After a key replacement, in a reviewed change: `{"tag": "catalog/N.M", "sha256": "<of its index>", "publicKey": "<the old key>"}`. The lists are taken from that one. Remove the file after the release |
+| `registry/replaced-key.json` | After a key replacement, in a reviewed change: `{"tag": "catalog/N.M", "sha256": "<of its index>", "publicKey": "<the old key>"}`. The lists are taken from that one. Remove the file after the release: the next run stops while it is there |
 
 ## Publish from a trusted build
 

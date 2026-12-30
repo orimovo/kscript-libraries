@@ -78,9 +78,13 @@ else:
 CURL = """#!{python}
 import os, shutil, sys
 from pathlib import Path
-url, output = sys.argv[-1], sys.argv[sys.argv.index("-o") + 1]
-tag = url.split("/releases/download/")[1].rsplit("/", 1)[0]
-shutil.copy(Path(os.environ["HUB"]) / "releases" / tag.replace("/", "~") / "package.kspkg", output)
+url = sys.argv[-1]
+tag, asset = url.split("/releases/download/")[1].rsplit("/", 1)
+held = Path(os.environ["HUB"]) / "releases" / tag.replace("/", "~") / asset
+if "-o" in sys.argv:
+    shutil.copy(held, sys.argv[sys.argv.index("-o") + 1])
+else:
+    sys.stdout.buffer.write(held.read_bytes())
 """
 
 
@@ -91,10 +95,14 @@ class Releases:
         self.hub = hub
 
     def releases(self):
-        return [f.name.replace("~", "/") for f in (self.hub / "releases").iterdir() if not (f / ".draft").exists()]
+        return {f.name.replace("~", "/"): sorted(a.name for a in f.iterdir())
+                for f in (self.hub / "releases").iterdir() if not (f / ".draft").exists()}
 
     def download(self, tag, asset):
         return (self.hub / "releases" / tag.replace("/", "~") / asset).read_bytes()
+
+
+BRANCH = "release/newest"
 
 
 def step(name):
@@ -180,7 +188,7 @@ class Publishing(unittest.TestCase):
         publish.lists(Releases(self.hub), self.pin, folder, lists, range_, root=self.tree, **options)
         self.run_number += 1
         self.must("sign", folder, **{KEY: self.seed})
-        self.must("verify", folder) if False else None
+        self.must("verify", folder)
         self.must("packages", folder)
         catalogue = self.hub / "releases" / f"catalog~{self.run_number}.1"
         shutil.copytree(folder, catalogue)
@@ -198,8 +206,13 @@ class Publishing(unittest.TestCase):
         held = Releases(self.hub).download(tags[0], "package.kspkg")
         self.assertEqual(sha256(held[148:]).hexdigest(), entry["file"])
         self.assertEqual(first[PACKAGES]["kscript"], ">=0.22.1")
-        self.assertEqual(first[RIGHTS]["packages"], {"kscript/demo": {"1.0.0": dict(
-            digest=entry["digest"], rights=["service"])}})
+        other = first[PACKAGES]["packages"]["kscript/other"]["0.1.0"]
+        self.assertEqual(first[RIGHTS]["packages"], {
+            "kscript/demo": {"1.0.0": dict(digest=entry["digest"], rights=["service"])},
+            "kscript/other": {"0.1.0": dict(digest=other["digest"], rights=[])}})
+        sums = (first[INDEX].parent / "SHA256SUMS").read_text()
+        for name in (PACKAGES, WITHDRAWN, RIGHTS, BUNDLE):
+            self.assertIn(f"  {name}\n", sums)
         self.assertEqual(first[BUNDLE], ["kscript-demo-1.0.0.kspkg", "kscript-other-0.1.0.kspkg"])
         self.assertIn(PACKAGES, json.loads(first[INDEX].read_bytes())["sha256"])
         self.assertEqual((self.hub / "newest").read_bytes(), (first[INDEX].parent / SIGNATURE).read_bytes().hex().encode()
@@ -334,6 +347,113 @@ class Publishing(unittest.TestCase):
         self.assertEqual(json.loads((lists / PACKAGES).read_bytes()), first[PACKAGES])
         self.assertEqual((lists / "sign.tsv").read_text(), "")
         self.assertTrue((lists / BUNDLE).is_file())
+
+    def test_a_right_given_later_does_not_reach_a_published_version(self):
+        first = self.release()
+        self.declare(demo=["service", "write"], other=["write"])
+        second = self.release()
+        self.assertEqual(second[RIGHTS], first[RIGHTS])
+
+    def test_a_release_that_appeared_after_the_lists_stops_the_job(self):
+        self.release()
+        early = self.folder()
+        shutil.copy(CLI, early.parent / "signer")
+        publish.lists(Releases(self.hub), self.pin, early, early.parent / "lists", ">=0.22.1", root=self.tree)
+        self.withdraw("demo", "1.0.0")
+        self.release()
+        self.run_number += 1
+        self.versions["demo"] = "1.1.0"
+        self.must("sign", early, **{KEY: self.seed})
+        done = self.shell("packages", early)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("since the lists were made", done.stderr)
+        # A run that a later one has overtaken publishes nothing.
+        self.run_number = 0
+        self.assertIn("already covers", self.must("packages", early))
+        self.assertEqual(len(self.made()), 2)
+
+    def test_every_list_must_be_in_the_signed_index(self):
+        folder = self.folder()
+        lists = folder.parent / "lists"
+        publish.lists(Releases(self.hub), self.pin, folder, lists, ">=0.22.1", root=self.tree)
+        self.run_number = 1
+        # A signer from before the lists leaves one out.
+        (folder.parent / "signer").write_text(
+            f'#!/bin/sh\n"{CLI}" "$@" || exit\n[ "$1" != sign ] || sed -i \'s/"{RIGHTS}":"[0-9a-f]*",//\' '
+            f'kscript-registry-v1.json\n')
+        (folder.parent / "signer").chmod(0o755)
+        done = self.shell("sign", folder, **{KEY: self.seed})
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn(f"left {RIGHTS} out", done.stderr)
+
+    def test_lists_that_an_earlier_release_had_cannot_be_missing(self):
+        self.release()
+        folder = self.folder()
+        # A newer release, signed, from a pipeline that knows no lists.
+        signer = folder.parent / "signer"
+        shutil.copy(CLI, signer)
+        subprocess.run([signer, "sign", folder, "prerelease", "catalog/5.1", self.pin], env={KEY: self.seed},
+                       check=True, capture_output=True)
+        shutil.copytree(folder, self.hub / "releases/catalog~5.1")
+        with self.assertRaisesRegex(Stop, "catalog/1.1 has lists"):
+            self.release()
+
+    def test_a_forgotten_key_file_is_refused(self):
+        self.release()
+        index = (self.hub / "releases/catalog~1.1" / INDEX).read_bytes()
+        named = dict(tag="catalog/1.1", sha256=sha256(index).hexdigest(), publicKey=self.pin)
+        self.rekey()
+        (self.tree / "registry/replaced-key.json").write_text(json.dumps(named))
+        self.release()
+        with self.assertRaisesRegex(Stop, "[Rr]emove registry/replaced-key.json"):
+            self.release()
+
+    def test_only_the_signer_gets_the_key(self):
+        for tool in ("jq", "zip", "cp", "mkdir", "cat", "wc"):
+            real = shutil.which(tool)
+            (self.tools / tool).write_text(
+                f'#!/bin/sh\n[ -z "${{{KEY}+x}}" ] || {{ echo "{tool} has the key" >&2; exit 9; }}\nexec {real} "$@"\n')
+            (self.tools / tool).chmod(0o755)
+        folder = self.folder()
+        self.run_number = 1
+        shutil.copy(CLI, folder.parent / "signer")
+        publish.lists(Releases(self.hub), self.pin, folder, folder.parent / "lists", ">=0.22.1", root=self.tree)
+        self.must("sign", folder, **{KEY: self.seed})
+
+    def test_an_empty_bundle_is_said(self):
+        self.release()
+        self.withdraw("demo", "1.0.0")
+        (self.tree / "libraries/withdrawn.json").write_text(json.dumps(
+            [dict(name=f"kscript/{n}", version=v, reason="broken") for n, v in self.versions.items()]))
+        with self.assertRaisesRegex(Stop, "bundle would be empty"):
+            self.release()
+
+    def test_the_newest_version_is_not_the_last_in_text_order(self):
+        order = ["1.9.0", "1.10.0-rc.2", "1.10.0-rc.10", "1.10.0"]
+        self.assertEqual(sorted(reversed(order), key=publish.version_order), order)
+        packages = {"kscript/demo": {v: {} for v in sorted(order)}}
+        with io.BytesIO() as buffer:
+            with ZipFile(buffer, "w") as archive:
+                for v in ("1.9.0", "1.10.0"):
+                    archive.writestr(f"kscript-demo-{v}.kspkg", v)
+            previous = buffer.getvalue()
+        self.assertEqual(list(publish.bundle_plan(packages, [], {}, previous)), ["kscript-demo-1.10.0.kspkg"])
+
+    def test_the_branch_has_a_name_that_the_rules_allow(self):
+        # The pattern of the ruleset "Branch prefixes", which covers every branch but main.
+        self.assertRegex(BRANCH, r"^(feat|feature|fix|bugfix|hotfix|breaking|perf|chore|docs|ci|build|refactor|"
+                                 r"test|style|revert|deps|infra|release)/.+")
+        self.release()
+        shell = step("newest")
+        self.assertIn(f"branch={BRANCH}\n", shell)
+        self.assertIn(f"refs/heads/{BRANCH}", shell)
+        self.assertNotRegex(shell, r"heads/newest")
+
+    def test_a_damaged_newest_file_is_written_again(self):
+        self.release()
+        (self.hub / "newest").write_bytes(b"00\n{")
+        out = self.release()
+        self.assertTrue((self.hub / "newest").read_bytes().endswith(out[INDEX].read_bytes()))
 
     def test_newest_never_goes_back(self):
         self.release()

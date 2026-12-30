@@ -26,6 +26,7 @@ PACKAGES = "kscript-packages-v1.json"
 WITHDRAWN = "kscript-withdrawn-v1.json"
 RIGHTS = "kscript-rights-v2.json"
 BUNDLE = "kscript-bundle-v1.zip"
+LISTS = (PACKAGES, WITHDRAWN, RIGHTS, BUNDLE)
 # What readers hold to, which is tighter than what the signer takes.
 LIMITS = {PACKAGES: 3 << 20, WITHDRAWN: 256 << 10, RIGHTS: 256 << 10}
 # Listed rights hold per version (decided 30 December 2026): a version keeps the
@@ -46,6 +47,17 @@ def encode(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
 
+def number(tag):
+    return tuple(map(int, TAG.fullmatch(tag).groups()))
+
+
+def version_order(version):
+    """Sorts versions as SemVer does: 1.9.0, 1.10.0-rc.2, 1.10.0."""
+    core, _, early = version.partition("+")[0].partition("-")
+    parts = tuple((0, int(part), "") if part.isdigit() else (1, 0, part) for part in early.split(".")) if early else ()
+    return tuple(map(int, core.split("."))), not early, parts
+
+
 class GitHub:
     """What is read of this repository's releases. Nothing here writes."""
 
@@ -59,9 +71,10 @@ class GitHub:
         return done.stdout
 
     def releases(self):
-        """The tags of the published releases."""
-        return self.gh("api", "--paginate", f"repos/{self.repository}/releases?per_page=100", "--jq",
-                       ".[] | select(.draft == false) | .tag_name").decode().split()
+        """The asset names of each published release, by its tag."""
+        said = self.gh("api", "--paginate", f"repos/{self.repository}/releases?per_page=100", "--jq",
+                       ".[] | select(.draft == false) | [.tag_name] + [.assets[].name] | @tsv").decode()
+        return {tag: assets for tag, *assets in (line.split("\t") for line in said.splitlines())}
 
     def download(self, tag, asset):
         """By the public address, which is what readers use and costs no API call."""
@@ -89,30 +102,43 @@ def signed_by(index, signature, key):
 
 
 def last_signed(github, releases, key, replaced):
-    """The lists of the last signed catalogue release, by name. None before the first.
+    """The lists of the last signed catalogue release, by name, and the newest
+    release that there was: its tag and the SHA-256 of its index, or two empty
+    texts before the first. The job publishes only while that one is the newest.
 
     After a key replacement, a reviewed file names the last trusted index and the
     old key: the lists are taken from exactly that one."""
+    published = sorted((tag for tag in releases if TAG.fullmatch(tag)), key=number)
+    if not published:
+        if replaced:
+            raise Stop("registry/replaced-key.json names a release, and there is none")
+        return {}, ("", "")
+    newest = published[-1]
+    index, signature = github.download(newest, INDEX), github.download(newest, SIGNATURE)
+    base = newest, sha256(index).hexdigest()
+    tag = newest
     if replaced:
+        # Only while the newest release is one that the old key signed.
+        if signed_by(index, signature, key):
+            raise Stop(f"{newest} is signed with the current key: remove registry/replaced-key.json")
         tag, key = replaced["tag"], replaced["publicKey"]
         if not TAG.fullmatch(tag) or not DIGEST.fullmatch(replaced["sha256"]):
             raise Stop("registry/replaced-key.json is not valid")
-    else:
-        published = [tag for tag in releases if TAG.fullmatch(tag)]
-        if not published:
-            return None
-        tag = max(published, key=lambda t: tuple(map(int, TAG.fullmatch(t).groups())))
-    index, signature = github.download(tag, INDEX), github.download(tag, SIGNATURE)
-    if replaced and sha256(index).hexdigest() != replaced["sha256"]:
-        raise Stop(f"The index of {tag} is not the one that registry/replaced-key.json names")
+        index, signature = github.download(tag, INDEX), github.download(tag, SIGNATURE)
+        if sha256(index).hexdigest() != replaced["sha256"]:
+            raise Stop(f"The index of {tag} is not the one that registry/replaced-key.json names")
     if not signed_by(index, signature, key):
         raise Stop(f"The index of {tag} is not signed with the publisher key. After a key replacement, "
                    "name it in registry/replaced-key.json")
     data = json.loads(index)
     if data["tag"] != tag:
         raise Stop(f"The index of {tag} names another release")
+    # Nothing starts empty again once a release had the lists.
+    had = [other for other in published if number(other) <= number(tag) and set(LISTS) & set(releases[other])]
+    if had and not set(LISTS) <= set(data["sha256"]):
+        raise Stop(f"{had[-1]} has lists, and the index of {tag} does not name them all")
     lists = {}
-    for name in (PACKAGES, WITHDRAWN, RIGHTS, BUNDLE):
+    for name in LISTS:
         if name in data["sha256"]:
             content = github.download(tag, name)
             if sha256(content).hexdigest() != data["sha256"][name]:
@@ -121,11 +147,11 @@ def last_signed(github, releases, key, replaced):
     # A list that this program does not write would be lost.
     later = [name for name in data["sha256"]
              if re.fullmatch(r"kscript-[a-z0-9-]+-v[0-9]+\.(json|zip)", name)
-             and name not in (CATALOG, "kscript-rights-v1.json", PACKAGES, WITHDRAWN, RIGHTS, BUNDLE)
+             and name not in (CATALOG, "kscript-rights-v1.json", *LISTS)
              and not re.match(r"kscript-(services|registry|desktop)-", name)]
     if later:
         raise Stop(f"{tag} has lists that this run does not write: {', '.join(later)}")
-    return lists
+    return lists, base
 
 
 def library(files, folder, root):
@@ -184,7 +210,7 @@ def bundle_plan(packages, withdrawn, current, previous):
     for name, versions in packages.items():
         if current.get(name) in versions and (name, current[name]) not in gone:
             continue
-        for version in reversed(list(versions)):
+        for version in sorted(versions, key=version_order, reverse=True):
             entry = f"{name.replace('/', '-')}-{version}.kspkg"
             if (name, version) not in gone and entry in held:
                 extra[entry] = held[entry]
@@ -192,19 +218,22 @@ def bundle_plan(packages, withdrawn, current, previous):
     return extra
 
 
-def rights_list(previous, declared, packages, withdrawn):
-    """The rights of each version: those it was published with, or none for good."""
+def rights_list(previous, declared, packages, withdrawn, new):
+    """The rights of each version: those it was published with, or none for good.
+
+    Only the versions in `new` are given any, so that a right that is declared
+    later does not reach a version that is out already."""
     old = json.loads(previous)["packages"] if previous else {}
     result = {name: dict(versions) for name, versions in old.items()}
-    for name, wanted in declared.items():
-        for version, entry in packages.get(name, {}).items():
-            result.setdefault(name, {}).setdefault(version, dict(digest=entry["digest"], rights=wanted))
+    for name, version in new:
+        result.setdefault(name, {}).setdefault(
+            version, dict(digest=packages[name][version]["digest"], rights=declared.get(name, [])))
     for item in withdrawn:
         result.setdefault(item["name"], {})[item["version"]] = dict(
             digest=item["digest"], rights=[], reason=item["reason"])
     if not EVERY_VERSION:
         for name, versions in result.items():
-            newest = list(packages.get(name, {}))[-1:]
+            newest = sorted(packages.get(name, {}), key=version_order)[-1:]
             result[name] = {v: e for v, e in versions.items() if v in newest or "reason" in e}
     check_rights(old, result, withdrawn)
     return result
@@ -247,8 +276,9 @@ def lists(github, key, folder, out, kscript, root=ROOT, carry=False):
     replaced_file = root / "registry/replaced-key.json"
     replaced = json.loads(replaced_file.read_bytes()) if replaced_file.is_file() else None
     releases = github.releases()
-    previous = last_signed(github, releases, key, replaced) or {}
+    previous, base = last_signed(github, releases, key, replaced)
     out.mkdir(parents=True)
+    (out / "base.tsv").write_text("\t".join(base) + "\n")
     if carry:
         # A maintenance release changes no library: it keeps what stands.
         for name, content in previous.items():
@@ -260,7 +290,7 @@ def lists(github, key, folder, out, kscript, root=ROOT, carry=False):
     files = json.loads((folder / CATALOG).read_bytes())["files"]
     old = json.loads(previous[PACKAGES])["packages"] if PACKAGES in previous else {}
     packages = {name: dict(versions) for name, versions in old.items()}
-    current, rows = {}, []
+    current, rows, new = {}, [], []
     for key_ in sorted(files):
         if not (key_.startswith("kscript-") and key_.endswith("/kscript.json")):
             continue
@@ -276,6 +306,8 @@ def lists(github, key, folder, out, kscript, root=ROOT, carry=False):
             continue
         packages.setdefault(name, {})[version] = entry | values
         current[name] = version
+        if not listed:
+            new.append((name, version))
         # The last column says that the trusted list names it: a published file is
         # then taken also with the signature of a key that was replaced.
         rows.append(f"{name}\t{version}\t{values['digest']}\t{values['size']}\t{values['file']}\t"
@@ -289,7 +321,7 @@ def lists(github, key, folder, out, kscript, root=ROOT, carry=False):
         PACKAGES: encode(dict(schemaVersion=1, kscript=kscript, packages=packages)),
         WITHDRAWN: encode(dict(schemaVersion=1, withdrawn=withdrawn)),
         RIGHTS: encode(dict(schemaVersion=1, packages=rights_list(
-            previous.get(RIGHTS), declared, packages, withdrawn))),
+            previous.get(RIGHTS), declared, packages, withdrawn, new))),
     }
     for name, content in written.items():
         if len(content) > LIMITS[name]:

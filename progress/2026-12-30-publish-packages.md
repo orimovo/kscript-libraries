@@ -22,5 +22,5 @@ Run here: both tests, which run the shell of the job with the real signer and st
 
 ## Not run
 
-* Nothing against GitHub: releases, drafts, the pauses, its limits and the `newest` branch are stand-ins in the tests.
+* Nothing against GitHub: releases, drafts, the pauses, its limits and the `release/newest` branch are stand-ins in the tests.
 * The first run creates 111 releases with 8 seconds after each, about 20 minutes.
