@@ -1249,6 +1249,8 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      # So that a changed signer does not wait unnoticed for its pin.
+      - run: python3 -I tools/signer_pin.py drift
       # On a push to main the change is what the push added.
       - id: pin
         env:
@@ -1269,13 +1271,6 @@ jobs:
           COMMIT: ${{ steps.pin.outputs.rebuild }}
           SHA256: ${{ steps.pin.outputs.sha256 }}
         run: bash "$TOOLS/tools/signer_rebuild.sh" "$COMMIT" "$SHA256"
-      # So that a changed signer does not wait unnoticed for its pin.
-      - run: python3 -I tools/signer_pin.py drift
-      - if: steps.pin.outputs.rebuild != ''
-        env:
-          COMMIT: ${{ steps.pin.outputs.rebuild }}
-          SHA256: ${{ steps.pin.outputs.sha256 }}
-        run: bash tools/signer_rebuild.sh "$COMMIT" "$SHA256"
 
   # The one check the shared Mergify queue requires (orimovo/mergify-config).
   ci-ok:

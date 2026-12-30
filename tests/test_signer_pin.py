@@ -3,6 +3,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -135,7 +136,13 @@ class SignerPin(unittest.TestCase):
         repository = Path(__file__).resolve().parents[1]
         for name in ("quick", "libraries"):
             text = (repository / f".github/workflows/{name}.yml").read_text()
-            job = text.split("\n  signer-pin:\n")[1].split("      - if: steps.pin.outputs.rebuild")
+            whole = re.split(r"(?m)^  (?=[\w#])", text.split("\n  signer-pin:\n")[1])[0]
+            job = whole.split("      - if: steps.pin.outputs.rebuild")
+            # One rebuild, and it is the last step: it checks out the tagged
+            # commit, so the workspace holds other files from then on.
+            self.assertEqual(len(job), 2, name)
+            self.assertEqual(whole.count("signer_rebuild.sh"), 1, name)
+            self.assertNotRegex(job[1], r"(?m)^      - ", name)
             script = textwrap.dedent(job[0].split("      - id: pin\n")[1].split("        run: |\n")[1])
             self.assertIn('bash "$TOOLS/tools/signer_rebuild.sh"', job[1])
             if name == "libraries":
