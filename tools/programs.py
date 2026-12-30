@@ -11,7 +11,7 @@ import json
 from pathlib import Path
 import re
 
-from catalog import CATALOG, MAX_CATALOG, read
+from catalog import CATALOG, MAX_CATALOG, read, warn_if_large
 
 NAMES = ("desktop", "services")
 SYSTEMS = tuple(f"{system}-{chip}" for system in ("linux", "macos", "windows") for chip in ("arm64", "x64"))
@@ -45,6 +45,7 @@ def add(folder, native, tag):
     payload = json.dumps(catalog, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     if len(payload) >= MAX_CATALOG:
         raise ValueError("Catalogue must be smaller than 4 MiB")
+    warn_if_large(payload)
     lines[lines.index(old)] = f"{sha256(payload).hexdigest()}  {CATALOG}"
     path.write_bytes(payload)
     sums.write_text("\n".join(lines) + "\n", encoding="ascii", newline="\n")
