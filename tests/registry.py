@@ -504,7 +504,7 @@ class PublisherKey(RegistryFixture):
             self.assertEqual(stored[2:], [KEY, "-R", libraries, "--env", "registry-release"])
             self.assertEqual({(x[2], x[4], x[6]) for x in variables}, {
                 ("KSCRIPT_REGISTRY_PUBLIC_KEY", libraries, public),
-                ("KSCRIPT_REGISTRY_SIGNER_TAG", libraries, "catalog/509.1"),
+                ("KSCRIPT_REGISTRY_SIGNER_TAG", libraries, "catalog/1354.1"),
                 ("KSCRIPT_REGISTRY_SIGNER_SHA256", libraries, self.linux),
                 ("KSCRIPT_CATALOGUE_PUBLIC_KEY", compiler, public),
             })
