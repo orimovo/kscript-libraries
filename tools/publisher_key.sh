@@ -19,8 +19,8 @@ secret=KSCRIPT_REGISTRY_SIGNING_KEY
 # with the KSCRIPT_REGISTRY_SIGNER_* variables: this command sets them to these. A
 # signer from before kscript-rights-v1.json leaves the list of rights unsigned, and
 # the release job then refuses once a release has had it.
-signer_tag=catalog/1354.1
-signer_sums=de78d3f72f2f83932da1a1060fc74e2473d75f22af5912aa540c6244d5aa60c2
+signer_tag=catalog/1364.1
+signer_sums=397a33bab6d08431f545f739dcc2f21bcbccad77a6c4b3eae8dd3020b767ef23
 
 fail() { echo "publisher_key.sh: $*" >&2; exit 1; }
 digest() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
