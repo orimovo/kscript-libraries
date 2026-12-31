@@ -752,11 +752,11 @@ jobs:
           producers: |
             desktop-intel-host
             desktop-intel-window
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      - uses: ./.github/actions/download-artifact
         with:
           name: desktop-host-macos-x64-${{ needs.discover.outputs.compiler }}
           path: toolchain/target/debug
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      - uses: ./.github/actions/download-artifact
         with:
           name: native-desktop-macos-x64
           path: target-artifacts
@@ -805,7 +805,7 @@ jobs:
             desktop (macos-15, macos-arm64)
             desktop (windows-2022, windows-x64)
             desktop (windows-11-arm, windows-arm64)
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      - uses: ./.github/actions/download-artifact
         with:
           name: library-catalog
           path: target/catalog
@@ -813,7 +813,7 @@ jobs:
         env:
           LISTED: ${{ needs.catalog.outputs.files }}
         run: bash tools/same_files.sh target/catalog
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      - uses: ./.github/actions/download-artifact
         with:
           pattern: native-*
           path: target/native
@@ -911,7 +911,7 @@ jobs:
             library-catalog
           producers: |
             catalog
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      - uses: ./.github/actions/download-artifact
         with:
           name: library-catalog
           path: target/catalog
@@ -1030,12 +1030,12 @@ jobs:
             companion-linux-build
             host
       - &service-native
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        uses: ./.github/actions/download-artifact
         with:
           name: native-linux-x64
           path: target/native
       - &service-host
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        uses: ./.github/actions/download-artifact
         with:
           name: host-linux-x64-${{ needs.discover.outputs.compiler }}
           path: toolchain/target/release
@@ -1232,7 +1232,7 @@ jobs:
             library-catalog
           producers: |
             catalog
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      - uses: ./.github/actions/download-artifact
         with:
           name: library-catalog
           path: target/catalog

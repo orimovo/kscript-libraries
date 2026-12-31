@@ -1,0 +1,48 @@
+name: Download an artifact that a wait has just seen
+description: >-
+  GitHub can list a new artifact before the download service finds it. A failed
+  download is tried once more, 10 seconds later. A lasting failure fails the job.
+inputs:
+  name:
+    description: As for actions/download-artifact
+    default: ""
+  pattern:
+    description: As for actions/download-artifact
+    default: ""
+  artifact-ids:
+    description: As for actions/download-artifact
+    default: ""
+  path:
+    description: Where the files go
+    required: true
+  merge-multiple:
+    description: As for actions/download-artifact
+    default: "false"
+  digest-mismatch:
+    description: As for actions/download-artifact. A wrong digest stays an error
+    default: error
+runs:
+  using: composite
+  steps:
+    - id: first
+      continue-on-error: true
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        name: ${{ inputs.name }}
+        pattern: ${{ inputs.pattern }}
+        artifact-ids: ${{ inputs.artifact-ids }}
+        path: ${{ inputs.path }}
+        merge-multiple: ${{ inputs.merge-multiple }}
+        digest-mismatch: ${{ inputs.digest-mismatch }}
+    - if: steps.first.outcome == 'failure'
+      shell: bash
+      run: sleep 10
+    - if: steps.first.outcome == 'failure'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        name: ${{ inputs.name }}
+        pattern: ${{ inputs.pattern }}
+        artifact-ids: ${{ inputs.artifact-ids }}
+        path: ${{ inputs.path }}
+        merge-multiple: ${{ inputs.merge-multiple }}
+        digest-mismatch: ${{ inputs.digest-mismatch }}
