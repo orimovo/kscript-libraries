@@ -85,14 +85,15 @@ def project(cli, work, entry, sources, libraries, origin=None):
 def powers(cli, provider, root):
     """accounts.test.kscript with the key, and the refusals without it."""
     source = Path(__file__).with_suffix(".test.kscript").read_text(encoding="utf-8")
-    commands = project(cli, root / "powers", "main.test.kscript", {"main.test.kscript": source}, "auth service http io")
+    # No page is served here, and a site with accounts needs its address to build.
+    commands = project(cli, root / "powers", "main.test.kscript", {"main.test.kscript": source}, "auth service http io", ORIGIN)
     refused = '''import "kscript/auth" as auth
 import "kscript/io" as io
 let accounts = auth.accounts(io.readText("accounts.key"))
 let outcome = (accounts->count() >= 0 ? "allowed" : "") catch AuthService => "refused"
 echo outcome
 '''
-    denied = project(cli, root / "refused", "refused.test.kscript", {"refused.test.kscript": refused}, "auth service http io")
+    denied = project(cli, root / "refused", "refused.test.kscript", {"refused.test.kscript": refused}, "auth service http io", ORIGIN)
     for index, command in enumerate(commands):
         key = secrets.token_hex(32)
         keys = root / f"keys-{index}"

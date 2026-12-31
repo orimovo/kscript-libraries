@@ -289,7 +289,7 @@ fn opened(request: BrowserRequest): bool {
 // Sessions in a browser belong to one site, which a visitor must not choose.
 fn known(request: BrowserRequest) {
     if request.site != null { return }
-    throw AuthService 'Accounts in a browser need the address of your site. Add "http": {"origin": "https://shop.example"} to kscript.json and run kscript lock. To develop, start with --env local and open http://localhost on this computer. A container or a forwarded port counts as another computer.'
+    throw AuthService 'Accounts in a browser need the address of your site. Add "http": {"origin": "https://shop.example"} to kscript.json, then run kscript lib get and kscript lock, in that order. To develop, start with --env local and open http://localhost on this computer. A container or a forwarded port counts as another computer.'
 }
 
 fn invalidBrowser(setCookie: string = ""): Browser {
