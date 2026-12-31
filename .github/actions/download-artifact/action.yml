@@ -27,7 +27,7 @@ runs:
     - id: first
       continue-on-error: true
       uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-      with: &wanted
+      with:
         name: ${{ inputs.name }}
         pattern: ${{ inputs.pattern }}
         artifact-ids: ${{ inputs.artifact-ids }}
@@ -39,4 +39,10 @@ runs:
       run: sleep 10
     - if: steps.first.outcome == 'failure'
       uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-      with: *wanted
+      with:
+        name: ${{ inputs.name }}
+        pattern: ${{ inputs.pattern }}
+        artifact-ids: ${{ inputs.artifact-ids }}
+        path: ${{ inputs.path }}
+        merge-multiple: ${{ inputs.merge-multiple }}
+        digest-mismatch: ${{ inputs.digest-mismatch }}

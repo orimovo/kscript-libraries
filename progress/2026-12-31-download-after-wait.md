@@ -9,5 +9,8 @@ which tries once more 10 seconds after a failure. A run without the lag waits no
 longer, a second failure fails the job, and a wrong digest stays an error.
 Publishing and signing steps are unchanged.
 
+An action takes no YAML anchor, unlike a workflow, so the two `with` blocks are
+written out and a test keeps them equal and refuses anchors in every action.
+
 Not checked: the second try itself, which needs GitHub to lag. The test reads
 the workflows and the action.

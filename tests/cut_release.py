@@ -1102,6 +1102,12 @@ class Released(unittest.TestCase):
         self.assertIn("digest-mismatch:\n    description: As for actions/download-artifact. A wrong digest stays an error\n    default: error", first)
         self.assertIn("run: sleep 10", again)
         self.assertEqual(action.count("uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333"), 2)
+        # Both ask for the same, written out twice: an action takes no anchor.
+        blocks = re.findall(r"(?m)^      with:\n((?:        .*\n)+)", action)
+        self.assertEqual(len(blocks), 2)
+        self.assertEqual(blocks[0], blocks[1])
+        for path in (ROOT / ".github/actions").rglob("action.y*ml"):
+            self.assertNotRegex(path.read_text(), r"(?m)(?:^ *(?:- )?|: )[&*][A-Za-z0-9_-]+ *$", str(path))
         # The second failure is the job's.
         self.assertEqual(action.count("continue-on-error"), 1)
         for path in (ROOT / ".github/workflows").glob("*.yml"):
