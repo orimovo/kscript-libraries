@@ -97,6 +97,18 @@ class Project:
         self.tool("build", "main.kscript", "--out", exe, "--locked", *(["--env", env] if env else []))
         return [exe]
 
+    def built_for_production(self):
+        """The program, or None where the compiler refuses the build already: a
+        site with accounts and no address, KS_ORIGIN. Any other failure fails."""
+        exe = self.work / "program-None"
+        result = subprocess.run([self.cli, "build", "main.kscript", "--out", exe, "--locked"],
+                                cwd=self.work, capture_output=True, timeout=120)
+        if result.returncode == 0:
+            return [exe]
+        codes = {found["code"] for found in json.loads(result.stdout)["diagnostics"]}
+        assert codes == {"KS_ORIGIN"} and not exe.exists(), result.stdout + result.stderr
+        return None
+
 
 def unechoed(answer):
     """The host of a request is compared and never copied into an answer. The
@@ -460,9 +472,12 @@ def main(cli, provider, root):
     by_mail(cli, provider, root, plain)
     if os.name != "nt":
         by_itself(cli, provider, root, plain)
-    # Never in a build, and in no other environment.
-    for command in (plain.vm(), plain.vm("ci"), plain.vm("prod"), plain.built(), plain.built("local"), plain.built("dev")):
-        serve(command, plain, without_a_site)
+    # Never in a build, and in no other environment. A compiler that refuses the
+    # production build says it earlier; one that builds it must refuse at run time.
+    production = plain.built_for_production()
+    for command in (plain.vm(), plain.vm("ci"), plain.vm("prod"), production, plain.built("local"), plain.built("dev")):
+        if command is not None:
+            serve(command, plain, without_a_site)
 
 
 def under_another_name(address, command):

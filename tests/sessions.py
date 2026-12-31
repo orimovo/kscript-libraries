@@ -39,7 +39,7 @@ def library(cli, provider, root, name="sessions"):
     root = root / name
     root.mkdir()
     source = Path(__file__).with_name(name + ".test.kscript").read_text(encoding="utf-8")
-    commands = project(cli, root / "library", "main.test.kscript", {"main.test.kscript": source}, "auth service http io")
+    commands = project(cli, root / "library", "main.test.kscript", {"main.test.kscript": source}, "auth service http io", ORIGIN)
     for index, command in enumerate(commands):
         key = secrets.token_hex(32)
         keys = root / f"keys-{index}"
