@@ -27,6 +27,8 @@ same("[a](/b&amp;c) &#42;not bold&#42;", "<p>[a](/b&amp;c) *not bold*</p>")
 // Marked, lowered and raised.
 same("==a **b**== H~2~O x^2^ ~~c~~", "<p><mark>a <strong>b</strong></mark> H<sub>2</sub>O x<sup>2</sup> <del>c</del></p>")
 same("==a ~b c~ ^ d^ = === e", "<p>==a ~b c~ ^ d^ = === e</p>")
+// Chinese, Japanese and Korean punctuation never stops `==`.
+same("==価。==Acme b==「a」==", "<p><mark>価。</mark>Acme b<mark>「a」</mark></p>")
 same("[==a==](/b)", "<p><a href=\"/b\"><mark>a</mark></a></p>")
 
 // Notes and warnings, and boxes.

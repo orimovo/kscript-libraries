@@ -49,6 +49,28 @@ for url in ["#a", "mailto:a@b.org", "a.png", "http://e.org/a.png"] {
 same("~~a~~ ~b~ ~~~c~~~ ~~d~", "<p><del>a</del> <del>b</del> ~~~c~~~ ~~d~</p>")
 same("_a_ __b__ ***c*** _d **e**_ snake_case_name 2 * 3 * 4", "<p><em>a</em> <strong>b</strong> <em><strong>c</strong></em> <em>d <strong>e</strong></em> snake_case_name 2 * 3 * 4</p>")
 same("**a*b*c** *a _b* c_ **「a」**は", "<p><strong>a<em>b</em>c</strong> <em>a _b</em> c_ <strong>「a」</strong>は</p>")
+
+// Chinese, Japanese and Korean punctuation never stops a mark, whatever stands
+// on the other side of it.
+same("**価。**Acme text", "<p><strong>価。</strong>Acme text</p>")
+same("**问。**Acme, **b**。", "<p><strong>问。</strong>Acme, <strong>b</strong>。</p>")
+for wide in ["。", "、", "！", "？", "：", "，", "）", "」", "』", "】", "》"] {
+    same("*a{wide}*b", "<p><em>a{wide}</em>b</p>")
+    same("**a{wide}**b", "<p><strong>a{wide}</strong>b</p>")
+    same("***a{wide}***b", "<p><em><strong>a{wide}</strong></em>b</p>")
+    same("~~a{wide}~~b", "<p><del>a{wide}</del>b</p>")
+}
+for wide in ["（", "「", "『", "【", "《"] {
+    same("b*{wide}a*", "<p>b<em>{wide}a</em></p>")
+    same("b**{wide}a**", "<p>b<strong>{wide}a</strong></p>")
+    same("b***{wide}a***", "<p>b<em><strong>{wide}a</strong></em></p>")
+    same("b~~{wide}a~~", "<p>b<del>{wide}a</del></p>")
+}
+same("Acme**「a」**Acme", "<p>Acme<strong>「a」</strong>Acme</p>")
+// Western punctuation keeps the rule of CommonMark, and `_` in a word is text.
+for source in ["**a.**b", "b**(a)**", "**a”**b", "**a…**b", "a_。_b", "b_「a」_"] {
+    same(source, "<p>{source}</p>")
+}
 same("2 \\* 3 \\* 4 \\_a\\_ \\[b](/c) \\a \\\\", "<p>2 * 3 * 4 _a_ [b](/c) \\a \\</p>")
 for mark in ["\\*", "*a", "\\[", "~", "!["] { same(mark, "<p>" + mark->replace("\\", "") + "</p>") }
 same("``a `b` c`` `` ` `` `d\ne` `f\\` ``g`", "<p><code>a `b` c</code> <code>`</code> <code>d e</code> <code>f\\</code> ``g`</p>")

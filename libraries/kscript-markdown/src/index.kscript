@@ -419,10 +419,12 @@ fn run(at: int, mark: string, count: int, before: string, after: string): Run {
     let tail = after == "" or after->isBlank()
     let headed = head or symbols()->contains(before)
     let tailed = tail or symbols()->contains(after)
-    // Chinese, Japanese and Korean have no spaces around a mark, so their
-    // letters count as punctuation here: `**「a」**は`.
-    let left = not tail and (not tailed or headed or eastern(before))
-    let right = not head and (not headed or tailed or eastern(after))
+    // Chinese, Japanese and Korean have no spaces around a mark. So their
+    // letters count as punctuation beside one, as in `**「a」**は`, and their own
+    // punctuation never stops one, as in `**価。**Acme`.
+    let wide = '。、・「」『』《》【】（）：；，．！？'
+    let left = not tail and (not tailed or wide->contains(after) or headed or eastern(before))
+    let right = not head and (not headed or wide->contains(before) or tailed or eastern(after))
     if mark != "_" => return Run(at: at, mark: mark, count: count, opens: left, closes: right)
     // An underscore inside a word, as in `snake_case`, is text.
     return Run(at: at, mark: mark, count: count, opens: left and (headed or not right), closes: right and (tailed or not left))

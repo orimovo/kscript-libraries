@@ -154,7 +154,7 @@ Items, quotes and lists hold blocks of any kind, each indented as far as the tex
 | HTML and entities such as `&copy;` | Shown as typed. Everything is escaped once. `keepHtml` keeps HTML, `extras` reads entities |
 | Footnotes | Shown as typed, read with [`extras`](#extras) |
 | Link with an address outside the rules below | Shown as typed |
-| Emphasis beside Chinese, Japanese or Korean text | Needs no space around it |
+| Emphasis beside Chinese, Japanese or Korean text | Needs no space around it, also where the marked words start or end with `。`, `、`, `「」` or another such mark |
 | `kscript` code | Selected words sit in `span.keyword`, also in quoted text |
 | Lists and quotes inside each other | Up to seven lists or 13 quotes deep. What is deeper is text |
 | Marks and links inside each other | Up to twelve deep. Deeper ones show their text only |
