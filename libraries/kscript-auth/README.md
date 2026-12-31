@@ -92,7 +92,7 @@ The parser accepts the case-insensitive scheme `Bearer`, one space and exactly 6
 
 ### The address of the site
 
-Browser accounts need the public address, so that a visitor cannot choose whose cookies count. Put it in the root `kscript.json` and run `kscript lock`.
+Browser accounts need the public address, so that a visitor cannot choose whose cookies count. Put it in the root `kscript.json`, then run `kscript lib get` and `kscript lock`, in that order: the lock refuses a changed manifest until then.
 
 ```json
 {
