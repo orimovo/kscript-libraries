@@ -390,7 +390,7 @@ class Native(unittest.TestCase):
         self.assertIn("save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}", cache)
         for option in ("--check-only", "--lint-only", "--prepare"):
             self.assertLess(worker.index(option), worker.index("wait-artifacts@"))
-        self.assertLess(worker.index("actions/download-artifact@"), worker.index("--test-only"))
+        self.assertLess(worker.index("actions/download-artifact"), worker.index("--test-only"))
 
     def test_native_release_target_cache_is_separate_from_pr_transfers(self):
         desktop = matrix("desktop")
@@ -414,8 +414,8 @@ class Native(unittest.TestCase):
         self.assertLess(worker.index("tools/compilers.py checkout"), worker.index("tools/pr_host.py install"))
         self.assertLess(worker.index("tools/pr_host.py install"), worker.index("--build-only"))
         self.assertLess(worker.index("--build-only"), worker.index("wait-artifacts@"))
-        self.assertLess(worker.index("wait-artifacts@"), worker.index("actions/download-artifact@"))
-        self.assertLess(worker.index("actions/download-artifact@"), worker.index("tools/test_windows.sh \"$PLATFORM\" --prebuilt"))
+        self.assertLess(worker.index("wait-artifacts@"), worker.index("actions/download-artifact"))
+        self.assertLess(worker.index("actions/download-artifact"), worker.index("tools/test_windows.sh \"$PLATFORM\" --prebuilt"))
         companions = matrix("companions")
         self.assertNotIn("&& 'build'", companions)
         self.assertIn("MATCHED_KEY:", companions)

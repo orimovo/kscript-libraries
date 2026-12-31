@@ -1094,11 +1094,29 @@ class Released(unittest.TestCase):
         self.assertNotIn("kscript_socket_test_clock", nightly)
         self.assertNotIn("continue-on-error", nightly)
 
+    def test_a_download_right_after_a_wait_is_tried_twice(self):
+        # GitHub can list an artifact a moment before the download service has it.
+        action = (ROOT / ".github/actions/download-artifact/action.yml").read_text()
+        first, again = action.split("    - if: steps.first.outcome == 'failure'\n      shell: bash\n")
+        self.assertIn("continue-on-error: true", first)
+        self.assertIn("digest-mismatch:\n    description: As for actions/download-artifact. A wrong digest stays an error\n    default: error", first)
+        self.assertIn("run: sleep 10", again)
+        self.assertEqual(action.count("uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333"), 2)
+        # The second failure is the job's.
+        self.assertEqual(action.count("continue-on-error"), 1)
+        for path in (ROOT / ".github/workflows").glob("*.yml"):
+            for job in re.split(r"(?m)^  (?=[a-z0-9-]+:\n)", path.read_text()):
+                if "scurry/wait-artifacts@" in job:
+                    waiting = job.split("scurry/wait-artifacts@", 1)[1]
+                    self.assertNotIn("uses: actions/download-artifact@", waiting, path.name)
+        # Publishing waits for its jobs, not for a list, and is left as it was.
+        self.assertNotIn("./.github/actions/download-artifact", self.jobs["publish"])
+
     def test_catalogue_waits_for_all_builds_without_serializing_on_tests(self):
         self.assertEqual(self.needs("programs"), {"catalog", "companion-linux-build", "desktop-intel-window"})
         self.assertLessEqual({"programs", "companions", "desktop"}, self.needs("tag"))
         job = self.jobs["programs"]
-        self.assertLess(job.index("wait-artifacts@"), job.index("download-artifact@"))
+        self.assertLess(job.index("wait-artifacts@"), job.index("actions/download-artifact"))
         for name in ("companions", "desktop"):
             rows = re.findall(r"os: ([^,]+), platform: ([^, ]+)(?:, task: build)? }", matrix(name))
             self.assertEqual(len(rows), 5)

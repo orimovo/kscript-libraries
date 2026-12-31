@@ -56,15 +56,15 @@ jobs:
             companion-linux-build
             host
             catalog
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      - uses: ./.github/actions/download-artifact
         with:
           name: native-linux-x64
           path: target/native
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      - uses: ./.github/actions/download-artifact
         with:
           name: host-linux-x64-${{ inputs.host_sha }}
           path: toolchain/target/release
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      - uses: ./.github/actions/download-artifact
         with:
           name: library-catalog
           path: target/catalog
