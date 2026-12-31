@@ -95,6 +95,11 @@ echo server.deploy("shop", tied)->toJson()
     assert all(line.split()[1] == BASE for line in worker if line.startswith("FROM "))
     assert any(line.startswith("ADD --checksum=sha256:" + HEX["c"]) for line in worker)
     assert 'COPY ["site","."]' in worker and worker[-2] == "USER 65532:65532"
+    # `kscript build` downloads the libraries that the project does not keep, with curl.
+    start = worker.index(f"FROM {BASE} AS build")
+    stage = worker[start + 1:next(i for i in range(start + 1, len(worker)) if worker[i].startswith("FROM "))]
+    installed, = (line.split() for line in stage if "apt-get install" in line)
+    assert "curl" in installed and "ca-certificates" in installed, installed
     # The program may read what the server gives it, and the image holds no file with settings.
     assert worker[-1] == ('CMD ["/app/worker","--serve","--listen-public","0.0.0.0:8080",'
                           '"--read-env","APP_KEY","--read-env","DATABASE_URL"]')
