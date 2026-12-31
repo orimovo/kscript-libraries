@@ -723,7 +723,7 @@ fn dockerfile(build: Build, spec: Container, reads: list<string>, develop: bool 
     if compiled and compiler != null {
         let cpu = build.platform == "linux/amd64" ? "x64" : "arm64"
         let archive = "https://github.com/orimovo/kscript-lang/releases/download/v" + compiler.version + "/kscript-linux-" + cpu + "-dev.zip"
-        lines = joined(lines, ["FROM " + build.base + " AS build", "USER 0:0", install + "ca-certificates unzip" + clean])
+        lines = joined(lines, ["FROM " + build.base + " AS build", "USER 0:0", install + "ca-certificates curl unzip" + clean])
         lines = lines->push("ADD --checksum=sha256:" + compiler.sha256 + " " + archive + " /tmp/kscript.zip")
         lines = lines->push('RUN ["unzip", "-q", "/tmp/kscript.zip", "kscript", "-d", "/opt/kscript"]', "WORKDIR /src")
     }
