@@ -279,9 +279,23 @@ fn one_of_many_gets_a_lock_or_adds_a_value() {
     each(|lab| {
         let holders = AtomicUsize::new(0);
         let open = || lab.shared(none());
+        let started = Instant::now();
         lab::race(open, |s, _| {
             for _ in 0..5 {
-                let lease = ask(s, "shared.lock counter 5000 2000").unwrap();
+                // Waiting polls and is not first come, first served, so a
+                // caller can be passed over for the whole of its wait. It is
+                // told busy then and not before, and asks again.
+                let lease = loop {
+                    let asked = Instant::now();
+                    match ask(s, "shared.lock counter 5000 2000") {
+                        Ok(lease) => break lease,
+                        Err(error) => {
+                            assert_eq!(error, "busy");
+                            assert!(asked.elapsed() >= Duration::from_secs(2));
+                        }
+                    }
+                    assert!(started.elapsed() < Duration::from_secs(60), "no turn");
+                };
                 assert_eq!(holders.fetch_add(1, Ordering::SeqCst), 0);
                 let count = ask(s, "shared.get count").unwrap();
                 let count = count.first().map_or(0, |n| n.parse::<i32>().unwrap()) + 1;
