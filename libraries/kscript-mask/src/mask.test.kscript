@@ -215,6 +215,8 @@ fn testShapes() {
     assert(count("####\n#..#\n####", mask.rectangle(4, 3)) == 1)
     assert(count("###\n#.#\n#.#\n###", mask.rectangle(4, 3)) == 1)
     assert(count("..#..\n.#.#.\n#...#\n.#.#.\n..#..", mask.diamond(2)) == 1)
+    assert(count(".#.\n#.#\n.#.", mask.circle(1)) == 1)
+    assert(count("#.#\n...\n#.#", mask.circle(1)) == 0)
     assert(count(".###.\n#...#\n#...#\n#...#\n.###.", mask.circle(2)) == 1)
     assert(count(".#.\n###\n.#.", mask.circle(2)) == 0)
     assert(refused(fn() => mask.line(0)))

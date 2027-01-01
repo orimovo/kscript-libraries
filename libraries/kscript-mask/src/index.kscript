@@ -465,11 +465,12 @@ export fn square(side: int, filled: bool = false): Mask => drawing("Square", sid
 /// A square standing on a corner, `radius` cells from its middle to each corner, up to 7.
 export fn diamond(radius: int): Mask => drawing("Diamond", radius * 2 + 1, radius * 2 + 1, fn(x, y) => (x - radius)->abs() + (y - radius)->abs() == radius)
 
-/// A ring of cells `radius` from its middle, up to 7.
+/// A ring of cells `radius` from its middle, up to 7. A radius of 1 is the four cells
+/// beside the middle: a corner is farther than that.
 export fn circle(radius: int): Mask => drawing("Circle", radius * 2 + 1, radius * 2 + 1, fn(x, y) => ring((x - radius) * (x - radius) + (y - radius) * (y - radius), radius))
 
 // Whether a distance, given as its square, rounds to the radius.
-fn ring(square: int, radius: int): bool => 4 * square >= (2 * radius - 1) * (2 * radius - 1) and 4 * square < (2 * radius + 1) * (2 * radius + 1)
+fn ring(square: int, radius: int): bool => radius == 1 ? square == 1 : 4 * square >= (2 * radius - 1) * (2 * radius - 1) and 4 * square < (2 * radius + 1) * (2 * radius + 1)
 
 /// The grid of a list of points such as `{{column: 2, row: 0}}`, with "#" at each point and " " elsewhere, for `find`.
 export fn plot(points: list): list {
