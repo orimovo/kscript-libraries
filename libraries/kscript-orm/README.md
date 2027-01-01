@@ -2,6 +2,8 @@
 
 Describe a table once as a model. Then save, find, filter and join its rows. The compiler checks every field, value and condition.
 
+A field that a visitor must not choose, such as `admin` or `role`, is `private` or `private set`.
+
 ```kscript
 import "kscript/orm" as orm
 import "kscript/database" as database
@@ -40,8 +42,6 @@ Follow the [SQL setup](../kscript-sql/README.md) first, and give the program ser
 | `password: hidden string(hashed)` | [Kept as a hash](#hashed-fields), never as the text |
 | `author_id: Author.Id` | The ID of an author. The table gets a foreign key |
 | `rule starts < ends` | Checked before anything is saved |
-
-A field that a visitor must not choose is `private`.
 
 ### Email columns
 
