@@ -434,7 +434,7 @@ export fn close(live: Live?): map {
 view Hidden(fields: map) {
     ```html
 <k:for name in fields->keys()><input type="hidden" name="{name}" value="{fields[name]}"></k:for>
-    ```
+```
 }
 
 @internal
@@ -515,7 +515,7 @@ export fn content(live: Live?, call: string, name: string, value: any): string {
 view Problem(id: string, message: string) {
     ```html
 <span id="{id}" data-error role="status" aria-live="polite">{message}</span>
-    ```
+```
 }
 
 /// `\{error(title)\}`: what is wrong with this input. It is always there, so a
@@ -743,7 +743,7 @@ export fn refused(live: Live, err: map) {
 view Frame(live: Live, action: string, names: string, content: view.Html, outer: bool, now: bool, script: string) {
     ```html
 <section id="live-{live.id}" data-live="{live.id}"><form id="live-{live.id}-f" method="post" action="{action}" hidden><button name="_call" value=""></button><input type="hidden" name="_seal" value="{sealed(live.id)}"><k:for name in live.around->keys()><input type="hidden" name="{name}" value="{live.around[name]}"></k:for><input type="hidden" name="_set" value="{names}"></form>{content}<k:if outer><p hidden data-show="failed" data-own role="alert">Something went wrong, so this may not have happened. Load the page again to see.</p></k:if><k:if (outer or now)><p hidden={not now} data-show="changed" data-own role="alert">This did not happen: something here has changed, or you may not do it. Look again and repeat it if you still want to.</p></k:if></section><k:if (script != "")><script type="module" src="/_live/{script}"></script></k:if>
-    ```
+```
 }
 
 /// The component in the page, inside the element that the browser client keeps
@@ -784,7 +784,7 @@ export fn ended(live: Live) {
 view Later(live: Live, words: string, action: string) {
     ```html
 <form method="post" action="{action}" data-live-form="show">{hidden(live, "show")}<button data-on="visible - show">{words}</button></form>
-    ```
+```
 }
 
 /// `Sales(year: 2026, later: "Loading sales")`: whether the part is drawn now.
@@ -872,19 +872,19 @@ export fn download(name: string, data: bytes) {
 view Gone(address: string) {
     ```html
 <a hidden data-go href="{address}"></a>
-    ```
+```
 }
 
 view Given(name: string, data: string) {
     ```html
 <a hidden data-go data-name="{name}" data-file="{data}"></a>
-    ```
+```
 }
 
 view Links(script: string) {
     ```html
 <span hidden data-links></span><k:if (script != "")><script type="module" src="/_live/{script}"></script></k:if>
-    ```
+```
 }
 
 /// Follows the links of this site without a full load: write it once, in the
