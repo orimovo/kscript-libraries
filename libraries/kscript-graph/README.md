@@ -204,6 +204,15 @@ A group of nodes comes once. The graph may have more edges than the pattern. `li
 
 `svg(g)` draws the graph as SVG text in the colour of the text around it. Names are escaped. On a page write `view.unsafeRaw(graph.svg(g))`, and for a file `io.writeText("plan.svg", graph.svg(g))`. Pass `at: graph.layout(g)` to place the nodes yourself.
 
+## JSON
+
+```kscript
+let saved = roads->toJson()              // {"directed":false,"nodes":[..],"edges":[{"from":..,"to":..,"weight":..}]}
+let back = graph.fromJson(saved)
+```
+
+`toJson` writes every node and edge, and each node keeps its neighbours in the order it had them. `graph.fromJson` reads the text back as a graph of maps. For a graph of your own records, pass the parsed lists to `fromRecords`. A node or an edge that is wrong is a `GraphError` whose `line` counts it, from 1. Call `toJson` on the graph itself: a graph inside a map or a list is written without its edges. At most 10,000 edges are written.
+
 ## Errors
 
 Bad input and questions with no answer throw `graph.GraphError`.

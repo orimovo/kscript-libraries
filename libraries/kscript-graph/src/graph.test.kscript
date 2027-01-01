@@ -679,3 +679,32 @@ fn testAForLoopGoesOverTheNodes() {
     for node in graph.fromEdges([]) { assert(false) }
     assert(towns->contains("b") and not towns->contains("x"))
 }
+
+fn testAGraphWrittenAsJsonReadsBack() {
+    let two = graph.fromEdges([["b", "c", 44], ["a", "c", {weight: 19, toll: true}], ["a", "b"], ["c", "c"], ["d", "a", {km: 2}]])->add("e")
+    let back = graph.fromJson(two->toJson())
+    assert(back == two)
+    for node in two.nodes { assert(back->neighbours(node) == two->neighbours(node)) }
+    assert(back->toJson() == two->toJson())
+
+    let one = graph.fromEdges([["b", "a"], ["a", "b", 2]], directed: true)
+    assert(graph.fromJson(one->toJson()) == one)
+    let empty = graph.fromEdges([])
+    assert(empty->toJson() == '{"directed":false,"nodes":[],"edges":[]}')
+    assert(graph.fromJson(empty->toJson()) == empty)
+}
+
+fn wrongAt(text: string): int? {
+    let found = graph.fromJson(text) catch GraphError => return err.line ?? 0
+    return null
+}
+
+fn testTextThatIsNoGraphIsRefused() {
+    assert(wrongAt("nodes") == 0)
+    assert(wrongAt("[]") == 0)
+    assert(wrongAt('{"directed":false,"nodes":[]}') == 0)
+    assert(wrongAt('{"directed":false,"nodes":["a","a"],"edges":[]}') == 2)
+    assert(wrongAt('{"directed":false,"nodes":[null],"edges":[]}') == 1)
+    assert(wrongAt('{"directed":false,"nodes":["a"],"edges":[{"from":"a"}]}') == 1)
+    assert(wrongAt('{"directed":false,"nodes":["a"],"edges":[{"from":"a","to":"a"},{"from":"a","to":"z"}]}') == 2)
+}
