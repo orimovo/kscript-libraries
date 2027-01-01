@@ -41,6 +41,8 @@ Follow the [SQL setup](../kscript-sql/README.md) first, and give the program ser
 | `author_id: Author.Id` | The ID of an author. The table gets a foreign key |
 | `rule starts < ends` | Checked before anything is saved |
 
+⚠️ `hidden` keeps a value out of what is shown; `private` keeps data from setting it. A field that a visitor must not choose is `private`. From a KScript release later than 0.24.1, a value of another struct, a `map` or parsed data does not become a model with a `hidden` field: read the row, or write its fields, as in `Member->create(name: input.name, token: fresh)`.
+
 ### Email columns
 
 An address stays as it was typed, and every other letter case is the same address.
@@ -434,6 +436,13 @@ It prints `new post: dune-part-two` and `dune-part-two`.
 | `->paginate(20, page: text)` | `items`, `page`, `lastPage`, `total`, `from`, `to`, `hasMore`. Text that is no page number is page 1 |
 | `->orderBy(.price, desc)`, `->latest()`, `->oldest(.day)` | The order. A second `orderBy` sorts the rows the first left equal |
 | `->count()`, `->sum(.pages)`, `->average(.pages)`, `->min(.price)`, `->max(.price)` | One figure over the rows that match |
+
+⚠️ From a KScript release later than 0.24.1, a column is a field word, or a value of an `enum` whose members are fields of the model, never text. For a sort that a visitor chooses, declare the fields you allow:
+
+```kscript fragment
+enum BookSort { title, pages }
+fn shelf(by: BookSort): list<Book> => Book->orderBy(by)->rows(20)
+```
 
 ```kscript
 import "kscript/orm" as orm
