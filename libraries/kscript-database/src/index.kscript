@@ -192,7 +192,7 @@ fn inspected(list: list, on: string? = null): sql.Status {
         if at == i + 1 { continue }
         if at > i + 1 => throw stale(mine ? "{nameOf(files, i)} comes before {nameOf(files, at - 1)}, which ran already. Give its file a later number" : "A migration was put before one that ran already. Put it last")
         if i >= list.length => throw stale("The database ran {counted(now.ran.length)} and here are {list.length}. Get the ones that are missing")
-        throw stale("{mine ? nameOf(files, i) : "Migration {i + 1}"} is not the same as when it ran. Put its text back, and write the change as a new migration")
+        throw stale("{mine ? nameOf(files, i) : "Migration {i + 1}"} is not the same as when it ran. Put its text back, and write the change as a new migration. Did you change nothing? A newer KScript takes the indentation of a closing fence off a block: move that fence to the start of its line. In a file with Windows line ends, write the statement as one string with \\r\\n between its lines")
     }
     if now.state == "changed" => throw stale("Something else changed the tables since the last migration. Undo that change first")
     return now
