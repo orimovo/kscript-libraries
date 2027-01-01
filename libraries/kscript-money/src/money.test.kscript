@@ -62,6 +62,9 @@ fn testAllocate() {
     assert(GBP0.05->allocate([1, 1, 1]) == [GBP0.02, GBP0.02, GBP0.01])
     assert(GBP0.01->allocate([0, 1, 1]) == [GBP0, GBP0.01, GBP0])
     assert(GBP10->allocate([3]) == [GBP10])
+    // The penny left over goes to the share that was cut the most, not the first.
+    assert(pounds("JPY5")->allocate([1, 3, 0]) == [pounds("JPY1"), pounds("JPY4"), pounds("JPY0")])
+    assert(GBP1->allocate([1, 2]) == [GBP0.33, GBP0.67])
     assert(pounds("JPY100")->allocate([1, 1, 1]) == [pounds("JPY34"), pounds("JPY33"), pounds("JPY33")])
     // Below zero the odd penny goes to the same end as with `split`.
     let owed = pounds("GBP-1")->allocate([1, 1, 1])
