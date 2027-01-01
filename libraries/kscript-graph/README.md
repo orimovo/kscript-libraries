@@ -40,6 +40,8 @@ Add it with `kscript lib add kscript/graph`. For a local copy, put this director
 
 Every call also works as a method: `g->path("London", "Bath")`.
 
+`for node in g` goes over the nodes in the order they were added, and `g->contains(node)` asks whether the graph has one.
+
 ## Graph blocks
 
 Each line is a node or an edge. A block uses `--` for two-way edges or `->` for one-way edges, not both.

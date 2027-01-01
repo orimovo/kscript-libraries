@@ -670,3 +670,12 @@ fn testFindsPatterns() {
     assert(graph.matches(hub, pair, limit: 5).length == 5)
 }
 
+
+fn testAForLoopGoesOverTheNodes() {
+    let towns = graph.fromEdges([["a", "b"], ["b", "c"]])
+    var seen = []
+    for node in towns { seen = seen->push(node) }
+    assert(seen == ["a", "b", "c"])
+    for node in graph.fromEdges([]) { assert(false) }
+    assert(towns->contains("b") and not towns->contains("x"))
+}

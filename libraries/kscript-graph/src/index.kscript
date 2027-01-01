@@ -20,7 +20,19 @@ export struct Graph<Node, Edge> {
     nodes: private set list<Node>
     /// How the nodes are joined, kept for this library. Read edges with `edges`, `edge` and `neighbours`.
     index: private set map
+
+    /// Whether this is a node of the graph.
+    fn contains(node: any): bool => node in this.nodes
+
+    /// All nodes at once, for `for` and `in`.
+    fn part(): Nodes<Node, Edge>? {
+        if this.nodes.length == 0 => return null
+        return Nodes(items: this.nodes, rest: empty(this.nodes, [], this.directed, this.index.plain))
+    }
 }
+
+/// The nodes of a graph, and a graph without any after them, which ends a loop.
+export struct Nodes<Node, Edge> { items: list<Node>, rest: Graph<Node, Edge> }
 
 /// A route: the nodes from first to last, the edges between them, how many edges there are and what they cost.
 export struct Route<Node, Edge> { nodes: list<Node>, edges: list<Edge>, steps: int, cost: int|float }
