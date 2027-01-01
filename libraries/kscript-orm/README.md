@@ -41,7 +41,7 @@ Follow the [SQL setup](../kscript-sql/README.md) first, and give the program ser
 | `author_id: Author.Id` | The ID of an author. The table gets a foreign key |
 | `rule starts < ends` | Checked before anything is saved |
 
-⚠️ `hidden` keeps a value out of what is shown; `private` keeps data from setting it. A field that a visitor must not choose is `private`. From a KScript release later than 0.24.1, a value of another struct, a `map` or parsed data does not become a model with a `hidden` field: read the row, or write its fields, as in `Member->create(name: input.name, token: fresh)`.
+`hidden` keeps a value out of what is shown; `private` keeps data from setting it. A field that a visitor must not choose is `private`. A value of another struct, a `map` or parsed data does not become a model with a `hidden` field: read the row, or write its fields, as in `Member->create(name: input.name, token: fresh)`.
 
 ### Email columns
 
@@ -437,7 +437,7 @@ It prints `new post: dune-part-two` and `dune-part-two`.
 | `->orderBy(.price, desc)`, `->latest()`, `->oldest(.day)` | The order. A second `orderBy` sorts the rows the first left equal |
 | `->count()`, `->sum(.pages)`, `->average(.pages)`, `->min(.price)`, `->max(.price)` | One figure over the rows that match |
 
-⚠️ From a KScript release later than 0.24.1, a column is a field word, or a value of an `enum` whose members are fields of the model, never text. For a sort that a visitor chooses, declare the fields you allow:
+A column is a field word, or a value of an `enum` whose members are fields of the model, never text. For a sort that a visitor chooses, declare the fields you allow:
 
 ```kscript fragment
 enum BookSort { title, pages }
