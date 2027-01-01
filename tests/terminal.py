@@ -109,6 +109,22 @@ ANSWERS = [
 ]
 
 
+def piped(kscript):
+    """What a pipe gets of a progress bar and of clear."""
+    source = (
+        'terminal.clear()\n'
+        'for done in 0..=3 { terminal.progress(done: done, total: 3, label: "Importing") }\n'
+        'terminal.progress(done: 2, total: 2)\n'
+    )
+    with tempfile.TemporaryDirectory() as folder:
+        app = Path(folder)
+        project(app, source)
+        for command in commands(kscript, app):
+            done = subprocess.run(command, cwd=app, capture_output=True, text=True, timeout=30)
+            assert done.returncode == 0, done
+            assert done.stdout == "Importing (3) DONE\n(2) DONE\n", done
+
+
 def answers(kscript):
     rows = "\n".join(
         f'    if number == {index} {{ return {{answer: terminal.{call}}} }}' for index, (call, _, _) in enumerate(ANSWERS)
@@ -287,6 +303,7 @@ def main():
         output, code = run(kscript, source + "\n")
         assert output is None and code in ("KS_PRIVATE", "KS_TYPE", "KS_FIELD"), (source, output, code)
     answers(kscript)
+    piped(kscript)
     packages(kscript)
     paths(kscript)
     altered(kscript)

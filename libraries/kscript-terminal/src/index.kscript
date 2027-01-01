@@ -119,12 +119,17 @@ export fn width(): int => screen().width ?? 80
 
 /// Shows how far a job is. Start with `done: 0`, then call it again as the job
 /// goes on: a terminal draws the same line again, so print nothing in between.
-/// A file or a pipe gets one line, when `done` reaches `total`.
+/// A file or a pipe gets one line, `label (total) DONE`, when `done` reaches
+/// `total`.
 export fn progress(done: int, total: int, label: string = "") {
     let to = screen()
     let all = total->max(1)
     let shown = done->max(0)->min(all)
-    if not to.output and shown < all => return
+    if not to.output {
+        let name = clean(label)->replace("\n", " ")
+        if shown >= all => echo name == "" ? "({total}) DONE" : "{name} ({total}) DONE"
+        return
+    }
     // A huge total is counted in larger steps, so that the sums below fit.
     let step = all->divFloor(1000000)->max(1)
     let part = shown->divFloor(step)
@@ -133,8 +138,14 @@ export fn progress(done: int, total: int, label: string = "") {
     let percent = (part * 100)->divFloor(whole)
     var line = "[" + "#"->repeat(filled) + "-"->repeat(20 - filled) + "] {percent}%"
     if label != "" { line = line + " " + clean(label)->replace("\n", " ") }
-    let back = to.output and done > 0 ? "\u{1b}[1A\u{1b}[2K" : ""
+    let back = done > 0 ? "\u{1b}[1A\u{1b}[2K" : ""
     echo back + line->slice(0, (to.width ?? 80) - 1)
+}
+
+/// Empties the terminal and puts the cursor at its top, so that the next lines
+/// draw a new picture in the same place. A file or a pipe gets nothing.
+export fn clear() {
+    if screen().output => echo "\u{1b}[2J\u{1b}[H"
 }
 
 /// There is no answer: what the script reads has ended, or 100 answers in a
