@@ -10,7 +10,7 @@ view Site(title: string, content: view.Html) {
 <head><meta charset="utf-8"><title>{title}</title></head>
 <body><main>{content}</main></body>
 </html>
-    ```
+```
 }
 
 export view IssuePage(record: store.Record, csrf: string, message: string = "") {
@@ -30,7 +30,7 @@ export view IssuePage(record: store.Record, csrf: string, message: string = "") 
 <k:else />
 <p role="status">Open</p>
 </k:if>
-    ```
+```
 }
 
 // The page passes in the record, read again for every drawing, and who asks.
@@ -62,14 +62,14 @@ component IssueCard {
 <p role="status">Open</p>
 </k:if>
 </article>
-    ```
+```
 }
 
 export view CardPage(record: store.Record, subject: string) {
     ```html
 <k:layout Site(title: record.issue.title) />
 {IssueCard(record: record, subject: subject)}
-    ```
+```
 }
 
 export view SignIn(csrf: string) {
@@ -81,7 +81,7 @@ export view SignIn(csrf: string) {
   <label>Password <input type="password" name="password" autocomplete="current-password" required></label>
   <button type="submit">Sign in</button>
 </form>
-    ```
+```
 }
 
 export view SignedIn(csrf: string) {
@@ -92,5 +92,5 @@ export view SignedIn(csrf: string) {
   <input type="hidden" name="csrf" value="{csrf}">
   <button type="submit">Sign out</button>
 </form>
-    ```
+```
 }

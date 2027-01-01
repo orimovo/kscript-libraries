@@ -20,7 +20,7 @@ export component RecipeCard {
         <ol><k:for step in steps><li>{step}</li></k:for></ol>
     </k:if>
 </article>
-    ```
+```
 
     look ui => ui.column(gap: 6, children: [
         [ui.text(title, bold), ui.text("Serves {servings}"), ui.button("Method", method)],
