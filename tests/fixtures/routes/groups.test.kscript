@@ -43,6 +43,21 @@ fn posted(path: string): routes.Scope {
 }
 assert(posted("").selected and posted("/").selected)
 
+// A probe for a path that no route serves walks the whole table, so it finds a bad
+// path late in it, and the failure names that path.
+fn probe() {
+    let sent = {status: 200, method: "GET", path: "/no-such-page", query: "", headers: {}, body: ""}
+    routes(request: sent) {
+        get("/ok", ready)
+        group("/admin") {
+            get("users", unexpected)
+        }
+    }
+}
+var named = ""
+try { probe() } catch err { named = err.message }
+assert(named->endsWith(": users"))
+
 let middleware = gate {
     use(gate.available(true))
     use(gate.throttle(true))

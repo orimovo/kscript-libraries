@@ -57,11 +57,11 @@ fn refused(request: http.Request): http.Request {
 // `""` is the path of the group itself, as `"/"` is.
 fn join(prefix: string, path: string): string {
     if path == "" => return prefix
-    if not path->startsWith("/") or path->contains("?") or path->contains("#") => throw RouteContract "Expected an absolute route path without query or fragment"
+    if not path->startsWith("/") or path->contains("?") or path->contains("#") => throw RouteContract "Expected an absolute route path without query or fragment: {path}"
     // Patterns are written decoded: `url` does the encoding.
-    if path->contains("%") => throw RouteContract "Expected a route path without percent escapes"
+    if path->contains("%") => throw RouteContract "Expected a route path without percent escapes: {path}"
     // A request with an empty segment is 400, so such a route could never match.
-    if path != "/" and (path->endsWith("/") or path->contains("//")) => throw RouteContract "Expected a route path without empty segments"
+    if path != "/" and (path->endsWith("/") or path->contains("//")) => throw RouteContract "Expected a route path without empty segments: {path}"
     return prefix == "/" ? path : (path == "/" ? prefix : prefix + path)
 }
 
