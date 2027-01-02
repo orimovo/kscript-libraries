@@ -161,6 +161,24 @@ fn testTrimsAnEndCapitalizesAndClamps() {
     assert(5->clamp(1, 3) == 3 and 0->clamp(1, 3) == 1)
 }
 
+fn testReadsThePartsOfAFilePath() {
+    let report: filePath = "./reports/may/summary.final.pdf"
+    assert(report->folder() == "./reports/may")
+    assert(report->segments() == [".", "reports", "may", "summary.final.pdf"])
+    let windows: filePath = "C:\\Reports\\May 2026.pdf"
+    assert(windows->folder() == "C:/Reports" and windows->segments() == ["C:", "Reports", "May 2026.pdf"])
+    let name: filePath = "a.txt"
+    let root: filePath = "/a.txt"
+    assert(name->folder() == null and root->folder() == "")
+    assert(root->segments() == ["", "a.txt"])
+    let closed: filePath = "a/b/"
+    assert(closed->folder() == "a" and closed->segments() == ["a", "b"])
+    let doubled: filePath = "a//b"
+    assert(doubled->segments() == ["a", "", "b"] and doubled->folder() == "a/")
+    let top: filePath = "/"
+    assert(top->segments() == [""] and top->folder() == null)
+}
+
 fn testNullKeysNonBreakingSpaceAndABackwardRange() {
     let rows: list<any> = [null, "a", null]
     assert(rows->countBy(fn(x) => x) == {"null": 2, a: 1})
