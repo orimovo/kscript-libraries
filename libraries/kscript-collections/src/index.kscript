@@ -520,3 +520,16 @@ export fn clamp(self: int, low: int, high: int): int {
     if low > high => throw CollectionError "clamp needs low at or below high"
     return self < low ? low : self > high ? high : self
 }
+
+/// The names of a file path, split at `/` and `\`: `./reports/may.pdf` has `.`, `reports` and `may.pdf`. A closing `/` adds no name.
+export fn segments(self: filePath): list<string> {
+    var parts = "{self}"->replace("\\", "/")->split("/")
+    while parts.length > 1 and parts[parts.length - 1] == "" => parts = parts->take(parts.length - 1)
+    return parts
+}
+
+/// The path of the folder it is in, with `/` between the names: `./reports` for `./reports/may.pdf`. Null for a name alone.
+export fn folder(self: filePath): string? {
+    let parts = self->segments()
+    return parts.length <= 1 ? null : parts->take(parts.length - 1)->join("/")
+}
