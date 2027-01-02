@@ -66,7 +66,7 @@ echo id->compare(math.big(5))           // 1
 
 ⚠️ The limit of 1,000 characters counts the minus, and in `math.big` leading zeros too. It holds for numbers from outside, so one request cannot keep a server busy with a huge number.
 
-A field may be a `math.Big`. ⚠️ In JSON it is the digits as text, `"12345678901234567890"`, and a text or a whole number is read back. Other text there fails as `Type`. The older form `{"digits": "…"}` is still read. A bare JSON number past `int` does not load yet: send such an id as text.
+A field may be a `math.Big`. ⚠️ In JSON it is the digits as text, `"12345678901234567890"`, and a text or a whole number is read back. Anything else there fails as `Type`. ⚠️ The older form `{"digits": "…"}` is no longer read: change a stored one to its digits. A bare JSON number past `int` does not load yet: send such an id as text.
 
 ```kscript
 import "kscript/math" as math
