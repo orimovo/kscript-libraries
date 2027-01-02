@@ -166,7 +166,6 @@ fn expectedType(raw: map): string {
 fn sentence(code: string, expected: string, fields: list<string>): string {
     if code == "KS_FIELD" => return "Fill in this field."
     if code == "unknown" => return "There is no such field."
-    if code == "KS_PRIVATE" => return "This field cannot be set."
     if fields.length > 0 => return "Check these fields together: {fields->join(", ")}."
     // The `ask` lines of a form, and what a database refused for its field.
     if code in ["free", "unique"] => return "This value is already taken."
@@ -200,8 +199,10 @@ fn given(raw: map): string {
 fn toProblem(raw: map): Problem {
     let path = declared(raw->get("path", ""))
     let code = declared(raw->get("code", ""))
-    // The type of a private field is as private as the field.
-    let expected = code == "KS_PRIVATE" ? "" : expectedType(raw)
+    // A reply does not say that a private field is there: it reads as a key that nothing knows.
+    // The caught error keeps its code, for a log.
+    if code == "KS_PRIVATE" => return {path: path, expected: "", message: sentence("unknown", "", []), code: "KS_FIELD"}
+    let expected = expectedType(raw)
     let named: list = raw->get("fields", []) catch => []
     let fields: list<string> = named->map(fn(name) => declared(name))->filter(fn(name) => name != "")->take(64)
     let words = given(raw)
@@ -239,6 +240,9 @@ export fn problems(err: map): list<Problem> => failures(err)->map(fn(raw) => toP
     assert(body.problems->map(.path) == ["title"])
     // Anything that is not a declared name is dropped.
     assert((web.invalidInput({path: "a b", expected: "Title"})->parseJson()).path == "")
+    // A private field is answered as an unknown key is.
+    let private = web.invalidInput({path: "role", code: "KS_PRIVATE", expected: "string"})
+    assert(private == web.invalidInput({path: "role", code: "KS_FIELD", expected: ""}))
 }
 export fn invalidInput(err: map): string => refusal(problems(err))
 

@@ -70,7 +70,7 @@ The reply lists every problem, up to 64, and opens with the first one. It names 
 | Part | Meaning |
 | --- | --- |
 | `path` | The field, such as `lines[2].sku`. Empty for the data as a whole |
-| `expected` | The declared type. Empty for a private field and for a query value |
+| `expected` | The declared type. Empty for an unknown key, which a private field is answered as, and for a query value |
 | `message` | For a person. The words may change between versions, so test `path` and `expected` |
 | `fields` | Only for a rule that compares fields, such as `["from", "to"]` |
 
