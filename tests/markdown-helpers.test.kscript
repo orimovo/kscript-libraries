@@ -22,6 +22,9 @@ fn marked(code: string, language: string): string => markdown.highlight(code, la
 let script = marked("let n = 12.5 // 3 \"x\"\necho \"# not\" + x2", "kscript")
 assert(script->startsWith("<pre><code class=\"language-kscript\">"))
 assert(script->contains("<span class=\"keyword\">let</span>"))
+// A language name is read in any case.
+assert(marked("let n = 1", "KScript") == marked("let n = 1", "kscript"))
+assert(marked("SELECT 1", "Sql")->contains("<span class=\"keyword\">SELECT</span>"))
 assert(script->contains("<span class=\"number\">12.5</span>"))
 assert(script->contains("<span class=\"comment\">// 3 &quot;x&quot;</span>"))
 assert(script->contains("<span class=\"keyword\">echo</span> <span class=\"string\">&quot;# not&quot;</span> + x2"))

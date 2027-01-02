@@ -326,3 +326,15 @@ try { let value = "| a |"->convert(from: markdown) } catch formats.FileFormat as
 assert(refused == "markdown")
 try { let text = formats.encode({a: 1}, to: latex) } catch Csv as err { refused = "no table" }
 assert(refused == "no table")
+
+fn saidFor(call: fn(): any): string {
+    let _ = call() catch FileFormat => return err.message
+    return ""
+}
+
+fn testOptionsForCsvAreRefusedElsewhere() {
+    assert(saidFor(fn() => "[1]"->convert(from: json, not header)) == "`header` is for csv, not json")
+    assert(saidFor(fn() => "a: 1"->convert(from: yaml, separator: semicolon)) == "`separator` is for csv, not yaml")
+    assert(saidFor(fn() => "[1]"->convert(from: json, numbers: ["a"])) == "`numbers` is for csv, not json")
+    assert("[1]"->convert(from: json, header) == [1])
+}

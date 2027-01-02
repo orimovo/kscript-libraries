@@ -162,7 +162,7 @@ echo paper->toText()
 
 `[@key]` or `[@a; @b]` cites, in Markdown with `sources:` and as `document.cite("key")` elsewhere. `->references()` writes the list of what is cited, numbered in the order of the text. `style: authorYear` writes `(Miller 2020)` and sorts the list by author, with `2020a` and `2020b` for one author and year. `title:` names its heading, and `""` leaves it out.
 
-A source is a `document.Source`, so it can be written by hand too. `bibtex` reads authors, title, year, journal or book, publisher, `url` and `doi`, and throws `DocumentError` with the line. A key has up to 64 letters, digits, `- _ . : / +`. One text takes 200,000 characters, one document 1,000 sources, one citation 20 keys and one entry 8,000 characters of authors. Page numbers in a citation are not read: `[@a, p. 3]` stays as typed. Only `http` and `https` addresses become links.
+A source is a `document.Source`, so it can be written by hand too. `bibtex` reads authors, title, year, journal or book, volume, number, pages, publisher, `url` and `doi`, with the TeX quotes ``like this'' as curly quotes; the list writes them as `Birds, 223(4):120–123`. It throws `DocumentError` with the line. A key has up to 64 letters, digits, `- _ . : / +`. One text takes 200,000 characters, one document 1,000 sources, one citation 20 keys and one entry 8,000 characters of authors. Page numbers in a citation are not read: `[@a, p. 3]` stays as typed. Only `http` and `https` addresses become links.
 
 ## LaTeX
 

@@ -33,7 +33,7 @@ Use `mask.define(kind, layout, symbols: ...)` to name a drawing or change its sy
 | --- | --- |
 | `{t: "taken", f: "free"}` | Match complete cell values. For example, `"tfft"` selects two free seats between taken seats in a list of words. |
 | `{"#": ["#", "."]}` | Accept any listed value independently at each occurrence. |
-| `{".": mask.any()}` | Ignore these cells. They can extend beyond the input edge and contribute no points. |
+| `{".": mask.any()}` | Ignore these cells. A symbol may not be `null`. They can extend beyond the input edge and contribute no points. |
 | `{x: mask.capture()}` | Bind the value as `.captures.x`. All occurrences of x must agree. Different capture symbols must hold distinct known values. |
 | `{x: mask.capture(["a", "b"])}` | Bind a value from a nonempty list of choices. |
 
@@ -74,7 +74,7 @@ echo mask.find(mask.plot(points), mask.diagonal(3), rotated).length   // 1
 | `diagonal(length)` | A slanting row. With `rotated` both ways |
 | `rectangle(width, height, filled)`, `square(side, filled)` | The edge, or all of it with `filled` |
 | `diamond(radius)` | A square on a corner |
-| `circle(radius)` | A ring of the cells that are `radius` from the middle |
+| `circle(radius)` | A ring of the cells that are `radius` from the middle. `circle(1)` is the four cells beside it |
 
 Cells of a shape are `#`, and cells beside it may hold anything. A shape is a drawing of at most 256 cells: a square has up to 16 a side, a diamond or circle a radius up to 7. `plot(points)` takes `{column, row}` from 0 and gives a grid of at most 40,000 cells.
 

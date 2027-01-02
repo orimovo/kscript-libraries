@@ -15,6 +15,7 @@
   "tests/failure_log.py": 158,
   "tests/file_answers.py": 6,
   "tests/file_uploads.py": 12,
+  "tests/cache_cost.py": 1,
   "tests/graph.py": 8,
   "tests/http_answers.py": 18,
   "tests/http_policy.py": 5,
