@@ -35,7 +35,6 @@ echo squares->take(3)                                 // [0, 4, 16]
 | string | `trimStart(letters)`, `trimEnd(letters)`, without `letters` the white space, and `capitalize()` |
 | string | `snakeCase()`, `kebabCase()`, `camelCase()`, `pascalCase()` |
 | int | `fromCodePoint()`, `bitAnd(other)`, `bitOr(other)`, `clamp(low, high)` |
-| float | `clampFloat(low, high)` |
 
 | Behaviour | Detail |
 | --- | --- |

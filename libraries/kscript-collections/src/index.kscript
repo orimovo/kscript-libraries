@@ -515,6 +515,3 @@ export fn capitalize(self: string): string => self == "" ? "" : self->slice(0, 1
 
 /// The number, or the end of the range that it passes.
 export fn clamp(self: int, low: int, high: int): int => self < low ? low : self > high ? high : self
-
-/// As `clamp`, for a float.
-export fn clampFloat(self: float, low: float, high: float): float => self < low ? low : self > high ? high : self

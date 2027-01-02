@@ -158,5 +158,5 @@ fn testTrimsAnEndCapitalizesAndClamps() {
     assert("..txt."->trimStart(".") == "txt." and "..txt."->trimEnd(".") == "..txt")
     assert(""->trimStart() == "" and "   "->trimEnd() == "")
     assert("ann lee"->capitalize() == "Ann lee" and ""->capitalize() == "")
-    assert(5->clamp(1, 3) == 3 and 0->clamp(1, 3) == 1 and 2.5->clampFloat(0.0, 1.0) == 1.0)
+    assert(5->clamp(1, 3) == 3 and 0->clamp(1, 3) == 1)
 }
