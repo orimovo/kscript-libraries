@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "name": "kscript/orm",
   "kind": "library",
-  "version": "0.1.0-rc.49",
+  "version": "0.1.0-rc.50",
   "exports": { ".": "src/index.kscript" },
   "parts": ["src/types.kscript"],
   "dependencies": { "kscript/service": { "shared": true }, "kscript/sql": { "shared": true } },

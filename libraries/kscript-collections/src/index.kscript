@@ -7,6 +7,31 @@ export fn reduce(self: list, combine: function, start: any): any {
     return total
 }
 
+/// `reduce`, with every running total: `[1, 2, 3]->scan(fn(total, n) => total + n)` is `[1, 3, 6]`. Without a start the first item is the first total.
+export fn scan(self: list, combine: function, start: any = null): list {
+    var out = []
+    var total = start
+    for item in self {
+        total = out.length == 0 and start == null ? item : combine(total, item)
+        out->push(total)
+    }
+    return out
+}
+
+/// Where `item` is in a list of lists, such as `text->grid()`: `{row, column}` of every cell equal to it, or for which it is true when it is a function, row by row.
+export fn positionsOf(self: list, item: any): list {
+    var out = []
+    let test = item->type() == "function" ? item : fn(cell) => cell == item
+    for row in 0..self.length {
+        let cells: any = self[row]
+        if cells->type() != "list" => throw CollectionError "positionsOf looks through a list of lists, such as text->grid(). For a plain list, use indexOf"
+        for column in 0..cells.length {
+            if test(cells[column]) => out->push({row: row, column: column})
+        }
+    }
+    return out
+}
+
 /// Maps each item to a list and joins the lists.
 export fn flatMap(self: list, map: function): list {
     var out = []

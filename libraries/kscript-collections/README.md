@@ -23,10 +23,11 @@ echo squares->take(3)                                 // [0, 4, 16]
 
 | On | Methods |
 | --- | --- |
-| list | `reduce(combine, start)`, `flatMap(map)`, `find(test)`, `any(test)`, `all(test)`, `sortWith(compare)` |
+| list | `reduce(combine, start)`, `flatMap(map)`, `find(test)`, `any(test)`, `all(test)`, `sortWith(compare)`, `scan(combine, start)`: `reduce` with every running total, and without `start` from the first item |
 | list | `combinations(size)`, `permutations()`, `percentile(percent)` |
 | list | `groupBy(key)`, `countBy(key)`, `toMap(key, value)`: a map, with each key as text |
 | list | `reject(test)`, `partition(test)`, `uniqueBy(key)`, `takeWhile(test)`, `skipWhile(test)` |
+| list of lists | `positionsOf(item)`: `{row, column}` of every cell equal to `item`, or for which `item`, a function, is true |
 | list | `indexed()`: `{index, item}` for each item, for a callback that needs the position |
 | map | `filterValues(test)`, `mapValues(change)`, `pick(keys)`, `omit(keys)` |
 | map | `deepMerge(more)` |
