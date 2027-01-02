@@ -31,7 +31,7 @@ echo squares->take(3)                                 // [0, 4, 16]
 | list | `differenceBy(other, key)`: the first item of each key that no item of `other` has |
 | list of lists | `positionsOf(item)`: `{row, column}` of every cell equal to `item`, or for which `item`, a function, is true |
 | list | `indexed()`: `{index, item}` for each item, for a callback that needs the position |
-| map | `filterValues(test)`, `mapValues(change)`, `pick(keys)`, `omit(keys)` |
+| map | `filterValues(test)`, `mapValues(change)`, `filterEntries(test)` and `mapEntries(change)` (the callback takes the name and the value), `pick(keys)`, `omit(keys)` |
 | map | `deepMerge(more)`, and `mergeWith(more, fn(mine, theirs, name))` for a name that both have |
 | string | `padStart(width, fill)`, `padEnd(width, fill)`, `stripPrefix(text)`, `stripSuffix(text)`, `urlEncode()` |
 | string | `graphemes()`: the characters as a reader sees them |
