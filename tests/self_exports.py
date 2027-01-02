@@ -179,6 +179,11 @@ ORM = {
     "bind": rows("shown(m.User->bind('1'))", "user hidden"),
     "rows": rows("each(m.User->rows(5))", "user hidden"),
     "paginate": rows("each(m.User->paginate().items)", "user hidden"),
+    # The cursor is data from a client, and only says where the page begins.
+    "cursorPaginate": [
+        *rows("each(m.User->cursorPaginate(5).items)", "user hidden"),
+        prints("echo each(m.User->cursorPaginate(5, cursor: 'no cursor').items)", "user hidden"),
+    ],
 }
 
 # G1: the value leaves the run, or is built again from what was stored or answered. A block with such
