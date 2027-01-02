@@ -202,7 +202,8 @@ fn ran(tool: Spec, call: Call): Performed {
         return {text: tool->run(call.input), failed: false}
     } catch Type as err {
         let field = err->has("path") and "{err.path}" != "" ? " in {err.path}" : ""
-        return {text: "Type: {err.message}{field}", failed: true}
+        // This goes to the provider of the model, so it is cut as any other failure is.
+        return {text: "Type: {err.message}{field}"->slice(0, 2000), failed: true}
     } catch err {
         if err.type == "NoRun" => fault("input", "A tool needs fn run(input: {tool.name}): string")
         return {text: "{err.type}: {err.message}"->slice(0, 2000), failed: true}
