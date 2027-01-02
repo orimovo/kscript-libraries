@@ -54,12 +54,14 @@ fn refused(request: http.Request): http.Request {
     return {status: http.badRequest, method: request.method, path: request.path, query: request.query, headers: request.headers, body: request.body}
 }
 
+// `""` is the path of the group itself, as `"/"` is.
 fn join(prefix: string, path: string): string {
-    if not path->startsWith("/") or path->contains("?") or path->contains("#") => throw RouteContract "Expected an absolute route path without query or fragment"
+    if path == "" => return prefix
+    if not path->startsWith("/") or path->contains("?") or path->contains("#") => throw RouteContract "Expected an absolute route path without query or fragment: {path}"
     // Patterns are written decoded: `url` does the encoding.
-    if path->contains("%") => throw RouteContract "Expected a route path without percent escapes"
+    if path->contains("%") => throw RouteContract "Expected a route path without percent escapes: {path}"
     // A request with an empty segment is 400, so such a route could never match.
-    if path != "/" and (path->endsWith("/") or path->contains("//")) => throw RouteContract "Expected a route path without empty segments"
+    if path != "/" and (path->endsWith("/") or path->contains("//")) => throw RouteContract "Expected a route path without empty segments: {path}"
     return prefix == "/" ? path : (path == "/" ? prefix : prefix + path)
 }
 
@@ -841,8 +843,9 @@ export fn html(markup: string, status: http.StatusCode = http.ok, type: string =
     assert(made.body == "\{\"ok\":true\}" and made.contentType == "application/json")
     assert((routes.json("[1,2]")).body == "[1,2]")
 }
-export fn json(value: any, status: http.StatusCode = http.ok, type: string = "application/json"): web.Response {
-    return reply(value->type() == "string" ? value : value->toJson(), type, status)
+export fn json(value: any, status: http.StatusCode = http.ok, type: string = "application/json", location: string = ""): web.Response {
+    let answer = reply(value->type() == "string" ? value : value->toJson(), type, status)
+    return location == "" ? answer : adding(answer, "location", location)
 }
 
 /// Answers with bytes the program made, such as an invoice as a PDF. The end of

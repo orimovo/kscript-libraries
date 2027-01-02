@@ -547,7 +547,7 @@ Keep what belongs to your application in a model of its own, keyed on `subject`.
 | | `update(id, name, facts)`, `setAddress(id, address)`, `setPassword(id, password)`, `markVerified(id)`, `signOut(id, tokens)` | False when it did not happen |
 | | `tokens(id)`, `revokeToken(id, tokenId)` | The [named tokens](#tokens-for-programs) of the account, and false for an unknown one |
 | | `delete(id)` | The last record, so you can remove rows of your own by `subject` |
-| `import` | `importAccount(address, passwordHash, name, facts, createdAt, verifiedAt, keepOldHash:, id:)` | `{user, hasPassword}`, or null when the address or the number is taken |
+| `import` | `importAccount(address, passwordHash, name, facts, createdAt, verifiedAt, keepOldHash:, id:)` | `{user, hasPassword, droppedHash}`, or null when the address or the number is taken |
 
 - ⚠️ Whoever has the key has these powers. Read it from a private file, and give the value only to code you trust. Printing it shows no key.
 - A missing power or a wrong key throws. No answer holds a password hash, a session or a code.
@@ -644,6 +644,17 @@ echo advice("passwordpassword", "sam@example.test")
 ```text
 accounts->importAccount(row.email, row.password, row.name,
     createdAt: row.createdAt, keepOldHash: true, id: row.id)
+```
+
+`droppedHash` is true when a hash was given and not kept. Count them, so that nobody finds out at sign-in:
+
+```kscript fragment
+var dropped = 0
+for row in rows {
+    let done = accounts->importAccount(row.email, row.password, keepOldHash: true)
+    if done?.droppedHash ?? false { dropped += 1 }
+}
+if dropped > 0 { echo "{dropped} password hashes were dropped. Their owners sign in by link or reset the password. A hash of another system is kept only with keepOldHash: true" }
 ```
 
 | Argument | Effect |

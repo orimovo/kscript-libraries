@@ -94,7 +94,9 @@ def counts(page):
 
 
 def shown(page, name):
-    return html.unescape(re.search(rf'<(\w+) id="{name}"[^>]*>(.*?)</\1>', page, re.S)[2])
+    found = re.search(rf'<(\w+) id="{name}"[^>]*>(.*?)</\1>', page, re.S)
+    assert found, f'no element "{name}" in: {page[:600]!r}'
+    return html.unescape(found[2])
 
 
 def refused(page):
@@ -360,6 +362,7 @@ def files(site, folder):
         body += f'--{mark}\r\nContent-Disposition: form-data; name="photo"; filename="{name}"\r\nContent-Type: image/png\r\n\r\n'.encode()
         body += data + f"\r\n--{mark}--\r\n".encode()
         status, _, answer = site.ask("/photos?_live=photos-1", body, Content_Type=f"multipart/form-data; boundary={mark}")
+        assert 'id="last"' in answer, f"{name}, {len(data)} bytes: status {status} without the component: {answer[:600]!r}"
         return status, shown(answer, "last"), refused(answer)
 
     # A small one, and one that waits in a file while the page is asked first.
@@ -543,18 +546,25 @@ def main():
                 continue
             kept = root / ("files-" + kind)
             kept.mkdir()
-            with listening([*command, "--write", kept, "--read", kept, *last], cwd) as (_, address):
+            with listening([*command, "--write", kept, "--read", kept, *last], cwd) as (server, address):
                 site = Site(address)
-                seals(site)
-                policies(site)
-                records(site)
-                posted(site)
-                values(site)
-                typing(site)
-                fields(site)
-                files(site, kept)
-                sent(site, kept)
-                parts(site)
+                try:
+                    seals(site)
+                    policies(site)
+                    records(site)
+                    posted(site)
+                    values(site)
+                    typing(site)
+                    fields(site)
+                    files(site, kept)
+                    sent(site, kept)
+                    parts(site)
+                except BaseException:
+                    # A 500 or a fault says why only here.
+                    server.kill()
+                    said = server.stderr.read().decode(errors="replace")[-4000:]
+                    print(f"The {kind} server said:\n{said}", file=sys.stderr, flush=True)
+                    raise
             if options.browser:
                 browsers(command, cwd, last)
             print(kind, "passed")

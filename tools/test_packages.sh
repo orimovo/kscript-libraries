@@ -12,7 +12,7 @@ if [[ "$RUNNER_OS" == Windows ]]; then
 fi
 
 sites=(tests/failure_log.py tests/web.py tests/http_policy.py tests/error_answers.py tests/http_answers.py
-  tests/http_requests.py tests/socket_server.py tests/middleware.py tests/typed_input.py
+  tests/http_requests.py tests/socket_server.py tests/socket_told.py tests/middleware.py tests/typed_input.py
   tests/router.py tests/website.py tests/written_sql.py tests/test_app.py tests/test_calls.py)
 reload=tests/reload.py
 basic=(tests/i18n.py tests/localized.py examples/calendar/check.py tests/clock.py tests/timezone.py

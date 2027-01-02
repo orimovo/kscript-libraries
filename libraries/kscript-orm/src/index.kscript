@@ -2269,6 +2269,12 @@ fn matching(item: Model, text: string, params: list, prefix: string = ""): Claus
         parts = parts->push(found.text)
         bound = found.params
     }
+    let reached = item.reached
+    if reached != null {
+        let later = following(terms(item, prefix: prefix), reached, bound)
+        parts = parts->push(later.text)
+        bound = later.params
+    }
     var rank = ""
     if item.search != null {
         let found = sought(item, item.search, bound, prefix)
@@ -3547,3 +3553,80 @@ export fn paginate(self: Model, perPage: PageSize = 20, page: any = 1): Paged<Se
 }
 /// Editor hint for the SQL shape of paginate. Not used at runtime.
 export const paginateSql: string = 'LIMIT {perPage}'
+
+/// One page that goes on where the one before ended, by a cursor and not a number: `Product->orderBy(.name)->cursorPaginate(20, cursor: cursor)` gives `items` and `next`, which is null on the last page. A row that is added or deleted meanwhile is not shown twice and does not hide another. `cursor` may be the text of a web address as it is; anything that is no cursor of this order is the first page. Sort only by columns that the client may know. The cursor shows the names of the table and the sort columns and the values of those columns and the key, and a client can also write one and try values: `orderBy(.internalScore)` gives the score away, though the reply leaves that column out. The filters of the query hold on every page. A failed read throws Unavailable.
+export fn cursorPaginate(self: Model, perPage: PageSize = 20, cursor: any = null): Cursored<Self> {
+    var item = checked(self)
+    alike(item)
+    if item.search != null => throw ModelError "cursorPaginate follows orderBy, not a best match. Read a search with paginate"
+    let reached = told(item, cursor)
+    if reached != null { item = item->set("reached", reached) }
+    let clause = matching(item, "", [])
+    let slot = clause.params.length + 1
+    if slot > mostValues() => throw ModelError "One read takes at most 256 values"
+    let found = read(item, clause.text + ranked(item, "") + " LIMIT $" + slot->toString(), clause.params->push(perPage + 1))
+    if found.length <= perPage => return Cursored(items: found, next: null)
+    let items = found->slice(0, perPage)
+    let last = plain(item, items[perPage - 1])
+    let next: string = {o: cursorOrder(item), v: terms(item)->map(fn(term) => last[term.name])}->toJson()
+    if next.length > longestCursor() => throw ModelError "The value of {longest(item, last)} is too long for a cursor. Sort by a shorter column"
+    return Cursored(items: items, next: next)
+}
+
+fn longestCursor(): int => 8192
+
+// The sort column whose value takes the most of a cursor.
+fn longest(item: Model, last: map): string {
+    var found = ""
+    var most = -1
+    for term in terms(item) {
+        let size = "{last[term.name] ?? ""}".length
+        if size > most {
+            found = term.name
+            most = size
+        }
+    }
+    return found
+}
+
+// The order a cursor belongs to, so one of another query is none.
+fn cursorOrder(item: Model): list<string> => [item.table]->push(terms(item)->map(fn(term) => term.column + (term.down ? " desc" : ""))->join(","))
+
+// The column values that a cursor names, or null when it is none of this order.
+// It comes from a client: every value must be one its column can hold, and is
+// only ever a value of the statement.
+fn told(item: Model, cursor: any): map? {
+    if cursor == null or cursor->type() != "string" => return null
+    let text: string = cursor
+    if text.length > longestCursor() => return null
+    let held: any = text->parseJson() catch Type => return null
+    if held->type() != "map" or held->get("o", null) != cursorOrder(item) => return null
+    let values: any = held->get("v", null)
+    let order = terms(item)
+    if values->type() != "list" or values.length != order.length => return null
+    var reached = {}
+    for at in 0..order.length {
+        let term = order[at]
+        let value = values[at]
+        if value == null {
+            if not term.optional => return null
+        } else if not (value->type() in columnKinds(item, term.name)) => return null
+        // No database takes this character in a text.
+        if value->type() == "string" and "{value}"->contains("\u0000") => return null
+        reached = reached->set(term.name, value)
+    }
+    return reached
+}
+
+// The kinds a value of this column has, as the database gives and takes it.
+fn columnKinds(item: Model, column: string): list<string> {
+    for name, field in item.fields {
+        if not (column in columnsOf(item, name)) { continue }
+        if column != name => return column->endsWith("_id") ? (field == Field.integer ? ["int"] : ["string"]) : ["string"]
+        if field in [Field.integer, Field.money, Field.port, Field.duration] => return ["int"]
+        if field == Field.real => return ["float"]
+        if field == Field.boolean => return ["bool"]
+        return ["string"]
+    }
+    return []
+}

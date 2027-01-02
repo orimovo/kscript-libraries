@@ -704,11 +704,34 @@ fn pressed(page: Page, path: string, wanted: string, given: map, within: string)
     for one in found { for value in one.sent { pairs->push([one.name, value]) } }
     let name = attributeOf(node.source, "name") ?? ""
     if name != "" { pairs->push([name, attributeOf(node.source, "value") ?? ""]) }
+    for pair in others(page, form ?? 0, pairs) { pairs->push(pair) }
     let held = page.nodes[form ?? 0].source
     let method = (attributeOf(node.source, "formmethod") ?? attributeOf(held, "method") ?? "get")->upper()
     let to = attributeOf(node.source, "formaction") ?? attributeOf(held, "action") ?? ""
     let multipart = (attributeOf(node.source, "formenctype") ?? attributeOf(held, "enctype") ?? "")->lower() == "multipart/form-data"
     return Sent(method: method == "POST" ? "POST" : "GET", to: to, pairs: pairs, multipart: multipart)
+}
+
+// A press of a live component takes along every other one that has changed, as
+// the script of the page does, so one that listens keeps what it holds.
+fn others(page: Page, form: int, sent: list<list<string>>): list<list<string>> {
+    var found: list<list<string>> = []
+    let taken: list<string> = sent->map(fn(pair) => pair[0])
+    if not ("_seal" in taken) => return found
+    for at in 0..page.nodes.length {
+        let node = page.nodes[at]
+        if node.name != "input" or attributeOf(node.source, "name") != "_seal" => continue
+        let held = formOf(page, at)
+        if held == null or held == form => continue
+        let id = attributeOf(page.nodes[held ?? 0].source, "id") ?? ""
+        let value = attributeOf(node.source, "value") ?? ""
+        // `e30` is an empty one: as the server draws it.
+        if not id->startsWith("live-") or not id->endsWith("-f") or value->contains(".e30.") => continue
+        let name = "_seal." + id->slice(5, id.length - 2)
+        if name in taken or found.length >= 255 => continue
+        found->push([name, value])
+    }
+    return found
 }
 
 // Where the tag ends, or -1 while a quoted value is open.
