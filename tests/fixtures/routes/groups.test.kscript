@@ -36,6 +36,22 @@ let denied = routes.guardUse(selected, false, http.notFound)
 assert(denied.params.length == 0 and denied.status == http.notFound and not routes.matches(denied))
 assert(routes.guardUse(selected, true) == selected)
 
+// `""` and `"/"` are the path of the group itself.
+fn posted(path: string): routes.Scope {
+    let sent = {status: 200, method: "POST", path: "/people", query: "", headers: {}, body: ""}
+    return routes.post(routes.group(routes.block(request: sent), "/people"), path)
+}
+assert(posted("").selected and posted("/").selected)
+
+// A path that no request could match is refused where a route before it matched.
+fn refused(bad: fn(): any): string {
+    try { let late = bad() } catch err { return err.message }
+    return ""
+}
+assert(refused(fn() => routes.get(selected, "people"))->contains("people"))
+assert(refused(fn() => routes.get(selected, "/a//b"))->contains("/a//b"))
+assert(refused(fn() => routes.group(selected, "/old/"))->contains("/old/"))
+
 let middleware = gate {
     use(gate.available(true))
     use(gate.throttle(true))
