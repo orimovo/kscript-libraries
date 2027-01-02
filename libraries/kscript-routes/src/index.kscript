@@ -841,8 +841,9 @@ export fn html(markup: string, status: http.StatusCode = http.ok, type: string =
     assert(made.body == "\{\"ok\":true\}" and made.contentType == "application/json")
     assert((routes.json("[1,2]")).body == "[1,2]")
 }
-export fn json(value: any, status: http.StatusCode = http.ok, type: string = "application/json"): web.Response {
-    return reply(value->type() == "string" ? value : value->toJson(), type, status)
+export fn json(value: any, status: http.StatusCode = http.ok, type: string = "application/json", location: string = ""): web.Response {
+    let answer = reply(value->type() == "string" ? value : value->toJson(), type, status)
+    return location == "" ? answer : adding(answer, "location", location)
 }
 
 /// Answers with bytes the program made, such as an invoice as a PDF. The end of
