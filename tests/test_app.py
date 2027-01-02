@@ -470,8 +470,16 @@ component Basket {
     ```
 }
 
+component Tally {
+    count: int = 0
+    action heard() => {count: count + 1}
+    ```html
+    <p id="tally" on:done.Basket.remove.page={heard}>{count} removed</p>
+    ```
+}
+
 fn basket() => ```html
-    <h1>Basket</h1>{Basket()}
+    <h1>Basket</h1>{Basket()}{Tally()}
 ```
 
 routes { get("/basket", basket) }
@@ -483,7 +491,10 @@ fn testClicks() {
     let page = app.get("/basket")
     let fewer = page->press("Remove Tea")
     assert(fewer.status == 200 and fewer->elements("li").length == 1)
-    assert(fewer->press("Remove Bread")->elements("li").length == 0)
+    let none = fewer->press("Remove Bread")
+    assert(none->elements("li").length == 0)
+    // The component that listens keeps its count, as it does with its script.
+    assert(fewer->element("#tally").text == "1 removed" and none->element("#tally").text == "2 removed")
 }
 fn testSubmit() {
     let short = app.get("/basket")->press("Add", {Title: "ab"})
