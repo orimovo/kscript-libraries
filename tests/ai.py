@@ -89,6 +89,15 @@ def examples(app):
         app.start(program)
 
 
+def protected(app):
+    """The answer is a value of the block, so no field of it is hidden or private set."""
+    app.configure({})
+    for number, (field, why) in enumerate((("hidden string", "is hidden"), ("private set string", "is private set"))):
+        source = f'import "kscript/ai" as ai\nai Reply {{ key: {field} }}\necho Reply.name\n'
+        program = app.programs(f"protected{number}", source, f"protected{number}.test.kscript")[0]
+        app.start(program, error=f"no field of it {why}")
+
+
 def on_a_page(app):
     """A test answers for a site, because both use one provider."""
     app.configure({})
@@ -199,6 +208,7 @@ if __name__ == "__main__":
         with ThreadPoolExecutor(4) as pool:
             running = [pool.submit(scripts, application(cli, provider, root / "scripts")),
                        pool.submit(examples, application(cli, provider, root / "examples")),
+                       pool.submit(protected, application(cli, provider, root / "protected")),
                        pool.submit(on_a_page, application(cli, provider, root / "page", SITE)),
                        pool.submit(answers, application(cli, provider, root / "answers")),
                        pool.submit(servers)]
