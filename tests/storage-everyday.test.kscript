@@ -265,5 +265,19 @@ fn overflows(): bool {
     return false
 }
 assert(overflows())
+// upsert creates, then updates the row with the same key value, and withCount counts beside each row.
+let shelved = Shelf->upsert({name: "upsert"}, .name)
+assert(Shelf->upsert({name: "upsert"}, .name).id == shelved.id and Shelf->where(name: "upsert")->count() == 1)
+let pen = Book->upsert({shelf: shelved.id, title: "Pen", pages: 10, note: null, code: "pen1"}, .code)
+let again = Book->upsert({shelf: shelved.id, title: "Pen two", pages: 11, note: null, code: "PEN1"}, .code)
+assert(again.id == pen.id and again.title == "Pen two" and Book->where(code: "pen1")->count() == 1)
+fn withoutKey(): bool {
+    let done = Book->upsert({shelf: 1, title: "x", pages: 1, note: null}, .code) catch ModelError => return true
+    return false
+}
+assert(withoutKey())
+let listed = Shelf->where(name: "upsert")->withCount(.books)
+assert(listed.items.length == 1 and listed.items[0].row.name == "upsert" and listed.items[0].count == 1)
+
 assert(sql.rollback(migration.plan(plan, sql.dialect())).ok)
 echo "storage passed"

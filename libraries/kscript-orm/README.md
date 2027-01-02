@@ -282,6 +282,7 @@ http.redirect("/")->addCookie(auth.forgetGuest())
 | `Book->create(book)` | The same from a whole record, such as checked form data. An ID in it is left out |
 | `Book->update(id, pages: 412)` | The row with those fields changed |
 | `Book->save(book->set("title", "Emma"))` | The row with every field of the record saved |
+| `Book->upsert({code: "a1", title: "Dune"}, .code)` | Creates the row, or updates the one with that value in a unique field. Only what you give is written to a row that is there |
 | `Book->delete(id)` | True, or false when there was no such row |
 
 Nothing is saved unless every value passes its type and the rules of the model. Each call either works or throws, so there is no code to check:
@@ -540,6 +541,7 @@ It prints `Dune`, `[Ben]`, `[2, 0]`, `new: 1`, `old: 1`, `1`, `[Dune, Emma]` and
 | `Book->deleteAll(everyRow: true)` | Really every row. `updateAll` and `forceDeleteAll` take it too |
 | `Book->countBy(.shelf)` | `key` and `value` for each shelf, `null` last |
 | `->sumBy(.shelf, .pages)`, `averageBy`, `minBy`, `maxBy` | The same with a figure of another field |
+| `Author->orderBy(.name)->withCount(.books)` | `items`, each a `row` and its `count` of books |
 | `Author->counts(.books, authors)` | How many books each of these authors has, in their order. `from:` counts only some |
 | `Book->having(.tags, Tag->where(…))` | Only rows with such a related row. `Book->having(.tags)` takes any |
 | `Author->notHaving(.books)` | Only rows without one |
