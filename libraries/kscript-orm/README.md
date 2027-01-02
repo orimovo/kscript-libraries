@@ -2,7 +2,7 @@
 
 Describe a table once as a model. Then save, find, filter and join its rows. The compiler checks every field, value and condition.
 
-A field that a visitor must not choose, such as `admin` or `role`, is `private` or `private set`.
+Take request data into a shape of your own and give the shape to `create` or `update`. A field you leave out of the shape cannot be set by a visitor. Never bind a request body to the model's own type. See [request data](#request-data).
 
 ```kscript
 import "kscript/orm" as orm
@@ -25,6 +25,31 @@ for book in Book->where(.pages > 300)->latest()->rows(20) => echo book.title
 It prints `1: Dune, 100 pages` and `Dune`.
 
 Follow the [SQL setup](../kscript-sql/README.md) first, and give the program service access to `kscript/sql`, `kscript/orm` and [kscript/database](../kscript-database/README.md). Needs KScript 0.17.0.
+
+## Request data
+
+```kscript
+import "kscript/database" as database
+import "kscript/orm" as orm
+import "kscript/routes" as routes
+
+orm Member { id: orm.Id, name: string(unique), bio: string, role: string = "user" }
+
+// What a visitor may choose. `role` is not in it.
+struct Profile { name: string, bio: string }
+
+database.migrate([database.tables([Member])])
+
+fn join(input: Profile): string => Member->create(input).role
+fn edit(id: Member.Id, input: Profile): string => Member->update(id, input).role
+
+routes {
+    post("/members", join)
+    put("/members/:id", edit)
+}
+```
+
+A body of `{"name":"ann","bio":"Hi","role":"admin"}` to either route answers `user`: `role` is not read. This also needs [kscript/routes](../kscript-routes/README.md) with `"listen": true`. Anybody may call these two routes, so in a real site [check who asks](../kscript-auth/README.md) before a change.
 
 ## Models
 
