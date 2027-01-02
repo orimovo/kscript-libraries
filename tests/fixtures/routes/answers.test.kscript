@@ -73,6 +73,13 @@ fn badType(kind: string): web.Response {
     return routes.text("x", type: types->get(kind, "text/plain; charset=utf-8"))
 }
 fn badStatus(): web.Response => routes.text("x", status: 101)
+// A 201 says where the new thing is, as a redirect says where to go.
+fn made(kind: string): web.Response {
+    let to = {here: "/people/7", listed: "https://id.example.com/people/7", other: "https://other.example/x", plain: "http://id.example.com/x", host: "//other.example/x", back: "/\\other.example", line: "/x\r\nX-Injected: 1"}
+    return routes.json({id: 7}, http.created, location: to->get(kind, "/people/7"))
+}
+fn found(): web.Response => routes.json({id: 7}, location: "/people/7")
+fn byHand(): web.Response => routes.json({id: 7}, http.created)->withHeader("Location", "/people/7")
 
 fn signIn(): string => "sign in"
 fn enter(request: http.Request): routes.Redirect => routes.next(request, homePage)
@@ -120,6 +127,9 @@ routes(after: app) {
     get("/moved", moved)
     get("/framed", framed)
     get("/type/:kind", badType)
+    get("/made/:kind", made)
+    get("/found", found)
+    get("/by-hand", byHand)
     get("/status", badStatus)
 
     get("/sign-in", signIn)->use(guest, to: home)
