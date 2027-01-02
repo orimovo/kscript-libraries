@@ -62,3 +62,11 @@ var later = ai.result(task, tools: [OrderStatus])
 while later == null { later = ai.result(task, tools: [OrderStatus]) }
 assert(later?.text == "Done" and results().length == 1)
 echo "tools"
+
+// A long message of a failed type is cut before it goes to the model.
+ai Wordy { id: int
+    fn run(input: Wordy): string { throw {type: "Type", message: "x"->repeat(5000)} }
+}
+ai.fake([ai.calls(Wordy, {id: 1}), "Too long"])
+assert(ai.ask("Try", tools: [Wordy]).text == "Too long")
+assert(results()[0]->startsWith("Type: x") and results()[0].length == 2000)
