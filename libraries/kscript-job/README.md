@@ -40,6 +40,8 @@ Tested by [job-blocks.test.kscript](../../tests/job-blocks.test.kscript), [job-b
 
 Attempts come from the chosen queue's `retries`. After the last one the payload goes to that queue's dead-letter target, see [worker](../kscript-worker/README.md).
 
+⚠️ A job is stored, so a job block takes no `hidden` field, and no `private set` field from the KScript that tells the library about it.
+
 ## At a date and time
 
 ```kscript fragment
