@@ -249,6 +249,8 @@ fn testGivesAnAddressAnotherPath() {
     let found = url.read("https://example.test:8443/old?page=2#top")
     assert(found?->withPath("/new/page")?.href == "https://example.test:8443/new/page?page=2#top")
     assert(found?->withPath("a b?c#d")?.href == "https://example.test:8443/a%20b%3Fc%23d?page=2#top")
+    assert(found?->withPath("50%")?.href == "https://example.test:8443/50%25?page=2#top")
+    assert(found?->withPath("a%3Fb")?.href == "https://example.test:8443/a%253Fb?page=2#top")
     assert(found?->withPath("/x/../y")?.href == "https://example.test:8443/y?page=2#top")
     assert(found?->withPath("/" + "a"->repeat(8200)) == null)
     assert(url.read("http://example.test")?->withPath("/x")?.href == "http://example.test/x")

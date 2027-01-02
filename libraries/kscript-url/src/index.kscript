@@ -1264,11 +1264,11 @@ export fn parseQuery(text: string): map? {
     return found
 }
 
-/// The address with another path, which starts with `/` or gets one. The query and the fragment stay. `?` and `#` in the path are part of the path. Null when the result is no address, such as above 8,192 characters.
+/// The address with another path, which starts with `/` or gets one. The query and the fragment stay. `?`, `#` and `%` in the path are part of the path. Null when the result is no address, such as above 8,192 characters.
 export fn withPath(self: Url, path: string): Url? {
     var href = "{self.scheme}://{self.host}"
     if self.port != null { href += ":{self.port}" }
-    href += (path->startsWith("/") ? path : "/" + path)->replace("?", "%3F")->replace("#", "%23")->replace(" ", "%20")
+    href += (path->startsWith("/") ? path : "/" + path)->replace("%", "%25")->replace("?", "%3F")->replace("#", "%23")->replace(" ", "%20")
     if self.query != null { href += "?{self.query}" }
     if self.fragment != null { href += "#{self.fragment}" }
     return read(href)

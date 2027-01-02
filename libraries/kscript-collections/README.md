@@ -34,7 +34,7 @@ echo squares->take(3)                                 // [0, 4, 16]
 | string | `graphemes()`: the characters as a reader sees them |
 | string | `trimStart(letters)`, `trimEnd(letters)`, without `letters` the white space, and `capitalize()` |
 | string | `snakeCase()`, `kebabCase()`, `camelCase()`, `pascalCase()` |
-| file path | `folder()`, `segments()` |
+| file path | `folder()`: the folder it is in, or null for a name alone. `segments()`: its names |
 | int | `fromCodePoint()`, `bitAnd(other)`, `bitOr(other)`, `clamp(low, high)` |
 
 | Behaviour | Detail |
