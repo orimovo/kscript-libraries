@@ -53,6 +53,16 @@ export fn find(self: list, test: function): any {
     return null
 }
 
+/// The last item the test accepts, or null.
+export fn findLast(self: list, test: function): any {
+    var at = self.length - 1
+    while at >= 0 {
+        if test(self[at]) { return self[at] }
+        at -= 1
+    }
+    return null
+}
+
 /// Whether the test accepts at least one item.
 export fn any(self: list, test: function): bool {
     for item in self {
@@ -278,8 +288,9 @@ export fn combinations(self: list, size: int): list {
     return out
 }
 
-/// Every order of the items, sorted by their places in the list.
-export fn permutations(self: list): list {
+/// Every order of `size` items, or of all of them, sorted by their places in the list.
+export fn permutations(self: list, size: int? = null): list {
+    if size != null { return arrangements(self, size) }
     var out = []
     var places = (0..self.length)->map(fn(at) => at)
     while true {
@@ -303,6 +314,24 @@ export fn permutations(self: list): list {
         }
     }
     return out
+}
+
+fn arrangements(items: list, size: int): list {
+    if size < 0 {
+        throw CollectionError "The number of items to pick is negative"
+    }
+    if size > items.length { return [] }
+    var picks: list = [[]]
+    for _ in 0..size {
+        var longer = []
+        for pick in picks {
+            for at in 0..items.length {
+                if not (at in pick) { longer = longer->push(pick->push(at)) }
+            }
+        }
+        picks = longer
+    }
+    return picks->map(fn(pick) => pick->map(fn(at) => items[at]))
 }
 
 /// This map with `more` laid over it. Maps inside maps are merged too; any other value of `more` replaces the old one.
@@ -484,6 +513,59 @@ export fn skipWhile<T>(self: list<T>, test: fn(T): bool): list<T> {
 
 /// Each item with its position, from 0: `{index: 0, item: ..}`.
 export fn indexed<T>(self: list<T>): list => (0..self.length)->map(fn(at) => {index: at, item: self[at]})
+
+/// One item of each key, the most frequent key first, or only the first `count`.
+/// Keys that are as frequent stay in the order in which they first appear.
+export fn commonBy<T>(self: list<T>, key: fn(T): any, count: int? = null): list<T> => ranked(self, key, count, false)
+
+/// Each item once, the least frequent first, or only the first `count`.
+export fn leastCommon<T>(self: list<T>, count: int? = null): list<T> => ranked(self, fn(item) => item, count, true)
+
+// Keys are compared as `==` does, so a map counts whatever order its fields are
+// in, and null is not the text "null".
+fn ranked(items: list, key: function, count: int?, least: bool): list {
+    if count != null and count < 0 {
+        throw CollectionError "The number of items to keep is negative"
+    }
+    var keys = []
+    var found = []
+    for item in items {
+        let named = key(item)
+        let at = keys->indexOf(named)
+        if at < 0 {
+            keys->push(named)
+            found->push({item: item, times: 1})
+        } else {
+            found[at].times += 1
+        }
+    }
+    let sorted = found->sortBy(fn(entry) => least ? entry.times : -entry.times)->map(fn(entry) => entry.item)
+    return count == null ? sorted : sorted->take(count)
+}
+
+/// The first item of each key that no item of `other` has, as `difference` gives
+/// each once.
+export fn differenceBy<T>(self: list<T>, other: list<T>, key: fn(T): any): list<T> {
+    var taken = other->map(fn(item) => key(item))
+    var out: list = []
+    for item in self {
+        let named = key(item)
+        if named in taken { continue }
+        taken->push(named)
+        out->push(item)
+    }
+    return out
+}
+
+/// This map and `more`: for a name that both have, what `combine` makes of this
+/// value, the other one and the name.
+export fn mergeWith(self: map, more: map, combine: fn(any, any, string): any): map {
+    var out = self
+    for name, value in more {
+        out[name] = out->has(name) ? combine(out[name], value, name) : value
+    }
+    return out
+}
 
 /// The entries whose value the test accepts.
 export fn filterValues(self: map, test: fn(any): bool): map {
