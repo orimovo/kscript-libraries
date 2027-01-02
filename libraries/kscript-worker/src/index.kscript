@@ -276,9 +276,9 @@ fn begun(queue: store.Queue, jobs: list<kjob.Spec>, held: store.Job, log: string
         }
     }
     if data == null => return nothing(end(taken, {ok: false, reason: {job: name, code: "rejected"}}, log))
-    let timed = limit != null
-    let task = timed ? "job {name} #{held.id} {queue.name}" : ""
-    return {code: again, job: name, data: data, taken: taken, task: task, limit: limit, why: null, held: timed ? held->toJson() : ""}
+    // A job without `timeout:` ends before its lease does, so no other worker starts it meanwhile.
+    let time = limit ?? 1s * (seconds(queue.lease) - 5)->max(1)
+    return {code: again, job: name, data: data, taken: taken, task: "job {name} #{held.id} {queue.name}", limit: time, why: null, held: held->toJson()}
 }
 
 // Settles the attempt that the host stopped. `said` is the name, the number and the queue of the
@@ -304,7 +304,8 @@ fn expired(jobs: list<kjob.Spec>, said: string, hooks: list<string>, log: string
     var data: map? = null
     for spec in jobs { if spec.name == parts[0] { data = spec->decode(taken.payload) } }
     if data == null => return nothing(code)
-    return {code: code, job: parts[0], data: data, taken: null, task: "", limit: null, why: why, held: ""}
+    // A `failed` has the whole lease.
+    return {code: code, job: parts[0], data: data, taken: null, task: "", limit: queue.lease, why: why, held: ""}
 }
 
 fn end(self: Taken, ran: Ran, log: string): int => told(self, ran.reason.job, closed(self, ran), ran.reason.error ?? "", log)
@@ -326,7 +327,7 @@ export fn closing(self: Turn, answer: store.Answer, log: string): Turn {
     let reason: store.Reason = {job: self.job, code: answer.code, error: answer.error, message: answer.message}
     let outcome = closed(taken, {ok: answer.ok, reason: reason})
     let code = told(taken, self.job, outcome, answer.error ?? "", log)
-    return {code: code, job: self.job, data: self.data, taken: null, task: "", limit: null, why: over(taken, outcome) ? reason : null, held: ""}
+    return {code: code, job: self.job, data: self.data, taken: null, task: "", limit: taken.queue.lease, why: over(taken, outcome) ? reason : null, held: ""}
 }
 
 /// Support for `kscript worker`. A `failed` of a job threw. Its job is already settled.
