@@ -195,3 +195,19 @@ fn testGroupsALargeListInLinearSteps() {
     let items = 0..10000
     assert(items->groupBy(fn(x) => 1)->get("1").length == 10000)
 }
+
+fn testScanKeepsEveryTotal() {
+    assert([1, 2, 3]->scan(fn(total, n) => total + n) == [1, 3, 6])
+    assert([1, 2, 3]->scan(fn(total, n) => total + n, 10) == [11, 13, 16])
+    assert([]->scan(fn(total, n) => total + n) == [])
+}
+
+fn testFindsPositionsInAGrid() {
+    let garden = "#.#\n..#"->grid()
+    assert(garden->positionsOf("#") == [{row: 0, column: 0}, {row: 0, column: 2}, {row: 1, column: 2}])
+    assert(garden->positionsOf("x") == [])
+    assert(garden->positionsOf(fn(cell) => cell != "#").length == 3)
+    assert({row: 1, column: 2} in garden->positionsOf("#"))
+    let refused = ["#", "."]->positionsOf("#") catch CollectionError => null
+    assert(refused == null)
+}

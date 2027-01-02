@@ -310,6 +310,8 @@ http.redirect("/")->addCookie(auth.forgetGuest())
 | `Book->upsert({code: "a1", title: "Dune"}, .code)` | Creates the row, or updates the one with that value in the primary key or a `unique` field. A field you leave out keeps what the row holds |
 | `Book->delete(id)` | True, or false when there was no such row |
 
+A field that you write yourself, as `book.pages = 412` on a `var` row, changes only the row in memory: save it with `save`. ⚠️ Needs a KScript release later than 0.25.0.
+
 Nothing is saved unless every value passes its type and the rules of the model. Each call either works or throws, so there is no code to check:
 
 | Thrown | When | [routes](../kscript-routes/README.md) answers |
