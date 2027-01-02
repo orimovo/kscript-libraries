@@ -89,6 +89,45 @@ export fn put(self: Store, key: Key, value: string, now: Time, ttl: duration, ta
     return {entries: store.entries->set(key, entry), capacity: store.capacity, order: order}
 }
 
+/// A store with every value of `values` added, as one `put` after the other would leave it: the key of each is its key, and all take the same lifetime and tags. The store is copied once for the whole call, where a loop of `put` copies it for each key.
+export fn putAll(self: Store, values: map<string>, now: Time, ttl: duration, tags: list<string>? = null): Store {
+    let labels = tags ?? []
+    if ttl.ms <= 0 or ttl.ms > 31536000000 => throw CacheError "Expiry must be positive and at most one year"
+    if labels.length > 16 => throw CacheError "Use at most 16 tags"
+    for tag in labels { if tag.length <= 0 or tag.length > 64 => throw CacheError "Tags must contain 1 to 64 characters" }
+    let expires = now + ttl.ms
+    let kept = labels->unique()
+    // The first write copies each; the ones after it are made in place.
+    var entries = self.entries
+    // A list of no written item type: a write into a `list<Slot>` checks every
+    // item again, which the whole of the result does once at the end.
+    var order: list = self.order
+    // Where the next one goes: all have one expiry, so it is searched once.
+    var at = place(order, expires)
+    for name, value in values {
+        let key: Key = name
+        if entries->has(key) {
+            let old: Entry = entries[key]
+            let slot: Slot = {expires: old.expires, key: key}
+            let found = order->indexOf(slot)
+            order->removeAt(found)
+            if found < at { at -= 1 }
+            entries = entries->remove(key)
+        }
+        if order.length >= self.capacity {
+            let first = order[0]
+            order->removeAt(0)
+            if at > 0 { at -= 1 }
+            entries = entries->remove(first.key)
+        }
+        order->insert(at, {expires: expires, key: key})
+        at += 1
+        let entry: Entry = {value: value, expires: expires, tags: kept}
+        entries[key] = entry
+    }
+    return {entries: entries, capacity: self.capacity, order: order}
+}
+
 /// Read before computing an expensive fallback. This eager alternative
 /// preserves the original value, lifetime and tags on a hit.
 export fn remember(self: Store, key: Key, value: string, now: Time, ttl: duration, tags: list<string>? = null): Store {
