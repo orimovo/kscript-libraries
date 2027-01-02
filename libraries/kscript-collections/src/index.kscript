@@ -382,3 +382,141 @@ export fn graphemes(self: string): list<string> {
     }
     return out
 }
+
+// A key as the text a map holds it under. Null is under "null".
+fn keyText(value: any): string => value == null ? "null" : value->type() == "string" ? value : value->toString()
+
+/// The items under the key that `key` gives each, in the order the keys appear. A null key is "null".
+export fn groupBy<T>(self: list<T>, key: fn(T): any): map {
+    // A map of lists, so that each push changes its list in place and not a copy.
+    var found: map<list> = {}
+    for item in self {
+        let name = keyText(key(item))
+        if not found->has(name) { found[name] = [] }
+        found[name]->push(item)
+    }
+    return found
+}
+
+/// A map from the key of each item to the item, or to what `value` makes of it. A later item replaces an earlier one.
+export fn toMap<T>(self: list<T>, key: fn(T): any, value?: fn(T): any): map {
+    var found: map = {}
+    for item in self {
+        found[keyText(key(item))] = value == null ? item : value(item)
+    }
+    return found
+}
+
+/// How many items have each key.
+export fn countBy<T>(self: list<T>, key: fn(T): any): map {
+    var found: map = {}
+    for item in self {
+        let name = keyText(key(item))
+        found[name] = found->get(name, 0) + 1
+    }
+    return found
+}
+
+/// The items the test does not accept.
+export fn reject<T>(self: list<T>, test: fn(T): bool): list<T> => self->filter(fn(item) => not test(item))
+
+/// Two lists: the items the test accepts, and the others.
+export fn partition<T>(self: list<T>, test: fn(T): bool): list<list<T>> {
+    var yes: list = []
+    var no: list = []
+    for item in self {
+        if test(item) { yes->push(item) } else { no->push(item) }
+    }
+    return [yes, no]
+}
+
+/// The first item of each key, in their order.
+export fn uniqueBy<T>(self: list<T>, key: fn(T): any): list<T> {
+    var seen: map = {}
+    var out: list = []
+    for item in self {
+        let name = keyText(key(item))
+        if seen->has(name) { continue }
+        seen[name] = true
+        out->push(item)
+    }
+    return out
+}
+
+/// The items before the first one the test does not accept.
+export fn takeWhile<T>(self: list<T>, test: fn(T): bool): list<T> {
+    var count = 0
+    while count < self.length and test(self[count]) { count += 1 }
+    return self->take(count)
+}
+
+/// The items from the first one the test does not accept.
+export fn skipWhile<T>(self: list<T>, test: fn(T): bool): list<T> {
+    var count = 0
+    while count < self.length and test(self[count]) { count += 1 }
+    return self->skip(count)
+}
+
+/// Each item with its position, from 0: `{index: 0, item: ..}`.
+export fn indexed<T>(self: list<T>): list => (0..self.length)->map(fn(at) => {index: at, item: self[at]})
+
+/// The entries whose value the test accepts.
+export fn filterValues(self: map, test: fn(any): bool): map {
+    var found: map = {}
+    for name, value in self {
+        if test(value) { found[name] = value }
+    }
+    return found
+}
+
+/// The same keys, each with what `change` makes of its value.
+export fn mapValues(self: map, change: fn(any): any): map {
+    var found: map = {}
+    for name, value in self {
+        found[name] = change(value)
+    }
+    return found
+}
+
+/// The entries with these keys. A key the map does not have is left out.
+export fn pick(self: map, keys: list<string>): map {
+    var found: map = {}
+    for name, value in self {
+        if name in keys { found[name] = value }
+    }
+    return found
+}
+
+/// The entries without these keys.
+export fn omit(self: map, keys: list<string>): map {
+    var found: map = {}
+    for name, value in self {
+        if not (name in keys) { found[name] = value }
+    }
+    return found
+}
+
+/// The text without the white space, or without the letters of `letters`, at its start.
+export fn trimStart(self: string, letters: string? = null): string {
+    if letters == null => return self->replace(/^[\s\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/, "")
+    var start = 0
+    while start < self.length and letters->contains(self[start]) { start += 1 }
+    return self->slice(start)
+}
+
+/// The text without the white space, or without the letters of `letters`, at its end.
+export fn trimEnd(self: string, letters: string? = null): string {
+    if letters == null => return self->replace(/[\s\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/, "")
+    var end = self.length
+    while end > 0 and letters->contains(self[end - 1]) { end -= 1 }
+    return self->slice(0, end)
+}
+
+/// The text with its first letter as a capital. The rest stays as it is.
+export fn capitalize(self: string): string => self == "" ? "" : self->slice(0, 1)->upper() + self->slice(1)
+
+/// The number, or the end of the range that it passes. `low` may not be above `high`.
+export fn clamp(self: int, low: int, high: int): int {
+    if low > high => throw CollectionError "clamp needs low at or below high"
+    return self < low ? low : self > high ? high : self
+}

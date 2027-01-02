@@ -129,3 +129,51 @@ fn refused(call: function): bool {
     }
     return false
 }
+
+fn testGroupsCountsAndSplitsAList() {
+    let words = ["tea", "toast", "jam", "jelly"]
+    assert(words->groupBy(fn(w) => w->slice(0, 1)) == {t: ["tea", "toast"], j: ["jam", "jelly"]})
+    assert(words->countBy(fn(w) => w.length) == {"3": 2, "5": 2})
+    assert(words->toMap(fn(w) => w->slice(0, 1)) == {t: "toast", j: "jelly"})
+    assert(words->toMap(fn(w) => w, fn(w) => w.length)->get("jam") == 3)
+    assert(words->reject(fn(w) => w.length == 3) == ["toast", "jelly"])
+    assert(words->partition(fn(w) => w.length == 3) == [["tea", "jam"], ["toast", "jelly"]])
+    assert(words->uniqueBy(fn(w) => w->slice(0, 1)) == ["tea", "jam"])
+    assert(words->takeWhile(fn(w) => w->startsWith("t")) == ["tea", "toast"])
+    assert(words->skipWhile(fn(w) => w->startsWith("t")) == ["jam", "jelly"])
+    assert(words->takeWhile(fn(w) => true) == words and words->skipWhile(fn(w) => true) == [])
+    assert(["a", "b"]->indexed() == [{index: 0, item: "a"}, {index: 1, item: "b"}])
+}
+
+fn testChangesAMap() {
+    let prices = {tea: 2, jam: 5}
+    assert(prices->filterValues(fn(v) => v > 2) == {jam: 5})
+    assert(prices->mapValues(fn(v) => v * 10) == {tea: 20, jam: 50})
+    assert(prices->pick(["jam", "milk"]) == {jam: 5})
+    assert(prices->omit(["jam"]) == {tea: 2})
+}
+
+fn testTrimsAnEndCapitalizesAndClamps() {
+    assert("  a b  "->trimStart() == "a b  " and "  a b  "->trimEnd() == "  a b")
+    assert("..txt."->trimStart(".") == "txt." and "..txt."->trimEnd(".") == "..txt")
+    assert(""->trimStart() == "" and "   "->trimEnd() == "")
+    assert("ann lee"->capitalize() == "Ann lee" and ""->capitalize() == "")
+    assert(5->clamp(1, 3) == 3 and 0->clamp(1, 3) == 1)
+}
+
+fn testNullKeysNonBreakingSpaceAndABackwardRange() {
+    let rows: list<any> = [null, "a", null]
+    assert(rows->countBy(fn(x) => x) == {"null": 2, a: 1})
+    assert(rows->groupBy(fn(x) => x)->get("null") == [null, null])
+    assert(rows->uniqueBy(fn(x) => x) == [null, "a"])
+    assert(rows->toMap(fn(x) => x)->get("null") == null)
+    assert("\u{a0} a \u{a0}"->trimStart() == "a \u{a0}" and "\u{a0} a \u{a0}"->trimEnd() == "\u{a0} a")
+    var refused = false
+    try { let _ = 5->clamp(10, 1) } catch CollectionError { refused = true }
+    assert(refused)
+}
+
+fn testGroupsALargeListInLinearSteps() {
+    let items = 0..10000
+    assert(items->groupBy(fn(x) => 1)->get("1").length == 10000)
+}
