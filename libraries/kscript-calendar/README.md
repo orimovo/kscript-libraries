@@ -26,6 +26,28 @@ echo calendar.formatDateTime(calendar.toUtc(local)) ?? throw Date "Invalid local
 | Find a week number | `isoWeek(day)` gives `{year, week}` |
 | Follow a cron schedule | `nextCron("0 9 * * mon-fri", now)`, `lastCron(…)` |
 
+## Native dates
+
+Every function above that takes a `Date` or a `DateTime` also takes the language's `date` or `datetime` under the same name, and gives a native one back:
+
+```kscript
+import "kscript/calendar" as calendar
+
+let issued: date = "2026-11-19"
+echo calendar.addMonths(issued, 3)          // 2027-02-19
+echo calendar.startOf(issued, quarter)      // 2026-10-01
+echo calendar.quarter(issued)               // 4
+echo calendar.isWeekend(issued)             // false
+```
+
+| Rule | |
+| --- | --- |
+| New questions | `dayOfMonth`, `dayOfYear`, `quarter`, `week` and `isWeekend`, of a `Date` or a `date` |
+| A `datetime` | Is in UTC. `atOffset` gives a `DateTime`, which holds an offset |
+| Cron schedules | `nextCron` and `lastCron` choose by the schedule, so they take a `DateTime` only |
+| The type must be known | The type of the first value chooses. A record written in place, a bare `null` or a value from a map is `KS_TYPE`: give it its type, as in `let day: calendar.Date = {year: 2026, month: 1, day: 5}` |
+| As a value | A name with two forms is no value. Write `fn(day: calendar.Date) => calendar.formatDate(day)` |
+
 ## Supported input
 
 The parser accepts a strict ISO 8601 subset. Use ASCII digits, the exact widths and separators below, uppercase `T` and `Z`, and no surrounding whitespace.

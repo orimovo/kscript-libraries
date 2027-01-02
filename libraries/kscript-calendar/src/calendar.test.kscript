@@ -17,8 +17,11 @@ fn testDate() {
     let leap: calendar.Date? = calendar.parseDate("2000-02-29")
     assert(leap == {year: 2000, month: 2, day: 29})
     assert(calendar.formatDate(leap) == "2000-02-29")
-    assert(calendar.formatDate({year: 7, month: 3, day: 4}) == "0007-03-04")
-    assert(calendar.formatDate({year: 1900, month: 2, day: 29}) == null)
+    // A record written in place has no type yet, so it is given one.
+    let early: calendar.Date = {year: 7, month: 3, day: 4}
+    let wrong: calendar.Date = {year: 1900, month: 2, day: 29}
+    assert(calendar.formatDate(early) == "0007-03-04")
+    assert(calendar.formatDate(wrong) == null)
     for text in ["", "0000-01-01", "10000-01-01", "1900-02-29", "2024-04-31", "2024-00-01",
                  "2024-02-00", "2024-13-01", "2024-2-09", "2024/01/01", "2024-+1-01", "+024-01-01",
                  "２０２４-01-01", "2024-02-29 ", "2024-02-29T00:00:00Z"] {
@@ -72,6 +75,7 @@ fn testDateTime() {
 }
 
 fn testDayArithmetic() {
+    let noDate: calendar.Date? = null
     let leap = calendar.parseDate("2024-02-29")
     assert(calendar.formatDate(calendar.addDays(leap, -1)) == "2024-02-28")
     assert(calendar.formatDate(calendar.addDays(leap, 1)) == "2024-03-01")
@@ -86,8 +90,9 @@ fn testDayArithmetic() {
     assert(calendar.addDays(last, -3652058) == first)
     assert(calendar.addDays(first, -1) == null and calendar.addDays(last, 1) == null)
     assert(calendar.addDays(last, 9223372036854775807) == null)
-    assert(calendar.addDays(null, 1) == null and calendar.daysBetween(first, null) == null)
-    assert(calendar.addDays({year: 2023, month: 2, day: 29}, 0) == null)
+    assert(calendar.addDays(noDate, 1) == null and calendar.daysBetween(first, noDate) == null)
+    let impossible: calendar.Date = {year: 2023, month: 2, day: 29}
+    assert(calendar.addDays(impossible, 0) == null)
 }
 
 fn testCycleEnds() {
@@ -112,6 +117,7 @@ fn testMonthArithmetic() {
 }
 
 fn testOffsetRollover() {
+    let noMoment: calendar.DateTime? = null
     let east = calendar.parseDateTime("2024-03-01T00:15:37+05:45")
     assert(calendar.formatDateTime(calendar.toUtc(east)) == "2024-02-29T18:30:37Z")
     let west = calendar.parseDateTime("1999-12-31T23:30:00-00:30")
@@ -124,7 +130,7 @@ fn testOffsetRollover() {
     assert(calendar.atOffset(start, calendar.parseOffset("invalid")) == null)
     assert(calendar.toUtc(calendar.parseDateTime("0001-01-01T00:00:00+00:01")) == null)
     assert(calendar.toUtc(calendar.parseDateTime("9999-12-31T23:59:59-00:01")) == null)
-    assert(calendar.formatDateTime(calendar.toUtc(null)) == null)
+    assert(calendar.formatDateTime(calendar.toUtc(noMoment)) == null)
 }
 
 // True when the work fails with one of the library's own errors, which a script can catch.
@@ -152,23 +158,26 @@ fn testMoveByDuration() {
     let start = calendar.parseDateTime("0001-01-01T00:00:00Z")
     assert(calendar.add(start, 1ms * 9223372036854775807) == null)
     assert(calendar.add(start, 1ms * -9223372036854775807) == null)
-    assert(calendar.add({date: {year: 2026, month: 1, day: 1}, time: {hour: 24, minute: 0, second: 0}, offsetMinutes: 0}, 1h) == null)
+    let late: calendar.DateTime = {date: {year: 2026, month: 1, day: 1}, time: {hour: 24, minute: 0, second: 0}, offsetMinutes: 0}
+    assert(calendar.add(late, 1h) == null)
 }
 
 fn testTimeBetween() {
+    let noMoment: calendar.DateTime? = null
     let start = calendar.parseDateTime("2026-11-30T23:15:00Z")
     let finish = calendar.parseDateTime("2026-12-01T00:45:00Z")
     assert(calendar.timeBetween(start, finish) == 1h30m)
     assert(calendar.timeBetween(finish, start) == -1h30m)
     // The same moment on two clocks.
     assert(calendar.timeBetween(start, calendar.atOffset(start, 330)) == 0s)
-    assert(calendar.timeBetween(start, null) == null and calendar.timeBetween(null, start) == null)
+    assert(calendar.timeBetween(start, noMoment) == null and calendar.timeBetween(noMoment, start) == null)
     let first = calendar.parseDateTime("0001-01-01T00:00:00Z")
     let last = calendar.parseDateTime("9999-12-31T23:59:59Z")
     assert(calendar.add(first, calendar.timeBetween(first, last) ?? 0s) == last)
 }
 
 fn testWholeMonthsAndYears() {
+    let noDate: calendar.Date? = null
     for row in [["1990-12-01", "2026-11-19", 431, 35], ["1990-12-01", "2026-12-01", 432, 36],
                 ["2026-11-19", "1990-12-01", -431, -35], ["2026-01-31", "2026-02-28", 0, 0],
                 ["2026-02-28", "2026-01-31", 0, 0], ["2024-02-29", "2025-02-28", 11, 0],
@@ -179,8 +188,9 @@ fn testWholeMonthsAndYears() {
         assert(calendar.monthsBetween(start, end) == row[2] and calendar.yearsBetween(start, end) == row[3])
     }
     let day = calendar.parseDate("2026-01-01")
-    assert(calendar.monthsBetween(null, day) == null and calendar.yearsBetween(day, null) == null)
-    assert(calendar.monthsBetween(day, {year: 2026, month: 2, day: 31}) == null)
+    assert(calendar.monthsBetween(noDate, day) == null and calendar.yearsBetween(day, noDate) == null)
+    let impossible: calendar.Date = {year: 2026, month: 2, day: 31}
+    assert(calendar.monthsBetween(day, impossible) == null)
     // A year on from 29 February keeps to the last day of the month.
     let leap = calendar.parseDate("2024-02-29")
     assert(calendar.formatDate(calendar.addMonths(leap, 12)) == "2025-02-28")
@@ -188,6 +198,7 @@ fn testWholeMonthsAndYears() {
 }
 
 fn testUnix() {
+    let noMoment: calendar.DateTime? = null
     let day = calendar.parseDateTime("2026-11-30T00:00:00Z")
     assert(calendar.toUnix(day) == 1795996800 and calendar.fromUnix(1795996800) == day)
     assert(calendar.toUnix(calendar.parseDateTime("1970-01-01T01:00:00+01:00")) == 0)
@@ -197,19 +208,22 @@ fn testUnix() {
     assert(calendar.fromUnix(253402300799) == calendar.parseDateTime("9999-12-31T23:59:59Z"))
     assert(calendar.fromUnix(-62135596801) == null and calendar.fromUnix(253402300800) == null)
     assert(calendar.fromUnix(9223372036854775807) == null and calendar.fromUnix(-9223372036854775807) == null)
-    assert(calendar.toUnix(null) == null)
+    assert(calendar.toUnix(noMoment) == null)
 }
 
 fn testIsoWeek() {
+    let noDate: calendar.Date? = null
     for row in [["2026-11-19", 2026, 47], ["2027-01-01", 2026, 53], ["2027-01-03", 2026, 53], ["2027-01-04", 2027, 1],
                 ["2020-12-31", 2020, 53], ["2024-12-30", 2025, 1], ["2023-01-01", 2022, 52],
                 ["0001-01-01", 1, 1], ["9999-12-31", 9999, 52]] {
         assert(calendar.isoWeek(calendar.parseDate(row[0])) == {year: row[1], week: row[2]})
     }
-    assert(calendar.isoWeek(null) == null and calendar.isoWeek({year: 2026, month: 2, day: 31}) == null)
+    let impossible: calendar.Date = {year: 2026, month: 2, day: 31}
+    assert(calendar.isoWeek(noDate) == null and calendar.isoWeek(impossible) == null)
 }
 
 fn testFirstAndLastDays() {
+    let noDate: calendar.Date? = null
     let day = calendar.parseDate("2024-02-29")
     for row in [["day", "2024-02-29", "2024-02-29"], ["week", "2024-02-26", "2024-03-03"],
                 ["month", "2024-02-01", "2024-02-29"], ["quarter", "2024-01-01", "2024-03-31"],
@@ -225,14 +239,16 @@ fn testFirstAndLastDays() {
     assert(calendar.formatDate(calendar.lastDay(calendar.parseDate("2026-10-01"), calendar.Period.quarter)) == "2026-12-31")
     assert(calendar.firstDay(day, calendar.Period.week, weekStart: 0) == null)
     assert(calendar.lastDay(day, calendar.Period.week, weekStart: 8) == null)
-    assert(calendar.firstDay(null, calendar.Period.month) == null)
-    assert(calendar.lastDay({year: 2026, month: 2, day: 31}, calendar.Period.month) == null)
+    assert(calendar.firstDay(noDate, calendar.Period.month) == null)
+    let february: calendar.Date = {year: 2026, month: 2, day: 31}
+    assert(calendar.lastDay(february, calendar.Period.month) == null)
     // These weeks cross the edge of the supported years.
     assert(calendar.firstDay(calendar.parseDate("0001-01-01"), calendar.Period.week, weekStart: 7) == null)
     assert(calendar.lastDay(calendar.parseDate("9999-12-31"), calendar.Period.week) == null)
 }
 
 fn testFirstAndLastMoments() {
+    let noMoment: calendar.DateTime? = null
     let now = calendar.parseDateTime("2026-11-19T14:30:15-08:00")
     for row in [["day", "2026-11-19T00:00:00-08:00", "2026-11-19T23:59:59-08:00"],
                 ["week", "2026-11-16T00:00:00-08:00", "2026-11-22T23:59:59-08:00"],
@@ -243,11 +259,13 @@ fn testFirstAndLastMoments() {
         assert(calendar.formatDateTime(calendar.endOf(now, row[0])) == row[2])
     }
     assert(calendar.formatDateTime(calendar.startOf(now, calendar.Period.week, weekStart: 7)) == "2026-11-15T00:00:00-08:00")
-    assert(calendar.startOf(null, calendar.Period.day) == null and calendar.endOf(null, calendar.Period.day) == null)
+    assert(calendar.startOf(noMoment, calendar.Period.day) == null and calendar.endOf(noMoment, calendar.Period.day) == null)
     assert(calendar.startOf(now, calendar.Period.week, weekStart: 8) == null)
 }
 
 fn testWriteWithPattern() {
+    let noMoment: calendar.DateTime? = null
+    let noDate: calendar.Date? = null
     let value = calendar.parseDateTime("2026-03-07T14:05:09+05:30")
     for row in [["ddd d MMM yyyy HH:mm", "Sat 7 Mar 2026 14:05"], ["dddd, dd MMMM yy", "Saturday, 07 March 26"],
                 ["d/M/yyyy h:mm tt", "7/3/2026 2:05 PM"], ["MM/dd hh.m.s t", "03/07 02.5.9 P"], ["%H", "14"], ["%d", "7"], ["yyyy-MM-ddTHH:mm:ss.fffK", "2026-03-07T14:05:09.000+05:30"],
@@ -261,9 +279,11 @@ fn testWriteWithPattern() {
     }
     assert(calendar.formatDateTimeAs(calendar.toUtc(value), "HH:mmK") == "08:35Z")
     assert(calendar.formatDateTimeAs(calendar.toUtc(value), "HH:mmzzz") == "08:35+00:00")
-    assert(calendar.formatDateAs({year: 7, month: 9, day: 4}, "yyyy yy MMM") == "0007 07 Sep")
-    assert(calendar.formatDateAs(null, "yyyy") == null and calendar.formatDateTimeAs(null, "yyyy") == null)
-    assert(calendar.formatDateAs({year: 2026, month: 2, day: 31}, "yyyy") == null)
+    let written: calendar.Date = {year: 7, month: 9, day: 4}
+    assert(calendar.formatDateAs(written, "yyyy yy MMM") == "0007 07 Sep")
+    assert(calendar.formatDateAs(noDate, "yyyy") == null and calendar.formatDateTimeAs(noMoment, "yyyy") == null)
+    let february: calendar.Date = {year: 2026, month: 2, day: 31}
+    assert(calendar.formatDateAs(february, "yyyy") == null)
 }
 
 fn testNamedStyles() {
@@ -280,7 +300,7 @@ fn testNamedStyles() {
 fn testFormattersAsCallbacks() {
     // An optional parameter on these would break every ->map() that names them.
     let days: list<calendar.Date> = ["2026-11-22", "2024-02-29"]->map(calendar.parseDate)
-    assert(days->map(calendar.formatDate) == ["2026-11-22", "2024-02-29"])
+    assert(days->map(fn(value: calendar.Date) => calendar.formatDate(value)) == ["2026-11-22", "2024-02-29"])
 }
 
 fn testReadDateWithPattern() {
@@ -326,13 +346,14 @@ fn testReadDateTimeWithPattern() {
 }
 
 fn testPatternErrors() {
+    let noDate: calendar.Date? = null
     let day = calendar.parseDate("2026-11-22")
     for pattern in ["", "d", "o", "DD/MM/YYYY", "dd/mm/yyyy", "d MMMMM", "ddddd", "yyy", "yyyyy", "HH:mm", "K", "'day'",
                     "yyyy 'open", "yyyy \"open", 'yyyy \\', "d of MMMM", "d MMM yyyy, tt", " ", "d "->repeat(51)] {
         assert(refuses(fn() => calendar.formatDateAs(day, pattern)))
         assert(refuses(fn() => calendar.parseDateAs("22", pattern)))
         // A bad pattern fails even when there is no date to write.
-        assert(refuses(fn() => calendar.formatDateAs(null, pattern)))
+        assert(refuses(fn() => calendar.formatDateAs(noDate, pattern)))
     }
     for pattern in ["dd MMMM", "yyyy-MM-dd hh:mm", "HH:mm", "HHH yyyy", "zz yyyy", "ffffffff yyyy", "F yyyy"] {
         assert(refuses(fn() => calendar.parseDateTimeAs("1", pattern)))
@@ -459,6 +480,7 @@ fn testSpanType() {
 }
 
 fn testAddSpan() {
+    let noDate: calendar.Date? = null
     assert(spanned("2020-01-15", "5y10mo") == "2025-11-15")
     assert(spanned("2024-02-29", "1y") == "2025-02-28")
     assert(spanned("2024-01-31", "1mo1d") == "2024-03-01")
@@ -468,16 +490,17 @@ fn testAddSpan() {
     assert(spanned("9999-12-31", "1d") == null)
     assert(spanned("0001-01-01", "-1d") == null)
     assert(spanned("2024-01-01", "9999y99999mo999999w9999999d") == null)
-    assert(calendar.addSpan(null, "1y") == null)
+    assert(calendar.addSpan(noDate, "1y") == null)
 }
 
 fn testSpanBetween() {
-    let day = fn(text: string) => calendar.parseDate(text)
+    let noDate: calendar.Date? = null
+    let day = fn(text: string): calendar.Date? => calendar.parseDate(text)
     assert(calendar.spanBetween(day("2020-01-15"), day("2025-11-15")) == "5y10mo")
     assert(calendar.spanBetween(day("2024-01-01"), day("2024-01-01")) == "0d")
     assert(calendar.spanBetween(day("2024-01-31"), day("2024-02-28")) == "28d")
     assert(calendar.spanBetween(day("2025-11-15"), day("2020-01-15")) == "-5y10mo")
-    assert(calendar.spanBetween(day("2024-01-01"), null) == null)
+    assert(calendar.spanBetween(day("2024-01-01"), noDate) == null)
     // What is measured leads from the first date to the second.
     for start in ["2023-01-29", "2023-01-31", "2024-02-29", "2023-12-31", "2023-05-15"] {
         for end in ["2023-01-28", "2023-02-28", "2024-03-01", "2023-03-30", "2025-02-28", "2021-07-04"] {
@@ -485,4 +508,37 @@ fn testSpanBetween() {
             assert(spanned(start, span) == end)
         }
     }
+}
+
+fn testTakesNativeDatesAndGivesThemBack() {
+    let day: date = "2026-11-19"
+    assert(calendar.addDays(day, 12) == "2026-12-01"->toDate())
+    assert(calendar.addMonths(day, 3) == "2027-02-19"->toDate())
+    assert(calendar.addSpan(day, "1y1d") == "2027-11-20"->toDate())
+    assert(calendar.startOf(day, quarter) == "2026-10-01"->toDate())
+    assert(calendar.endOf(day, month) == "2026-11-30"->toDate())
+    assert(calendar.startOf(day, week) == "2026-11-16"->toDate())
+    assert(calendar.startOf(day, week, weekStart: 7) == "2026-11-15"->toDate())
+    assert(calendar.dayOfWeek(day) == 4 and calendar.dayOfMonth(day) == 19 and calendar.dayOfYear(day) == 323)
+    assert(calendar.quarter(day) == 4 and calendar.week(day) == 47 and calendar.isWeekend(day) == false)
+    assert(calendar.daysBetween(day, "2026-12-01"->toDate()) == 12)
+    assert(calendar.formatDateAs(day, calendar.longDate) == "19 November 2026")
+    let none: date? = null
+    assert(calendar.addDays(none, 1) == null and calendar.isWeekend(none) == null)
+    let last: date = "9999-12-31"
+    assert(calendar.addDays(last, 1) == null)
+    // The calendar's own records answer the new questions too.
+    let record = calendar.parseDate("2026-11-21")
+    assert(calendar.isWeekend(record) == true and calendar.quarter(record) == 4)
+}
+
+fn testTakesNativeMoments() {
+    let at: datetime = "2026-11-19T14:30:00+01:00"
+    assert(calendar.formatDateTime(at) == "2026-11-19T13:30:00Z")
+    assert(calendar.add(at, 90m) == "2026-11-19T15:00:00Z"->toDateTime())
+    assert(calendar.startOf(at, month) == "2026-11-01T00:00:00Z"->toDateTime())
+    assert(calendar.endOf(at, day) == "2026-11-19T23:59:59Z"->toDateTime())
+    assert(calendar.formatDateTime(calendar.atOffset(at, 60)) == "2026-11-19T14:30:00+01:00")
+    assert(calendar.timeBetween(at, "2026-11-19T14:30:00Z"->toDateTime()) == 1h)
+    assert(calendar.toUnix(at) == calendar.toUnix(calendar.parseDateTime("2026-11-19T13:30:00Z")))
 }
