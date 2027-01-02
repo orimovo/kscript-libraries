@@ -462,6 +462,7 @@ It prints `new post: dune-part-two` and `dune-part-two`.
 | `Book->search(text, [.title, .body])` | The rows that hold every word, best match first. See [Search by words](#search-by-words) |
 | `->rows(20, offset: 40)` | At most 100 rows |
 | `->paginate(20, page: text)` | `items`, `page`, `lastPage`, `total`, `from`, `to`, `hasMore`. Text that is no page number is page 1 |
+| `->cursorPaginate(20, cursor: text)` | `items` and `next`, null on the last page. A row added or deleted meanwhile moves no page. Text that is no cursor of this order is the first page. ⚠️ Sort only by columns that the client may know: the cursor shows the names of the table and the sort columns, the sort values and the key, and a client can write one and try values |
 | `->orderBy(.price, desc)`, `->latest()`, `->oldest(.day)` | The order. A second `orderBy` sorts the rows the first left equal |
 | `->count()`, `->sum(.pages)`, `->average(.pages)`, `->min(.price)`, `->max(.price)` | One figure over the rows that match |
 
