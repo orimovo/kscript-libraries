@@ -68,6 +68,8 @@ A body of `{"name":"ann","bio":"Hi","role":"admin"}` to either route answers `us
 | `author_id: Author.Id` | The ID of an author. The table gets a foreign key |
 | `rule starts < ends` | Checked before anything is saved |
 
+A hidden field may be named in a list of fields, and comes back hidden. `kscript/orm` refuses to sort, group or search by one (`ModelError`). A field chosen from outside is refused in both.
+
 ### Email columns
 
 An address stays as it was typed, and every other letter case is the same address.
