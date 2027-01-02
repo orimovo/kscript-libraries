@@ -195,6 +195,32 @@ while not piece->isEmpty() {
 assert(seen == 2500)
 assert(Book->orderBy(.pages)->after(sea)->pluck(.title) == ["Sea", "Dune", "Emma"])
 
+// A page at a time by cursor: equal sort values, descending, and a row that goes meanwhile.
+let pagePaged = Book->orderBy(.shelf)
+let pageEvery = pagePaged->pluck(.title, limit: 100)
+var pageWalked: list<string> = []
+var cursorAt: string? = null
+for turn in 0..10 {
+    let turned = pagePaged->cursorPaginate(2, cursor: cursorAt)
+    pageWalked = [pageWalked, turned.items->map(fn(book) => book.title)]->flatten()
+    cursorAt = turned.next
+    if cursorAt == null => break
+}
+assert(pageWalked == pageEvery and pageEvery.length > 2)
+let pageFirst = pagePaged->cursorPaginate(2)
+let pageSecond = pagePaged->cursorPaginate(2, cursor: pageFirst.next)
+assert(pageFirst.items.length == 2 and pageFirst.next != null and pageSecond.items[0].id != pageFirst.items[0].id)
+assert(pagePaged->cursorPaginate(100).next == null)
+assert(Book->orderBy(.pages, desc: true)->cursorPaginate(2).items->map(fn(book) => book.title) == Book->orderBy(.pages, desc: true)->pluck(.title, limit: 2))
+// What is no cursor of this order is the first page.
+let pageStart = pageFirst.items->map(fn(book) => book.id)
+let pageForged = (pageFirst.next ?? "")->replace("\"v\":[", "\"v\":[7,")
+for wrong in ["", "x", "7", "\{\"o\":[],\"v\":[]\}", pageForged, "a"->repeat(9000), Book->orderBy(.title)->cursorPaginate(2).next ?? ""] {
+    assert(pagePaged->cursorPaginate(2, cursor: wrong).items->map(fn(book) => book.id) == pageStart)
+}
+let pageKind = (Book->orderBy(.pages)->cursorPaginate(1).next ?? "")->replace("\"v\":[", "\"v\":[\"")->replace(",", "\",")
+assert(Book->orderBy(.pages)->cursorPaginate(1, cursor: pageKind).items == Book->orderBy(.pages)->cursorPaginate(1).items)
+
 // One column, without the rest, and each value once.
 assert(Book->latest()->pluck(.title, limit: 2) == ["Sea", "Emma"])
 assert(Book->distinct(.shelf) == ["kept", "new"])
@@ -362,6 +388,19 @@ let e = Alias->create(k: 5, n: 1, title: "e")
 assert(Alias->orderBy(.k)->pluck(.title, limit: 2) == ["a", "b"])
 assert(Alias->orderBy(.n)->pluck(.title, limit: 2) == ["c", "d"])
 assert(Alias->countBy(.n)->map(fn(group) => group.key) == [1, 2, 3])
+
+// Many rows of one text, and the row that a cursor was made from is deleted.
+for i in 0..250 { Note->create(author_id: cay.id, text: "same") }
+let pageNotes = Note->where(author_id: cay.id)->orderBy(.text)
+var pageRead = pageNotes->cursorPaginate(100)
+var pageTotal = pageRead.items.length
+Note->where(.id == pageRead.items[99].id)->deleteAll()
+for turn in 0..10 {
+    if pageRead.next == null => break
+    pageRead = pageNotes->cursorPaginate(100, cursor: pageRead.next)
+    pageTotal += pageRead.items.length
+}
+assert(pageTotal == 250)
 
 assert(sql.rollback(migration.plan(plan, sql.dialect())).ok)
 echo "storage passed"
