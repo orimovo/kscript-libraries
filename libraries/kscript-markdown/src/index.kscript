@@ -2564,10 +2564,11 @@ view Highlighted(language: string, pieces: list<Piece>) {
 }
 
 /// Source code as markup a view takes, with `keyword`, `string`, `number` and `comment` spans. It knows kscript, js, ts, json,
-/// sql, sh, python, html and css; another language is shown with no spans. Throws MarkdownError from 20,000 characters or 5,000 marks.
+/// sql, sh, python, html and css; another language is shown with no spans. A name is read in any case. Throws MarkdownError from 20,000 characters or 5,000 marks.
 export fn highlight(code: string, language: string): view.Html {
     if code.length > 19999 => throw MarkdownError "Expected at most 19,999 characters of code"
-    let name = language->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789+#-") ? language : ""
+    let lowered = language->lower()
+    let name = lowered->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789+#-") ? lowered : ""
     let marks = marksOf(code, name)
     if marks.length > 4999 => throw MarkdownError "Expected shorter code: this has more than 4,999 marks"
     var pieces: list<Piece> = []

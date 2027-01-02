@@ -246,3 +246,12 @@ fn refused(call: function): bool {
     }
     return false
 }
+
+fn saidOfNull(): string {
+    let _ = mask.define("Tree", "#.#", {".": null}) catch MaskError => return err.message
+    return ""
+}
+
+fn testANullSymbolIsNamed() {
+    assert(saidOfNull()->contains("Tree's symbols: '.' is null") and saidOfNull()->contains("mask.any()"))
+}

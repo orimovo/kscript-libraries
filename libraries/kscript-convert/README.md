@@ -60,6 +60,8 @@ echo formats.decodeText("Café"->toBytes())
 | `formats.decodeText(data)` | The text of a file from its bytes: UTF-8 with or without a byte order mark, or UTF-16 that begins with one, as Excel and Windows tools write it. The mark is left out. Null for other bytes |
 | `formats.encode(rows, to: csv)` | CSV from a list of lists, or of maps. Names become the first row in order of the alphabet |
 
+`header`, `separator` and `numbers` are for CSV. With JSON or YAML they are a `FileFormat` error.
+
 | `formats.encode(rows, to: markdown)` | A Markdown table. The first row is the heading, and each cell shows as it stands |
 | `formats.encode(rows, to: latex)` | A LaTeX `tabular` of left columns with rules |
 

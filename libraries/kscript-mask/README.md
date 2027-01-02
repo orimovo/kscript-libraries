@@ -33,7 +33,7 @@ Use `mask.define(kind, layout, symbols: ...)` to name a drawing or change its sy
 | --- | --- |
 | `{t: "taken", f: "free"}` | Match complete cell values. For example, `"tfft"` selects two free seats between taken seats in a list of words. |
 | `{"#": ["#", "."]}` | Accept any listed value independently at each occurrence. |
-| `{".": mask.any()}` | Ignore these cells. They can extend beyond the input edge and contribute no points. |
+| `{".": mask.any()}` | Ignore these cells. A symbol may not be `null`. They can extend beyond the input edge and contribute no points. |
 | `{x: mask.capture()}` | Bind the value as `.captures.x`. All occurrences of x must agree. Different capture symbols must hold distinct known values. |
 | `{x: mask.capture(["a", "b"])}` | Bind a value from a nonempty list of choices. |
 

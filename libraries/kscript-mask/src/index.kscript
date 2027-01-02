@@ -105,6 +105,7 @@ fn checkDrawing(pattern: map) {
     if symbols->type() != "map" or symbols->keys().length > cells.length => throw MaskError "Invalid symbol table"
     for key, rule in symbols {
         if key.length != 1 or not (key in cells) => throw MaskError "Expected one symbol used in the drawing"
+        if rule == null => throw MaskError "{pattern.kind}'s symbols: '{key}' is null. For a cell that is not part of the shape write mask.any()"
         if rule->type() == "list" {
             checkOptions(rule)
         } else if rule->type() == "map" {
