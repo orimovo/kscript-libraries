@@ -960,7 +960,7 @@ export fn accounts(key: string): Accounts {
 }
 
 /// What an import made. Without a password the person signs in with a mailed link, or resets it.
-export interface Imported { user: Account, hasPassword: bool }
+export interface Imported { user: Account, hasPassword: bool, droppedHash: bool }
 
 // Every operation checks the key and the power in the provider. A refusal there
 // is a mistake in the setup, so it stops the program.
@@ -1067,7 +1067,7 @@ export struct Accounts {
         return one(owned(this.key->reveal(), "create", ["{address}", password ?? "", name, json(facts), verified ? "1" : "0"]))
     }
 
-    /// Bring in an account with its Argon2id hash. Another kind of hash is not kept. Times are in milliseconds.
+    /// Bring in an account with its Argon2id hash. Another kind of hash is not kept, and `droppedHash` says so. Times are in milliseconds.
     /// `keepOldHash: true` also keeps a hash of another system: Argon2id or Argon2i up to 64 MiB
     /// and 4 passes, or bcrypt up to cost 12. The first sign-in makes it one of this provider's own. `id` keeps the number
     /// the account had: import in the order of the numbers, as one that was given once, or a
@@ -1078,7 +1078,9 @@ export struct Accounts {
         let reply = owned(this.key->reveal(), "import", fields)
         if not reply.ok { return null }
         if reply.values.length != 10 => throw AuthService "Expected an imported account"
-        return {user: account(reply.values->slice(0, 9)), hasPassword: reply.values[9] == "1"}
+        let kept = reply.values[9] == "1"
+        // A hash that was given and not kept. Nothing else is said about it.
+        return {user: account(reply.values->slice(0, 9)), hasPassword: kept, droppedHash: (passwordHash ?? "") != "" and not kept}
     }
 
     /// Change the name or the facts. What is left out stays, and `facts` replaces all of them.
