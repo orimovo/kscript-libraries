@@ -25,6 +25,10 @@ CASES = [
     ('let found = io.info("old/a.txt")\necho "{found?.name} {found?.folder} {found?.size} {(found?.changed ?? 0) > 1}"\necho io.info("none")',
      EDIT, "old/a.txt false 9 true\nnull", None),
     ("echo io.readText('none')", EDIT, "KS_FILE_MISSING", None),
+    ("echo io.isFile('a.txt')\necho io.isFile('old')\necho io.isFile('none')\necho io.isFolder('old')\necho io.isFolder('a.txt')\necho io.isFolder('none')", EDIT, "true\nfalse\nfalse\ntrue\nfalse\nfalse", None),
+    ("io.writeText('l.txt', \"one\\r\\ntwo\\n\\nlast\\n\")\nio.writeText('e.txt', '')\necho io.readLines('l.txt')->toJson()\necho io.readLines('e.txt').length\necho io.readLines('a.txt')->toJson()", EDIT, '["one","two","","last"]\n0\n["a.txt"]', [*NAMES, "l.txt", "e.txt"]),
+    ("echo io.isFile('../data/a.txt')", EDIT, "KS_GRANT", None),
+    ("echo io.readLines('none')", EDIT, "KS_FILE_MISSING", None),
     # LINES also makes old/log, of 2.8 MB, and old/empty. LONG makes one with a long line.
     ("// LINES\nvar lines = 0\nvar found = 0\nfor line in io.lines('old/log') {\n    lines += 1\n    if line->endsWith('99') { found += 1 }\n}\n"
      "echo \"{lines} {found}\"\nfor line in io.lines('old/empty') { echo 'never' }",
