@@ -5,7 +5,7 @@ import "kscript/queue" as store
 
 /// The compiler describes each field of a `job Name(...) { … }` block. The
 /// library only receives these values, never the source.
-export interface FieldType { name: string, nullable: bool, refinement: string?, default: any }
+export interface FieldType { name: string, nullable: bool, refinement: string?, default: any, hidden?: bool, setPrivately?: bool }
 /// What a listener names with `on:`. `kscript/event` declares them.
 export interface Topic { name: string, fields: map }
 /// A declared job: its name, the queues it may run on, plus the declared field names.
@@ -79,6 +79,9 @@ export fn optionalFailed(self: Spec, item: Self, why: store.Reason) {}
 /// The stored kind is the field's base type, with `?` when it can be null.
 export fn field(self: Spec, name: string, type: FieldType): Spec {
     if self.fields->has(name) or self.fields->keys().length >= 32 => throw JobError "Duplicate or too many job fields"
+    // What is stored is written as it is and typed again from the store.
+    if type.hidden ?? false => throw JobError "{self.name}, field {name}: a job is stored, so no field of it is hidden"
+    if type.setPrivately ?? false => throw JobError "{self.name}, field {name}: a job is stored, so no field of it is private set"
     let kind = type.nullable ? type.name + "?" : type.name
     return {name: self.name, queues: self.queues, fields: self.fields->set(name, kind), topic: self.topic, timeout: self.timeout}
 }

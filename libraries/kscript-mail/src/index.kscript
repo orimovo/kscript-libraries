@@ -360,22 +360,30 @@ export modifier reported<T>(where: string = "") on fn(..): T {
 // ---- Typed mailables (`mail Welcome(...) { to: email, name: string }`) ----
 
 /// The compiler describes each field of a `mail Name(...) { … }` block.
-export interface FieldType { name: string, nullable: bool, refinement: string?, default: any }
+export interface FieldType { name: string, nullable: bool, refinement: string?, default: any, hidden?: bool, setPrivately?: bool }
 /// A declared mailable: its templates and the typed fields that fill them.
-export interface Mailable { name: string, subject: string, text: string, html: string, from: email?, replyTo: email?, fields: map }
+export interface Mailable { name: string, subject: string, text: string, html: string, from: email?, replyTo: email?, fields: map, unqueued: string? }
 
 /// `mail Welcome(subject: 'Welcome, {name}', text: 'Hi {name}') { to: email, name: string }`
 /// declares the mailable and, through the compiler, the record type `Welcome`.
 /// Templates use `{field}` and must be single-quoted so KScript leaves the braces alone.
 /// A field is `to` (required, an `email`) or a value for a template.
 export fn block(name: string, subject: string, text: string = "", html: string = "", from: email? = null, replyTo: email? = null): Mailable {
-    return {name: name, subject: subject, text: text, html: html, from: from, replyTo: replyTo, fields: {}}
+    return {name: name, subject: subject, text: text, html: html, from: from, replyTo: replyTo, fields: {}, unqueued: null}
+}
+
+// A queued mail is stored, so such a field keeps a mail out of the queue.
+fn kept(name: string, type: FieldType): string? {
+    if type.hidden ?? false => return "field {name} is hidden"
+    if type.setPrivately ?? false => return "field {name} is private set"
+    return null
 }
 
 export fn field(self: Mailable, name: string, type: FieldType): Mailable {
     if self.fields->has(name) or self.fields->keys().length >= 32 => throw MailError "Duplicate or too many mail fields"
     if name == "to" and (type.name != "email" or type.nullable) => throw MailError "Field to must be a nonnullable email"
-    return {name: self.name, subject: self.subject, text: self.text, html: self.html, from: self.from, replyTo: self.replyTo, fields: self.fields->set(name, type.name)}
+    return {name: self.name, subject: self.subject, text: self.text, html: self.html, from: self.from, replyTo: self.replyTo, fields: self.fields->set(name, type.name),
+        unqueued: self.unqueued ?? kept(name, type)}
 }
 
 fn escaped(value: string): string {
@@ -437,4 +445,8 @@ export fn message(self: Mailable, values: Self): Message => built(self, values)
 export fn send(self: Mailable, values: Self, mailer: string = "", timeout: duration = 30s): Delivery => submitted(built(self, values), mailer, timeout)
 
 /// Builds and stores it for a worker: `Welcome->queue(to: "ann@books.test", name: "Ann", on: Outbox)`.
-export fn queue(self: Mailable, values: Self, on: Outbox, delay: duration = 0s, key: string = "", mailer: string = ""): int => stored(built(self, values), on, delay, key, mailer)
+export fn queue(self: Mailable, values: Self, on: Outbox, delay: duration = 0s, key: string = "", mailer: string = ""): int {
+    let why = self.unqueued
+    if why != null => throw MailError "{self.name}, {why}: a queued mail is stored. Use send"
+    return stored(built(self, values), on, delay, key, mailer)
+}
