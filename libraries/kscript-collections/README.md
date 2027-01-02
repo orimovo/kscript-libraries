@@ -41,6 +41,7 @@ echo squares->take(3)                                 // [0, 4, 16]
 | `sortWith` | stable. The language's `sortBy(key)` is faster when a key is enough |
 | Name cases | Words end at spaces and punctuation, before a capital that follows a small letter or a digit, and before the last capital of a run: `XMLHttp` is `xml`, `http`. Apostrophes are dropped |
 | `combinations`, `permutations` | Items keep their places, so two equal items count twice. The result is a list of lists, `pick[0]` is the first item of one. It grows fast: 8 items have 40,320 orders |
+| Keys | `groupBy`, `countBy`, `toMap` and `uniqueBy` hold a key as text. A null key, such as a field an item does not have, is `"null"`, the same as the text |
 | `deepMerge` | Maps inside maps are merged. Lists and every other value of `more` replace the old one |
 | `percentile` | 0 to 100. It lies between the two nearest numbers when it falls there. `null` for an empty list |
 | Cost | results are built with `push`, so very long lists can reach the step limit |
