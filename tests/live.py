@@ -510,7 +510,7 @@ def browsers(command, cwd, last):
                 except subprocess.SubprocessError:
                     print(name, "server exit code:", server.poll(), flush=True)
                     server.kill()
-                    print(name, "server said:", server.stderr.read()[-20_000:].decode(errors="replace"), flush=True)
+                    print(name, "server said:", server.said(), flush=True)
                     raise
 
     with ThreadPoolExecutor(3) as pool:
@@ -562,8 +562,7 @@ def main():
                 except BaseException:
                     # A 500 or a fault says why only here.
                     server.kill()
-                    said = server.stderr.read().decode(errors="replace")[-4000:]
-                    print(f"The {kind} server said:\n{said}", file=sys.stderr, flush=True)
+                    print(f"The {kind} server said:\n{server.said()}", file=sys.stderr, flush=True)
                     raise
             if options.browser:
                 browsers(command, cwd, last)
