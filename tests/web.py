@@ -10,6 +10,7 @@ import shutil
 import socket
 import subprocess
 import tempfile
+import threading
 import time
 
 from locks import committed
@@ -91,7 +92,7 @@ def check_uploads(folder, wanted):
 
 
 @contextmanager
-def listening(command, cwd, *, socket_clock=False):
+def listening(command, cwd, *, socket_clock=False, drain=True):
     opts = {}
     if socket_clock:
         opts = dict(stdin=subprocess.PIPE, env=dict(os.environ, KSCRIPT_TEST_SOCKET_CLOCK="stdin"))
@@ -100,10 +101,32 @@ def listening(command, cwd, *, socket_clock=False):
             line = server.stderr.readline().strip()
             match = re.fullmatch(rb"LISTENING 127\.0\.0\.1:(\d+)", line)
             assert match, (line, server.communicate(timeout=8))
+            if drain:
+                server.said = reading(server.stderr)
             yield server, ("127.0.0.1", int(match[1]))
         finally:
             if server.poll() is None:
                 server.kill()
+
+
+def reading(log):
+    """Reads what a server says while it runs: a full pipe stalls it. Gives a function
+    for the last of it, to call when the server has ended. A caller that reads the
+    pipe itself passes `drain=False`."""
+    kept = bytearray()
+
+    def read():
+        for line in iter(log.readline, b""):
+            kept.extend(line)
+            del kept[:-4000]
+
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+
+    def said():
+        reader.join(5)
+        return bytes(kept).decode(errors="replace")
+    return said
 
 
 def send(address, request, denied=False):
@@ -169,7 +192,7 @@ def refuse(data):
 
 
 def exchange(command, cwd, cases, error=None):
-    with listening(command, cwd) as (server, address):
+    with listening(command, cwd, drain=False) as (server, address):
         for request, status in cases:
             data = send(address, request, denied=bool(error))
             if error:
@@ -188,7 +211,7 @@ def upgrades(command, cwd):
     """A program without a socket takes no `Upgrade`."""
     for protocol in (b"websocket", b"h2c"):
         head = GET + HOST + b"Upgrade: " + protocol + b"\r\nConnection: Upgrade\r\n\r\n"
-        with listening(command, cwd) as (server, address):
+        with listening(command, cwd, drain=False) as (server, address):
             assert send(address, head).startswith(b"HTTP/1.1 400 "), protocol
             server.communicate(timeout=8)
 

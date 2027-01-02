@@ -302,7 +302,7 @@ def run(kscript, root):
     ):
         os.environ["KSCRIPT_ENV"] = environment
         cli("lock")
-        with listening(command, cwd) as (server, address):
+        with listening(command, cwd, drain=False) as (server, address):
             # The log is read while the server answers: a full pipe loses lines on Windows.
             lines = []
             reader = threading.Thread(target=lambda: lines.extend(server.stderr), daemon=True)
