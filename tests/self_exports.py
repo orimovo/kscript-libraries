@@ -232,6 +232,58 @@ TABLE = {**{(package, name): "G1" for package, names in G1.items() for name in n
          **{("orm", name): cases for name, cases in ORM.items()}}
 
 
+# A string, a comment, or one of the marks that a signature is read by.
+TOKEN = re.compile(r"'(?:\\.|[^'\\\n])*'|\"(?:\\.|[^\"\\\n])*\"|//[^\n]*|=>|[()\[\]{}]|[^'\"/=()\[\]{}]+|.", re.S)
+NAMES_SELF = re.compile(r"\bSelf\b(?!\.(Field|Filter|Path|Id|queues))")
+
+
+def signature(source, start):
+    """From the opening bracket at `start` to the matching one, then the result type up to the body.
+    Without its strings and comments."""
+    depth, closed, read = 0, False, []
+    for found in TOKEN.finditer(source, start):
+        token = found[0]
+        if token.startswith(("'", '"', "//")):
+            continue
+        if closed and depth == 0 and (token == "=>" or token == "{"):
+            break
+        if token in ("(", "[", "{"):
+            depth += 1
+        elif token in (")", "]", "}"):
+            depth -= 1
+            closed = closed or depth == 0
+        elif closed and depth == 0 and token.startswith("\n"):
+            break
+        read.append(token)
+    return "".join(read)
+
+
+def naming_self(source):
+    """The exports of one source whose signature names `Self`."""
+    heads = re.finditer(r"^export[ \t]+fn[ \t]+(\w+)[ \t]*(?:<[^>\n]*>)?[ \t]*\(", source, re.M)
+    return {head[1] for head in heads if NAMES_SELF.search(signature(source, head.end() - 1))}
+
+
+def check_reader():
+    """Ways to write an export that must not slip past the table."""
+    for source in (
+        "export fn leak(\n    self: Spec, o: map = {},\n    v: Self\n): int => 1",
+        "export fn leak(\n    self: Spec, // a { here\n    v: Self\n): int => 1",
+        "export fn leak(self: Spec, c: any = fn(x) => x, v: Self): int => 1",
+        "export  fn  leak(self: Spec, v: Self) {}",
+        "export fn leak(\n" + "".join(f"    a{n}: int,\n" for n in range(12)) + "    v: Self\n) {}",
+        "export fn leak(self: Spec, text: string = \")\"): list<Self> { return [] }",
+        "export fn leak(self: Spec): Self? => null",
+    ):
+        assert naming_self(source) == {"leak"}, source
+    for source in (
+        "export fn quiet(self: Spec, f: Self.Field) { let x: Self = 1 }",
+        "export fn quiet(self: Spec): int => size(Self)",
+        "export fn quiet(self: Spec) { Self }\nfn hidden(v: Self) {}",
+    ):
+        assert naming_self(source) == set(), source
+
+
 def exports():
     """The exports whose signature names `Self`, other than only its fields, filters or paths."""
     found = set()
@@ -239,18 +291,7 @@ def exports():
         if file.name.endswith(".test.kscript"):
             continue
         package = file.relative_to(LIBS).parts[0].removeprefix("kscript-")
-        lines = file.read_text(encoding="utf-8").split("\n")
-        for number, line in enumerate(lines):
-            match = re.match(r"export fn (\w+)", line)
-            if not match:
-                continue
-            signature = line
-            for more in lines[number + 1:number + 9]:
-                if re.search(r"(\{|=>)", signature):
-                    break
-                signature += " " + more
-            if re.search(r"\bSelf\b(?!\.(Field|Filter|Path|Id|queues))", signature.split("=>")[0]):
-                found.add((package, match[1]))
+        found |= {(package, name) for name in naming_self(file.read_text(encoding="utf-8"))}
     return found
 
 
@@ -326,6 +367,7 @@ def main():
     parser.add_argument("provider", type=Path)
     args = parser.parse_args()
     cli, provider = args.kscript.resolve(strict=True), args.provider.resolve(strict=True)
+    check_reader()
     found = exports()
     assert found == set(TABLE), f"without a row: {sorted(found - set(TABLE))}; row without an export: {sorted(set(TABLE) - found)}"
     with tempfile.TemporaryDirectory() as directory:
