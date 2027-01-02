@@ -613,9 +613,13 @@ fn readCsv(text: string, header: bool, separator: records.Separator, numbers: li
     return result
 }
 
-/// Reads JSON, YAML or CSV text as data. CSV uses its first row as names unless header is false, takes another separator, and turns the columns listed in numbers into numbers, with null for an empty cell. Throws Json, Yaml or Csv for text it cannot read, and Limit for more than one value can hold. Each has a line and a row, which are null when not known.
+/// Reads JSON, YAML or CSV text as data. CSV uses its first row as names unless header is false, takes another separator, and turns the columns listed in numbers into numbers, with null for an empty cell. These options are for CSV: with JSON or YAML they are a FileFormat error. Throws Json, Yaml or Csv for text it cannot read, and Limit for more than one value can hold. Each has a line and a row, which are null when not known.
 export fn convert(self: string, from: Format, header: bool = true, separator: records.Separator = comma, numbers?: list<string>): any {
     let text = self->startsWith("\ufeff") ? self->slice(1) : self
+    if from == Format.json or from == Format.yaml {
+        let option = not header ? "header" : separator != records.Separator.comma ? "separator" : numbers != null ? "numbers" : ""
+        if option != "" => throw FileFormat(message: "`{option}` is for csv, not {from}", name: "{from}")
+    }
     if from == Format.json => return readJson(text)
     if from == Format.yaml => return readYaml(text)
     if from != Format.csv => throw FileFormat(message: "Markdown and LaTeX are written, not read", name: "{from}")

@@ -193,7 +193,8 @@ fn dollar(asked: string?): string? {
 }
 
 /// Shares an amount by ratios, such as `[70, 20, 10]`. The parts add up to the
-/// amount exactly: what is left over goes a penny at a time to the first parts.
+/// amount exactly: what is left over goes a penny at a time to the parts whose
+/// exact share was cut the most, and of equal ones to the first.
 export fn allocate(self: money, ratios: list<int>): list<money> {
     var sum = 0
     var bad = ratios.length == 0 or ratios.length > 1000
@@ -209,19 +210,23 @@ export fn allocate(self: money, ratios: list<int>): list<money> {
     let each = whole->divFloor(sum)
     let rest = whole->modFloor(sum)
     var parts: list<int> = []
+    // What rounding down took from each part, in sum-ths of a penny.
+    var cut: list<int> = []
+    var places: list<int> = []
     var left = whole
     for ratio in ratios {
         let part = each * ratio + (rest * ratio)->divFloor(sum)
+        places->push(parts.length)
         parts->push(part)
+        cut->push((rest * ratio)->modFloor(sum))
         left -= part
     }
+    // Largest remainder. The sort keeps the order of equal ones.
+    for index in places->sortBy(fn(place) => -cut[place])->take(left) {
+        parts[index] += 1
+    }
     var shared: list<money> = []
-    for index in 0..ratios.length {
-        var part = parts[index]
-        if left > 0 and ratios[index] > 0 {
-            part += 1
-            left -= 1
-        }
+    for part in parts {
         shared->push(amountOf(self.currency, below ? -part : part))
     }
     return shared

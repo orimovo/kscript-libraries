@@ -19,7 +19,7 @@ echo GBP10->exchange("USD", rate: 1.25)      // USD12.50
 | Call | Gives |
 | --- | --- |
 | `read(text, code:)` | `money?`. `£1,234.50`, `-£5`, `GBP 12`, `12.50 EUR`. A comma separates thousands, a point the decimals. `CA$`, `A$`, `US$`, `HK$`, `NZ$`, `MX$`, `EC$`, `R$` and `CN¥` are read too. `code` is the currency of a bare number and says which dollar `$` is. `null` for anything else and above 64 characters |
-| `amount->allocate(ratios)` | Parts that add up to the amount exactly. Left over pennies go to the first parts. Equal parts are also `amount->split(3)` |
+| `amount->allocate(ratios)` | Parts that add up to the amount exactly. Left over pennies go to the parts whose exact share was cut the most (largest remainder), and of equal ones to the first. Equal parts are also `amount->split(3)` |
 | `currency(code)`, `currencies()` | `Currency` with `code`, `name`, `symbol`, `decimals`. Only currencies that `money` holds, for a list to choose from |
 
 For the way a language writes an amount, use `money(amount, locale)` of [kscript/i18n](../kscript-i18n/README.md).

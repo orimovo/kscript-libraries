@@ -40,6 +40,8 @@ Add it with `kscript lib add kscript/graph`. For a local copy, put this director
 
 Every call also works as a method: `g->path("London", "Bath")`.
 
+`for node in g` goes over the nodes in the order they were added, and `g->contains(node)` asks whether the graph has one.
+
 ## Graph blocks
 
 Each line is a node or an edge. A block uses `--` for two-way edges or `->` for one-way edges, not both.
@@ -201,6 +203,23 @@ A group of nodes comes once. The graph may have more edges than the pattern. `li
 ## Pictures
 
 `svg(g)` draws the graph as SVG text in the colour of the text around it. Names are escaped. On a page write `view.unsafeRaw(graph.svg(g))`, and for a file `io.writeText("plan.svg", graph.svg(g))`. Pass `at: graph.layout(g)` to place the nodes yourself.
+
+## JSON
+
+```kscript
+import "kscript/graph" as graph
+
+let roads = graph.fromEdges([["Bath", "Bristol", 19]])
+let saved = roads->toJson()
+echo saved                                // {"directed":false,"nodes":["Bath","Bristol"],"edges":[{"from":"Bath","to":"Bristol","weight":19}]}
+echo graph.fromJson(saved) == roads       // true
+```
+
+`toJson` writes every node and edge, and each node keeps its neighbours in the order it had them. `graph.fromJson` reads the text back as a graph of maps. For a graph of your own records, pass the parsed lists to `fromRecords`. A node or an edge that is wrong or written twice is a `GraphError` whose `line` counts it, from 1. At most 10,000 edges are written.
+
+The graph that comes back has the same nodes, edges and neighbours. After an edge or a named value was removed or replaced, `==` can still tell the two apart, so compare `nodes` and `edges(g)`.
+
+⚠️ Call `toJson` on a value typed as a graph. A graph held as `any`, or inside a map or a list, is written as its own fields without its edges, and `fromJson` refuses that text.
 
 ## Errors
 

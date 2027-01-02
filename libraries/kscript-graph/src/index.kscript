@@ -20,7 +20,23 @@ export struct Graph<Node, Edge> {
     nodes: private set list<Node>
     /// How the nodes are joined, kept for this library. Read edges with `edges`, `edge` and `neighbours`.
     index: private set map
+
+    /// Whether this is a node of the graph.
+    fn contains(node: any): bool => node in this.nodes
+
+    /// The graph as JSON text: `{"directed": .., "nodes": [..], "edges": [{"from": .., "to": .., "weight": ..}]}`.
+    /// `graph.fromJson` reads it back. Call it on the graph itself, and for at most 10,000 edges.
+    fn toJson(): string => jsonText(this)
+
+    /// All nodes at once, for `for` and `in`.
+    fn part(): Nodes<Node, Edge>? {
+        if this.nodes.length == 0 => return null
+        return Nodes(items: this.nodes, rest: empty(this.nodes, [], this.directed, this.index.plain))
+    }
 }
+
+/// The nodes of a graph, and a graph without any after them, which ends a loop.
+export struct Nodes<Node, Edge> { items: list<Node>, rest: Graph<Node, Edge> }
 
 /// A route: the nodes from first to last, the edges between them, how many edges there are and what they cost.
 export struct Route<Node, Edge> { nodes: list<Node>, edges: list<Edge>, steps: int, cost: int|float }
@@ -294,6 +310,86 @@ fn closest(node: any, nodes: list): any {
         }
     }
     return best
+}
+
+// JSON
+
+// The edges in an order that, added one by one, gives every node its neighbours in the order it has now. An edge is
+// next when it stands first among those not yet written at both of its ends.
+fn inAddedOrder<N, E>(self: Graph<N, E>): list {
+    var next: list<int> = self.nodes->map(fn(node) => 0)
+    var waiting: list<int> = (0..self.nodes.length)->map(fn(i) => self.nodes.length - 1 - i)
+    var found: list = []
+    while waiting.length > 0 {
+        let a = waiting->pop()
+        while next[a] < peersOf(self, a).length {
+            let at = next[a]
+            let b: int = peersOf(self, a)[at]
+            let two = not self.directed and b != a
+            if two and peersOf(self, b)[next[b]] != a { break }
+            if found.length == 10000 { refuse("toJson writes at most 10,000 edges. Write a part of the graph with only") }
+            found->push(extraAt(self, a, at)[1] ? orient(self, b, next[b]) : orient(self, a, at))
+            next[a] = at + 1
+            if two {
+                next[b] = next[b] + 1
+                waiting->push(b)
+            }
+        }
+    }
+    return found
+}
+
+fn jsonText<N, E>(self: Graph<N, E>): string => {directed: self.directed, nodes: self.nodes, edges: inAddedOrder(self)}->toJson()
+
+/// Reads a graph that `toJson` wrote. The nodes, the edges and their named values come back, as a graph of maps: a graph
+/// of records of your own is built again by passing the parsed lists to `fromRecords`. Text that is no such graph is a
+/// GraphError whose `line` counts the node or the edge that is wrong, from 1.
+@example {
+    let roads = graph.fromEdges([["a", "b", 4], ["b", "c"]])
+    assert(graph.fromJson(roads->toJson()) == roads)
+}
+export fn fromJson(text: string): Graph<any, map> {
+    let data: any = text->parseJson() catch Type => refuse("This is not JSON")
+    let wanted = "A graph is written as \{\"directed\": false, \"nodes\": [..], \"edges\": [..]\}"
+    if data->type() != "map" or data.length != 3 { refuse(wanted) }
+    if data->get("directed")->type() != "bool" or data->get("nodes")->type() != "list" or data->get("edges")->type() != "list" { refuse(wanted) }
+    var rows: list = []
+    var seen: map = {}
+    for node in data.nodes {
+        let line = rows.length + 1
+        let key = keyOf(node, line)
+        if seen->has(key) { refuse("The node {named(node)} is written twice", line: line, node: node) }
+        seen[key] = true
+        rows->push([node])
+    }
+    let none: list<map> = []
+    let start = join(empty([], none, directed: data.directed, plain: true), rows)
+    // A name that is true on some edge reads as false on the others, so its false is not stored again.
+    var flags: map = {}
+    for edge in data.edges {
+        if edge->type() != "map" { continue }
+        for name, held in edge {
+            if held === true { flags[name] = true }
+        }
+    }
+    var joins: list = []
+    var joined: map = {}
+    for edge in data.edges {
+        let line = joins.length + 1
+        if edge->type() != "map" or not edge->has("from") or not edge->has("to") { refuse("Edge {line} needs from and to", line: line) }
+        for end in [edge.from, edge.to] {
+            if not seen->has(keyOf(end, line)) { refuse("Edge {line} joins {named(end)}, which is not in nodes", line: line, node: end) }
+        }
+        let pair = [keyOf(edge.from), keyOf(edge.to)]
+        if joined->has(pair->toJson()) or not data.directed and joined->has(pair->reverse()->toJson()) { refuse("Edge {line} joins {named(edge.from)} and {named(edge.to)} a second time", line: line) }
+        joined[pair->toJson()] = true
+        var value: map = {}
+        for name, held in edge {
+            if name != "from" and name != "to" and not (held === false and flags->has(name)) { value[name] = held }
+        }
+        joins->push(value.length == 0 ? [edge.from, edge.to] : [edge.from, edge.to, value])
+    }
+    return join(start, joins)
 }
 
 // Reading an edge

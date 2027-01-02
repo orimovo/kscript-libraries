@@ -27,7 +27,7 @@ export struct Labels { table: string = "Table", figure: string = "Figure", abstr
 export struct Author { name: string, affiliation: string = "", email: string = "" }
 
 /// A work that a document cites, as `document.bibtex` reads it. A name is `Miller, Ann` or `Ann Miller`; one that ends in a comma is taken whole, such as `World Health Organization,`.
-export struct Source { key: string, title: string, authors: list<string> = [], year: string = "", journal: string = "", publisher: string = "", url: string = "" }
+export struct Source { key: string, title: string, authors: list<string> = [], year: string = "", journal: string = "", publisher: string = "", url: string = "", volume: string = "", number: string = "", pages: string = "" }
 
 /// How `references` writes citations: `[1]` in the order of the text, or `(Miller 2020)` with the list by author.
 export enum ReferenceStyle { numbered, authorYear }

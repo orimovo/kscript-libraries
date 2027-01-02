@@ -16,7 +16,7 @@ sites=(tests/failure_log.py tests/web.py tests/http_policy.py tests/error_answer
   tests/router.py tests/website.py tests/written_sql.py tests/test_app.py tests/test_calls.py)
 reload=tests/reload.py
 basic=(tests/i18n.py tests/localized.py examples/calendar/check.py tests/clock.py tests/timezone.py
-  tests/log.py examples/codecs/check.py examples/deploy/check.py tests/graph.py tests/mask.py
+  tests/log.py examples/codecs/check.py examples/deploy/check.py tests/cache_cost.py tests/graph.py tests/mask.py
   tests/collection_helpers.py tests/math_functions.py tests/xml.py tests/window.py tests/desktop_samples.py
   tests/terminal.py tests/console.py tests/settings.py tests/rights.py)
 static=tests/static_files.py
