@@ -14,6 +14,9 @@ import tempfile
 LIBRARIES = Path(__file__).resolve().parents[1] / "libraries"
 # 500 new keys on a full store. A put that reads every key needs 4 million steps
 # at 256 entries, and this one a few ten thousand.
+# The budget at 256 was 500,000. Since a built-in costs steps by what it does
+# (kscript-lang#1054), the 500 puts take 751,952: a copy of the store is a step
+# an entry. Twice that still fails.
 CHECK = """import "kscript/cache" as cache
 import "kscript/test" as test
 
@@ -53,7 +56,7 @@ def main():
     parser.add_argument("kscript", type=lambda value: str(Path(value).resolve()))
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as folder:
-        result = check(args.kscript, Path(folder), 400000, 500000)
+        result = check(args.kscript, Path(folder), 400000, 1000000)
     assert result["passed"] == 2 and result["failed"] == 0, result
     print("cache cost checks passed")
 
