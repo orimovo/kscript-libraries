@@ -402,5 +402,41 @@ for turn in 0..10 {
 }
 assert(pageTotal == 250)
 
+// Null sort values keep their place, and pages that break between equal ones miss none.
+for note in ["b", null, "a", null, "a", null] { Job->create(rank: 900, note: note) }
+let pageJobs = Job->where(rank: 900)
+for descending in [false, true] {
+    let ordered = pageJobs->orderBy(.note, desc: descending)
+    var taken: list<int> = []
+    var at: string? = null
+    for turn in 0..10 {
+        let got = ordered->cursorPaginate(2, cursor: at)
+        taken = [taken, got.items->map(fn(job) => job.id)]->flatten()
+        at = got.next
+        if at == null => break
+    }
+    assert(taken == ordered->all()->map(fn(job) => job.id) and taken.length == 6)
+}
+// A cursor cut short is none, and one from another filter never widens this one.
+let pageMine = Book->orderBy(.title)->cursorPaginate(1)
+let cut = (pageMine.next ?? "")->slice(0, (pageMine.next ?? "").length - 3)
+assert(Book->orderBy(.title)->cursorPaginate(1, cursor: cut).items[0].id == pageMine.items[0].id)
+let pageTheirs = Job->where(rank: 901)->orderBy(.note)
+assert(pageTheirs->cursorPaginate(5, cursor: pageJobs->orderBy(.note)->cursorPaginate(1).next).items.length == 0)
+// A hidden field is no sort column.
+fn byHidden(): string {
+    try { let _ = Job->orderBy(.secret)->cursorPaginate(2) } catch ModelError { return "refused" }
+    return "read"
+}
+assert(byHidden() == "refused")
+// A value too long for a cursor is an error that names its column.
+Job->create(rank: 902, note: "n"->repeat(9000))
+Job->create(rank: 902, note: "o")
+fn longSort(): string {
+    try { let _ = Job->where(rank: 902)->orderBy(.note)->cursorPaginate(1) } catch ModelError as error { return error.message }
+    return ""
+}
+assert(longSort()->contains("note"))
+
 assert(sql.rollback(migration.plan(plan, sql.dialect())).ok)
 echo "storage passed"
