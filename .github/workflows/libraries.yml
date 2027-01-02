@@ -1140,7 +1140,9 @@ jobs:
           names: native-linux-x64
           producers: companion-linux-build
       - *service-native
-      - run: |
+      # The check takes under a minute. A hung one is told soon.
+      - timeout-minutes: 5
+        run: |
           chmod 700 target/native/kscript-services-linux-x64
           python3 -B examples/relay/check.py clock-host/target/debug/kscript target/native/kscript-services-linux-x64 --virtual-time
 
