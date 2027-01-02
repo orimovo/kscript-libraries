@@ -282,7 +282,7 @@ http.redirect("/")->addCookie(auth.forgetGuest())
 | `Book->create(book)` | The same from a whole record, such as checked form data. An ID in it is left out |
 | `Book->update(id, pages: 412)` | The row with those fields changed |
 | `Book->save(book->set("title", "Emma"))` | The row with every field of the record saved |
-| `Book->upsert({code: "a1", title: "Dune"}, .code)` | Creates the row, or updates the one with that value in a unique field. Only what you give is written to a row that is there |
+| `Book->upsert({code: "a1", title: "Dune"}, .code)` | Creates the row, or updates the one with that value in the primary key or a `unique` field. A field you leave out keeps what the row holds |
 | `Book->delete(id)` | True, or false when there was no such row |
 
 Nothing is saved unless every value passes its type and the rules of the model. Each call either works or throws, so there is no code to check:
