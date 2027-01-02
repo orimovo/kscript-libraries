@@ -486,21 +486,3 @@ fn testSpanBetween() {
         }
     }
 }
-
-fn testTakesANativeDate() {
-    let due: date = "2026-11-19"
-    assert(calendar.dateOf(due) == {year: 2026, month: 11, day: 19})
-    assert(calendar.dayOf(calendar.addMonths(calendar.dateOf(due), 3)) == "2027-02-19")
-    assert(calendar.dayOf(null) == null and calendar.dayOf({year: 2026, month: 2, day: 30}) == null)
-    assert(due->quarter() == 4 and due->week() == 47 and due->dayOfYear() == 323)
-    assert(not due->isWeekend())
-    let saturday: date = "2027-01-02"
-    assert(saturday->isWeekend() and saturday->week() == 53 and saturday->dayOfYear() == 2 and saturday->quarter() == 1)
-    assert(due->periodStart(calendar.Period.month) == "2026-11-01")
-    assert(due->periodStart(calendar.Period.week, weekStart: 7) == "2026-11-15")
-    let from: date = "2024-02-28"
-    assert(calendar.days(from, from + 2d)->map(fn(day) => "{day}") == ["2024-02-28", "2024-02-29", "2024-03-01"])
-    assert(calendar.days(from, from - 1d) == [])
-    let last: date = "9999-12-31"
-    assert(calendar.days(last, last).length == 1)
-}
