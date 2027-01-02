@@ -9,6 +9,7 @@ orm Tag { id: orm.Id, name: string, books: orm.ManyToMany<Book> }
 orm Note { id: orm.Id, author_id: Author.Id, text: string }
 orm Post with [orm.Timestamps, orm.SoftDeletes] { id: orm.Id, author_id: Author.Id, title: string }
 orm Span { id: orm.Id, starts: int, ends: int, rule starts < ends }
+orm Gauge { id: orm.Id, flag: bool, ratio: float, label: string }
 orm Draft(unique: [["owner", "title"]]) with [orm.Owned] { id: orm.Id, title: string }
 orm Job { id: orm.Id, rank: int, state: string = "new", note: string? = null, secret: hidden string? = null, batch: string?(unique) = null }
 orm Video { id: orm.Id, title: string, notes: orm.HasMany<Comment>(by: .target) }
@@ -29,7 +30,7 @@ orm Crate(table: "l1") { id: orm.Id, name: string, tags: orm.ManyToMany<Tag> }
 // Field names that a query could take for its own.
 orm Alias { id: orm.Id, k: int, n: int, title: string }
 
-let plan = [database.tables([Alias, Author, Book, Tag, Note, Post, Span, Video, Clip, Comment, Club, Person, Seat, Topic, Entry, Reply, Box, Item, Crate, Job, Draft])]
+let plan = [database.tables([Alias, Author, Book, Tag, Note, Post, Span, Gauge, Video, Clip, Comment, Club, Person, Seat, Topic, Entry, Reply, Box, Item, Crate, Job, Draft])]
 assert(database.migrate(plan) == 1)
 
 let ada = Author->create(name: "Ada")
@@ -194,6 +195,32 @@ while not piece->isEmpty() {
 }
 assert(seen == 2500)
 assert(Book->orderBy(.pages)->after(sea)->pluck(.title) == ["Sea", "Dune", "Emma"])
+
+// A page at a time by cursor: equal sort values, descending, and a row that goes meanwhile.
+let pagePaged = Book->orderBy(.shelf)
+let pageEvery = pagePaged->pluck(.title, limit: 100)
+var pageWalked: list<string> = []
+var cursorAt: string? = null
+for turn in 0..10 {
+    let turned = pagePaged->cursorPaginate(2, cursor: cursorAt)
+    pageWalked = [pageWalked, turned.items->map(fn(book) => book.title)]->flatten()
+    cursorAt = turned.next
+    if cursorAt == null => break
+}
+assert(pageWalked == pageEvery and pageEvery.length > 2)
+let pageFirst = pagePaged->cursorPaginate(2)
+let pageSecond = pagePaged->cursorPaginate(2, cursor: pageFirst.next)
+assert(pageFirst.items.length == 2 and pageFirst.next != null and pageSecond.items[0].id != pageFirst.items[0].id)
+assert(pagePaged->cursorPaginate(100).next == null)
+assert(Book->orderBy(.pages, desc: true)->cursorPaginate(2).items->map(fn(book) => book.title) == Book->orderBy(.pages, desc: true)->pluck(.title, limit: 2))
+// What is no cursor of this order is the first page.
+let pageStart = pageFirst.items->map(fn(book) => book.id)
+let pageForged = (pageFirst.next ?? "")->replace("\"v\":[", "\"v\":[7,")
+for wrong in ["", "x", "7", "\{\"o\":[],\"v\":[]\}", pageForged, "a"->repeat(9000), Book->orderBy(.title)->cursorPaginate(2).next ?? ""] {
+    assert(pagePaged->cursorPaginate(2, cursor: wrong).items->map(fn(book) => book.id) == pageStart)
+}
+let pageKind = (Book->orderBy(.pages)->cursorPaginate(1).next ?? "")->replace("\"v\":[", "\"v\":[\"")->replace(",", "\",")
+assert(Book->orderBy(.pages)->cursorPaginate(1, cursor: pageKind).items == Book->orderBy(.pages)->cursorPaginate(1).items)
 
 // One column, without the rest, and each value once.
 assert(Book->latest()->pluck(.title, limit: 2) == ["Sea", "Emma"])
@@ -362,6 +389,71 @@ let e = Alias->create(k: 5, n: 1, title: "e")
 assert(Alias->orderBy(.k)->pluck(.title, limit: 2) == ["a", "b"])
 assert(Alias->orderBy(.n)->pluck(.title, limit: 2) == ["c", "d"])
 assert(Alias->countBy(.n)->map(fn(group) => group.key) == [1, 2, 3])
+
+// Many rows of one text, and the row that a cursor was made from is deleted.
+for i in 0..250 { Note->create(author_id: cay.id, text: "same") }
+let pageNotes = Note->where(author_id: cay.id)->orderBy(.text)
+var pageRead = pageNotes->cursorPaginate(100)
+var pageTotal = pageRead.items.length
+Note->where(.id == pageRead.items[99].id)->deleteAll()
+for turn in 0..10 {
+    if pageRead.next == null => break
+    pageRead = pageNotes->cursorPaginate(100, cursor: pageRead.next)
+    pageTotal += pageRead.items.length
+}
+assert(pageTotal == 250)
+
+// Null sort values keep their place, and pages that break between equal ones miss none.
+for note in ["b", null, "a", null, "a", null] { Job->create(rank: 900, note: note) }
+let pageJobs = Job->where(rank: 900)
+for descending in [false, true] {
+    let ordered = pageJobs->orderBy(.note, desc: descending)
+    var taken: list<int> = []
+    var at: string? = null
+    for turn in 0..10 {
+        let got = ordered->cursorPaginate(2, cursor: at)
+        taken = [taken, got.items->map(fn(job) => job.id)]->flatten()
+        at = got.next
+        if at == null => break
+    }
+    assert(taken == ordered->all()->map(fn(job) => job.id) and taken.length == 6)
+}
+// A cursor cut short is none, and one from another filter never widens this one.
+let pageMine = Book->orderBy(.title)->cursorPaginate(1)
+let cut = (pageMine.next ?? "")->slice(0, (pageMine.next ?? "").length - 3)
+assert(Book->orderBy(.title)->cursorPaginate(1, cursor: cut).items[0].id == pageMine.items[0].id)
+let pageTheirs = Job->where(rank: 901)->orderBy(.note)
+assert(pageTheirs->cursorPaginate(5, cursor: pageJobs->orderBy(.note)->cursorPaginate(1).next).items.length == 0)
+// A hidden field is no sort column.
+fn byHidden(): string {
+    try { let _ = Job->orderBy(.secret)->cursorPaginate(2) } catch ModelError { return "refused" }
+    return "read"
+}
+assert(byHidden() == "refused")
+// A value that no column of the kind gives is no cursor: a number for a flag, a whole
+// number for a real one, and a text with a character that no database takes.
+for ratio in [2.0, 2.0, 3.5] { Gauge->create(flag: ratio > 3.0, ratio: ratio, label: "g") }
+let pageFlag = Gauge->orderBy(.flag)->cursorPaginate(1)
+let pageFlagForged = (pageFlag.next ?? "")->replace("[false,", "[1,")
+assert(pageFlagForged != (pageFlag.next ?? ""))
+assert(Gauge->orderBy(.flag)->cursorPaginate(1, cursor: pageFlagForged).items[0].id == pageFlag.items[0].id)
+let pageRatio = Gauge->orderBy(.ratio)->cursorPaginate(1)
+let pageRatioForged = (pageRatio.next ?? "")->replace("[2.0,", "[2,")
+assert(pageRatioForged != (pageRatio.next ?? ""))
+assert(Gauge->orderBy(.ratio)->cursorPaginate(1, cursor: pageRatioForged).items[0].id == pageRatio.items[0].id)
+let pageLabel = Gauge->orderBy(.label)->cursorPaginate(1)
+let pageLabelForged = (pageLabel.next ?? "")->replace("[\"g\",", "[\"g\\u0000\",")
+assert(pageLabelForged != (pageLabel.next ?? ""))
+assert(Gauge->orderBy(.label)->cursorPaginate(1, cursor: pageLabelForged).items[0].id == pageLabel.items[0].id)
+
+// A value too long for a cursor is an error that names its column.
+Job->create(rank: 902, note: "n"->repeat(9000))
+Job->create(rank: 902, note: "o")
+fn longSort(): string {
+    try { let _ = Job->where(rank: 902)->orderBy(.note)->cursorPaginate(1) } catch ModelError as error { return error.message }
+    return ""
+}
+assert(longSort()->contains("note"))
 
 assert(sql.rollback(migration.plan(plan, sql.dialect())).ok)
 echo "storage passed"
