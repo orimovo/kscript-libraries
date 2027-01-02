@@ -232,36 +232,41 @@ TABLE = {**{(package, name): "G1" for package, names in G1.items() for name in n
          **{("orm", name): cases for name, cases in ORM.items()}}
 
 
-# A string, a comment, or one of the marks that a signature is read by.
-TOKEN = re.compile(r"'(?:\\.|[^'\\\n])*'|\"(?:\\.|[^\"\\\n])*\"|//[^\n]*|=>|[()\[\]{}]|[^'\"/=()\[\]{}]+|.", re.S)
+# A string or a comment.
+SKIPPED = re.compile(r"'(?:\\.|[^'\\\n])*'|\"(?:\\.|[^\"\\\n])*\"|//[^\n]*")
 NAMES_SELF = re.compile(r"\bSelf\b(?!\.(Field|Filter|Path|Id|queues))")
 
 
-def signature(source, start):
-    """From the opening bracket at `start` to the matching one, then the result type up to the body.
-    Without its strings and comments."""
-    depth, closed, read = 0, False, []
-    for found in TOKEN.finditer(source, start):
-        token = found[0]
-        if token.startswith(("'", '"', "//")):
-            continue
-        if closed and depth == 0 and (token == "=>" or token == "{"):
-            break
-        if token in ("(", "[", "{"):
+def closing(source, start, opening, closer):
+    """The place after the mark that closes the one at `start`."""
+    depth = 0
+    for place in range(start, len(source)):
+        if source[place] == opening:
             depth += 1
-        elif token in (")", "]", "}"):
+        # The arrow of a `fn` type closes no angle bracket.
+        elif source[place] == closer and not (closer == ">" and source[place - 1] == "="):
             depth -= 1
-            closed = closed or depth == 0
-        elif closed and depth == 0 and token.startswith("\n"):
-            break
-        read.append(token)
-    return "".join(read)
+            if depth == 0:
+                return place + 1
+    return len(source)
 
 
 def naming_self(source):
-    """The exports of one source whose signature names `Self`."""
-    heads = re.finditer(r"^export[ \t]+fn[ \t]+(\w+)[ \t]*(?:<[^>\n]*>)?[ \t]*\(", source, re.M)
-    return {head[1] for head in heads if NAMES_SELF.search(signature(source, head.end() - 1))}
+    """The exports of one source whose signature names `Self`: its parameters and its result."""
+    source = SKIPPED.sub(" ", source)
+    found = set()
+    for head in re.finditer(r"\bexport\s+fn\s+(\w+)\s*", source):
+        place = head.end()
+        if source.startswith("<", place):
+            place = closing(source, place, "<", ">")
+        place = re.compile(r"\s*").match(source, place).end()
+        if not source.startswith("(", place):
+            continue
+        end = closing(source, place, "(", ")")
+        result = re.compile(r"\s*(:[^{=\n]*)?").match(source, end)[1] or ""
+        if NAMES_SELF.search(source[place:end] + result):
+            found.add(head[1])
+    return found
 
 
 def check_reader():
@@ -274,6 +279,11 @@ def check_reader():
         "export fn leak(\n" + "".join(f"    a{n}: int,\n" for n in range(12)) + "    v: Self\n) {}",
         "export fn leak(self: Spec, text: string = \")\"): list<Self> { return [] }",
         "export fn leak(self: Spec): Self? => null",
+        "export fn leak<T: Box<int>>(v: Self) {}",
+        "export fn leak<\n    T: Box,\n    U: Map<int, fn(): int>\n>(v: Self) {}",
+        "export fn leak\n(v: Self) {}",
+        "export fn leak(self: Spec)\n    : Self? => null",
+        "@internal export fn leak(v: Self) {}",
     ):
         assert naming_self(source) == {"leak"}, source
     for source in (

@@ -510,7 +510,33 @@ job Boom(queues: [Slow]) {
         if item.n == 1 { throw Broken "the hook too" }
     }
 }
+queue Short(retries: 1, backoff: 0s, lease: 9s) {}
+queue Brief(retries: 1, backoff: 0s, lease: 2s) {}
+// No `timeout:`, so the lease of the queue gives the time.
+job Nap(queues: [Short]) {
+    n: int
+    fn handle(item: Nap): bool {
+        if item.n > 0 { wait(20s) }
+        return true
+    }
+    fn failed(item: Nap, why: queue.Reason) {
+        echo "nap {item.n}: {why.code}"
+        if item.n == 2 {
+            wait(30s)
+            echo "the hook went on"
+        }
+    }
+}
+job Blink(queues: [Brief]) {
+    n: int
+    fn handle(item: Blink): bool {
+        wait(20s)
+        return true
+    }
+}
 fn main(what: string, number: int) {
+    if what == "nap" { echo Nap->dispatch(n: number) }
+    if what == "blink" { echo Blink->dispatch(n: number) }
     if what == "sleep" { echo Sleep->dispatch(n: number) }
     if what == "boom" { echo Boom->dispatch(n: number) }
 }
@@ -546,6 +572,22 @@ def limited(app, built):
             out, err = app.call(*worker, *words, code=1)
             assert (out + err).count(f"lost {number}: Broken") == 1, (out, err)
             assert ("failed() threw Broken" in out + err) == (number == 1), (out, err)
+        # Without `timeout:` a job has the lease less 5 seconds, never under 1, and `failed` the
+        # whole lease.
+        for what, number, seconds in (("nap", 1, 4), ("blink", 1, 1), ("nap", 2, 13)):
+            app.fresh()
+            job = int(app.run(what, number)[0])
+            begun = time.monotonic()
+            out, err = app.call(*worker, *words, code=1)
+            took = time.monotonic() - begun
+            said = out + err
+            assert [(each["job"], each["code"]) for each in app.queue("failed")["jobs"]] == [("Nap" if what == "nap" else "Blink", "timeout")], said
+            assert seconds <= took < seconds + 6, (what, number, took, said)
+            # With `--json`, a turn that ends in an error says the error and not its lines.
+            if number == 2:
+                assert "task ran out of time" in said and "the hook went on" not in said, said
+            elif what == "nap":
+                assert said.count(f"nap {number}: timeout") == 1, said
         # A job within its time, and a worker that ends by itself between two jobs.
         app.fresh()
         app.run("sleep", 0)
