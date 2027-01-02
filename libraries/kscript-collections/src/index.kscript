@@ -521,18 +521,20 @@ export fn commonBy<T>(self: list<T>, key: fn(T): any, count: int? = null): list<
 /// Each item once, the least frequent first, or only the first `count`.
 export fn leastCommon<T>(self: list<T>, count: int? = null): list<T> => ranked(self, fn(item) => item, count, true)
 
+// Keys are compared as `==` does, so a map counts whatever order its fields are
+// in, and null is not the text "null".
 fn ranked(items: list, key: function, count: int?, least: bool): list {
     if count != null and count < 0 {
         throw CollectionError "The number of items to keep is negative"
     }
-    var seen: map = {}
+    var keys = []
     var found = []
     for item in items {
-        let name = keyText(key(item))
-        let at: int? = seen->get(name)
-        if at == null {
-            seen[name] = found.length
-            found = found->push({item: item, times: 1})
+        let named = key(item)
+        let at = keys->indexOf(named)
+        if at < 0 {
+            keys->push(named)
+            found->push({item: item, times: 1})
         } else {
             found[at].times += 1
         }
@@ -541,10 +543,18 @@ fn ranked(items: list, key: function, count: int?, least: bool): list {
     return count == null ? sorted : sorted->take(count)
 }
 
-/// The items whose key no item of `other` has, each as often as it is there.
+/// The first item of each key that no item of `other` has, as `difference` gives
+/// each once.
 export fn differenceBy<T>(self: list<T>, other: list<T>, key: fn(T): any): list<T> {
-    let taken = other->map(fn(item) => keyText(key(item)))
-    return self->filter(fn(item) => not (keyText(key(item)) in taken))
+    var taken = other->map(fn(item) => key(item))
+    var out: list = []
+    for item in self {
+        let named = key(item)
+        if named in taken { continue }
+        taken->push(named)
+        out->push(item)
+    }
+    return out
 }
 
 /// This map and `more`: for a name that both have, what `combine` makes of this

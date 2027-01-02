@@ -246,10 +246,24 @@ fn testCommon() {
     }
 }
 
+fn testKeysCompareByValue() {
+    let maps: list = [{a: 1, b: 2}, {b: 2, a: 1}]
+    assert(maps->leastCommon().length == 1)
+    assert(maps->commonBy(fn(m) => m).length == 1)
+    assert(maps->differenceBy([{b: 2, a: 1}], fn(m) => m) == [])
+    let nulls: list = [null, "null"]
+    assert(nulls->leastCommon() == [null, "null"])
+    let pairs: list = [[1, 2], ["1", "2"]]
+    assert(pairs->leastCommon().length == 2)
+    let numbers: list = [1, "1", 1.0]
+    assert(numbers->leastCommon() == ["1", 1])
+}
+
 fn testDifferenceBy() {
     let people = [{id: 1, name: "Ada"}, {id: 2, name: "Bo"}]
     assert(people->differenceBy([{id: 2, name: ""}], fn(p) => p.id)->map(fn(p) => p.name) == ["Ada"])
-    assert([1, 2, 2]->differenceBy([], fn(n) => n) == [1, 2, 2])
+    assert([1, 2, 2]->differenceBy([], fn(n) => n) == [1, 2])
+    assert(people->differenceBy([], fn(p) => p.name->slice(0, 0)).length == 1)
 }
 
 fn testMergeWith() {

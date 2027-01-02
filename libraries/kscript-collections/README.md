@@ -28,7 +28,7 @@ echo squares->take(3)                                 // [0, 4, 16]
 | list | `groupBy(key)`, `countBy(key)`, `toMap(key, value)`: a map, with each key as text |
 | list | `reject(test)`, `partition(test)`, `uniqueBy(key)`, `takeWhile(test)`, `skipWhile(test)` |
 | list | `commonBy(key, count)`: one item of each key, the most frequent first. `leastCommon(count)`: each item once, the least frequent first. Without `count` all of them |
-| list | `differenceBy(other, key)`: the items whose key no item of `other` has |
+| list | `differenceBy(other, key)`: the first item of each key that no item of `other` has |
 | list of lists | `positionsOf(item)`: `{row, column}` of every cell equal to `item`, or for which `item`, a function, is true |
 | list | `indexed()`: `{index, item}` for each item, for a callback that needs the position |
 | map | `filterValues(test)`, `mapValues(change)`, `pick(keys)`, `omit(keys)` |
@@ -45,7 +45,8 @@ echo squares->take(3)                                 // [0, 4, 16]
 | `sortWith` | stable. The language's `sortBy(key)` is faster when a key is enough |
 | Name cases | Words end at spaces and punctuation, before a capital that follows a small letter or a digit, and before the last capital of a run: `XMLHttp` is `xml`, `http`. Apostrophes are dropped |
 | `combinations`, `permutations` | Items keep their places, so two equal items count twice. The result is a list of lists, `pick[0]` is the first item of one. It grows fast: 8 items have 40,320 orders |
-| Keys | `groupBy`, `countBy`, `toMap`, `uniqueBy`, `commonBy`, `leastCommon` and `differenceBy` hold a key as text. A null key, such as a field an item does not have, is `"null"`, the same as the text |
+| Keys compared by value | `commonBy`, `leastCommon` and `differenceBy` compare keys as `==` does: map fields in any order, `null` apart from `"null"`, `1` equal to `1.0`. Each item is compared with the keys so far, so a long list with many different keys costs about their square |
+| Keys as text | `groupBy`, `countBy`, `toMap` and `uniqueBy` hold a key as text. A null key, such as a field an item does not have, is `"null"`, the same as the text |
 | `deepMerge` | Maps inside maps are merged. Lists and every other value of `more` replace the old one |
 | `percentile` | 0 to 100. It lies between the two nearest numbers when it falls there. `null` for an empty list |
 | Cost | results are built with `push`, so very long lists can reach the step limit |
