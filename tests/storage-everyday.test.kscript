@@ -245,6 +245,9 @@ assert(far.items == [] and far.total == 7 and far.lastPage == 1 and far.from == 
 let empty = none->paginate()
 assert(empty.items == [] and empty.total == 0 and empty.lastPage == 1 and empty.perPage == 20)
 
+// A hidden field may be named in a list of fields, and comes back hidden.
+assert(Book->pick([.cost])[0].cost->isHidden())
+
 // Only a field can sort or be measured, and nothing tells what a hidden one holds.
 fn refused(verb: string): bool {
     if verb == "sort hidden" { let x = Book->orderBy(.cost) catch ModelError => return true }
