@@ -103,7 +103,7 @@
         "sha256": "152a972783d8ac4311b1e4a4f9b5dd9b4144dcdc32586f5d1109a5b1d560f5b8",
         "version": "0.6.0-rc.31"
       },
-      "sha256": "6007fc443bf10519a97a68f2ebfccb9937dac2792de316bb82aad8dee6ae02e7"
+      "sha256": "392f69ef6e8f59ae7796ce07cfa008c4f1af5b6b1bd6360fd1d97e39f516f3a9"
     },
     "kscript-view/src/index.kscript": {
       "imports": {

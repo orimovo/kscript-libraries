@@ -49,6 +49,18 @@ A guard covers the routes written under it in its own file. With an `app { route
 
 A page of another site cannot change anything: a POST, PUT, PATCH or DELETE that a browser sends from there answers 403 before the guards. The sites of [`corsOrigins`](../kscript-http/README.md#for-every-answer) may. For an address that other sites must post to, write `group("/hook", anySite: true) { … }` and check the message yourself.
 
+Inside a group, `post("")` serves the group's own path, as `post("/")` does.
+
+A route table is run for each request and stops at the route that answers. A path that no request could match, such as `"users"` or `"/a//b"`, is refused by a request that no earlier route answers, and `check` does not find it. Of two routes with one method and path, the first declared answers. Give every table this one test, which asks for a page that no route serves and so reaches every route:
+
+```kscript fragment
+fn testRouteTable() {
+    assert(app.get("/no-such-page").status == 404)
+}
+```
+
+Here `app` is [`kscript/test-app`](../kscript-test-app/README.md).
+
 `group(prefix, guard)` with a precomputed `gate.Guard` still works for one prerelease and is deprecated. The eager `->use(gate.Guard)` modifier is removed in 0.3.0.
 
 From the libraries repository root, copy the locked example and its packages into a temporary directory.

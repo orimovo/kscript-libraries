@@ -169,7 +169,7 @@ job Fetch(queues: [Reading], timeout: 30s) {
 }
 ```
 
-`kscript worker` and a built worker stop an attempt that takes longer than `timeout`. It counts as a failed try with the reason `timeout`. The time is shorter than the `lease` of each queue of the job. `failed` runs once when the job has failed for good, after the worker has settled it. It has no time limit of its own. Both need the KScript release after 0.19.0. On 0.19.0 and older `timeout` and `failed` do nothing, without an error. A `worker` block and `--jobs now` do neither.
+A job without `timeout` has the `lease` of its queue less 5 seconds, and never under 1 second, and `failed` has the whole `lease`. That needs `kscript/worker` 0.2.0-rc.12 and the KScript release after 0.25.0; with an older one there is no limit. `kscript worker` and a built worker stop an attempt that takes longer than `timeout`. It counts as a failed try with the reason `timeout`. The time is shorter than the `lease` of each queue of the job. `failed` runs once when the job has failed for good, after the worker has settled it. Both need the KScript release after 0.19.0. On 0.19.0 and older `timeout` and `failed` do nothing, without an error. A `worker` block and `--jobs now` do neither.
 
 ## See what the code queued
 
