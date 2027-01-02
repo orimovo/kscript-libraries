@@ -282,7 +282,8 @@ fn worth(rates: Rates, code: string): float {
     return rates.table[code]
 }
 
-/// The amount in the currency `to`, through the base of the rates.
+/// The amount in the currency `to`, to or from the base of the rates. Two other currencies were never quoted
+/// against each other, so that is NoRate: convert to the base first, or say the rate with `exchange`.
 export fn convert(self: money, to: string, rates: Rates): money {
     let found = known(to)
     if found.code == self.currency => return self
@@ -290,7 +291,8 @@ export fn convert(self: money, to: string, rates: Rates): money {
     let target = worth(rates, found.code)
     // From the base the amount is divided by the rate, which rounds only once.
     if self.currency == rates.base => return relabelled(self, found) / moved(target, -shift(self, found))
-    return exchange(self, found.code, source / target)
+    if found.code != rates.base => throw NoRate(message: "No rate was quoted between {self.currency} and {found.code}. The rates quote each currency against {rates.base}", currency: found.code)
+    return exchange(self, found.code, source)
 }
 
 /// The sum of amounts in several currencies, in the base of the rates. Each is

@@ -31,7 +31,7 @@ Money of two currencies never mixes by itself. You say the rates, and when.
 | Call | Gives |
 | --- | --- |
 | `rates(base, table)` | `Rates`. Each value is what one unit of that currency is worth in `base` |
-| `amount->convert(to, rates)` | The amount in `to`, through the base |
+| `amount->convert(to, rates)` | The amount in `to`, to or from the base. Two other currencies are `NoRate`: go through the base in two steps, or say the rate with `exchange` |
 | `total(amounts, rates)` | The sum in the base. Each amount is converted and rounded first |
 | `amount->exchange(to, rate:)` | One conversion at a rate of your own, such as a bank's selling rate |
 
@@ -48,7 +48,7 @@ let fx = money.rates("GBP", Shop.rates)
 { "schemaVersion": 1, "settings": { "rates": { "EUR": 0.85, "USD": 0.79 } } }
 ```
 
-A rate that is missing throws `NoRate`, one that is not above zero `BadRate`. Each conversion is rounded once, half away from zero, as `money * float` is. From the base it is `money / rate`. Between two other currencies the cross rate is a `float`.
+A rate that is missing throws `NoRate`, one that is not above zero `BadRate`. Each conversion is rounded once, half away from zero, as `money * float` is. From the base it is `money / rate`. A cross rate that nobody quoted is never worked out for you. ⚠️ Before 0.2.0, `convert` between two other currencies went through the base.
 
 ## Account and card numbers
 
