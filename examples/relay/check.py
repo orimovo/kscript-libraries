@@ -681,7 +681,8 @@ def main():
             signing = service(name + "-signer", {"crypto": True})
             with listening([cli, "serve", "main.kscript", "--port", "0", "--service", signing,
                             "--workers", "2", "--locked"], signer) as (_, keys), \
-                    listening([*served, "--service", executable, *flags], app, socket_clock=args.virtual_time) as (server, address):
+                    listening([*served, "--service", executable, *flags], app, socket_clock=args.virtual_time,
+                              drain=False) as (server, address):
                 with ThreadPoolExecutor(1) as pool, shown(server, name):
                     cases(Run(address, keys, idp), pool, pair, idle, server if args.virtual_time else None)
             print(f"relay: {name} passed", flush=True)
