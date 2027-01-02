@@ -235,3 +235,23 @@ fn testNfc() {
     assert("\u{1100}\u{1161}"->nfc() == "\u{ac00}")
     assert(""->nfc() == "")
 }
+
+fn testReadsTheTextOfAQuery() {
+    assert(url.parseQuery("?label=a+b&label=c%2Bd&empty") == {label: ["a b", "c+d"], empty: ""})
+    assert(url.parseQuery("a=1&a=2&a=3")?->get("a") == ["1", "2", "3"])
+    assert(url.parseQuery("caf%C3%A9=%E2%82%AC1&x=a%3Db&y=a=b") == {"café": "€1", x: "a=b", y: "a=b"})
+    assert(url.parseQuery("") == {} and url.parseQuery("&&") == {})
+    for broken in ["a=%", "a=%4", "a=%zz", "a=%FF", "%C3=1"] { assert(url.parseQuery(broken) == null) }
+    assert(url.parseQuery("a"->repeat(8193)) == null)
+}
+
+fn testGivesAnAddressAnotherPath() {
+    let found = url.read("https://example.test:8443/old?page=2#top")
+    assert(found?->withPath("/new/page")?.href == "https://example.test:8443/new/page?page=2#top")
+    assert(found?->withPath("a b?c#d")?.href == "https://example.test:8443/a%20b%3Fc%23d?page=2#top")
+    assert(found?->withPath("50%")?.href == "https://example.test:8443/50%25?page=2#top")
+    assert(found?->withPath("a%3Fb")?.href == "https://example.test:8443/a%253Fb?page=2#top")
+    assert(found?->withPath("/x/../y")?.href == "https://example.test:8443/y?page=2#top")
+    assert(found?->withPath("/" + "a"->repeat(8200)) == null)
+    assert(url.read("http://example.test")?->withPath("/x")?.href == "http://example.test/x")
+}

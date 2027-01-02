@@ -13,7 +13,7 @@ export fn endsWith(actual: string, suffix: string) { if not actual->endsWith(suf
 /// Fail the test unless the value is within the tolerance. A negative tolerance fails.
 export fn near(actual: float, expected: float, tolerance: float) {
     if tolerance < 0.0 => throw TestFailure "Tolerance cannot be negative"
-    if actual < expected - tolerance or actual > expected + tolerance => throw TestFailure(message: "Value outside tolerance", expected: expected, actual: actual)
+    if actual < expected - tolerance or actual > expected + tolerance => throw TestFailure(message: "Expected within {tolerance} of {expected}, got {actual}", expected: expected, actual: actual)
 }
 /// Fail the test unless the pattern is found in the text. Anchor it with `^` and `$` for the whole text.
 export fn matches(actual: string, pattern: regex) { if not actual->matches(pattern) => throw TestFailure(message: "Expected the pattern", expected: pattern.pattern, actual: actual) }
