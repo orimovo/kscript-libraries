@@ -187,10 +187,22 @@ fn readCodes(digits: string): string {
     return order.id->text() == digits ? "read" : "changed"
 }
 
+fn readValue(value: string): string {
+    let order: Order = ('{"id":' + value + '}')->parseJson() catch Type => return "refused"
+    return order.id->text()
+}
+
 fn testBigFromData() {
     let order = Order(id: math.big("-12345678901234567890"))
+    assert(order->toJson() == '{"id":"-12345678901234567890"}')
+    assert([math.big(0), math.big(-5)]->toJson() == '["0","-5"]')
     let back: Order = order->toJson()->parseJson()
     assert(back.id == order.id)
+    assert(readValue('"12345678901234567890"') == "12345678901234567890")
+    assert(readValue("42") == "42")
+    for value in ['"007"', '"-0"', '"1.5"', '""', "1.5", "true", "[1]"] {
+        assert(readValue(value) == "refused")
+    }
     assert(readCodes("12345678901234567890") == "read")
     for digits in ["007", "-0", "1.5", ""] { assert(readCodes(digits) == "KS_REFINEMENT") }
 }
