@@ -112,13 +112,21 @@ export fn socket(path: string, headers: list<string> = []): Socket {
     return Socket(id: reply->get("socket", null), status: reply->get("status", null))
 }
 
-export fn send(socket: Socket, text: string) { let sent = hostTestSocket({op: "send", socket: socket.id, text: text}) }
+/// Sends a text. A case fails when the socket cannot take it: the site refused
+/// it, or it is closed.
+export fn send(socket: Socket, text: string) {
+    if not hostTestSocket({op: "send", socket: opened(socket), text: text}) => throw SocketClosed "The socket is closed. Nothing was sent"
+}
 
 /// The next message or close, or null when none came in time.
 export fn receive(socket: Socket, within: duration = 5s): Message? {
-    let got = hostTestSocket({op: "receive", socket: socket.id, within: within})
+    let got = hostTestSocket({op: "receive", socket: opened(socket), within: within})
     if got == null => return null
     return Message(text: got->get("text", null), bytes: got->get("bytes", null), close: got->get("close", null), reason: got->get("reason", null))
 }
 
-export fn close(socket: Socket, code: int = 1000) { let closed = hostTestSocket({op: "close", socket: socket.id, code: code}) }
+export fn close(socket: Socket, code: int = 1000) { let closed = hostTestSocket({op: "close", socket: opened(socket), code: code}) }
+
+fn opened(socket: Socket): int {
+    return socket.id ?? throw SocketRefused "The site refused the socket with status {socket.status}"
+}
