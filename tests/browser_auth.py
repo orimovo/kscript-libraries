@@ -423,7 +423,7 @@ routes {
         denied = subprocess.run([*command, "--service", service, *flags], cwd=work, capture_output=True, timeout=10)
         assert denied.returncode and b"KS_GRANT" in denied.stdout + denied.stderr, denied
         user = {"address": f"Jo{index}@example.test", "password": PASSWORD}
-        with listening([*command, *grants, *flags], work) as (server, address):
+        with listening([*command, *grants, *flags], work, drain=False) as (server, address):
             duplicate = b"GET / HTTP/1.1\r\nHost: accounts.example.test\r\nCookie: a=1\r\nCOOKIE: a=2\r\n\r\n"
             verify(send(address, duplicate), 400)
             request(expected=403, Host="wrong.test")
