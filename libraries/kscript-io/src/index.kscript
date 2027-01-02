@@ -90,6 +90,14 @@ export fn readTextOrNull(name: string): string? {
 /// loop ends where the file ended when it began.
 export fn lines(name: string): Lines => Lines(name: name)
 
+/// The lines of a file as a list, without their line ends. An empty file has none, and a line end at the very end starts no further line. The file is read as one text, so for a large file use `lines`.
+export fn readLines(name: string): list<string> {
+    let text: string = hostRead(name)
+    if text == "" => return []
+    let found = text->replace("\r\n", "\n")->split("\n")
+    return found->last() == "" ? found->take(found.length - 1) : found
+}
+
 /// Creates a file. One that is there stays as it is.
 export fn writeText(name: string, text: string): bool => hostWrite(name, text)
 
@@ -240,6 +248,18 @@ export fn exists(name: string): bool => hostStat(name) != null
 export fn info(name: string): Info? {
     let found: Info? = hostStat(name)
     return found
+}
+
+/// Whether a file, and not a folder, has this name.
+export fn isFile(name: string): bool {
+    let found: Info? = hostStat(name)
+    return found != null and not found.folder
+}
+
+/// Whether a folder has this name.
+export fn isFolder(name: string): bool {
+    let found: Info? = hostStat(name)
+    return found != null and found.folder
 }
 
 /// When what has this name was made, in milliseconds since 1970 as `changed`
