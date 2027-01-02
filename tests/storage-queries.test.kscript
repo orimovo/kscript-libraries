@@ -216,7 +216,7 @@ assert(Book->orderBy(.pages, desc: true)->cursorPaginate(2).items->map(fn(book) 
 // What is no cursor of this order is the first page.
 let pageStart = pageFirst.items->map(fn(book) => book.id)
 let pageForged = (pageFirst.next ?? "")->replace("\"v\":[", "\"v\":[7,")
-for wrong in ["", "x", "7", "\{\"o\":[],\"v\":[]\}", pageForged, "a"->repeat(9000), Book->orderBy(.title)->cursorPaginate(2).next ?? ""] {
+for wrong in ["", "x", "7", "\{\"o\":[],\"v\":[]\}", pageForged, "a"->repeat(9000), "x' OR '1'='1", "'; DROP TABLE books --", Book->orderBy(.title)->cursorPaginate(2).next ?? ""] {
     assert(pagePaged->cursorPaginate(2, cursor: wrong).items->map(fn(book) => book.id) == pageStart)
 }
 let pageKind = (Book->orderBy(.pages)->cursorPaginate(1).next ?? "")->replace("\"v\":[", "\"v\":[\"")->replace(",", "\",")
@@ -446,7 +446,18 @@ let pageLabelForged = (pageLabel.next ?? "")->replace("[\"g\",", "[\"g\\u0000\",
 assert(pageLabelForged != (pageLabel.next ?? ""))
 assert(Gauge->orderBy(.label)->cursorPaginate(1, cursor: pageLabelForged).items[0].id == pageLabel.items[0].id)
 
-// A value too long for a cursor is an error that names its column.
+// SQL in a cursor is only text: as a value it is compared with, as an order it is none.
+let pageRows = Gauge->count()
+for sent in ["x' OR '1'='1", "z'); DELETE FROM gauges; --"] {
+    let forged = (pageLabel.next ?? "")->replace("[\"g\",", "[\"" + sent + "\",")
+    assert(forged != (pageLabel.next ?? ""))
+    assert(Gauge->orderBy(.label)->cursorPaginate(9, cursor: forged).items.length == 0)
+}
+let pageOrder = (pageLabel.next ?? "")->replace("\"o\":[\"", "\"o\":[\"1=1; ")
+assert(pageOrder != (pageLabel.next ?? ""))
+assert(Gauge->orderBy(.label)->cursorPaginate(1, cursor: pageOrder).items[0].id == pageLabel.items[0].id)
+assert(Gauge->count() == pageRows and pageRows > 0)
+
 Job->create(rank: 902, note: "n"->repeat(9000))
 Job->create(rank: 902, note: "o")
 fn longSort(): string {
