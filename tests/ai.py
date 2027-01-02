@@ -92,10 +92,12 @@ def examples(app):
 def protected(app):
     """The answer is a value of the block, so no field of it is hidden or private set."""
     app.configure({})
-    for number, (field, why) in enumerate((("hidden string", "is hidden"), ("private set string", "is private set"))):
-        source = f'import "kscript/ai" as ai\nai Reply {{ key: {field} }}\necho Reply.name\n'
+    cases = (("", "{ key: hidden string }", "is hidden"), ("", "{ key: private set string }", "is private set"),
+             ("struct Base { key: private set string }\n", "with [Base] { n: int }", "is private set"))
+    for number, (before, block, why) in enumerate(cases):
+        source = f'import "kscript/ai" as ai\n{before}ai Reply {block}\necho Reply.name\n'
         program = app.programs(f"protected{number}", source, f"protected{number}.test.kscript")[0]
-        app.start(program, error=f"no field of it {why}")
+        app.start(program, error=f"Reply, field key: a model fills this block, so no field of it {why}")
 
 
 def on_a_page(app):

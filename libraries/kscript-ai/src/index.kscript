@@ -246,8 +246,8 @@ export fn field(self: Spec, name: string, type: FieldType): Spec {
     if self.fields->keys().length >= 32 => fault("input", "Expected at most 32 fields")
     if type.hasDefault ?? false => fault("input", "Field {name}: the model fills every field, so it takes no default")
     // The answer comes back as a value of this block.
-    if type.hidden ?? false => fault("input", "Field {name}: a model fills this block, so no field of it is hidden")
-    if type.setPrivately ?? false => fault("input", "Field {name}: a model fills this block, so no field of it is private set")
+    if type.hidden ?? false => fault("input", "{self.name}, field {name}: a model fills this block, so no field of it is hidden")
+    if type.setPrivately ?? false => fault("input", "{self.name}, field {name}: a model fills this block, so no field of it is private set")
     let place = type.refinement == null ? "" : type.refinement->split(".")->last() ?? ""
     let elements = type.name->endsWith("[]")
     var listed = self.listed

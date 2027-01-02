@@ -53,7 +53,7 @@ Every field is there and has its type, or `answer` throws. The model gets one mo
 | Lists | `list<string>` and lists of the types above |
 | Another block | `ai Order(parts: [Line]) { lines: list<Line> }`. ⚠️ With a list of blocks, `parts` has only that one |
 | Nothing | `?`, as in `order: int?` |
-| Not allowed | `map`, `any`, defaults, lists of an enum or of your own type, more than 32 fields. ⚠️ `hidden`, and `private set` from the KScript that tells the library: the answer is a value of your block |
+| Not allowed | `map`, `any`, defaults, lists of an enum or of your own type, more than 32 fields. ⚠️ `hidden`, and `private set` from the KScript that tells the library: the answer is a value of your block. The program stops at the declaration, not at `check` |
 
 `answer` takes the same arguments as `ask`, except `partial`.
 
