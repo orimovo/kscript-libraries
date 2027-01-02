@@ -2,7 +2,7 @@ import "kscript/job" as kjob
 import "kscript/queue" as store
 
 /// The compiler describes each field of an `event Name { … }` block.
-export interface FieldType { name: string, nullable: bool, refinement: string?, default: any }
+export interface FieldType { name: string, nullable: bool, refinement: string?, default: any, hidden?: bool, setPrivately?: bool }
 
 /// A declared event: its name, plus the declared field names. A listener is a job with `on:`.
 /// Nothing else tells two events apart: a library cannot see its own blocks to refuse a twin.
@@ -16,6 +16,9 @@ export fn block(name: string): Event => {name: name, fields: {}}
 /// Every field goes to the listeners that declare it.
 export fn field(self: Event, name: string, type: FieldType): Event {
     if self.fields->has(name) or self.fields->keys().length >= 32 => throw EventError "Duplicate or too many event fields"
+    // What is stored is written as it is and typed again from the store.
+    if type.hidden ?? false => throw EventError "{self.name}, field {name}: an event is stored with its jobs, so no field of it is hidden"
+    if type.setPrivately ?? false => throw EventError "{self.name}, field {name}: an event is stored with its jobs, so no field of it is private set"
     let kind = type.nullable ? type.name + "?" : type.name
     return {name: self.name, fields: self.fields->set(name, kind)}
 }

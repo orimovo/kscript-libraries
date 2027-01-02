@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "name": "kscript/event",
   "kind": "library",
-  "version": "0.1.0-rc.2",
+  "version": "0.1.0-rc.3",
   "kscript": ">0.18.0-rc.1",
   "exports": { ".": "src/index.kscript" },
   "folders": ["listeners"],

@@ -181,11 +181,55 @@ ORM = {
     "paginate": rows("each(m.User->paginate().items)", "user hidden"),
 }
 
-# A package without `service` takes no block with such a field at all.
-AI = ("answer", "answerTo", "optionalRun")
-AI_REFUSES = (("{ key: hidden string }", "is hidden"), ("{ key: private set string }", "is private set"))
+# G1: the value leaves the run, or is built again from what was stored or answered. A block with such
+# a field is refused where it is declared.
+G1 = {
+    # The answer of a model becomes a value of the block (kscript-ai, `field`).
+    "ai": ("answer", "answerTo", "optionalRun"),
+    # The payload is written to the queue and typed again by the worker (kscript-job, `stored`).
+    "job": ("dispatch", "prepare", "schedule", "requiredHandle", "optionalFailed"),
+    # Each listener is a job, so the payload is stored the same way (kscript-event, `kjob.ready`).
+    "event": ("listeners", "happened"),
+}
+DECLARES = {
+    "ai": 'import "kscript/ai" as ai\nai Reply BLOCK\necho Reply.name\n',
+    "job": 'import "kscript/job" as job\nimport "kscript/queue" as queue\nqueue Idle {}\n'
+           'job Reply(queues: [Idle]) BLOCK\necho Reply.name\n',
+    "event": 'import "kscript/event" as event\nevent Reply BLOCK\necho Reply.name\n',
+}
+PROTECTED = (("{ key: hidden string }", "is hidden", "is hidden"),
+             ("{ key: private set string }", "is private set", "is private set"))
+HANDLE = "fn handle(item: Reply): bool { return true } }"
 
-TABLE = {**{("ai", name): "block" for name in AI}, **{("orm", name): cases for name, cases in ORM.items()}}
+# G3: the same value goes to code of the same run, never stored and never built again.
+# kscript/mail `message` and `send` only render it (`built`). `queue` stores the mail, so it is G1.
+MAIL = '''import "kscript/mail" as mail
+import "kscript/queue" as queue
+queue Outbox {}
+mail Hello(subject: 'Hi', text: TEXT) { to: email, token: hidden string }
+mail Role(subject: 'Hi', text: 'Hi') { to: email, role: private set string }
+fn raw(value: any): any => value
+let token: hidden string = "kept-to-itself"
+'''
+
+
+def mail_cases():
+    plain, prints_it = MAIL.replace("TEXT", "'Hi'"), MAIL.replace("TEXT", "'Hi {token}'")
+    to = "to: 'ann@books.test'"
+    return [
+        (plain + f"echo Hello->message({to}, token: token).subject\necho token->isHidden()\necho token->reveal()\n",
+         ["Hi", "true", "kept-to-itself"]),
+        (plain + f"echo Hello->send({to}, token: token).accepted\n", ["true"]),
+        (plain + f"echo Role->message({to}, role: 'reader').subject\n", ["Hi"]),
+        (prints_it + f"echo Hello->message({to}, token: token).subject\n", "KS_HIDDEN"),
+        (plain + f"echo Hello->queue({to}, token: token, on: Outbox)\n", "a queued mail is stored"),
+        (plain + f"echo Role->queue({to}, role: 'reader', on: Outbox)\n", "a queued mail is stored"),
+    ]
+
+
+TABLE = {**{(package, name): "G1" for package, names in G1.items() for name in names},
+         ("mail", "message"): "G3", ("mail", "send"): "G3", ("mail", "queue"): "G1 at the call",
+         **{("orm", name): cases for name, cases in ORM.items()}}
 
 
 def exports():
@@ -214,11 +258,14 @@ class Application:
     def __init__(self, cli, provider, folder, libraries):
         self.cli, self.folder = cli, folder
         folder.mkdir()
-        deps = {}
-        for name in libraries:
+        deps, wanted = {}, list(libraries)
+        for name in wanted:
+            manifest = json.loads((LIBS / f"kscript-{name}/kscript.json").read_text(encoding="utf-8"))
+            wanted += [other.removeprefix("kscript/") for other in manifest.get("dependencies", {})
+                       if other.removeprefix("kscript/") not in wanted]
             shutil.copytree(LIBS / f"kscript-{name}", folder / f"kscript-{name}")
             deps[f"kscript/{name}"] = {"path": f"kscript-{name}",
-                                       **({"service": True} if name in ("ai", "sql", "orm", "database") else {})}
+                                       **({"service": True} if name in ("ai", "sql", "orm", "database", "queue", "mail", "job", "event") else {})}
         (folder / "kscript.json").write_text(json.dumps({"schemaVersion": 1, "dependencies": deps}), encoding="utf-8")
         self.service = shutil.copy2(provider, folder)
         self.config = folder / "kscript-services.json"
@@ -252,12 +299,25 @@ def orm(cli, provider, root, name):
             assert got == want, (name, body, want, got)
 
 
-def ai(cli, provider, root):
-    app = Application(cli, provider, root / "ai", ("ai", "service"))
+def declared(cli, provider, root, package):
+    app = Application(cli, provider, root / package, (package, "service"))
     app.config.write_text("{}", encoding="utf-8")
-    for block, why in AI_REFUSES:
-        got = app.run(f'import "kscript/ai" as ai\nai Reply {block}\necho Reply.name\n')
-        assert isinstance(got, dict) and why in got["message"], (block, got)
+    for block, why, _ in PROTECTED:
+        if package == "job":
+            block = block[:-1] + "\n" + HANDLE
+        got = app.run(DECLARES[package].replace("BLOCK", block))
+        assert isinstance(got, dict) and why in got["message"], (package, block, got)
+
+
+def mails(cli, provider, root):
+    app = Application(cli, provider, root / "mail", ("mail", "queue", "service"))
+    app.config.write_text(json.dumps({"mail": {"from": {"email": "shop@books.test"}}}), encoding="utf-8")
+    for source, want in mail_cases():
+        got = app.run(source)
+        if isinstance(want, list):
+            assert got == want, (source, want, got)
+        else:
+            assert isinstance(got, dict) and want in (got["code"] + " " + got["message"]), (source, want, got)
 
 
 def main():
@@ -272,7 +332,8 @@ def main():
         root = Path(directory).resolve()
         with ThreadPoolExecutor(4) as pool:
             running = [pool.submit(orm, cli, provider, root, name) for name in ORM]
-            running.append(pool.submit(ai, cli, provider, root))
+            running += [pool.submit(declared, cli, provider, root, package) for package in G1]
+            running.append(pool.submit(mails, cli, provider, root))
             for each in running:
                 each.result()
     print(f"{len(TABLE)} exports answer as their rows say")

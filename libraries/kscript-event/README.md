@@ -24,6 +24,8 @@ let recorded = job.fake()->addAll(OrderPlaced->listeners(id: 7))
 echo recorded->count(Receipt)
 ```
 
+⚠️ An event is stored with its jobs, so an event block takes no `hidden` field, and no `private set` field from the KScript that tells the library about it.
+
 ## Listener files
 
 Put each listener in a file of the `listeners` folder. It is found by itself: no import and no list.
