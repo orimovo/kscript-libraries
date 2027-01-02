@@ -9,6 +9,7 @@ orm Tag { id: orm.Id, name: string, books: orm.ManyToMany<Book> }
 orm Note { id: orm.Id, author_id: Author.Id, text: string }
 orm Post with [orm.Timestamps, orm.SoftDeletes] { id: orm.Id, author_id: Author.Id, title: string }
 orm Span { id: orm.Id, starts: int, ends: int, rule starts < ends }
+orm Gauge { id: orm.Id, flag: bool, ratio: float, label: string }
 orm Draft(unique: [["owner", "title"]]) with [orm.Owned] { id: orm.Id, title: string }
 orm Job { id: orm.Id, rank: int, state: string = "new", note: string? = null, secret: hidden string? = null, batch: string?(unique) = null }
 orm Video { id: orm.Id, title: string, notes: orm.HasMany<Comment>(by: .target) }
@@ -29,7 +30,7 @@ orm Crate(table: "l1") { id: orm.Id, name: string, tags: orm.ManyToMany<Tag> }
 // Field names that a query could take for its own.
 orm Alias { id: orm.Id, k: int, n: int, title: string }
 
-let plan = [database.tables([Alias, Author, Book, Tag, Note, Post, Span, Video, Clip, Comment, Club, Person, Seat, Topic, Entry, Reply, Box, Item, Crate, Job, Draft])]
+let plan = [database.tables([Alias, Author, Book, Tag, Note, Post, Span, Gauge, Video, Clip, Comment, Club, Person, Seat, Topic, Entry, Reply, Box, Item, Crate, Job, Draft])]
 assert(database.migrate(plan) == 1)
 
 let ada = Author->create(name: "Ada")
@@ -429,6 +430,22 @@ fn byHidden(): string {
     return "read"
 }
 assert(byHidden() == "refused")
+// A value that no column of the kind gives is no cursor: a number for a flag, a whole
+// number for a real one, and a text with a character that no database takes.
+for ratio in [2.0, 2.0, 3.5] { Gauge->create(flag: ratio > 3.0, ratio: ratio, label: "g") }
+let pageFlag = Gauge->orderBy(.flag)->cursorPaginate(1)
+let pageFlagForged = (pageFlag.next ?? "")->replace("[false,", "[1,")
+assert(pageFlagForged != (pageFlag.next ?? ""))
+assert(Gauge->orderBy(.flag)->cursorPaginate(1, cursor: pageFlagForged).items[0].id == pageFlag.items[0].id)
+let pageRatio = Gauge->orderBy(.ratio)->cursorPaginate(1)
+let pageRatioForged = (pageRatio.next ?? "")->replace("[2.0,", "[2,")
+assert(pageRatioForged != (pageRatio.next ?? ""))
+assert(Gauge->orderBy(.ratio)->cursorPaginate(1, cursor: pageRatioForged).items[0].id == pageRatio.items[0].id)
+let pageLabel = Gauge->orderBy(.label)->cursorPaginate(1)
+let pageLabelForged = (pageLabel.next ?? "")->replace("[\"g\",", "[\"g\\u0000\",")
+assert(pageLabelForged != (pageLabel.next ?? ""))
+assert(Gauge->orderBy(.label)->cursorPaginate(1, cursor: pageLabelForged).items[0].id == pageLabel.items[0].id)
+
 // A value too long for a cursor is an error that names its column.
 Job->create(rank: 902, note: "n"->repeat(9000))
 Job->create(rank: 902, note: "o")

@@ -3554,7 +3554,7 @@ export fn paginate(self: Model, perPage: PageSize = 20, page: any = 1): Paged<Se
 /// Editor hint for the SQL shape of paginate. Not used at runtime.
 export const paginateSql: string = 'LIMIT {perPage}'
 
-/// One page that goes on where the one before ended, by a cursor and not a number: `Product->orderBy(.name)->cursorPaginate(20, cursor: cursor)` gives `items` and `next`, which is null on the last page. A row that is added or deleted meanwhile is not shown twice and does not hide another. `cursor` may be the text of a web address as it is; anything that is no cursor of this order is the first page. Sort only by columns that the client may know. The cursor shows the values of the sort columns and the key, and a client can also write one and try values: `orderBy(.internalScore)` gives the score away, though the reply leaves that column out. The filters of the query hold on every page. A failed read throws Unavailable.
+/// One page that goes on where the one before ended, by a cursor and not a number: `Product->orderBy(.name)->cursorPaginate(20, cursor: cursor)` gives `items` and `next`, which is null on the last page. A row that is added or deleted meanwhile is not shown twice and does not hide another. `cursor` may be the text of a web address as it is; anything that is no cursor of this order is the first page. Sort only by columns that the client may know. The cursor shows the names of the table and the sort columns and the values of those columns and the key, and a client can also write one and try values: `orderBy(.internalScore)` gives the score away, though the reply leaves that column out. The filters of the query hold on every page. A failed read throws Unavailable.
 export fn cursorPaginate(self: Model, perPage: PageSize = 20, cursor: any = null): Cursored<Self> {
     var item = checked(self)
     alike(item)
@@ -3611,6 +3611,8 @@ fn told(item: Model, cursor: any): map? {
         if value == null {
             if not term.optional => return null
         } else if not (value->type() in columnKinds(item, term.name)) => return null
+        // No database takes this character in a text.
+        if value->type() == "string" and "{value}"->contains("\u0000") => return null
         reached = reached->set(term.name, value)
     }
     return reached
@@ -3622,8 +3624,8 @@ fn columnKinds(item: Model, column: string): list<string> {
         if not (column in columnsOf(item, name)) { continue }
         if column != name => return column->endsWith("_id") ? (field == Field.integer ? ["int"] : ["string"]) : ["string"]
         if field in [Field.integer, Field.money, Field.port, Field.duration] => return ["int"]
-        if field == Field.real => return ["float", "int"]
-        if field == Field.boolean => return ["bool", "int"]
+        if field == Field.real => return ["float"]
+        if field == Field.boolean => return ["bool"]
         return ["string"]
     }
     return []
