@@ -15,6 +15,8 @@ if not sent.accepted { echo sent.code }
 | `fake` | Keeps the mail for the test | `fake` |
 | The name of a mailer, such as `shop` | Sends it | `shop` |
 
+⚠️ A queued mail is stored, so `queue` refuses a mailable with a `hidden` or `private set` field. `message` and `send` take it, and printing a hidden value in a template stays refused.
+
 ## People and files
 
 ```kscript

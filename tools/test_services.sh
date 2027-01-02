@@ -85,6 +85,7 @@ else
   export KSCRIPT_TEST_POSTGRES="postgresql://$(id -un)@$socket/kscript_test?sslmode=disable"
 fi
 python3 -B tests/storage.py "$cli" "$service"
+python3 -B tests/self_exports.py "$cli" "$service"
 python3 -B tests/service_reads.py "$cli" "$service"
 # Ubuntu's own package. The tests start a server of their own beside it.
 [[ -n "${KSCRIPT_SERVICE_LIST:-}" ]] || command -v redis-server || { sudo apt-get update -q; sudo apt-get install -y --no-install-recommends redis-server; }
