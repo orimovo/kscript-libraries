@@ -348,7 +348,8 @@ def one_command(install):
         count("servers")
     made = project.root / ".kscript/services"
     settings = json.loads((made / "kscript-services.json").read_text(encoding="utf-8"))
-    assert sorted(settings) == ["database", "jobs"], settings
+    # A newer kscript also turns on hashing for a project whose libraries hash.
+    assert sorted(set(settings) - {"crypto"}) == ["database", "jobs"], settings
     if not WINDOWS:
         modes = while_closing(lambda: [each.stat().st_mode for each in made.iterdir()])
         assert all(mode & 0o077 == 0 for mode in modes), modes
