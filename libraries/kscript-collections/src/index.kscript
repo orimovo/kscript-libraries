@@ -546,6 +546,12 @@ export fn clamp(self: int, low: int, high: int): int {
     return self < low ? low : self > high ? high : self
 }
 
+/// The same for a float.
+export fn clamp(self: float, low: float, high: float): float {
+    if low > high => throw CollectionError "clamp needs low at or below high"
+    return self < low ? low : self > high ? high : self
+}
+
 /// The names of a file path, split at `/` and `\`: `./reports/may.pdf` has `.`, `reports` and `may.pdf`. A closing `/` adds no name.
 export fn segments(self: filePath): list<string> {
     var parts = "{self}"->replace("\\", "/")->split("/")

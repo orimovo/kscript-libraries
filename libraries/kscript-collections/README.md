@@ -37,6 +37,7 @@ echo squares->take(3)                                 // [0, 4, 16]
 | string | `snakeCase()`, `kebabCase()`, `camelCase()`, `pascalCase()` |
 | file path | `folder()`: the folder it is in, or null for a name alone. `segments()`: its names |
 | int | `fromCodePoint()`, `bitAnd(other)`, `bitOr(other)`, `clamp(low, high)` |
+| float | `clamp(low, high)`, as for an int. The type that `check` knows chooses, so a number of no known type is `KS_TYPE` |
 
 | Behaviour | Detail |
 | --- | --- |
