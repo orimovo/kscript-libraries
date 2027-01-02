@@ -142,8 +142,9 @@ export fn progress(done: int, total: int, label: string = "") {
     echo back + line->slice(0, (to.width ?? 80) - 1)
 }
 
-/// Empties the terminal and puts the cursor at its top, so that the next lines
-/// draw a new picture in the same place. A file or a pipe gets nothing.
+/// Empties the terminal, so that the next lines draw a new picture in the same
+/// place. They start on its second line, below an empty one. A file or a pipe
+/// gets nothing.
 export fn clear() {
     if screen().output => echo "\u{1b}[2J\u{1b}[H"
 }
