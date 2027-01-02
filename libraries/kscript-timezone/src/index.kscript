@@ -68,7 +68,8 @@ export fn local(zone: string, at: int): calendar.DateTime {
 /// when the clocks skip it, or two when they are set back over it.
 @throws(ZoneError)
 export fn instantsOf(zone: string, date: calendar.Date, time: calendar.Time): list<int> {
-    let shown = calendar.toUnix({date: date, time: time, offsetMinutes: 0})
+    let written: calendar.DateTime = {date: date, time: time, offsetMinutes: 0}
+    let shown = calendar.toUnix(written)
     if shown == null => return []
     var found: list<int> = []
     for offset in [offsetAt(zone, shown - 86400), offsetAt(zone, shown + 86400)] {

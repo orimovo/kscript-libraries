@@ -97,20 +97,23 @@ fn fromDayIndex(index: int): Date {
 }
 
 /// Returns the weekday from 1 (Monday) to 7 (Sunday), or null for a null or invalid date.
-export fn dayOfWeek(date: Date?): int? {
+export fn dayOfWeek(self: Date?): int? {
+    let date = self
     if date == null or not validDate(date) { return null }
     return dayIndex(date) % 7 + 1
 }
 
 /// Returns the signed number of days from start to end, or null when either date is null or invalid.
-export fn daysBetween(start: Date?, end: Date?): int? {
+export fn daysBetween(self: Date?, end: Date?): int? {
+    let start = self
     if start == null or end == null or not validDate(start) or not validDate(end) { return null }
     return dayIndex(end) - dayIndex(start)
 }
 
 /// Adds days, which may be negative, to a date.
 /// Returns null for a null or invalid date or a result outside years 1 to 9999.
-export fn addDays(date: Date?, days: int): Date? {
+export fn addDays(self: Date?, days: int): Date? {
+    let date = self
     if date == null or not validDate(date) { return null }
     let index = dayIndex(date)
     // Bound the delta before addition, even for the largest signed integer.
@@ -130,14 +133,16 @@ fn shiftMonth(date: Date, months: int): Date? {
 
 /// Adds months to a date, clamping the day to the target month length.
 /// Returns null for a null or invalid date or a result outside years 1 to 9999.
-export fn addMonths(date: Date?, months: int): Date? {
+export fn addMonths(self: Date?, months: int): Date? {
+    let date = self
     if date == null or not validDate(date) { return null }
     return shiftMonth(date, months)
 }
 
 /// Counts whole months from start to end the way a birthday does, so 31 January to 28 February is 0.
 /// Negative when end is earlier. Returns null when either date is null or invalid.
-export fn monthsBetween(start: Date?, end: Date?): int? {
+export fn monthsBetween(self: Date?, end: Date?): int? {
+    let start = self
     if start == null or end == null or not validDate(start) or not validDate(end) { return null }
     let months = (end.year - start.year) * 12 + end.month - start.month
     if months > 0 and end.day < start.day { return months - 1 }
@@ -148,7 +153,8 @@ export fn monthsBetween(start: Date?, end: Date?): int? {
 /// Counts whole years from start to end, such as an age. In a year without a 29 February,
 /// someone born on that day turns a year older on 1 March.
 /// Negative when end is earlier. Returns null when either date is null or invalid.
-export fn yearsBetween(start: Date?, end: Date?): int? {
+export fn yearsBetween(self: Date?, end: Date?): int? {
+    let start = self
     let months = monthsBetween(start, end)
     if months == null { return null }
     return (months - months % 12)->divFloor(12)
@@ -157,7 +163,8 @@ export fn yearsBetween(start: Date?, end: Date?): int? {
 /// Moves a date by a span such as `5y10mo` or `-2w`. Years and months move first, clamping the day
 /// to the target month length, then weeks and days.
 /// Returns null for a null or invalid date or a result outside years 1 to 9999.
-export fn addSpan(date: Date?, span: Span): Date? {
+export fn addSpan(self: Date?, span: Span): Date? {
+    let date = self
     var months = 0
     var days = 0
     var number = 0
@@ -182,7 +189,8 @@ export fn addSpan(date: Date?, span: Span): Date? {
 
 /// The years, months and days from start to end, such as `5y10mo` or `-3d`, and `0d` for one day.
 /// `addSpan(start, …)` of it gives end. Returns null when either date is null or invalid.
-export fn spanBetween(start: Date?, end: Date?): Span? {
+export fn spanBetween(self: Date?, end: Date?): Span? {
+    let start = self
     let months = monthsBetween(start, end)
     if months == null { return null }
     let days = daysBetween(addMonths(start, months), end) ?? 0
@@ -198,7 +206,8 @@ export fn spanBetween(start: Date?, end: Date?): Span? {
 
 /// Returns the ISO 8601 week a date is in, with its year: 1 January 2027 is in week 53 of 2026.
 /// Returns null for a null or invalid date.
-export fn isoWeek(date: Date?): Week? {
+export fn isoWeek(self: Date?): Week? {
+    let date = self
     if date == null or not validDate(date) { return null }
     // A week belongs to the year that holds its Thursday.
     let monday = dayIndex(date) - dayIndex(date) % 7
@@ -210,7 +219,8 @@ export fn isoWeek(date: Date?): Week? {
 /// Returns the first day of the day, week, month, quarter or year a date is in.
 /// Returns null for a null or invalid date or a week that starts before year 1.
 /// - weekStart: the day a week starts on, from 1 (Monday) to 7 (Sunday)
-export fn firstDay(date: Date?, period: Period, weekStart: int = 1): Date? {
+export fn firstDay(self: Date?, period: Period, weekStart: int = 1): Date? {
+    let date = self
     if date == null or not validDate(date) or weekStart < 1 or weekStart > 7 { return null }
     return match period {
         Period.day => date
@@ -224,7 +234,8 @@ export fn firstDay(date: Date?, period: Period, weekStart: int = 1): Date? {
 /// Returns the last day of the day, week, month, quarter or year a date is in.
 /// Returns null for a null or invalid date or a week that crosses the edge of the supported years.
 /// - weekStart: the day a week starts on, from 1 (Monday) to 7 (Sunday)
-export fn lastDay(date: Date?, period: Period, weekStart: int = 1): Date? {
+export fn lastDay(self: Date?, period: Period, weekStart: int = 1): Date? {
+    let date = self
     let first = firstDay(date, period, weekStart)
     if first == null { return null }
     let months = match period {
@@ -290,7 +301,8 @@ fn dateText(date: Date): string => "{pad(date.year, 4)}-{pad(date.month)}-{pad(d
 fn timeText(time: Time): string => "{pad(time.hour)}:{pad(time.minute)}:{pad(time.second)}"
 
 /// Formats a date as YYYY-MM-DD, or null for a null or invalid date.
-export fn formatDate(date: Date?): string? {
+export fn formatDate(self: Date?): string? {
+    let date = self
     if date == null or not validDate(date) { return null }
     return dateText(date)
 }
@@ -323,7 +335,8 @@ fn dateTimeText(value: DateTime): string {
 }
 
 /// Formats a date and time as YYYY-MM-DDTHH:MM:SS plus the offset, or null when null or invalid.
-export fn formatDateTime(value: DateTime?): string? {
+export fn formatDateTime(self: DateTime?): string? {
+    let value = self
     if value == null or not validDateTime(value) { return null }
     return dateTimeText(value)
 }
@@ -341,24 +354,27 @@ fn afterMidnight(date: Date, seconds: int, offsetMinutes: int): DateTime? {
 
 /// Returns the same instant expressed at another offset in minutes.
 /// Returns null for a null or invalid input, an invalid offset or a date out of range.
-export fn atOffset(value: DateTime?, offsetMinutes: int?): DateTime? {
+export fn atOffset(self: DateTime?, offsetMinutes: int?): DateTime? {
+    let value = self
     if value == null or offsetMinutes == null or not validDateTime(value) or not validOffset(offsetMinutes) { return null }
     let seconds = secondOfDay(value.time) + (offsetMinutes - value.offsetMinutes) * 60
     return afterMidnight(value.date, seconds, offsetMinutes)
 }
 
 /// Returns the same instant at offset zero, or null for a null or invalid value.
-export fn toUtc(value: DateTime?): DateTime? => atOffset(value, 0)
+export fn toUtc(self: DateTime?): DateTime? => atOffset(self, 0)
 
 /// Moves a date and time by a duration, back when it is negative. The offset stays the same.
 /// The result drops any part of a second. Returns null for a null or invalid value or a result outside years 1 to 9999.
-export fn add(value: DateTime?, by: duration): DateTime? {
+export fn add(self: DateTime?, by: duration): DateTime? {
+    let value = self
     if value == null or not validDateTime(value) { return null }
     return afterMidnight(value.date, secondOfDay(value.time) + by.ms->divFloor(1000), value.offsetMinutes)
 }
 
 /// Returns the seconds since 1970-01-01T00:00:00Z, or null for a null or invalid value.
-export fn toUnix(value: DateTime?): int? {
+export fn toUnix(self: DateTime?): int? {
+    let value = self
     if value == null or not validDateTime(value) { return null }
     let days = dayIndex(value.date) - dayIndex({year: 1970, month: 1, day: 1})
     return days * 86400 + secondOfDay(value.time) - value.offsetMinutes * 60
@@ -369,7 +385,8 @@ export fn fromUnix(seconds: int): DateTime? => afterMidnight({year: 1970, month:
 
 /// Returns the exact time from start to end, negative when end is earlier.
 /// Offsets are taken into account. Returns null when either value is null or invalid.
-export fn timeBetween(start: DateTime?, end: DateTime?): duration? {
+export fn timeBetween(self: DateTime?, end: DateTime?): duration? {
+    let start = self
     let from = toUnix(start)
     let to = toUnix(end)
     if from == null or to == null { return null }
@@ -379,7 +396,8 @@ export fn timeBetween(start: DateTime?, end: DateTime?): duration? {
 /// Returns the first moment, at midnight, of the day, week, month, quarter or year a value is in.
 /// The offset stays the same. Returns null for a null or invalid value.
 /// - weekStart: the day a week starts on, from 1 (Monday) to 7 (Sunday)
-export fn startOf(value: DateTime?, period: Period, weekStart: int = 1): DateTime? {
+export fn startOf(self: DateTime?, period: Period, weekStart: int = 1): DateTime? {
+    let value = self
     if value == null or not validDateTime(value) { return null }
     let date = firstDay(value.date, period, weekStart)
     if date == null { return null }
@@ -389,7 +407,8 @@ export fn startOf(value: DateTime?, period: Period, weekStart: int = 1): DateTim
 /// Returns the last second, 23:59:59, of the day, week, month, quarter or year a value is in.
 /// The offset stays the same. Returns null for a null or invalid value.
 /// - weekStart: the day a week starts on, from 1 (Monday) to 7 (Sunday)
-export fn endOf(value: DateTime?, period: Period, weekStart: int = 1): DateTime? {
+export fn endOf(self: DateTime?, period: Period, weekStart: int = 1): DateTime? {
+    let value = self
     if value == null or not validDateTime(value) { return null }
     let date = lastDay(value.date, period, weekStart)
     if date == null { return null }
@@ -497,7 +516,8 @@ fn write(found: list<Piece>, value: DateTime): string {
 /// Writes a date the way a pattern says, such as ddd d MMM yyyy, or a named one such as calendar.longDate.
 /// Returns null for a null or invalid date. Names are in English.
 @throws(PatternError)
-export fn formatDateAs(date: Date?, pattern: string): string? {
+export fn formatDateAs(self: Date?, pattern: string): string? {
+    let date = self
     let found = datePieces(pattern)
     if date == null or not validDate(date) { return null }
     return write(found, {date: date, time: {hour: 0, minute: 0, second: 0}, offsetMinutes: 0})
@@ -506,7 +526,8 @@ export fn formatDateAs(date: Date?, pattern: string): string? {
 /// Writes a date and time the way a pattern says, such as d MMM yyyy, HH:mm.
 /// Returns null for a null or invalid value. Names are in English.
 @throws(PatternError)
-export fn formatDateTimeAs(value: DateTime?, pattern: string): string? {
+export fn formatDateTimeAs(self: DateTime?, pattern: string): string? {
+    let value = self
     let found = pieces(pattern)
     if value == null or not validDateTime(value) { return null }
     return write(found, value)
@@ -745,3 +766,100 @@ export fn lastCron(schedule: string, before: DateTime?): DateTime? {
     }
     return null
 }
+
+// A `date` or `datetime` of the language in the calendar's own form, and back.
+// Each function below takes the native value and gives a native one.
+
+fn fields(value: date?): Date? => value == null ? null : {year: value.year, month: value.month, day: value.day}
+
+fn fieldsAt(value: datetime?): DateTime? {
+    if value == null { return null }
+    let date: Date = {year: value.year, month: value.month, day: value.day}
+    let time: Time = {hour: value.hour, minute: value.minute, second: value.second}
+    return {date: date, time: time, offsetMinutes: 0}
+}
+
+fn native(value: Date?): date? {
+    let text = formatDate(value)
+    return text == null ? null : text->toDate()
+}
+
+fn nativeAt(value: DateTime?): datetime? {
+    let text = formatDateTime(value)
+    return text == null ? null : text->toDateTime()
+}
+
+/// The weekday from 1 (Monday) to 7 (Sunday).
+export fn dayOfWeek(self: date?): int? => dayOfWeek(fields(self))
+/// The signed number of days from this date to `end`.
+export fn daysBetween(self: date?, end: date?): int? => daysBetween(fields(self), fields(end))
+/// Adds days, which may be negative.
+export fn addDays(self: date?, days: int): date? => native(addDays(fields(self), days))
+/// Adds months, clamping the day to the target month.
+export fn addMonths(self: date?, months: int): date? => native(addMonths(fields(self), months))
+/// Whole months from this date to `end`, as a birthday counts them.
+export fn monthsBetween(self: date?, end: date?): int? => monthsBetween(fields(self), fields(end))
+/// Whole years from this date to `end`, such as an age.
+export fn yearsBetween(self: date?, end: date?): int? => yearsBetween(fields(self), fields(end))
+/// Moves the date by a span such as `5y10mo` or `-2w`.
+export fn addSpan(self: date?, span: Span): date? => native(addSpan(fields(self), span))
+/// The years, months and days from this date to `end`.
+export fn spanBetween(self: date?, end: date?): Span? => spanBetween(fields(self), fields(end))
+/// The ISO 8601 week the date is in, with its year.
+export fn isoWeek(self: date?): Week? => isoWeek(fields(self))
+/// The first day of the day, week, month, quarter or year the date is in.
+export fn firstDay(self: date?, period: Period, weekStart: int = 1): date? => native(firstDay(fields(self), period, weekStart))
+/// The last day of the day, week, month, quarter or year the date is in.
+export fn lastDay(self: date?, period: Period, weekStart: int = 1): date? => native(lastDay(fields(self), period, weekStart))
+/// As `firstDay`.
+export fn startOf(self: date?, period: Period, weekStart: int = 1): date? => firstDay(self, period, weekStart)
+/// As `lastDay`.
+export fn endOf(self: date?, period: Period, weekStart: int = 1): date? => lastDay(self, period, weekStart)
+/// Writes the date as YYYY-MM-DD.
+export fn formatDate(self: date?): string? => formatDate(fields(self))
+/// Writes the date the way a pattern says, such as d MMM yyyy.
+@throws(PatternError)
+export fn formatDateAs(self: date?, pattern: string): string? => formatDateAs(fields(self), pattern)
+
+/// Writes the moment as YYYY-MM-DDTHH:MM:SSZ.
+export fn formatDateTime(self: datetime?): string? => formatDateTime(fieldsAt(self))
+/// Writes the moment the way a pattern says, in UTC.
+@throws(PatternError)
+export fn formatDateTimeAs(self: datetime?, pattern: string): string? => formatDateTimeAs(fieldsAt(self), pattern)
+/// The same moment as a record with this offset in minutes, as a `datetime` has none.
+export fn atOffset(self: datetime?, offsetMinutes: int?): DateTime? => atOffset(fieldsAt(self), offsetMinutes)
+/// The moment itself: a `datetime` is in UTC.
+export fn toUtc(self: datetime?): datetime? => self
+/// Moves the moment by a duration, without any part of a second.
+export fn add(self: datetime?, by: duration): datetime? => nativeAt(add(fieldsAt(self), by))
+/// The seconds since 1970-01-01T00:00:00Z.
+export fn toUnix(self: datetime?): int? => toUnix(fieldsAt(self))
+/// The exact time from this moment to `end`.
+export fn timeBetween(self: datetime?, end: datetime?): duration? => timeBetween(fieldsAt(self), fieldsAt(end))
+/// The first moment of the day, week, month, quarter or year the moment is in, in UTC.
+export fn startOf(self: datetime?, period: Period, weekStart: int = 1): datetime? => nativeAt(startOf(fieldsAt(self), period, weekStart))
+/// The last second of the day, week, month, quarter or year the moment is in, in UTC.
+export fn endOf(self: datetime?, period: Period, weekStart: int = 1): datetime? => nativeAt(endOf(fieldsAt(self), period, weekStart))
+
+/// The day of the month, 1 to 31, or null for a null or invalid date.
+export fn dayOfMonth(self: Date?): int? => self == null or not validDate(self) ? null : self.day
+export fn dayOfMonth(self: date?): int? => dayOfMonth(fields(self))
+/// The day of the year, 1 to 366, or null for a null or invalid date.
+export fn dayOfYear(self: Date?): int? {
+    if self == null or not validDate(self) { return null }
+    let first: Date = {year: self.year, month: 1, day: 1}
+    return dayIndex(self) - dayIndex(first) + 1
+}
+export fn dayOfYear(self: date?): int? => dayOfYear(fields(self))
+/// The quarter of the year, 1 to 4, or null for a null or invalid date.
+export fn quarter(self: Date?): int? => self == null or not validDate(self) ? null : (self.month - 1)->divFloor(3) + 1
+export fn quarter(self: date?): int? => quarter(fields(self))
+/// The ISO 8601 week number, 1 to 53, or null for a null or invalid date. `isoWeek` gives its year too.
+export fn week(self: Date?): int? => isoWeek(self)?.week
+export fn week(self: date?): int? => week(fields(self))
+/// True for a Saturday or a Sunday, or null for a null or invalid date.
+export fn isWeekend(self: Date?): bool? {
+    let day = dayOfWeek(self)
+    return day == null ? null : day > 5
+}
+export fn isWeekend(self: date?): bool? => isWeekend(fields(self))
