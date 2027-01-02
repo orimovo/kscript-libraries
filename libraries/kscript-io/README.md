@@ -160,6 +160,7 @@ echo io.delete("old", all)
 | `readText(name)` | The text |
 | `readTextOrNull(name)` | The text, or null when nothing has the name |
 | `lines(name)` | The lines, for a `for` loop |
+| `readLines(name)` | The lines as a list, without line ends. The file is read as one text |
 | `writeText(name, text)` | Creates a file. `true` |
 | `replaceText(name, text)` | Replaces or creates a file |
 | `appendText(name, text)` | Adds to a file or creates it |
@@ -168,6 +169,7 @@ echo io.delete("old", all)
 | `readBytesOrNull(name)` | The bytes, or null when nothing has the name |
 | `writeBytes`, `replaceBytes`, `appendBytes` | As for text, with bytes |
 | `exists(name)` | Whether a file or a folder has the name |
+| `isFile(name)`, `isFolder(name)` | Which of the two has the name. False for a free name |
 | `info(name)` | `Info` with `name`, `folder`, `size` in bytes and `changed` in milliseconds since 1970, or null |
 | `created(name)` | When it was made, in the same milliseconds, or null |
 | `list(folder = "", pattern = "*", deep = false)` | `Listing` with `items` as `Info`, `more` and `skipped` |
