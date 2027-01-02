@@ -348,7 +348,7 @@ fn left(token: string): string {
 | --- | --- | --- |
 | `createToken(request, csrf, name, password, ttlSeconds)` | The signed-in person, with the password | `{id, token, expiresAt}`, or null |
 | `token(address, password, name, ttlSeconds)` | A program without a browser | The same |
-| `tokens(request)` | The signed-in person, on a GET | `id`, `name`, `createdAt`, `lastUsedAt`, `expiresAt` and `ended` of each. Never the token |
+| `tokens(request)` | The signed-in person, on a GET | `id`, `name`, `createdAt`, `lastUsedAt`, `expiresAt` and `ended` of each. ⚠️ The times are `datetime` from 0.1.0-rc.31. Never the token |
 | `revokeToken(request, csrf, id)` | The signed-in person | False for an id that is not theirs |
 | `logout(token)` | Whoever holds it | True when it was live |
 | `lifetime(token)` | Whoever holds it | `{expiresAt, secondsLeft}`, or null for a token that ended or never was. Also for a token of `login` |
