@@ -7,6 +7,12 @@ fn isHex256(value: string): bool {
 
 fn time(value: string): int? => value == "" ? null : value->toInt(0)
 
+// The moment of Unix milliseconds.
+fn moment(milliseconds: int): datetime {
+    let start: datetime = "1970-01-01T00:00:00Z"
+    return start + milliseconds * 1ms
+}
+
 fn readFacts(text: string): map {
     if text == '{}' { return {} }
     let found: map = text->parseJson() catch => throw AuthService "Expected the facts of an account"
@@ -86,7 +92,7 @@ fn tokenList(reply: service.Reply): list<Token> {
     if not reply.ok { return found }
     if reply.values.length % 6 != 0 => throw AuthService "Expected a list of tokens"
     for row in reply.values->chunk(6) {
-        found = found->push({id: row[0]->toInt(0), name: row[1], createdAt: row[2]->toInt(0),
+        found = found->push({id: row[0]->toInt(0), name: row[1], createdAt: moment(row[2]->toInt(0)),
                              lastUsedAt: time(row[3]), expiresAt: time(row[4]), ended: row[5] == "1"})
     }
     return found

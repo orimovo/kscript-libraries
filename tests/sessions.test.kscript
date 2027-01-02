@@ -95,6 +95,7 @@ let csrf = auth.browser(page).csrf
 let write = request("POST", person)
 
 // Tokens for programs, made with the password again.
+fn at(text: datetime): datetime => text
 assert(auth.tokens(page)->isEmpty())
 assert(auth.createToken(write, csrf, "deploy") == null and auth.createToken(write, csrf, "", password) == null)
 let made = auth.createToken(write, csrf, "deploy", password)
@@ -102,7 +103,7 @@ let bearer = made?.token ?? ""
 assert(bearer.length == 64 and made?.expiresAt == null and auth.user(bearer)?.id == owner?.id)
 let listed = auth.tokens(page)
 assert(listed.length == 1 and listed[0].id == made?.id and listed[0].name == "deploy")
-assert(listed[0].lastUsedAt != null and listed[0].createdAt > 0 and not listed[0].ended and not "{listed}"->contains(bearer))
+assert(listed[0].lastUsedAt != null and listed[0].createdAt > at("2026-01-01T00:00:00Z") and not listed[0].ended and not "{listed}"->contains(bearer))
 let life = auth.lifetime(bearer)
 assert(life != null and life?.expiresAt == null and life?.secondsLeft == null)
 let short = auth.token(jo, password, "cli", ttlSeconds: 60)
