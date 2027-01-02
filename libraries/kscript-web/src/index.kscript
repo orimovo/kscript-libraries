@@ -220,6 +220,8 @@ fn failures(err: map): list<map> {
 }
 
 /// Every problem in a failure caught at a typed boundary, for a page or a log.
+/// A private field reads as an unknown key here: only the caught error keeps the
+/// true code, so log `err.errors` to see it.
 @example {
     struct Stay { from: int, to: int }
     fn check(values: any): list<web.Problem> {
