@@ -546,7 +546,8 @@ fn reserved(name: string, status: StatusCode): string {
     if name == "allow" and status == methodNotAllowed => return "is set by the server"
     if name == "content-type" => return "is set with type:, such as routes.text(body, type: \"text/csv\")"
     if name == "set-cookie" => return "is set with addCookie"
-    if name in ["location", "refresh"] => return "is set by returning a redirect"
+    if name == "location" => return "is set with location:, on a 201 or a redirect"
+    if name == "refresh" => return "is set by returning a redirect"
     if name == "x-content-type-options" => return "is always nosniff"
     if name == "x-frame-options" => return "gives way to frame-ancestors in Content-Security-Policy"
     return ""
@@ -919,9 +920,10 @@ export fn respond(request: Request, status: StatusCode, body: string = "", conte
     // A redirect names a path on this origin, or an https origin the root
     // manifest lists, so no request value can choose another host.
     let redirect = redirects(status)
-    if redirect != (location != "") => throw HttpResponse "A redirect needs exactly one Location"
-    if redirect {
-        if not allowedLocation(location) => refuse("A redirect goes to a path of this site or to an origin in redirectOrigins of http in kscript.json")
+    if redirect and location == "" => throw HttpResponse "A redirect needs exactly one Location"
+    if location != "" {
+        if not redirect and status != created => throw HttpResponse "Only a redirect and a 201 take a Location"
+        if not allowedLocation(location) => refuse("A Location is a path of this site or an origin in redirectOrigins of http in kscript.json")
         fields += "Location: {location}\r\n"
     }
     if status in [noContent, 205, 304] {
