@@ -36,7 +36,6 @@ echo squares->take(3)                                 // [0, 4, 16]
 | string | `snakeCase()`, `kebabCase()`, `camelCase()`, `pascalCase()` |
 | file path | `folder()`, `segments()` |
 | int | `fromCodePoint()`, `bitAnd(other)`, `bitOr(other)`, `clamp(low, high)` |
-| float | `clampFloat(low, high)` |
 
 | Behaviour | Detail |
 | --- | --- |
