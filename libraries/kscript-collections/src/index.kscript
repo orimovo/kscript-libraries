@@ -518,3 +518,15 @@ export fn clamp(self: int, low: int, high: int): int => self < low ? low : self 
 
 /// As `clamp`, for a float.
 export fn clampFloat(self: float, low: float, high: float): float => self < low ? low : self > high ? high : self
+
+/// The parts of a file path, split at `/` and `\`: `./reports/may.pdf` has `.`, `reports` and `may.pdf`.
+export fn segments(self: filePath): list<string> => "{self}"->replace("\\", "/")->split("/")->filter(fn(part) => part != "")
+
+/// The path up to its last `/` or `\`, as written, or empty text for a name alone.
+export fn folder(self: filePath): string {
+    let text = "{self}"
+    var at = text.length - 1
+    while at >= 0 and text[at] != "/" and text[at] != "\\" { at -= 1 }
+    if at < 0 => return ""
+    return at == 0 ? text->slice(0, 1) : text->slice(0, at)
+}

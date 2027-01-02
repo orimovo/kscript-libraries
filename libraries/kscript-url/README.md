@@ -32,6 +32,8 @@ if link != null {
 | `link->with(query:, fragment:)` | Parameters replaced or added. A list is written once for each item, `null` takes one out. A result above 8,192 characters throws `UrlTooLong` |
 | `link->without(query:, fragment:)` | Without these parameters, and without the fragment when `fragment` is true |
 | `link->join(text)` | Where a link on that page leads, or `null` |
+| `link->withPath(path)` | The same address with another path; query and fragment stay |
+| `url.parseQuery(text)` | The text of a query as a map: a name once gives its text, more often a list. `null` for a broken escape |
 
 ⚠️ A checked address is not a safe one to call: its name can lead to a private machine. Calls go through the origins you allow for [kscript/client](../kscript-client/README.md).
 

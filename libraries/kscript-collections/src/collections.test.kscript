@@ -160,3 +160,14 @@ fn testTrimsAnEndCapitalizesAndClamps() {
     assert("ann lee"->capitalize() == "Ann lee" and ""->capitalize() == "")
     assert(5->clamp(1, 3) == 3 and 0->clamp(1, 3) == 1 and 2.5->clampFloat(0.0, 1.0) == 1.0)
 }
+
+fn testReadsThePartsOfAFilePath() {
+    let report: filePath = "./reports/may/summary.final.pdf"
+    assert(report->folder() == "./reports/may")
+    assert(report->segments() == [".", "reports", "may", "summary.final.pdf"])
+    let windows: filePath = "C:\\Reports\\May 2026.pdf"
+    assert(windows->folder() == "C:\\Reports" and windows->segments() == ["C:", "Reports", "May 2026.pdf"])
+    let name: filePath = "a.txt"
+    let root: filePath = "/a.txt"
+    assert(name->folder() == "" and root->folder() == "/")
+}
