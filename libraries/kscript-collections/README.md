@@ -25,11 +25,17 @@ echo squares->take(3)                                 // [0, 4, 16]
 | --- | --- |
 | list | `reduce(combine, start)`, `flatMap(map)`, `find(test)`, `any(test)`, `all(test)`, `sortWith(compare)` |
 | list | `combinations(size)`, `permutations()`, `percentile(percent)` |
+| list | `groupBy(key)`, `countBy(key)`, `toMap(key, value)`: a map, with each key as text |
+| list | `reject(test)`, `partition(test)`, `uniqueBy(key)`, `takeWhile(test)`, `skipWhile(test)` |
+| list | `indexed()`: `{index, item}` for each item, for a callback that needs the position |
+| map | `filterValues(test)`, `mapValues(change)`, `pick(keys)`, `omit(keys)` |
 | map | `deepMerge(more)` |
 | string | `padStart(width, fill)`, `padEnd(width, fill)`, `stripPrefix(text)`, `stripSuffix(text)`, `urlEncode()` |
 | string | `graphemes()`: the characters as a reader sees them |
+| string | `trimStart(letters)`, `trimEnd(letters)`, without `letters` the white space, and `capitalize()` |
 | string | `snakeCase()`, `kebabCase()`, `camelCase()`, `pascalCase()` |
-| int | `fromCodePoint()`, `bitAnd(other)`, `bitOr(other)` |
+| int | `fromCodePoint()`, `bitAnd(other)`, `bitOr(other)`, `clamp(low, high)` |
+| float | `clampFloat(low, high)` |
 
 | Behaviour | Detail |
 | --- | --- |

@@ -17,6 +17,7 @@ echo calendar.formatDateTime(calendar.toUtc(local)) ?? throw Date "Invalid local
 | I want to | Write |
 | --- | --- |
 | Move a time | `add(meeting, 1h30m)`, `add(meeting, -2h)` |
+| A native `date` | `dateOf(day)` gives the `Date` that these functions take, `dayOf(date)` the way back. `days(from, to)` lists the days, both included. `day->quarter()`, `->week()`, `->dayOfYear()`, `->isWeekend()`, `->periodStart(period)` |
 | Move a date | `addDays(day, 7)`, `addMonths(day, 1)`, `addSpan(day, "5y10mo")` |
 | Measure | `timeBetween`, `daysBetween`, `monthsBetween`, `yearsBetween`, each `(start, end)` |
 | Find the ends of a period | `firstDay(day, month)`, `lastDay(day, quarter)`, `startOf(now, week)`, `endOf(now, year)` |

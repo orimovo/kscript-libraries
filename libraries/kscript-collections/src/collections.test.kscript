@@ -129,3 +129,34 @@ fn refused(call: function): bool {
     }
     return false
 }
+
+fn testGroupsCountsAndSplitsAList() {
+    let words = ["tea", "toast", "jam", "jelly"]
+    assert(words->groupBy(fn(w) => w->slice(0, 1)) == {t: ["tea", "toast"], j: ["jam", "jelly"]})
+    assert(words->countBy(fn(w) => w.length) == {"3": 2, "5": 2})
+    assert(words->toMap(fn(w) => w->slice(0, 1)) == {t: "toast", j: "jelly"})
+    assert(words->toMap(fn(w) => w, fn(w) => w.length)->get("jam") == 3)
+    assert(words->reject(fn(w) => w.length == 3) == ["toast", "jelly"])
+    assert(words->partition(fn(w) => w.length == 3) == [["tea", "jam"], ["toast", "jelly"]])
+    assert(words->uniqueBy(fn(w) => w->slice(0, 1)) == ["tea", "jam"])
+    assert(words->takeWhile(fn(w) => w->startsWith("t")) == ["tea", "toast"])
+    assert(words->skipWhile(fn(w) => w->startsWith("t")) == ["jam", "jelly"])
+    assert(words->takeWhile(fn(w) => true) == words and words->skipWhile(fn(w) => true) == [])
+    assert(["a", "b"]->indexed() == [{index: 0, item: "a"}, {index: 1, item: "b"}])
+}
+
+fn testChangesAMap() {
+    let prices = {tea: 2, jam: 5}
+    assert(prices->filterValues(fn(v) => v > 2) == {jam: 5})
+    assert(prices->mapValues(fn(v) => v * 10) == {tea: 20, jam: 50})
+    assert(prices->pick(["jam", "milk"]) == {jam: 5})
+    assert(prices->omit(["jam"]) == {tea: 2})
+}
+
+fn testTrimsAnEndCapitalizesAndClamps() {
+    assert("  a b  "->trimStart() == "a b  " and "  a b  "->trimEnd() == "  a b")
+    assert("..txt."->trimStart(".") == "txt." and "..txt."->trimEnd(".") == "..txt")
+    assert(""->trimStart() == "" and "   "->trimEnd() == "")
+    assert("ann lee"->capitalize() == "Ann lee" and ""->capitalize() == "")
+    assert(5->clamp(1, 3) == 3 and 0->clamp(1, 3) == 1 and 2.5->clampFloat(0.0, 1.0) == 1.0)
+}
