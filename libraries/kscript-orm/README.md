@@ -2,6 +2,8 @@
 
 Describe a table once as a model. Then save, find, filter and join its rows. The compiler checks every field, value and condition.
 
+A field that a visitor must not choose, such as `admin` or `role`, is `private` or `private set`.
+
 ```kscript
 import "kscript/orm" as orm
 import "kscript/database" as database
@@ -434,6 +436,13 @@ It prints `new post: dune-part-two` and `dune-part-two`.
 | `->paginate(20, page: text)` | `items`, `page`, `lastPage`, `total`, `from`, `to`, `hasMore`. Text that is no page number is page 1 |
 | `->orderBy(.price, desc)`, `->latest()`, `->oldest(.day)` | The order. A second `orderBy` sorts the rows the first left equal |
 | `->count()`, `->sum(.pages)`, `->average(.pages)`, `->min(.price)`, `->max(.price)` | One figure over the rows that match |
+
+For a sort that a visitor chooses, declare the fields you allow in an enum:
+
+```kscript fragment
+enum BookSort { title, pages }
+fn shelf(by: BookSort): list<Book> => Book->orderBy(by)->rows(20)
+```
 
 ```kscript
 import "kscript/orm" as orm
