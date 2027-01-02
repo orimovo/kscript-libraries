@@ -59,11 +59,10 @@ echo formats.decodeText("Café"->toBytes())
 | `formats.encodeFor(value, name, indented)` | The text for a file of this name: `.json`, `.yaml` or `.yml`, `.csv`, or `.tsv` with tabs. Another name is `FileFormat` |
 | `formats.decodeText(data)` | The text of a file from its bytes: UTF-8 with or without a byte order mark, or UTF-16 that begins with one, as Excel and Windows tools write it. The mark is left out. Null for other bytes |
 | `formats.encode(rows, to: csv)` | CSV from a list of lists, or of maps. Names become the first row in order of the alphabet |
-
-`header`, `separator` and `numbers` are for CSV. With JSON or YAML they are a `FileFormat` error.
-
 | `formats.encode(rows, to: markdown)` | A Markdown table. The first row is the heading, and each cell shows as it stands |
 | `formats.encode(rows, to: latex)` | A LaTeX `tabular` of left columns with rules |
+
+`header`, `separator` and `numbers` are for CSV. With JSON or YAML they are a `FileFormat` error.
 
 What `encode` writes as JSON, YAML or CSV, `convert` reads back as the same value, within the limits below. YAML has a line for each item, so write a value of more than 10,000 items as JSON. CSV keeps no types, so its cells come back as text, and null as an empty cell. Fields marked `hidden` stay out, as they do with `toJson`.
 

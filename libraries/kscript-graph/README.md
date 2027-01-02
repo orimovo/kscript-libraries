@@ -215,7 +215,11 @@ echo saved                                // {"directed":false,"nodes":["Bath","
 echo graph.fromJson(saved) == roads       // true
 ```
 
-`toJson` writes every node and edge, and each node keeps its neighbours in the order it had them. `graph.fromJson` reads the text back as a graph of maps. For a graph of your own records, pass the parsed lists to `fromRecords`. A node or an edge that is wrong is a `GraphError` whose `line` counts it, from 1. Call `toJson` on the graph itself: a graph inside a map or a list is written without its edges. At most 10,000 edges are written.
+`toJson` writes every node and edge, and each node keeps its neighbours in the order it had them. `graph.fromJson` reads the text back as a graph of maps. For a graph of your own records, pass the parsed lists to `fromRecords`. A node or an edge that is wrong or written twice is a `GraphError` whose `line` counts it, from 1. At most 10,000 edges are written.
+
+The graph that comes back has the same nodes, edges and neighbours. After an edge or a named value was removed or replaced, `==` can still tell the two apart, so compare `nodes` and `edges(g)`.
+
+⚠️ Call `toJson` on a value typed as a graph. A graph held as `any`, or inside a map or a list, is written as its own fields without its edges, and `fromJson` refuses that text.
 
 ## Errors
 

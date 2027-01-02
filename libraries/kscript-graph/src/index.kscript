@@ -373,12 +373,16 @@ export fn fromJson(text: string): Graph<any, map> {
         }
     }
     var joins: list = []
+    var joined: map = {}
     for edge in data.edges {
         let line = joins.length + 1
         if edge->type() != "map" or not edge->has("from") or not edge->has("to") { refuse("Edge {line} needs from and to", line: line) }
         for end in [edge.from, edge.to] {
             if not seen->has(keyOf(end, line)) { refuse("Edge {line} joins {named(end)}, which is not in nodes", line: line, node: end) }
         }
+        let pair = [keyOf(edge.from), keyOf(edge.to)]
+        if joined->has(pair->toJson()) or not data.directed and joined->has(pair->reverse()->toJson()) { refuse("Edge {line} joins {named(edge.from)} and {named(edge.to)} a second time", line: line) }
+        joined[pair->toJson()] = true
         var value: map = {}
         for name, held in edge {
             if name != "from" and name != "to" and not (held === false and flags->has(name)) { value[name] = held }

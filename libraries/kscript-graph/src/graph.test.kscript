@@ -706,5 +706,8 @@ fn testTextThatIsNoGraphIsRefused() {
     assert(wrongAt('{"directed":false,"nodes":["a","a"],"edges":[]}') == 2)
     assert(wrongAt('{"directed":false,"nodes":[null],"edges":[]}') == 1)
     assert(wrongAt('{"directed":false,"nodes":["a"],"edges":[{"from":"a"}]}') == 1)
+    assert(wrongAt('{"directed":false,"nodes":["a","b"],"edges":[{"from":"a","to":"b"},{"from":"b","to":"a"}]}') == 2)
+    assert(wrongAt('{"directed":true,"nodes":["a","b"],"edges":[{"from":"a","to":"b"},{"from":"b","to":"a"}]}') == null)
+    assert(wrongAt('{"directed":true,"nodes":["a","b"],"edges":[{"from":"a","to":"b"},{"from":"a","to":"b","weight":2}]}') == 2)
     assert(wrongAt('{"directed":false,"nodes":["a"],"edges":[{"from":"a","to":"a"},{"from":"a","to":"z"}]}') == 2)
 }
