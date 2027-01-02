@@ -43,7 +43,7 @@ export interface Session { userId: int, token: string, expiresAt: int }
 /// A named token, given once. `expiresAt` is null when it lasts until somebody revokes it.
 export interface NewToken { id: int, token: string, expiresAt?: int }
 /// A named token in a list. `ended` is what the provider's clock says. Nothing gives the token back.
-export interface Token { id: int, name: string, createdAt: int, lastUsedAt?: int, expiresAt?: int, ended: bool }
+export interface Token { id: int, name: string, createdAt: datetime, lastUsedAt?: datetime, expiresAt?: datetime, ended: bool }
 /// When a bearer token ends. Both are null when it has no end.
 export interface Lifetime { expiresAt?: int, secondsLeft?: int }
 /// Who signed in, and the cookie to send.

@@ -78,18 +78,21 @@ for wrong in [
 ] { assert(accounts->login(visit(wrong), id) == null) }
 
 let imported = accounts->importAccount(none, "$2b$12$not-our-kind-of-hash", "Old", {old_id: "7"}, createdAt: 1600000000000)
-assert(imported?.hasPassword == false and imported?.user?.createdAt == 1600000000000)
+assert(imported?.hasPassword == false and imported?.droppedHash == true and imported?.user?.createdAt == 1600000000000)
 assert(imported?.user?.facts?.old_id == "7" and accounts->importAccount(none) == null)
 let hash = "$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHRzb21lc2FsdA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 let kept = accounts->importAccount("kept@example.test", hash)
-assert(kept?.hasPassword == true)
+assert(kept?.hasPassword == true and kept?.droppedHash == false)
 // An older hash and the number the account had, both only on request.
 let older = hash->replace("t=2", "t=3")
-assert(accounts->importAccount("dropped@example.test", older)?.hasPassword == false)
+let lost = accounts->importAccount("dropped@example.test", older)
+assert(lost?.hasPassword == false and lost?.droppedHash == true)
 let carried = accounts->importAccount("carried@example.test", older, keepOldHash: true, id: 900)
 assert(carried?.hasPassword == true and carried?.user?.id == 900)
 assert(accounts->importAccount("late@example.test", id: 900) == null and accounts->importAccount("late@example.test", id: 12) == null)
-assert(accounts->importAccount("late@example.test", id: 901)?.user?.id == 901)
+let bare = accounts->importAccount("late@example.test", id: 901)
+// No hash was given, so none was dropped.
+assert(bare?.user?.id == 901 and bare?.droppedHash == false)
 // bcrypt up to cost 12, and only on request.
 let bcrypt = "$2y$10$abcdefghijklmnopqrstuuZz1Zz1Zz1Zz1Zz1Zz1Zz1Zz1Zz1Zz1."
 assert(accounts->importAccount("plain@example.test", bcrypt)?.hasPassword == false)

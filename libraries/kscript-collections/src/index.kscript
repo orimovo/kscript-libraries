@@ -585,6 +585,25 @@ export fn mapValues(self: map, change: fn(any): any): map {
     return found
 }
 
+/// The entries that the test accepts, given each name and value.
+export fn filterEntries(self: map, test: fn(string, any): bool): map {
+    var found: map = {}
+    for name, value in self {
+        if test(name, value) { found[name] = value }
+    }
+    return found
+}
+
+/// The same keys, each with what `change` makes of its name and value. It gives
+/// a map, not a list of entries, and no key changes.
+export fn mapEntries(self: map, change: fn(string, any): any): map {
+    var found: map = {}
+    for name, value in self {
+        found[name] = change(name, value)
+    }
+    return found
+}
+
 /// The entries with these keys. A key the map does not have is left out.
 export fn pick(self: map, keys: list<string>): map {
     var found: map = {}

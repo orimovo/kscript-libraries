@@ -276,3 +276,10 @@ fn testMergeWith() {
     let total: map = days->reduce(fn(all: map, day: map) => all->mergeWith(day, fn(mine, theirs, _) => mine + theirs), {})
     assert(total == {apples: 3, pears: 4})
 }
+
+fn testEntriesGetTheNameAndTheValue() {
+    let stock = {tea: 4, coffee: 0, trial: 2}
+    assert(stock->filterEntries(fn(name, count) => count > 0 and name != "trial") == {tea: 4})
+    assert(stock->mapEntries(fn(name, count) => "{name} ({count})")->values() == ["tea (4)", "coffee (0)", "trial (2)"])
+    assert(stock->mapEntries(fn(name, count) => count)->keys() == stock->keys())
+}

@@ -30,6 +30,7 @@ POLICY = {
     "corsCredentials": True,
     "bodyLimit": "4KB",
     "uploadLimit": "8KB",
+    "redirectOrigins": ["https://id.example.com"],
 }
 SECRET = "test-proxy-secret-0123456789"
 PAGE = {"Accept": "text/html,application/xhtml+xml"}
@@ -120,6 +121,12 @@ def answers(address, pages=False):
     moved = ask(address, "/moved")
     assert (moved.status, moved.get("location")) == (301, "/"), moved
     assert ask(address, "/type/fine").status == 200
+    for kind, where in (("here", "/people/7"), ("listed", "https://id.example.com/people/7")):
+        made = ask(address, "/made/" + kind)
+        assert (made.status, made.get("location"), made.body) == (201, where, b'{"id":7}'), made
+    for path in ("/made/other", "/made/plain", "/made/host", "/made/back", "/made/line", "/found", "/by-hand"):
+        answer = ask(address, path)
+        assert (answer.status, answer.get("location"), answer.get("x-injected")) == (500, None, None), answer
     for path in ("/type/none", "/type/name", "/type/line", "/type/letters", "/type/space", "/status"):
         answer = ask(address, path)
         assert (answer.status, answer.get("x-injected"), answer.body == b"") == (500, None, not pages), answer

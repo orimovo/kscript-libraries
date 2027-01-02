@@ -88,6 +88,7 @@ def exercise(command, cwd, fixture):
             check(b"GET /challenge/7/items/a", 200, b"7/a")
             check(b"GET /challenge/7/items/a/secret", 404)
             check(b"GET /challenge/7/status", 200, b"ready")
+            check(b"POST /named", 200, b"ready")
             check(b"GET /locked/nested", 429)
             check(b"GET /status", 200, b"ready")
         elif fixture == "wildcard":

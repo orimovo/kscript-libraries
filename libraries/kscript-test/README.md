@@ -107,4 +107,4 @@ test.equal(test.receive(chat)?.text, "hello back")
 test.close(chat)
 ```
 
-A refused socket has no `id`, and `status` says what the site answered. `receive` gives null when nothing came within `within`, 5 s unless you say.
+A refused socket has no `id`, and `status` says what the site answered. `send`, `receive` and `close` on it fail and say so. A `send` on a closed socket fails too, with the KScript release after 0.25.0. `receive` gives null when nothing came within `within`, 5 s unless you say.

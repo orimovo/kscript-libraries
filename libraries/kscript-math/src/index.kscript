@@ -483,6 +483,13 @@ export fn round<T: int|float>(x: T, places: int = 0): T {
     return "{sign}{rounded}e-{places}"->toNumber()
 }
 
+/// `low` when the number is below it, `high` when it is above, else the number.
+/// kscript/collections has the same for an int.
+export fn clamp(self: float, low: float, high: float): float {
+    if low > high => throw MathError "clamp needs low at or below high" { argument: "low" }
+    return self < low ? low : self > high ? high : self
+}
+
 // Whole numbers
 
 /// The greatest whole number that divides both.

@@ -25,6 +25,7 @@ echo math.factorialText(25)          // "15511210043330985984000000"
 | `log2(x)`, `log10(x)` | The logarithm in base 2 or 10 |
 | `sqrt(x)`, `cbrt(x)`, `hypot(x, y)` | The square root, the cube root, and the longest side of a right-angled triangle |
 | `round(x, places: 0)` | `x` with so many decimal places |
+| `x->clamp(low, high)` | A float kept between two others. kscript/collections has it for an int |
 | `gcd(a, b)`, `lcm(a, b)` | The greatest common divisor and the least common multiple of two whole numbers, never below 0 |
 | `factorial(n)` | A whole number, for `n` up to 20 |
 | `factorialText(n)` | All the digits as text, for `n` up to 5,000 |
