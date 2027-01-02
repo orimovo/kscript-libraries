@@ -103,7 +103,7 @@ let bearer = made?.token ?? ""
 assert(bearer.length == 64 and made?.expiresAt == null and auth.user(bearer)?.id == owner?.id)
 let listed = auth.tokens(page)
 assert(listed.length == 1 and listed[0].id == made?.id and listed[0].name == "deploy")
-assert(listed[0].lastUsedAt != null and listed[0].createdAt > at("2026-01-01T00:00:00Z") and not listed[0].ended and not "{listed}"->contains(bearer))
+assert((listed[0].lastUsedAt ?? at("2000-01-01T00:00:00Z")) > at("2026-01-01T00:00:00Z") and listed[0].createdAt > at("2026-01-01T00:00:00Z") and not listed[0].ended and not "{listed}"->contains(bearer))
 let life = auth.lifetime(bearer)
 assert(life != null and life?.expiresAt == null and life?.secondsLeft == null)
 let short = auth.token(jo, password, "cli", ttlSeconds: 60)
