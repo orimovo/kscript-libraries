@@ -22,6 +22,7 @@
   "tests/log.py": 0,
   "examples/codecs/check.py": 1,
   "examples/deploy/check.py": 1,
+  "tests/cache_cost.py": 1,
   "tests/graph.py": 5,
   "tests/mask.py": 1,
   "tests/collection_helpers.py": 0,

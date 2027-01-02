@@ -28,3 +28,18 @@ fn testRejectsInvalidInput() {
         assert(failure.message == "Expiry must be positive and at most one year")
     }
 }
+
+fn testEvictsTheSoonestToExpireThenThePutFirst() {
+    var store = cache.memory(3)
+    store->put("late", "v", 0, 3s)
+    store->put("b", "v", 0, 1s)
+    store->put("a", "v", 0, 1s)
+    store->put("c", "v", 0, 2s)
+    // "b" and "a" expire together, and "b" was put first.
+    assert(store->lookup("b", 1) == null and store->lookup("a", 1) == "v")
+    // Put again, "a" counts as put now, and still expires first.
+    store->put("a", "w", 0, 2s)
+    store->put("d", "v", 0, 4s)
+    assert(store->lookup("c", 1) == null and store->lookup("a", 1) == "w")
+    assert(store->forget("a")->put("e", "v", 0, 5s)->lookup("late", 1) == "v")
+}

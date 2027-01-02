@@ -61,7 +61,7 @@ INVENTORY = {
     "document": 9,
     "event": 1,
     "fly": 1,
-    "graph": 6,
+    "graph": 7,
     "html": 2,
     "http": 4,
     "i18n": 5,

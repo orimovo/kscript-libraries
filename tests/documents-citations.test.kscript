@@ -36,6 +36,14 @@ assert(works->map(fn(work) => work.key) == ["miller2020", "brown19", "miller2020
 assert(works[0].title == "Owls of the North" and works[0].publisher == "Lake Press")
 assert(works[1].authors == ["Joe Brown", "Gödel, Kurt", "World Bird Society,"] and works[1].url == "https://doi.org/10.1000/x_1")
 
+// Volume, number and pages stand after the journal, or as words without one. TeX quotes are curly quotes.
+let issues = document.bibtex("@article\{a, title = \{``Life'' of owls\}, journal = \{Birds\}, volume = \{223\}, number = 4, pages = \{120--123\}\} @article\{b, title = \{Rooks\}, journal = \{Birds\}, volume = 10, pages = \{1-35\}, year = 2020\} @book\{c, title = \{Nests\}, publisher = \{Lake Press\}, volume = 3\} @misc\{d, title = \{Eggs\}, pages = 7\}")
+let placed = document.new()->markdown("[@a; @b; @c; @d]", sources: issues)->references()->toText(width: 200)
+has(placed, "1. “Life” of owls. Birds, 223(4):120–123.")
+has(placed, "2. Rooks. Birds, 10:1–35, 2020.")
+has(placed, "3. Nests. Lake Press, volume 3.")
+has(placed, "4. Eggs. page 7.")
+
 // One source with its fields written in another order is not a second source.
 let forward: document.Source = {key: "owl", title: "Owls", authors: [], year: "", journal: "", publisher: "", url: ""}
 let backward: document.Source = {url: "", publisher: "", journal: "", year: "", authors: [], title: "Owls", key: "owl"}

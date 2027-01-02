@@ -7,8 +7,14 @@ export type Key with [string] { min: 1, max: 256 }
 export type Tag with [string] { min: 1, max: 64 }
 /// Maximum number of entries, 1 to 256.
 export type Capacity with [int] { min: 1, max: 256 }
-/// An immutable in-memory cache with a capacity.
-export interface Store { entries: map, capacity: Capacity }
+/// Where an entry stands in the order of eviction.
+export interface Slot { expires: int, key: string }
+/// An immutable in-memory cache with a capacity. `order` lists the entries
+/// from the first to be evicted to the last: by expiry, and those that expire
+/// together in the order they were put. So neither a put nor an eviction has to
+/// sort the store. It holds nothing else, so stores with the same entries in the
+/// same order are equal.
+export interface Store { entries: map, capacity: Capacity, order: list<Slot> = [] }
 /// A cached value with its expiry time and tags.
 export interface Entry { value: string, expires: int, tags: list<string> }
 
@@ -22,48 +28,65 @@ export fn lookup(self: Store, key: Key, now: Time): string? {
     return now < entry.expires ? entry.value : null
 }
 
+/// The place after every entry of `order` that expires no later. Halves the list
+/// each time.
+fn place(order: list<Slot>, expires: int): int {
+    var low = 0
+    var high = order.length
+    while low < high {
+        let middle = (low + high)->divFloor(2)
+        if order[middle].expires <= expires {
+            low = middle + 1
+        } else {
+            high = middle
+        }
+    }
+    return low
+}
+
 /// A store without the key.
 export fn forget(self: Store, key: Key): Store {
-    return {entries: self.entries->remove(key), capacity: self.capacity}
+    if not self.entries->has(key) { return self }
+    let entry: Entry = self.entries[key]
+    var order = self.order
+    let slot: Slot = {expires: entry.expires, key: key}
+    order->removeAt(order->indexOf(slot))
+    return {entries: self.entries->remove(key), capacity: self.capacity, order: order}
 }
 
 /// A store without any entry carrying the tag.
 export fn invalidate(self: Store, tag: Tag): Store {
-    var entries = self.entries
+    var store = self
     for key, entry in self.entries {
-        if tag in entry.tags { entries = entries->remove(key) }
+        if tag in entry.tags { store = forget(store, key) }
     }
-    return {entries: entries, capacity: self.capacity}
+    return store
 }
 
 /// A store without expired entries.
 export fn purge(self: Store, now: Time): Store {
-    var entries = self.entries
-    for key, entry in self.entries {
-        if now >= entry.expires { entries = entries->remove(key) }
+    var store = self
+    // The expired entries stand first in the order.
+    while store.order.length > 0 and store.order[0].expires <= now {
+        store = forget(store, store.order[0].key)
     }
-    return {entries: entries, capacity: self.capacity}
+    return store
 }
 
-/// A store with the value added. The lifetime must be positive and at most one year, with at most 16 tags. At capacity the entry expiring soonest is evicted.
+/// A store with the value added. The lifetime must be positive and at most one year, with at most 16 tags. At capacity the entry expiring soonest is evicted, and of entries that expire together the one put first. The work of a put grows with the logarithm of the entries, not with their number.
 export fn put(self: Store, key: Key, value: string, now: Time, ttl: duration, tags: list<string>? = null): Store {
     let labels = tags ?? []
     if ttl.ms <= 0 or ttl.ms > 31536000000 => throw CacheError "Expiry must be positive and at most one year"
     if labels.length > 16 => throw CacheError "Use at most 16 tags"
     for tag in labels { if tag.length <= 0 or tag.length > 64 => throw CacheError "Tags must contain 1 to 64 characters" }
-    var entries = self.entries
-    // At capacity, evict the soonest expiry (including already expired
-    // values). Sorted keys break ties without depending on insertion order.
-    if entries->keys().length >= self.capacity and not entries->has(key) {
-        let keys = entries->keys()->sortBy(fn(name) => name)
-        var first = keys[0]
-        for other in keys {
-            if entries[other].expires < entries[first].expires { first = other }
-        }
-        entries = entries->remove(first)
-    }
-    let entry: Entry = {value: value, expires: now + ttl.ms, tags: labels->unique()}
-    return {entries: entries->set(key, entry), capacity: self.capacity}
+    var store = forget(self, key)
+    // At capacity, the first of the order goes, which may have expired already.
+    if store.order.length >= store.capacity { store = forget(store, store.order[0].key) }
+    let expires = now + ttl.ms
+    var order = store.order
+    order->insert(place(order, expires), {expires: expires, key: key})
+    let entry: Entry = {value: value, expires: expires, tags: labels->unique()}
+    return {entries: store.entries->set(key, entry), capacity: store.capacity, order: order}
 }
 
 /// Read before computing an expensive fallback. This eager alternative
