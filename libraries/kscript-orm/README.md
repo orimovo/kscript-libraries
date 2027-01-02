@@ -2,7 +2,7 @@
 
 Describe a table once as a model. Then save, find, filter and join its rows. The compiler checks every field, value and condition.
 
-A field that a visitor must not choose, such as `admin` or `role`, is `private` or `private set`.
+Take request data into a shape of your own and give the shape to `create` or `update`. A field you leave out of the shape cannot be set by a visitor. Never bind a request body to the model's own type. See [request data](#request-data).
 
 ```kscript
 import "kscript/orm" as orm
@@ -25,6 +25,31 @@ for book in Book->where(.pages > 300)->latest()->rows(20) => echo book.title
 It prints `1: Dune, 100 pages` and `Dune`.
 
 Follow the [SQL setup](../kscript-sql/README.md) first, and give the program service access to `kscript/sql`, `kscript/orm` and [kscript/database](../kscript-database/README.md). Needs KScript 0.17.0.
+
+## Request data
+
+```kscript
+import "kscript/database" as database
+import "kscript/orm" as orm
+import "kscript/routes" as routes
+
+orm Member { id: orm.Id, name: string(unique), bio: string, role: string = "user" }
+
+// What a visitor may choose. `role` is not in it.
+struct Profile { name: string, bio: string }
+
+database.migrate([database.tables([Member])])
+
+fn join(input: Profile): string => Member->create(input).role
+fn edit(id: Member.Id, input: Profile): string => Member->update(id, input).role
+
+routes {
+    post("/members", join)
+    put("/members/:id", edit)
+}
+```
+
+A body of `{"name":"ann","bio":"Hi","role":"admin"}` to either route answers `user`: `role` is not read. This also needs [kscript/routes](../kscript-routes/README.md) with `"listen": true`. Anybody may call these two routes, so in a real site [check who asks](../kscript-auth/README.md) before a change.
 
 ## Models
 
@@ -282,6 +307,7 @@ http.redirect("/")->addCookie(auth.forgetGuest())
 | `Book->create(book)` | The same from a whole record, such as checked form data. An ID in it is left out |
 | `Book->update(id, pages: 412)` | The row with those fields changed |
 | `Book->save(book->set("title", "Emma"))` | The row with every field of the record saved |
+| `Book->upsert({code: "a1", title: "Dune"}, .code)` | Creates the row, or updates the one with that value in the primary key or a `unique` field. A field you leave out keeps what the row holds |
 | `Book->delete(id)` | True, or false when there was no such row |
 
 Nothing is saved unless every value passes its type and the rules of the model. Each call either works or throws, so there is no code to check:
@@ -540,6 +566,7 @@ It prints `Dune`, `[Ben]`, `[2, 0]`, `new: 1`, `old: 1`, `1`, `[Dune, Emma]` and
 | `Book->deleteAll(everyRow: true)` | Really every row. `updateAll` and `forceDeleteAll` take it too |
 | `Book->countBy(.shelf)` | `key` and `value` for each shelf, `null` last |
 | `->sumBy(.shelf, .pages)`, `averageBy`, `minBy`, `maxBy` | The same with a figure of another field |
+| `Author->orderBy(.name)->withCount(.books)` | `items`, each a `row` and its `count` of books |
 | `Author->counts(.books, authors)` | How many books each of these authors has, in their order. `from:` counts only some |
 | `Book->having(.tags, Tag->where(…))` | Only rows with such a related row. `Book->having(.tags)` takes any |
 | `Author->notHaving(.books)` | Only rows without one |

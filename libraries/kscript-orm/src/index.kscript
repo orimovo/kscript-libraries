@@ -1228,6 +1228,52 @@ export fn create(self: Model, values: Self.New): Self {
     return saved.rows[0]
 }
 
+/// Creates the row, or updates the one that has the same value in `key`: `Product->upsert({sku: "TEA-9", name: "Green tea", price: 6}, .sku)`.
+/// The key is the primary key or a `unique` field, and one of the values. Only the values you give are written to a row that is there:
+/// a field you leave out keeps what it holds. A new row takes the defaults for the rest, and needs every field that has none.
+/// The lookup and the write are one change, so this has no further database (`sql.on`). A deleted row of a soft-delete model still holds its unique value, so this throws Validation for it.
+export fn upsert(self: Model, values: Self.Partial, key: Self.Field): Self {
+    // Before anything is read: another key would find one row of several, and change it.
+    if not namesOneRow(self, key) => throw ModelError "upsert takes the primary key or a unique field, and {key} is neither"
+    let value = values->get(key, null)
+    if value == null => throw ModelError "upsert needs a value for {key}"
+    var named: map = {}
+    named[key] = value
+    return createdOrUpdated(self, values, named).rows[0]
+}
+
+// Whether the model lets at most one row of these hold a value of this field.
+fn namesOneRow(item: Model, name: string): bool {
+    if name == item.key and not compound(item) => return true
+    if name in (item.unique ?? []) => return true
+    let owner = ownerField(item)
+    for entry in item.sets ?? [] {
+        if entry == [name] or (item.acting != null and (entry == [owner, name] or entry == [name, owner])) => return true
+    }
+    return false
+}
+
+// The lookup and the write of `upsert` as one change, so nobody comes between.
+fn createdOrUpdated(item: Model, values: map, named: map): Written->atomic() {
+    let found = findBy(item, named)
+    if found == null => return {rows: [create(item, completed(item, values))]}
+    return {rows: [update(item, found[unfiltered(item).key], values)]}
+}
+
+// The values of a new row from those of `upsert`, which nobody filled: a field that is left out takes its default, or null when it may.
+fn completed(item: Model, values: map): map {
+    var row: map = values
+    for name, kind in item.fields {
+        if row->has(name) { continue }
+        if (item.defaults ?? {})->has(name) {
+            row = row->set(name, (item.defaults ?? {})->get(name, null))
+        } else if name in item.nullable {
+            row = row->set(name, null)
+        }
+    }
+    return row
+}
+
 interface Written { rows: list }
 
 // One write of one row that gives it back. Null means that a rule of the
@@ -1959,6 +2005,16 @@ export fn counts(self: Model, relation: Self.Field, rows: list<Self>, from: Mode
         for key, value in tally(item, link, ids) { found = found->set(key, value) }
     }
     return rows->map(fn(row) => found->get("{row[item.key]}", 0))
+}
+
+/// The rows that match, each with how many related rows it has: `Product->orderBy(.name)->withCount(.orders)`,
+/// then `for found in result.items`, with `found.row.name` and `found.count`. It reads as many rows as `all` does, and counts as `counts` does.
+export fn withCount(self: Model, relation: Self.Field, from: Model? = null): Counted<Self> {
+    let rows = all(self)
+    let numbers = counts(self, relation, rows, from: from)
+    var found: list = []
+    for i in 0..rows.length { found->push({row: rows[i], count: numbers[i]}) }
+    return Counted(items: found)
 }
 
 fn tally(item: Model, link: Link, ids: list): map {
