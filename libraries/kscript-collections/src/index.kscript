@@ -383,17 +383,17 @@ export fn graphemes(self: string): list<string> {
     return out
 }
 
-// A key as the text a map holds it under.
-fn keyText(value: any): string => value->type() == "string" ? value : value->toString()
+// A key as the text a map holds it under. Null is under "null".
+fn keyText(value: any): string => value == null ? "null" : value->type() == "string" ? value : value->toString()
 
-/// The items under the key that `key` gives each, in the order the keys appear.
+/// The items under the key that `key` gives each, in the order the keys appear. A null key is "null".
 export fn groupBy<T>(self: list<T>, key: fn(T): any): map {
-    var found: map = {}
+    // A map of lists, so that each push changes its list in place and not a copy.
+    var found: map<list> = {}
     for item in self {
         let name = keyText(key(item))
         if not found->has(name) { found[name] = [] }
-        let held: list = found[name]
-        found[name] = held->push(item)
+        found[name]->push(item)
     }
     return found
 }
@@ -497,14 +497,16 @@ export fn omit(self: map, keys: list<string>): map {
 }
 
 /// The text without the white space, or without the letters of `letters`, at its start.
-export fn trimStart(self: string, letters: string = " \t\r\n"): string {
+export fn trimStart(self: string, letters: string? = null): string {
+    if letters == null => return self->replace(/^[\s\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/, "")
     var start = 0
     while start < self.length and letters->contains(self[start]) { start += 1 }
     return self->slice(start)
 }
 
 /// The text without the white space, or without the letters of `letters`, at its end.
-export fn trimEnd(self: string, letters: string = " \t\r\n"): string {
+export fn trimEnd(self: string, letters: string? = null): string {
+    if letters == null => return self->replace(/[\s\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/, "")
     var end = self.length
     while end > 0 and letters->contains(self[end - 1]) { end -= 1 }
     return self->slice(0, end)
@@ -513,8 +515,11 @@ export fn trimEnd(self: string, letters: string = " \t\r\n"): string {
 /// The text with its first letter as a capital. The rest stays as it is.
 export fn capitalize(self: string): string => self == "" ? "" : self->slice(0, 1)->upper() + self->slice(1)
 
-/// The number, or the end of the range that it passes.
-export fn clamp(self: int, low: int, high: int): int => self < low ? low : self > high ? high : self
+/// The number, or the end of the range that it passes. `low` may not be above `high`.
+export fn clamp(self: int, low: int, high: int): int {
+    if low > high => throw CollectionError "clamp needs low at or below high"
+    return self < low ? low : self > high ? high : self
+}
 
 /// The parts of a file path, split at `/` and `\`: `./reports/may.pdf` has `.`, `reports` and `may.pdf`.
 export fn segments(self: filePath): list<string> => "{self}"->replace("\\", "/")->split("/")->filter(fn(part) => part != "")

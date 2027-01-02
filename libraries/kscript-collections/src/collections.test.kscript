@@ -171,3 +171,20 @@ fn testReadsThePartsOfAFilePath() {
     let root: filePath = "/a.txt"
     assert(name->folder() == "" and root->folder() == "/")
 }
+
+fn testNullKeysNonBreakingSpaceAndABackwardRange() {
+    let rows: list<any> = [null, "a", null]
+    assert(rows->countBy(fn(x) => x) == {"null": 2, a: 1})
+    assert(rows->groupBy(fn(x) => x)->get("null") == [null, null])
+    assert(rows->uniqueBy(fn(x) => x) == [null, "a"])
+    assert(rows->toMap(fn(x) => x)->get("null") == null)
+    assert("\u{a0} a \u{a0}"->trimStart() == "a \u{a0}" and "\u{a0} a \u{a0}"->trimEnd() == "\u{a0} a")
+    var refused = false
+    try { let _ = 5->clamp(10, 1) } catch CollectionError { refused = true }
+    assert(refused)
+}
+
+fn testGroupsALargeListInLinearSteps() {
+    let items = 0..10000
+    assert(items->groupBy(fn(x) => 1)->get("1").length == 10000)
+}
