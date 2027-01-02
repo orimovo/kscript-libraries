@@ -43,3 +43,27 @@ fn testEvictsTheSoonestToExpireThenThePutFirst() {
     assert(store->lookup("c", 1) == null and store->lookup("a", 1) == "w")
     assert(store->forget("a")->put("e", "v", 0, 5s)->lookup("late", 1) == "v")
 }
+
+fn testPutAllLeavesWhatAPutOfEachLeaves() {
+    var start = cache.memory(8)
+    for i in 0..6 { start = start->put("old-{i}", "v", 0, 1s * (i + 1), ["old"]) }
+    let snapshot = start->put("spare", "v", 0, 1h)
+    var values: map<string> = {}
+    for i in 0..5 { values["new-{i}"] = "n{i}" }
+    values["old-5"] = "replaced"
+    var one = snapshot
+    for key, value in values { one = one->put(key, value, 10, 3s, ["new", "new"]) }
+    assert(snapshot->putAll(values, 10, 3s, ["new", "new"]) == one)
+    // The store that was passed in is as it was.
+    assert(snapshot->lookup("old-5", 1) == "v" and snapshot->lookup("new-0", 1) == null)
+    assert(cache.memory(2)->putAll(values, 0, 1s).order.length == 2)
+    assert(snapshot->putAll({}, 0, 1s) == snapshot)
+}
+
+fn testPutAllRefusesWhatPutRefuses() {
+    var refused = 0
+    try { let _ = cache.memory()->putAll({a: "v"}, 1, 0ms) } catch CacheError { refused += 1 }
+    try { let _ = cache.memory()->putAll({a: "v"}, 1, 1s, [""]) } catch CacheError { refused += 1 }
+    try { let _ = cache.memory()->putAll({"": "v"}, 1, 1s) } catch Type { refused += 1 }
+    assert(refused == 3)
+}

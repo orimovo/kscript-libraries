@@ -31,6 +31,20 @@ fn newKeys(capacity: int, steps: int) {
   })
 }
 
+// The same 500 keys in one call copy the store once: 59,590 steps with
+// kscript-lang#1054, where the loop takes 816,387.
+fn testAFullStoreInBulk() {
+  var full = cache.memory(256)
+  for key in 1..=256 { full->put("filler {key}", "x", 0, 1h) }
+  test.within(steps: 200000, run: fn() {
+    var values: map<string> = {}
+    for run in 1..=500 { values["new {run}"] = "x" }
+    let store = full->putAll(values, 500, 1h)
+    assert(store->lookup("new 500", 500) == "x")
+    assert(store->lookup("filler 1", 500) == null)
+  })
+}
+
 fn testAFullStoreOf32() { newKeys(32, SMALL) }
 fn testAFullStoreOf256() { newKeys(256, LARGE) }
 """
@@ -57,7 +71,7 @@ def main():
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as folder:
         result = check(args.kscript, Path(folder), 400000, 1000000)
-    assert result["passed"] == 2 and result["failed"] == 0, result
+    assert result["passed"] == 3 and result["failed"] == 0, result
     print("cache cost checks passed")
 
 
