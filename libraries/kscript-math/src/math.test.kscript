@@ -181,18 +181,25 @@ fn testBigTextAndOrder() {
 
 struct Order { id: math.Big }
 
-fn readCodes(digits: string): string {
-    let body = '{"id":{"digits":"' + digits + '"}}'
-    let order: Order = body->parseJson() catch Type => return err.errors->map(fn(e) => e.code)->join(",")
-    return order.id->text() == digits ? "read" : "changed"
+fn readValue(value: string): string {
+    let order: Order = ('{"id":' + value + '}')->parseJson() catch Type => return "refused"
+    return order.id->text()
 }
 
 fn testBigFromData() {
     let order = Order(id: math.big("-12345678901234567890"))
+    assert(order->toJson() == '{"id":"-12345678901234567890"}')
+    assert([math.big(0), math.big(-5)]->toJson() == '["0","-5"]')
     let back: Order = order->toJson()->parseJson()
     assert(back.id == order.id)
-    assert(readCodes("12345678901234567890") == "read")
-    for digits in ["007", "-0", "1.5", ""] { assert(readCodes(digits) == "KS_REFINEMENT") }
+    assert(readValue('"12345678901234567890"') == "12345678901234567890")
+    assert(readValue("42") == "42")
+    for value in ['"007"', '"-0"', '"1.5"', '""', "1.5", "true", "[1]"] {
+        assert(readValue(value) == "refused")
+    }
+    // No object from data is taken, whatever its digits.
+    assert(readValue('{"digits":"5"}') == "refused")
+    assert(readValue('{"digits":"1.5"}') == "refused")
 }
 
 // Up to 1,000 characters, the minus included, wherever a number comes from.
@@ -200,8 +207,8 @@ fn testBigLimit() {
     let nines = "9999999999"->repeat(100)
     let most = math.big(nines)
     assert(most->text().length == 1000)
-    assert(readCodes(nines) == "read")
-    assert(readCodes(nines + "9") == "KS_REFINEMENT")
+    assert(readValue('"' + nines + '"') == nines)
+    assert(readValue('"' + nines + '9"') == "refused")
     assert(math.big("-" + nines->slice(1))->text().length == 1000)
     assert(refused(fn() => math.big(nines + "9")) == "value")
     assert(refused(fn() => math.big("-" + nines)) == "value")
