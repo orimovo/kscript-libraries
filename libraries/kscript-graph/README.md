@@ -207,8 +207,12 @@ A group of nodes comes once. The graph may have more edges than the pattern. `li
 ## JSON
 
 ```kscript
-let saved = roads->toJson()              // {"directed":false,"nodes":[..],"edges":[{"from":..,"to":..,"weight":..}]}
-let back = graph.fromJson(saved)
+import "kscript/graph" as graph
+
+let roads = graph.fromEdges([["Bath", "Bristol", 19]])
+let saved = roads->toJson()
+echo saved                                // {"directed":false,"nodes":["Bath","Bristol"],"edges":[{"from":"Bath","to":"Bristol","weight":19}]}
+echo graph.fromJson(saved) == roads       // true
 ```
 
 `toJson` writes every node and edge, and each node keeps its neighbours in the order it had them. `graph.fromJson` reads the text back as a graph of maps. For a graph of your own records, pass the parsed lists to `fromRecords`. A node or an edge that is wrong is a `GraphError` whose `line` counts it, from 1. Call `toJson` on the graph itself: a graph inside a map or a list is written without its edges. At most 10,000 edges are written.
