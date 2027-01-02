@@ -82,7 +82,9 @@ fn testRates() {
     let fx = money.rates("GBP", {EUR: 0.85, JPY: 0.005})
     assert(EUR5->convert("GBP", fx) == GBP4.25)
     assert(GBP8.50->convert("EUR", fx) == EUR10)
-    assert(EUR2->convert("JPY", fx) == pounds("JPY340"))
+    // EUR and JPY are each quoted against GBP, and not against each other.
+    assert(refused(fn() => EUR2->convert("JPY", fx)) == "no rate JPY")
+    assert(EUR2->convert("GBP", fx)->convert("JPY", fx) == pounds("JPY340"))
     assert(GBP1->convert("GBP", fx) == GBP1)
     assert(money.total([EUR5, GBP2.50, pounds("JPY1000")], fx) == GBP11.75)
     assert(money.total([], fx) == GBP0)

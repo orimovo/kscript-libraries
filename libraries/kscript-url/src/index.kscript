@@ -1214,3 +1214,62 @@ fn pairs(): list<int> => [
         90409, 90399, 90404, 90398, 90400, 90405, 90401, 90399, 90406, 90402, 90399, 90407,
         90401, 90400, 90408, 93543, 93543, 93544, 93539, 93543, 93545, 93545, 93543, 93546
     ]
+
+// The text of one name or value of a query, or null for a `%` that is no escape
+// or escapes that are no UTF-8.
+fn unescaped(text: string): string? {
+    let parts = text->replace("+", " ")->split("%")
+    var out: string = parts[0]
+    var run: list<int> = []
+    for at in 1..parts.length {
+        let part = parts[at]
+        if part.length < 2 => return null
+        let high = "0123456789abcdef"->indexOf(part[0]->lower())
+        let low = "0123456789abcdef"->indexOf(part[1]->lower())
+        if high < 0 or low < 0 => return null
+        run->push(high * 16 + low)
+        if part.length > 2 or at == parts.length - 1 {
+            let read = run->utf8Text()
+            if read == null => return null
+            out += read + part->slice(2)
+            run = []
+        }
+    }
+    return out
+}
+
+/// The names and values of the text of a query, with or without its `?`. `+` is a space and `%2B` a plus. A name that is there once gives its text, and one that is there more often a list in order. A name without `=` gives empty text. Null for a broken `%` escape or more than 8,192 characters.
+export fn parseQuery(text: string): map? {
+    if text.length > 8192 => return null
+    var found: map = {}
+    var many: map = {}
+    for pair in (text->startsWith("?") ? text->slice(1) : text)->split("&") {
+        if pair == "" { continue }
+        let at = pair->indexOf("=")
+        let rawName = at < 0 ? pair : pair->slice(0, at)
+        let rawValue = at < 0 ? "" : pair->slice(at + 1)
+        let name = unescaped(rawName)
+        let value = unescaped(rawValue)
+        if name == null or value == null => return null
+        if not found->has(name) {
+            found[name] = value
+        } else if many->has(name) {
+            let held: list = found[name]
+            found[name] = held->push(value)
+        } else {
+            found[name] = [found[name], value]
+            many[name] = true
+        }
+    }
+    return found
+}
+
+/// The address with another path, which starts with `/` or gets one. The query and the fragment stay. `?`, `#` and `%` in the path are part of the path. Null when the result is no address, such as above 8,192 characters.
+export fn withPath(self: Url, path: string): Url? {
+    var href = "{self.scheme}://{self.host}"
+    if self.port != null { href += ":{self.port}" }
+    href += (path->startsWith("/") ? path : "/" + path)->replace("%", "%25")->replace("?", "%3F")->replace("#", "%23")->replace(" ", "%20")
+    if self.query != null { href += "?{self.query}" }
+    if self.fragment != null { href += "#{self.fragment}" }
+    return read(href)
+}

@@ -92,7 +92,7 @@ INVENTORY = {
     "oidc": 0,
     "oidc-provider": 0,
     "openapi": 2,
-    "orm": 13,
+    "orm": 14,
     "pdf": 4,
     "policy": 1,
     "postgres": 1,
@@ -464,7 +464,7 @@ def exercise(cli, version, ahead, service, root, case, code, first):
         run("test", entry, *(grants if case == "ai:6" else []))
     elif case == "web:2":
         run("test", entry)
-    elif case.startswith(("http:", "web:", "website:", "routes:", "session:")) or case in ("auth:3", "auth:4", "component:1", "component:2", "component:3", "component:4", "component:5", "component:6", "component:7", "component:9", "pdf:2", "word:2", "style:2"):
+    elif case.startswith(("http:", "web:", "website:", "routes:", "session:")) or case in ("auth:3", "auth:4", "component:1", "component:2", "component:3", "component:4", "component:5", "component:6", "component:7", "component:9", "orm:2", "pdf:2", "word:2", "style:2"):
         public = []
         if case == "http:2":
             (app / "public").mkdir()
@@ -486,6 +486,12 @@ def exercise(cli, version, ahead, service, root, case, code, first):
                 request = b"POST /echo HTTP/1.1\r\n" + HOST
                 verify(send(address, request + b"Content-Length: 3\r\n\r\ntea"), 200, b"tea")
                 verify(send(address, request + b"\r\n"), 422)
+            elif case == "orm:2":
+                # The body asks for a role, which the shape of the visitor does not have.
+                body = b'{"name":"ann","bio":"Hi","role":"admin"}'
+                for line in (b"POST /members", b"PUT /members/1"):
+                    head = line + b" HTTP/1.1\r\n" + HOST + b"Content-Type: application/json\r\n"
+                    verify(send(address, head + b"Content-Length: %d\r\n\r\n" % len(body) + body), 200, b"user")
             elif case == "session:1":
                 verify(send(address, b"POST /cart/7 HTTP/1.1\r\n" + HOST + b"Content-Length: 0\r\n\r\n"), 303, b"", location=b"/cart")
                 verify(send(address, b"GET /cart HTTP/1.1\r\n" + HOST + b"\r\n"), 200, b"0 books")

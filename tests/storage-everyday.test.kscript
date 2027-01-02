@@ -47,7 +47,9 @@ orm Trip {
     }
 }
 
-let plan = [database.tables([Book, Shelf, Country, Quote, Bare, Stay, Trip])]
+orm Acc { id: orm.Id, email: string(unique), name: string, admin: bool = false, note: string? = null, token: hidden string = "def", sec: hidden string? = null }
+struct Named { email: string, name: string }
+let plan = [database.tables([Book, Shelf, Country, Quote, Bare, Stay, Trip, Acc])]
 assert(database.migrate(plan) == 1 and database.migrate(plan) == 1)
 fn raw(value: any): any => value
 // A hidden value cannot be compared, and JSON leaves it out.
@@ -265,5 +267,31 @@ fn overflows(): bool {
     return false
 }
 assert(overflows())
+// upsert creates, then updates the row with the same key value, and withCount counts beside each row.
+let shelved = Shelf->upsert({name: "upsert"}, .name)
+assert(Shelf->upsert({name: "upsert"}, .name).id == shelved.id and Shelf->where(name: "upsert")->count() == 1)
+// A field that is left out keeps what the row holds, also one with a default, a hidden one and one that may be null.
+let first = Acc->create(email: "a@x.t", name: "Ann", admin: true, note: "keep", token: "orig", sec: "S")
+for round in [1, 2] {
+    let seen = round == 1 ? Acc->upsert(Named(email: "a@x.t", name: "New"), .email) : Acc->upsert({email: "a@x.t", name: "Newer"}, .email)
+    assert(seen.id == first.id and seen.admin and seen.note == "keep" and seen.token->reveal() == "orig" and seen.sec?->reveal() == "S")
+}
+let fresh = Acc->upsert({email: "b@x.t", name: "Bo"}, .email)
+assert(not fresh.admin and fresh.note == null and fresh.token->reveal() == "def")
+assert(Acc->upsert({id: fresh.id, name: "Bob"}, .id).email == "b@x.t")
+fn notUnique(): bool {
+    let done = Acc->upsert({email: "c@x.t", name: "Ann"}, .name) catch ModelError => return true
+    return false
+}
+assert(notUnique() and Acc->count() == 2)
+fn withoutKey(): bool {
+    let done = Acc->upsert({name: "x"}, .email) catch ModelError => return true
+    return false
+}
+assert(withoutKey())
+Book->create(shelf: shelved.id, title: "Pen", pages: 10, note: null)
+let listed = Shelf->where(name: "upsert")->withCount(.books)
+assert(listed.items.length == 1 and listed.items[0].row.name == "upsert" and listed.items[0].count == 1)
+
 assert(sql.rollback(migration.plan(plan, sql.dialect())).ok)
 echo "storage passed"

@@ -40,3 +40,9 @@ fn testFailures() {
     test.fails(fn() => test.fails(quiet, "NotFound"), "TestFailure")
     test.fails(fn() => test.fails(refuses, "Conflict"), "TestFailure")
 }
+
+fn testNearSaysWhatItExpected() {
+    var said = ""
+    try { test.near(4.1, 4.0, 0.001) } catch TestFailure as failure { said = failure.message }
+    assert(said->contains("within 0.001 of 4"))
+}
