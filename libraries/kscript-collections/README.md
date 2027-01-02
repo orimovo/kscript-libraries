@@ -25,17 +25,23 @@ echo squares->take(3)                                 // [0, 4, 16]
 | --- | --- |
 | list | `reduce(combine, start)`, `flatMap(map)`, `find(test)`, `any(test)`, `all(test)`, `sortWith(compare)` |
 | list | `combinations(size)`, `permutations()`, `percentile(percent)` |
+| list | `groupBy(key)`, `countBy(key)`, `toMap(key, value)`: a map, with each key as text |
+| list | `reject(test)`, `partition(test)`, `uniqueBy(key)`, `takeWhile(test)`, `skipWhile(test)` |
+| list | `indexed()`: `{index, item}` for each item, for a callback that needs the position |
+| map | `filterValues(test)`, `mapValues(change)`, `pick(keys)`, `omit(keys)` |
 | map | `deepMerge(more)` |
 | string | `padStart(width, fill)`, `padEnd(width, fill)`, `stripPrefix(text)`, `stripSuffix(text)`, `urlEncode()` |
 | string | `graphemes()`: the characters as a reader sees them |
+| string | `trimStart(letters)`, `trimEnd(letters)`, without `letters` the white space, and `capitalize()` |
 | string | `snakeCase()`, `kebabCase()`, `camelCase()`, `pascalCase()` |
-| int | `fromCodePoint()`, `bitAnd(other)`, `bitOr(other)` |
+| int | `fromCodePoint()`, `bitAnd(other)`, `bitOr(other)`, `clamp(low, high)` |
 
 | Behaviour | Detail |
 | --- | --- |
 | `sortWith` | stable. The language's `sortBy(key)` is faster when a key is enough |
 | Name cases | Words end at spaces and punctuation, before a capital that follows a small letter or a digit, and before the last capital of a run: `XMLHttp` is `xml`, `http`. Apostrophes are dropped |
 | `combinations`, `permutations` | Items keep their places, so two equal items count twice. The result is a list of lists, `pick[0]` is the first item of one. It grows fast: 8 items have 40,320 orders |
+| Keys | `groupBy`, `countBy`, `toMap` and `uniqueBy` hold a key as text. A null key, such as a field an item does not have, is `"null"`, the same as the text |
 | `deepMerge` | Maps inside maps are merged. Lists and every other value of `more` replace the old one |
 | `percentile` | 0 to 100. It lies between the two nearest numbers when it falls there. `null` for an empty list |
 | Cost | results are built with `push`, so very long lists can reach the step limit |
