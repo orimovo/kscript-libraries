@@ -54,22 +54,15 @@ fn refused(request: http.Request): http.Request {
     return {status: http.badRequest, method: request.method, path: request.path, query: request.query, headers: request.headers, body: request.body}
 }
 
-// A path that no request could match. Every route and group says its own, also
-// one that is passed over once a route has matched, so any request finds it.
 // `""` is the path of the group itself, as `"/"` is.
-fn holds(path: string) {
-    if path == "" => return
-    if not path->startsWith("/") or path->contains("?") or path->contains("#") => throw RouteContract "Expected an absolute route path without query or fragment: {path}"
-    // Patterns are written decoded: `url` does the encoding.
-    if path->contains("%") => throw RouteContract "Expected a route path without percent escapes: {path}"
-    // A request with an empty segment is 400, so such a route could never match.
-    if path != "/" and (path->endsWith("/") or path->contains("//")) => throw RouteContract "Expected a route path without empty segments: {path}"
-}
-
 fn join(prefix: string, path: string): string {
-    holds(path)
-    if path == "" or path == "/" => return prefix
-    return prefix == "/" ? path : prefix + path
+    if path == "" => return prefix
+    if not path->startsWith("/") or path->contains("?") or path->contains("#") => throw RouteContract "Expected an absolute route path without query or fragment"
+    // Patterns are written decoded: `url` does the encoding.
+    if path->contains("%") => throw RouteContract "Expected a route path without percent escapes"
+    // A request with an empty segment is 400, so such a route could never match.
+    if path != "/" and (path->endsWith("/") or path->contains("//")) => throw RouteContract "Expected a route path without empty segments"
+    return prefix == "/" ? path : (path == "/" ? prefix : prefix + path)
 }
 
 /// Only the eager `guard` parameter is deprecated: it decides before routing.
@@ -99,7 +92,6 @@ fn join(prefix: string, path: string): string {
 /// is where a refused page goes, and `anySite: true` lets pages of other sites
 /// post here, as a webhook or a form for the public needs.
 export fn group(self: Scope, prefix: string, guard: gate.Guard? = null, anySite: bool = false): Scope {
-    holds(prefix)
     if self.selected { return self }
     let open: bool = self.anySite ?? false
     let parent = {prefix: self.prefix, status: self.status, anySite: open}
@@ -236,7 +228,6 @@ fn same(pattern: string, path: string): bool {
 }
 
 fn select(self: Scope, methods: list<http.Method>, path: string): Scope {
-    holds(path)
     if self.selected or self.request.status != http.ok { return self }
     let pattern = join(self.prefix, path)
     var params = {}

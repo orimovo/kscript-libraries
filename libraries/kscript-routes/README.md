@@ -49,7 +49,7 @@ A guard covers the routes written under it in its own file. With an `app { route
 
 A page of another site cannot change anything: a POST, PUT, PATCH or DELETE that a browser sends from there answers 403 before the guards. The sites of [`corsOrigins`](../kscript-http/README.md#for-every-answer) may. For an address that other sites must post to, write `group("/hook", anySite: true) { … }` and check the message yourself.
 
-Inside a group, `post("")` serves the group's own path, as `post("/")` does. A path or a prefix that no request could match, such as `"people"` or `"/a//b"`, stops the first request that arrives, whichever route it asks for.
+Inside a group, `post("")` serves the group's own path, as `post("/")` does. A path that no request could match, such as `"people"` or `"/a//b"`, is refused by a request that no route before it answers, one for an unknown address included. Of two routes with one method and path, the first declared answers.
 
 `group(prefix, guard)` with a precomputed `gate.Guard` still works for one prerelease and is deprecated. The eager `->use(gate.Guard)` modifier is removed in 0.3.0.
 

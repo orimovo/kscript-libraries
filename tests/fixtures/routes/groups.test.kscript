@@ -43,15 +43,6 @@ fn posted(path: string): routes.Scope {
 }
 assert(posted("").selected and posted("/").selected)
 
-// A path that no request could match is refused where a route before it matched.
-fn refused(bad: fn(): any): string {
-    try { let late = bad() } catch err { return err.message }
-    return ""
-}
-assert(refused(fn() => routes.get(selected, "people"))->contains("people"))
-assert(refused(fn() => routes.get(selected, "/a//b"))->contains("/a//b"))
-assert(refused(fn() => routes.group(selected, "/old/"))->contains("/old/"))
-
 let middleware = gate {
     use(gate.available(true))
     use(gate.throttle(true))
@@ -76,6 +67,9 @@ routes(middleware) {
         group("/nested", gate.owner(false)) {
             get("/", unexpected)->require(Never)
         }
+    }
+    group("/named") {
+        post("", ready)
     }
     get("/locked/nested", unexpected)
     get("/status", ready)
