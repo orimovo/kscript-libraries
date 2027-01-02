@@ -41,11 +41,11 @@ A room name that a visitor sends gives no right by itself. Check that this visit
 | Call | Does |
 | --- | --- |
 | `receive()` | ⚠️ Use it instead of `socket.receive()`, or the socket is dropped: nothing else renews it. Its `rooms` events need nothing from you |
-| `join(room, id, name)` | Puts the socket in the room under a name. `false` when it is gone |
+| `join(room, id, name)` | Puts the socket in the room under a name. `false` when it is gone or closing, so check the answer |
 | `leave(room, id)` | `true` when it was in the room |
 | `send(room, text)` | To everyone in the room, also the sender. Returns how many it reached or waits for |
 | `members(room)` | The names, each once |
-| `keep(id, text)` | A text of up to 1,000,000 bytes for this socket's later events |
+| `keep(id, text)` | A text of up to 1,000,000 bytes for this socket's later events. `false`, and nothing kept, when the socket is gone or closing |
 | `kept(id)` | That text, or `null` |
 
 | What | How it behaves |
